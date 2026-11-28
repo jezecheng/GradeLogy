@@ -458,11 +458,11 @@ def _ai_dashboard_data(filters):
     summary["success_rate"] = (round(summary["success_count"] * 1000 / finished) / 10
                                if finished else None)
 
-    def with_bars(rows):
+    def with_bars(rows, metric="operation_count"):
         items = [dict(row) for row in rows]
-        peak = max((row["operation_count"] for row in items), default=0)
+        peak = max(((row[metric] or 0) for row in items), default=0)
         for row in items:
-            row["bar_pct"] = round(row["operation_count"] * 100 / peak, 1) if peak else 0
+            row["bar_pct"] = round((row[metric] or 0) * 100 / peak, 1) if peak else 0
         return items
 
     daily = with_bars(db.execute(sql + """
@@ -486,7 +486,8 @@ def _ai_dashboard_data(filters):
               COALESCE(SUM(request_count),0) AS request_count,
               SUM(total_tokens) AS total_tokens, SUM(estimated_cost) AS estimated_cost
             FROM operation_usage GROUP BY {grouping}
-            ORDER BY operation_count DESC, label""", params).fetchall())
+            ORDER BY total_tokens IS NULL,total_tokens DESC,operation_count DESC,label""",
+            params).fetchall(), "total_tokens")
     recent = [dict(row) for row in db.execute(
         sql + " SELECT * FROM operation_usage ORDER BY id DESC LIMIT 20", params).fetchall()]
 

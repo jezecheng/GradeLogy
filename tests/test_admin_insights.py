@@ -183,7 +183,11 @@ class AdminInsightsTest(unittest.TestCase):
         html = self.login().get("/admin/ai-usage?period=1").get_data(as_text=True)
         self.assertIn("模型用量排行", html)
         self.assertIn("Token 消耗走势", html)
+        self.assertIn("业务视角与最近操作", html)
         self.assertIn("请求日志", html)
+        # 业务视角与最近操作排在模型用量排行之后、请求日志之前。
+        self.assertLess(html.index("模型用量排行"), html.index("业务视角与最近操作"))
+        self.assertLess(html.index("业务视角与最近操作"), html.index("请求日志"))
         self.assertIn("req-failed-429", html)
         self.assertIn("HTTP 429", html)
 
@@ -247,6 +251,12 @@ class AdminInsightsTest(unittest.TestCase):
                           models["model-a"]["request_count"]), (3, 3))
         self.assertEqual(models["model-b"]["request_count"], 1)
         self.assertEqual(grouped("operations")["grade"]["request_count"], 2)
+        # 业务视角按总 token 降序，用量未知的排在最后。
+        ops = data["groups"]["operations"]
+        self.assertEqual(ops[0]["label"], "grade")
+        self.assertEqual([row["label"] for row in ops],
+                         ["grade", "lecture_summary", "report_comment", "scope_analyze"])
+        self.assertEqual([row["total_tokens"] for row in ops[1:]], [50, None, None])
 
         client = self.login()
         html = client.get("/admin/ai-usage?period=all").get_data(as_text=True)
