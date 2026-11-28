@@ -76,7 +76,7 @@ from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 DEFAULT_TAG_HORIZONTAL_PROMPT,
                                 DEFAULT_TAG_VERTICAL_PROMPT,
                                 ai_horizontal_analysis, ai_lecture_summary,
-                                ai_report_comment, ai_vertical_analysis,
+                                ai_quick_note, ai_report_comment, ai_vertical_analysis,
                                 analyze_answer_pdf, analyze_question_tags,
                                 grade_pdf_submission, pdf_page_count,
                                 render_page_jpeg)
@@ -3616,7 +3616,8 @@ def submission_review_save(sid):
         qid = q["id"]
         fields = {"ocr_text": request.form.get(f"ocr_{qid}", "").strip(),
                   "standard_answer": request.form.get(f"standard_{qid}", "").strip(),
-                  "note": request.form.get(f"note_{qid}", "").strip()}
+                  "note": request.form.get(f"note_{qid}", "").strip(),
+                  "calc_in_range": 1 if request.form.get(f"calc_in_range_{qid}") else 0}
         # 判定可人工修正；旧页面没有该字段时保持原值不动
         if f"verdict_{qid}" in request.form:
             v = request.form.get(f"verdict_{qid}", "").strip()
@@ -3694,16 +3695,63 @@ def question_reviewed(qid):
     if verdict not in ("", "对", "半对", "错", "无法判定"):
         verdict = ""
     db.execute(
-        "UPDATE questions SET reviewed=?, verdict=?, ocr_text=?, standard_answer=?, note=? "
-        "WHERE id=?",
+        "UPDATE questions SET reviewed=?, verdict=?, ocr_text=?, standard_answer=?, note=?, "
+        "calc_in_range=? WHERE id=?",
         (reviewed, verdict,
          str(payload.get("ocr_text", "")).strip(),
          str(payload.get("standard_answer", "")).strip(),
-         str(payload.get("note", "")).strip(), qid))
+         str(payload.get("note", "")).strip(),
+         1 if payload.get("calc_in_range") else 0, qid))
     db.execute("UPDATE submissions SET review_skipped=0 WHERE id=?", (q["submission_id"],))
     db.commit()
     log.info("复核保存 question=%s reviewed=%s verdict=%s", qid, reviewed, verdict)
     return {"ok": True, "reviewed": reviewed, "verdict": verdict}
+
+
+@_routes.route("/question/<int:qid>/note/suggest", methods=["POST"])
+@role_required("teacher")
+def question_note_suggest(qid):
+    """按题干、学生作答、标准答案与当前判定，快速重写一条本题评语。"""
+    db = get_db()
+    q = db.execute("""
+        SELECT q.*, s.lecture_id FROM questions q
+        JOIN submissions s ON s.id=q.submission_id WHERE q.id=?""", (qid,)).fetchone()
+    if not q:
+        abort(404)
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (q["lecture_id"],)).fetchone()
+    own_course(hw["course_id"])
+    teacher_id = g.user["id"]
+    api_url = get_setting(teacher_id, "ai_api_url").rstrip("/")
+    api_key = get_setting(teacher_id, "ai_api_key")
+    model = get_setting(teacher_id, "ai_model")
+    if not (api_url and api_key and model):
+        return {"ok": False,
+                "error": "尚未配置 AI 模型，请先在设置中填写 API 地址、密钥与模型。"}
+    payload = request.get_json(silent=True) or {}
+    verdict = str(payload.get("verdict", q["verdict"] or "")).strip()
+    if verdict not in ("", "对", "半对", "错", "无法判定"):
+        verdict = str(q["verdict"] or "")
+    calc_in_range = 1 if payload.get("calc_in_range") else 0
+    try:
+        scope_candidates = json.loads(hw["scope_candidates"] or "[]")
+        scope_selected = json.loads(hw["scope_selected"] or "[]")
+    except (TypeError, ValueError):
+        scope_candidates, scope_selected = [], []
+    groups = _group_submission_questions([q], scope_candidates, scope_selected)
+    stem = ""
+    if groups:
+        item = groups[0]["questions"][0]
+        stem = item.get("stem") or groups[0].get("parent_stem") or ""
+    note, err = ai_quick_note(
+        stem,
+        str(payload.get("ocr_text", q["ocr_text"] or "")).strip(),
+        str(payload.get("standard_answer", q["standard_answer"] or "")).strip(),
+        verdict, calc_in_range,
+        str(payload.get("note", q["note"] or "")).strip(),
+        api_url, api_key, model)
+    if not note:
+        return {"ok": False, "error": err or "AI 未返回有效评语，请稍后重试。"}
+    return {"ok": True, "note": note}
 
 
 # ---------- 教案 ----------

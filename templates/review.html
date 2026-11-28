@@ -56,8 +56,22 @@
             {% endfor %}
           </select>
         </label>
+        <label class="inline-check" title="勾选后，自动更新评语与报告会把落在合理误差内的计算答案视为可接受">
+          <input type="checkbox" name="calc_in_range_{{ q.id }}" value="1"
+                 {% if q.calc_in_range %}checked{% endif %} class="calc-in-range"> 计算答案在合理范围内
+        </label>
       </div>
-      <label>本题评语 <textarea name="note_{{ q.id }}" rows="2">{{ q.note }}</textarea></label>
+      <div class="note-block">
+        <div class="note-head">
+          <span>本题评语</span>
+          <button type="button" class="ghost small" data-note-ai="{{ q.id }}">自动更新评语</button>
+          <span class="muted small" data-note-ai-status></span>
+        </div>
+        <div class="latex-edit">
+          <textarea name="note_{{ q.id }}" rows="2" class="latex-source">{{ q.note }}</textarea>
+          <div class="latex-preview" tabindex="0" role="button" title="点击编辑" aria-label="本题评语，点击编辑"></div>
+        </div>
+      </div>
     </div>
     <div class="review-col" data-pane-col="answer">
       <div class="col-title">标准答案（可修正）</div>
@@ -335,12 +349,14 @@
     if (markReviewed !== undefined) card.dataset.desiredReviewed = markReviewed;
     var reviewed = card.dataset.desiredReviewed !== undefined ? Number(card.dataset.desiredReviewed)
       : (badge && badge.dataset.reviewed === '1' ? 1 : 0);
+    var rangeBox = card.querySelector('[name="calc_in_range_' + qid + '"]');
     var payload = {
       reviewed: reviewed,
       verdict: (card.querySelector('[name="verdict_' + qid + '"]') || {}).value || '',
       ocr_text: (card.querySelector('[name="ocr_' + qid + '"]') || {}).value || '',
       standard_answer: (card.querySelector('[name="standard_' + qid + '"]') || {}).value || '',
-      note: (card.querySelector('[name="note_' + qid + '"]') || {}).value || ''
+      note: (card.querySelector('[name="note_' + qid + '"]') || {}).value || '',
+      calc_in_range: rangeBox && rangeBox.checked ? 1 : 0
     };
     dirty.delete(card);
     showHint(card, '保存中…');
@@ -394,6 +410,12 @@
       verdictSel.addEventListener('change', function () { autoSave(card); });
     }
 
+    // 计算答案是否在合理范围内：勾选变化立即保存
+    var rangeBox = card.querySelector('[name="calc_in_range_' + qid + '"]');
+    if (rangeBox) {
+      rangeBox.addEventListener('change', function () { autoSave(card); });
+    }
+
     // 评语：debounce 800ms 自动保存（输入停顿后触发）
     var noteArea = card.querySelector('[name="note_' + qid + '"]');
     if (noteArea) {
@@ -406,6 +428,41 @@
       noteArea.addEventListener('blur', function () {
         clearTimeout(timer);
         autoSave(card);
+      });
+    }
+
+    // 自动更新评语：按当前判定与“合理范围”选项调用 AI 快速重写
+    var aiBtn = card.querySelector('[data-note-ai]');
+    if (aiBtn) {
+      aiBtn.addEventListener('click', function () {
+        var status = card.querySelector('[data-note-ai-status]');
+        aiBtn.disabled = true;
+        if (status) { status.textContent = '生成中…'; status.style.color = ''; }
+        fetch('/question/' + qid + '/note/suggest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({
+            verdict: verdictSel ? verdictSel.value : '',
+            calc_in_range: rangeBox && rangeBox.checked ? 1 : 0,
+            ocr_text: (card.querySelector('[name="ocr_' + qid + '"]') || {}).value || '',
+            standard_answer: (card.querySelector('[name="standard_' + qid + '"]') || {}).value || '',
+            note: noteArea ? noteArea.value : ''
+          })
+        }).then(function (r) {
+          return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+        }).then(function (res) {
+          if (!res.ok || !res.data || !res.data.ok) {
+            throw new Error((res.data && res.data.error) || '生成失败，请重试');
+          }
+          if (noteArea) {
+            noteArea.value = res.data.note;
+            noteArea.dispatchEvent(new Event('input'));
+            noteArea.dispatchEvent(new Event('blur'));
+          }
+          if (status) { status.textContent = '✓ 已更新'; status.style.color = '#2e7d32'; }
+        }).catch(function (err) {
+          if (status) { status.textContent = err.message || '生成失败，请重试'; status.style.color = '#c62828'; }
+        }).finally(function () { aiBtn.disabled = false; });
       });
     }
 

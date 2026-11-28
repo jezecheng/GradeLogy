@@ -73,7 +73,10 @@ GRADE_OUTPUT_CONTRACT = (
     "大致圈住该题的学生答案/标准答案区域；不确定就用 [0,0,1,1] 表示整页。\n"
     "5. confidence：你对本题批阅判定可靠性的自评，0~1 小数；依据学生作答是否清晰、题页是否确认、"
     "与标准答案是否匹配及判定是否有充分依据综合估计。证据充分时接近 1，含糊或需猜测时接近 0；"
-    "page_match 未确认或 verdict=无法判定时应给低值（通常不高于 0.35）。这不是正确率，禁止一律填写高值。"
+    "page_match 未确认或 verdict=无法判定时应给低值（通常不高于 0.35）。这不是正确率，禁止一律填写高值。\n"
+    "公式格式：ocr、standard_answer、comment、weak_points.detail 里的化学式、公式和符号"
+    "必须用 LaTeX 并以 $...$ 包裹（如 $\\mathrm{Na_2CO_3}$、$\\Delta$、$\\uparrow$），"
+    "不要写成纯文本 SO2、Na2CO3 这种形式。"
 )
 
 PDF_GRADE_PROMPT = DEFAULT_GRADE_PROMPT + "\n" + GRADE_OUTPUT_CONTRACT
@@ -776,6 +779,45 @@ def ai_report_comment(questions, weak_points, evaluation, api_url, api_key, mode
             no: comment[:500] for no, comment in comments.items()
             if no in allowed and comment}
     return result
+
+
+QUICK_NOTE_PROMPT = (
+    "你是化学老师，正在人工复核一道题的评语。请根据题干、学生作答、标准答案、"
+    "老师给出的本题判定，以及老师是否接受「计算答案在合理范围内」，重写这条本题评语。\n"
+    "规则：\n"
+    "1. 只输出评语正文，不要标题、不要 JSON、不要列表，控制在 120 字以内，语气直接、具体。\n"
+    "2. 结论必须与老师的判定一致：判定为「对」时只说明正确之处，不得再写失分点或扣分理由；"
+    "「半对」指出已得部分与仍缺要点；「错」指出关键错误与正确做法。\n"
+    "3. 判定为「无法判定」时说明需要人工核对什么。\n"
+    "4. 计算类答案：若老师接受合理范围内的结果，因有效数字、四舍五入等数值偏差不视为错误；"
+    "若老师不接受，则明确指出数值超出合理范围。\n"
+    "5. 化学式、公式和符号一律用 LaTeX 并以 $...$ 包裹，例如 $\\mathrm{Na_2CO_3}$、$\\Delta$。"
+)
+
+
+def ai_quick_note(question_text, student_answer, standard_answer, verdict,
+                  calc_in_range, previous_note, api_url, api_key, model,
+                  max_tokens=400, timeout=60, usage_hook=None):
+    """按老师当前的判定快速重写单题评语；失败返回 (None, 错误信息)。"""
+    payload = {
+        "题干": question_text or "",
+        "学生作答": student_answer or "",
+        "标准答案": standard_answer or "",
+        "本题判定": verdict or "",
+        "接受计算答案在合理范围内": bool(calc_in_range),
+        "原评语（可参考重写）": previous_note or "",
+    }
+    content = [{"type": "text", "text": QUICK_NOTE_PROMPT + "\n\n数据（JSON）：\n"
+                + json.dumps(payload, ensure_ascii=False)}]
+    reply, _finish, err = llm.chat(api_url, api_key, model, content,
+                                   max_tokens=max_tokens, timeout=timeout,
+                                   retries=1, usage_hook=usage_hook)
+    if err:
+        return None, err
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+    return (text[:500] or None), None
 
 
 # ---------- 讲次级别的整体汇总 ----------

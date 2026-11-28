@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS questions(
   ai_comment TEXT DEFAULT '',
   confidence REAL DEFAULT NULL,
   reviewed INTEGER DEFAULT 0,
+  calc_in_range INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS lesson_plans(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -569,7 +570,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                      ("verdict", "TEXT DEFAULT ''"),
                      ("ai_comment", "TEXT DEFAULT ''"),
                      ("confidence", "REAL DEFAULT NULL"),
-                     ("reviewed", "INTEGER DEFAULT 0")):
+                     ("reviewed", "INTEGER DEFAULT 0"),
+                     # 人工复核：计算类答案落在合理误差内视为可接受
+                     ("calc_in_range", "INTEGER NOT NULL DEFAULT 0")):
         if col not in qcols:
             con.execute(f"ALTER TABLE questions ADD COLUMN {col} {ddl}")
     # 轻量迁移：逐题图片锚点（学生答案页/标准答案页 + 可选裁剪区域）

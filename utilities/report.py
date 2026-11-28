@@ -21,14 +21,22 @@ VERDICT_ICON = {"对": "✅", "半对": "⚠️", "错": "❌", "无法判定": 
 
 
 def _math_to_mathml(raw):
-    """把 ``$...$`` 或 ``$$...$$`` 片段转成 MathML；失败时返回转义后的原文。
+    """把 ``$...$``、``$$...$$``、``\\(...\\)``、``\\[...\\]`` 片段转成 MathML。
 
-    服务端渲染，浏览器原生支持 MathML，不依赖任何 JS/CDN。
+    服务端渲染，浏览器原生支持 MathML，不依赖任何 JS/CDN；无法识别时返回 None。
     """
     if not _HAS_LATEX2MATHML:
         return None
-    is_block = raw.startswith("$$")
-    inner = raw[2:-2] if is_block else raw[1:-1]
+    if raw.startswith("$$") and raw.endswith("$$") and len(raw) >= 4:
+        is_block, inner = True, raw[2:-2]
+    elif raw.startswith("\\[") and raw.endswith("\\]") and len(raw) >= 4:
+        is_block, inner = True, raw[2:-2]
+    elif raw.startswith("\\(") and raw.endswith("\\)") and len(raw) >= 4:
+        is_block, inner = False, raw[2:-2]
+    elif raw.startswith("$") and raw.endswith("$") and len(raw) >= 2:
+        is_block, inner = False, raw[1:-1]
+    else:
+        return None
     try:
         return _latex_to_mathml(inner, display="block" if is_block else "inline")
     except Exception:
@@ -275,10 +283,12 @@ def render_markdown(md, *, server_mathml=True):
         math_store[key] = m.group(0)
         return key
 
-    # 块级 $$...$$（允许跨行），必须在行内 $ 之前处理
+    # 块级 $$...$$ / \[...\]（允许跨行），必须在行内公式之前处理
     text = re.sub(r"\$\$[\s\S]+?\$\$", _stash, md or "")
-    # 行内 $...$（不跨行、不含 $）
+    text = re.sub(r"\\\[[\s\S]+?\\\]", _stash, text)
+    # 行内 $...$（不跨行、不含 $）与 \(...\)
     text = re.sub(r"\$[^$\n]+\$", _stash, text)
+    text = re.sub(r"\\\([\s\S]+?\\\)", _stash, text)
 
     esc = lambda s: escape(str(s), quote=True)
 

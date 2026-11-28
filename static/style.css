@@ -422,6 +422,14 @@ details summary { cursor: pointer; color: #1456f0; }
 .latex-edit > .latex-preview:focus-visible { outline: 2px solid #1456f0; outline-offset: 1px; }
 .latex-edit > .latex-preview.is-empty { color: #98a2b3; }
 .latex-edit .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+/* 本题评语：与 OCR/标准答案一致的 LaTeX 预览，但高度更紧凑 */
+.note-block { margin-top: 10px; }
+.note-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.note-head > span:first-child { font-size: 14px; color: #344054; }
+.note-head button[data-note-ai] { padding: 1px 8px; font-size: 12px; line-height: 1.6; }
+.note-block .latex-edit.is-preview > .latex-preview { min-height: 52px; max-height: 200px; }
+.field-row > label.inline-check { flex: 0 0 auto; display: inline-flex; align-items: center;
+                                  gap: 6px; white-space: nowrap; color: #475467; font-size: 13px; }
 
 /* 报告页：编辑 Markdown 源文 */
 .report-editor { margin-top: 18px; border-top: 1px solid #eef0f3; padding-top: 12px; }

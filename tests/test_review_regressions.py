@@ -333,6 +333,60 @@ class ReviewRegressionTest(unittest.TestCase):
             ("2", 9, "confirmed", "对", 0.82),
         ])
 
+    def test_manual_review_persists_calc_in_range_flag(self):
+        self.client(2).post(
+            self.url("question_reviewed", qid=40),
+            json={"reviewed": 1, "verdict": "对", "calc_in_range": 1,
+                  "ocr_text": "0.098", "standard_answer": "0.1", "note": "数值在误差内"},
+            headers={"X-CSRF-Token": "test-token"})
+        self.assertEqual(self.db.execute(
+            "SELECT calc_in_range FROM questions WHERE id=40").fetchone()[0], 1)
+        # 整页保存时未勾选复选框应收敛为 0，避免旧标记残留
+        self.client(2).post(self.url("submission_review_save", sid=30), data={
+            "_csrf": "test-token", "action": "draft", "verdict_40": "对",
+            "ocr_40": "0.098", "standard_40": "0.1", "note_40": "数值在误差内"})
+        self.assertEqual(self.db.execute(
+            "SELECT calc_in_range FROM questions WHERE id=40").fetchone()[0], 0)
+
+    def test_quick_note_endpoint_uses_manual_verdict_and_range_flag(self):
+        calls = {}
+
+        def fake(question_text, student_answer, standard_answer, verdict, calc_in_range,
+                 previous_note, api_url, api_key, model, **kwargs):
+            calls.update(question_text=question_text, student_answer=student_answer,
+                         standard_answer=standard_answer, verdict=verdict,
+                         calc_in_range=calc_in_range, previous_note=previous_note)
+            return "学生结果在允许误差内，判定正确。", None
+
+        with mock.patch.object(a, "get_setting", return_value="x"), \
+                mock.patch.object(a, "ai_quick_note", side_effect=fake):
+            resp = self.client(2).post(
+                self.url("question_note_suggest", qid=40),
+                json={"verdict": "对", "calc_in_range": 1, "ocr_text": "0.098",
+                      "standard_answer": "0.1", "note": "旧评语"},
+                headers={"X-CSRF-Token": "test-token"})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["note"], "学生结果在允许误差内，判定正确。")
+        self.assertEqual((calls["verdict"], calls["calc_in_range"]), ("对", 1))
+        self.assertEqual(calls["student_answer"], "0.098")
+        self.assertEqual(calls["previous_note"], "旧评语")
+
+    def test_quick_note_endpoint_reports_missing_ai_configuration(self):
+        with mock.patch.object(a, "get_setting", return_value=""):
+            resp = self.client(2).post(
+                self.url("question_note_suggest", qid=40), json={"verdict": "对"},
+                headers={"X-CSRF-Token": "test-token"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.get_json()["ok"])
+
+    def test_report_markdown_keeps_inline_and_parenthesized_math(self):
+        from utilities.report import render_markdown
+        html = render_markdown(r"写错 $x$ 与 \(y+z\)", server_mathml=False)
+        self.assertIn("$x$", html)
+        self.assertIn(r"\(y+z\)", html)
+
     def test_ai_grade_request_labels_source_pdf_pages_and_requires_stem_mapping(self):
         image_part = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}
         response = {"questions": [{"no": "例1", "ocr": "A", "standard_answer": "A",
