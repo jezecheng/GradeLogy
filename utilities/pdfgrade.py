@@ -48,7 +48,11 @@ DEFAULT_GRADE_PROMPT = (
     "例如碳酸根写 $\\mathrm{CO_3^{2-}}$、硫酸根写 $\\mathrm{SO_4^{2-}}$、"
     "电子转移数写 $2e^-$、pH 计算写 $\\mathrm{pH}=-\\lg[\\mathrm{H^+}]$；"
     "化学方程式可写 $\\mathrm{2H_2+O_2\\xrightarrow{\\text{点燃}}2H_2O}$。"
-    "纯文字描述不要加 $。"
+    "纯文字描述不要加 $。\n"
+    "10. 化学计算题：先核对学生的计算过程与最终数值。若最终数值与标准答案的相对误差在合理范围内"
+    "（默认 2%，以补充要求给出的比例为准），判「对」，comment 写“误差在合理范围内”，"
+    "不得写成“与标准答案一致”；若超出该范围，判「错」或「半对」，并尽量回溯学生手写计算过程，"
+    "指出从哪一步开始出现数值偏差（如某一步的物质的量、浓度或质量计算），把偏差位置写入 comment。"
 )
 
 GRADE_OUTPUT_CONTRACT = (
@@ -791,7 +795,9 @@ QUICK_NOTE_PROMPT = (
     "   判定为「半对」时指出已得部分与仍缺要点；判定为「错」时指出关键错误与正确做法。\n"
     "2. 判定为「无法判定」时说明需要人工核对什么。\n"
     "3. 仅在判定不是「对」时，才根据“是否接受合理范围”说明数值偏差："
-    "接受时，有效数字、四舍五入等偏差不视为错误；不接受时，指出数值超出合理范围。\n"
+    "接受时，有效数字、四舍五入等偏差不视为错误，并写作“误差在合理范围内（约 x%）”，"
+    "不得写成“与标准答案一致”；不接受时，指出数值超出合理范围，并尽量回溯学生手写计算过程，"
+    "指出从哪一步开始出现数值偏差。\n"
     "4. 只输出评语正文，不要标题、不要 JSON、不要列表，控制在 120 字以内，语气直接、具体。\n"
     "5. 化学式、公式和符号一律用 LaTeX 并以 $...$ 包裹，例如 $\\mathrm{Na_2CO_3}$、$\\Delta$。"
 )
@@ -806,7 +812,7 @@ def _clean_quick_note(reply):
 
 def ai_quick_note(question_text, student_answer, standard_answer, verdict,
                   calc_in_range, previous_note, api_url, api_key, model,
-                  max_tokens=800, timeout=60, usage_hook=None):
+                  tolerance_pct=None, max_tokens=800, timeout=60, usage_hook=None):
     """按老师当前的判定快速重写单题评语；失败返回 (None, 错误信息)。"""
     payload = {
         "题干": question_text or "",
@@ -814,9 +820,13 @@ def ai_quick_note(question_text, student_answer, standard_answer, verdict,
         "标准答案": standard_answer or "",
         "本题判定": verdict or "",
         "接受计算答案在合理范围内": bool(calc_in_range),
+        "化学计算合理误差(%)": tolerance_pct if tolerance_pct is not None else "",
         "原评语（可参考重写）": previous_note or "",
     }
-    content = [{"type": "text", "text": QUICK_NOTE_PROMPT + "\n\n数据（JSON）：\n"
+    prompt = QUICK_NOTE_PROMPT
+    if tolerance_pct:
+        prompt += f"\n本题化学计算的合理误差按相对误差 ≤{tolerance_pct:g}% 判定。"
+    content = [{"type": "text", "text": prompt + "\n\n数据（JSON）：\n"
                 + json.dumps(payload, ensure_ascii=False)}]
 
     def request(limit):

@@ -24,7 +24,8 @@
 
 <h1>我的提示词</h1>
 <p class="muted">
-  这里管理 AI 批改作业、生成批改报告、以及横向 / 纵向知识点分析所用的提示词。系统为每类内置一条默认提示词，
+  这里统一展示系统当前用到的全部 Prompt：批改、报告、横向 / 纵向知识点分析可复制成自己的副本替换，
+  其余固定在流程中的 Prompt 可在页面底部浏览。系统为可替换的每类内置一条默认提示词，
   全局可用、不可删除；建议复制成自己的副本后再修改，改到满意后到具体课程页选择本课程使用哪一条。
 </p>
 <p class="muted small">
@@ -135,6 +136,32 @@
   {% endfor %}
 </div></section>
 {% endfor %}</div>
+
+{% if browse_groups %}
+<div class="card">
+  <div class="card-head"><h2>其他系统内置 Prompt（仅浏览）</h2></div>
+  <p class="muted small">
+    以下 Prompt 由系统的固定流程直接调用，其输入输出与程序解析强绑定，暂不开放替换；
+    可在此查看其规则，了解 AI 的判定、打标与治理口径。
+  </p>
+  {% for group in browse_groups %}
+  <h3 class="small" style="margin:16px 0 4px">{{ group.category }}</h3>
+  {% for p in group['items'] %}
+  <details class="prompt-item">
+    <summary>
+      <span class="prompt-name">{{ p.name }}</span>
+      <span class="sys-badge">系统内置</span>
+      <span class="muted small">仅浏览 · 不可替换</span>
+    </summary>
+    <div class="prompt-body">
+      {% if p.hint %}<p class="muted small">{{ p.hint }}</p>{% endif %}
+      <textarea rows="12" readonly>{{ p.content }}</textarea>
+    </div>
+  </details>
+  {% endfor %}
+  {% endfor %}
+</div>
+{% endif %}
 
 <script>
 (function () {

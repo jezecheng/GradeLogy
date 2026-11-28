@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS courses(
   report_prompt_id INTEGER DEFAULT 0,
   tag_horizontal_prompt_id INTEGER DEFAULT 0,
   tag_vertical_prompt_id INTEGER DEFAULT 0,
+  calc_tolerance REAL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS enrollments(
   course_id INTEGER NOT NULL REFERENCES courses(id),
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS lectures(
   scope_candidates TEXT DEFAULT '',
   scope_selected TEXT DEFAULT '',
   tags_generated_scope TEXT DEFAULT '',
+  calc_tolerance REAL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS exams(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -607,6 +609,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 轻量迁移：教师版 PDF 只发送指定页码（逗号分隔的 1 起页码）
     if "answer_pages" not in lcols:
         con.execute("ALTER TABLE lectures ADD COLUMN answer_pages TEXT DEFAULT ''")
+    # 轻量迁移：本讲化学计算题的合理误差百分比（0 表示沿用课程默认或系统默认 2%）
+    if "calc_tolerance" not in lcols:
+        con.execute("ALTER TABLE lectures ADD COLUMN calc_tolerance REAL DEFAULT 0")
     # 轻量迁移：讲次级别的整体统计 summary（每题 AI 评语汇总 + 整体 summary）
     for col in ("summary_md", "summary_at"):
         if col not in lcols:
@@ -617,6 +622,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
         if col not in ccols:
             con.execute(f"ALTER TABLE courses ADD COLUMN {col} INTEGER DEFAULT 0")
+    # 轻量迁移：课程默认的化学计算题合理误差百分比（0 表示使用系统默认 2%）
+    if "calc_tolerance" not in ccols:
+        con.execute("ALTER TABLE courses ADD COLUMN calc_tolerance REAL DEFAULT 0")
     # 轻量迁移：薄弱点记录「状态设定时所在的讲次」，用于区分同一讲重批与后续新讲次
     wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
     if wcols and "status_lecture_id" not in wcols:

@@ -74,7 +74,8 @@ from utilities.uploads import (_student_files, _validate_upload, allowed_file, f
                                save_upload, can_read_file)
 from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 DEFAULT_TAG_HORIZONTAL_PROMPT,
-                                DEFAULT_TAG_VERTICAL_PROMPT,
+                                DEFAULT_TAG_VERTICAL_PROMPT, LECTURE_SUMMARY_PROMPT,
+                                QUICK_NOTE_PROMPT, SCOPE_PROMPT, TAG_PROMPT,
                                 ai_horizontal_analysis, ai_lecture_summary,
                                 ai_quick_note, ai_report_comment, ai_vertical_analysis,
                                 analyze_answer_pdf, analyze_question_tags,
@@ -556,12 +557,8 @@ def init_db(recover_interrupted=False):
     """兼容入口：建表与迁移已收敛到 db.py，附件目录与提示词仍由本层提供。"""
     database.init_db(
         upload_migrator=_migrate_upload_layout,
-        default_prompts=(("grade", "默认批改提示词", DEFAULT_GRADE_PROMPT),
-                         ("report", "默认报告提示词", DEFAULT_REPORT_PROMPT),
-                         ("tag_horizontal", "默认横向知识点分析提示词",
-                          DEFAULT_TAG_HORIZONTAL_PROMPT),
-                         ("tag_vertical", "默认纵向知识点分析提示词",
-                          DEFAULT_TAG_VERTICAL_PROMPT)),
+        default_prompts=tuple((entry["kind"], entry["name"], entry["content"])
+                              for entry in SYSTEM_PROMPT_CATALOG),
         default_passwords=DEFAULT_PASSWORDS, recover_interrupted=recover_interrupted)
 
 
@@ -650,6 +647,62 @@ PROMPT_PLACEHOLDER_HINTS = {
                      "{student_name}、{lecture_range}、{module_mastery_stats}、"
                      "{kg_weakness_chains}、{error_habit_stats}、{trend_data}"),
 }
+
+# 所有系统内置 Prompt 的统一清单：kind、展示名、分类、是否可被课程配置替换、正文。
+# 可替换的 4 类（PROMPT_KINDS）会写入 prompts 表并可在课程设置中选用；
+# 其余 Prompt 由固定流程调用，仅供教师在「我的提示词」中浏览其规则。
+SYSTEM_PROMPT_CATEGORIES = ("批改与评语", "知识点分析", "AI 助手", "知识图谱治理", "系统维护")
+SYSTEM_PROMPT_CATALOG = (
+    {"kind": "grade", "name": "默认批改提示词", "category": "批改与评语",
+     "replaceable": True, "content": DEFAULT_GRADE_PROMPT, "hint": ""},
+    {"kind": "report", "name": "默认报告提示词", "category": "批改与评语",
+     "replaceable": True, "content": DEFAULT_REPORT_PROMPT, "hint": ""},
+    {"kind": "tag_horizontal", "name": "默认横向知识点分析提示词", "category": "知识点分析",
+     "replaceable": True, "content": DEFAULT_TAG_HORIZONTAL_PROMPT,
+     "hint": PROMPT_PLACEHOLDER_HINTS["tag_horizontal"]},
+    {"kind": "tag_vertical", "name": "默认纵向知识点分析提示词", "category": "知识点分析",
+     "replaceable": True, "content": DEFAULT_TAG_VERTICAL_PROMPT,
+     "hint": PROMPT_PLACEHOLDER_HINTS["tag_vertical"]},
+    {"kind": "quick_note", "name": "单题评语提示词", "category": "批改与评语",
+     "replaceable": False, "content": QUICK_NOTE_PROMPT,
+     "hint": "人工复核时点「自动更新评语」调用；判定与合理误差由系统补充。"},
+    {"kind": "scope", "name": "答案页与批改范围识别提示词", "category": "批改与评语",
+     "replaceable": False, "content": SCOPE_PROMPT,
+     "hint": "解析标准答案 PDF 时调用，用于生成题目/小问清单与题干。"},
+    {"kind": "question_tags", "name": "题目知识点打标提示词", "category": "知识点分析",
+     "replaceable": False, "content": TAG_PROMPT,
+     "hint": "为本次作业题目匹配知识点标签时调用。"},
+    {"kind": "lecture_summary", "name": "讲次小结提示词", "category": "批改与评语",
+     "replaceable": False, "content": LECTURE_SUMMARY_PROMPT,
+     "hint": "批改完成后生成讲次级教学小结时调用。"},
+    {"kind": "assistant_teacher", "name": "教师助手系统提示词", "category": "AI 助手",
+     "replaceable": False, "content": assistant.SYSTEM_PROMPT,
+     "hint": "教师端 AI 助手对话的系统角色设定。"},
+    {"kind": "assistant_student", "name": "学生助手系统提示词", "category": "AI 助手",
+     "replaceable": False, "content": assistant.STUDENT_SYSTEM_PROMPT,
+     "hint": "学生端 AI 助手对话的系统角色设定。"},
+    {"kind": "assistant_admin", "name": "管理员助手系统提示词", "category": "AI 助手",
+     "replaceable": False, "content": assistant.ADMIN_SYSTEM_PROMPT,
+     "hint": "管理员端 AI 助手对话的系统角色设定。"},
+    {"kind": "kg_build", "name": "知识图谱构建提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_utils.KG_BUILD_PROMPT,
+     "hint": "从学科资料抽取概念与关系、构建知识图谱时调用。"},
+    {"kind": "kg_audit", "name": "知识图谱审校提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_utils.AUDIT_PROMPT,
+     "hint": "检查概念与关系、给出修正建议时调用。"},
+    {"kind": "kg_category", "name": "知识图谱分类整理提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_utils.CATEGORY_PROMPT,
+     "hint": "整理知识图谱分类标签时调用。"},
+    {"kind": "kg_dedup", "name": "知识图谱去重提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_dedup_utils.DEDUP_PROMPT,
+     "hint": "判定候选概念是否重复、给出合并建议时调用。"},
+    {"kind": "kg_relevance", "name": "知识图谱无关性分析提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_relevance_utils.RELEVANCE_PROMPT,
+     "hint": "分批分析概念与本学科是否无关时调用。"},
+    {"kind": "price_ocr", "name": "价目截图识别提示词", "category": "系统维护",
+     "replaceable": False, "content": ai_routes.PRICE_IMAGE_PROMPT,
+     "hint": "管理员上传模型价目截图、自动识别价格时调用。"},
+)
 
 
 def _prompt_content(kind, prompt_id):
@@ -2498,12 +2551,16 @@ def lecture_scope_save(hid):
         abort(404)
     own_course(hw["course_id"])
     raw_keys = [k.strip() for k in request.form.getlist("no") if k.strip()]
+    tolerance = _parse_calc_tolerance(request.form.get("calc_tolerance"),
+                                      _row_calc_tolerance(hw))
     try:
         candidates = json.loads(hw["scope_candidates"] or "[]")
     except (TypeError, ValueError):
         candidates = []
     keys = _normalize_scope_selection(candidates, raw_keys)
     if not keys:
+        db.execute("UPDATE lectures SET calc_tolerance=? WHERE id=?", (tolerance, hid))
+        db.commit()
         flash("请至少勾选一道题再保存；未划定作业范围时 AI 批阅不会执行。")
         return redirect(url_for("lecture_detail", hid=hid))
     selected_json = json.dumps(keys, ensure_ascii=False)
@@ -2527,7 +2584,8 @@ def lecture_scope_save(hid):
         if changed:
             _advance_scope_analysis_generation(hid)
             _invalidate_lecture_scope_results(db, hid, hw["course_id"])
-        db.execute("UPDATE lectures SET scope_selected=? WHERE id=?", (selected_json, hid))
+        db.execute("UPDATE lectures SET scope_selected=?, calc_tolerance=? WHERE id=?",
+                   (selected_json, tolerance, hid))
         db.commit()
     # 范围补齐后，已提交但尚未批改的作业可以立即进入自动批改队列。
     queued = _grading_queue.auto_enqueue_lecture(hid)
@@ -3166,7 +3224,7 @@ def _run_grading_job(teacher_id, sid, operation):
                 return
             gen = run_grading(
                 teacher_id, file_list(sub["file_path"]), hw["answer_pdf"],
-                scope=_scope_instruction(hw),
+                scope=_scope_instruction(hw, _effective_calc_tolerance(course, hw)),
                 scope_items=_scope_items(
                     json.loads(hw["scope_candidates"] or "[]"),
                     json.loads(hw["scope_selected"] or "[]")),
@@ -3279,7 +3337,7 @@ def submission_grade(sid):
         # 演示模式是本地占位数据，不需要排队，直接生成
         try:
             gen = run_grading(g.user["id"], file_list(sub["file_path"]), hw["answer_pdf"],
-                              scope=_scope_instruction(hw),
+                              scope=_scope_instruction(hw, _effective_calc_tolerance(course, hw)),
                               scope_items=_scope_items(
                                   json.loads(hw["scope_candidates"] or "[]"),
                                   json.loads(hw["scope_selected"] or "[]")),
@@ -3720,6 +3778,7 @@ def question_note_suggest(qid):
         abort(404)
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (q["lecture_id"],)).fetchone()
     own_course(hw["course_id"])
+    course = db.execute("SELECT * FROM courses WHERE id=?", (hw["course_id"],)).fetchone()
     teacher_id = g.user["id"]
     api_url = get_setting(teacher_id, "ai_api_url").rstrip("/")
     api_key = get_setting(teacher_id, "ai_api_key")
@@ -3748,7 +3807,8 @@ def question_note_suggest(qid):
         str(payload.get("standard_answer", q["standard_answer"] or "")).strip(),
         verdict, calc_in_range,
         str(payload.get("note", q["note"] or "")).strip(),
-        api_url, api_key, model)
+        api_url, api_key, model,
+        tolerance_pct=_effective_calc_tolerance(course, hw))
     if not note:
         return {"ok": False, "error": err or "AI 未返回有效评语，请稍后重试。"}
     return {"ok": True, "note": note}
@@ -3815,9 +3875,16 @@ def prompts_page():
         for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
             if course[column]:
                 usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
+    browse_groups = []
+    for category in SYSTEM_PROMPT_CATEGORIES:
+        items = [entry for entry in SYSTEM_PROMPT_CATALOG
+                 if not entry["replaceable"] and entry["category"] == category]
+        if items:
+            browse_groups.append({"category": category, "items": items})
     return render_template("prompts.html", defaults=defaults, mine=mine,
                            usage=usage,
                            kind_label=PROMPT_KIND_LABEL,
+                           browse_groups=browse_groups,
                            placeholder_hints=PROMPT_PLACEHOLDER_HINTS)
 
 
@@ -3827,7 +3894,7 @@ def prompt_create():
     kind = request.form.get("kind", "")
     name = request.form.get("name", "").strip()
     content = request.form.get("content", "").strip()
-    if kind not in PROMPT_KIND_LABEL:
+    if kind not in PROMPT_KINDS:
         flash("提示词类型不合法")
     elif not name or not content:
         flash("名称和内容都不能为空")
@@ -3884,6 +3951,9 @@ def prompt_copy(pid):
         abort(404)
     if not row["is_default"] and row["teacher_id"] != g.user["id"]:
         abort(403)
+    if row["is_default"] and row["kind"] not in PROMPT_KINDS:
+        flash("该系统提示词仅供浏览，暂不支持复制替换")
+        return redirect(url_for("prompts_page"))
     name = f"{row['name']}（副本）"[:60]
     cur = db.execute("INSERT INTO prompts(teacher_id,kind,name,content) VALUES(?,?,?,?)",
                      (g.user["id"], row["kind"], name, row["content"]))
@@ -3927,10 +3997,12 @@ def course_prompts_save(cid):
             pid = course[field] or 0
         picked[field] = pid
     db.execute("UPDATE courses SET grade_prompt_id=?, report_prompt_id=?,"
-               " tag_horizontal_prompt_id=?, tag_vertical_prompt_id=? WHERE id=?",
+               " tag_horizontal_prompt_id=?, tag_vertical_prompt_id=?, calc_tolerance=? WHERE id=?",
                (picked["grade_prompt_id"], picked["report_prompt_id"],
                 picked["tag_horizontal_prompt_id"],
-                picked["tag_vertical_prompt_id"], cid))
+                picked["tag_vertical_prompt_id"],
+                _parse_calc_tolerance(request.form.get("calc_tolerance"),
+                                      _row_calc_tolerance(course)), cid))
     db.commit()
     flash("本课程的提示词配置已更新")
     return redirect(url_for("course_detail", cid=cid))
@@ -6422,7 +6494,39 @@ def run_grading(teacher_id, file_name, answer_pdf="", scope="", answer_pages=Non
     return gen
 
 
-def _scope_instruction(hw):
+DEFAULT_CALC_TOLERANCE = 2.0
+
+
+def _row_calc_tolerance(row):
+    """从课程/讲次行中读取合理误差百分比；缺失或非法时返回 0。"""
+    if row is None:
+        return 0.0
+    try:
+        value = float(row["calc_tolerance"] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0.0
+    return value if value > 0 else 0.0
+
+
+def _effective_calc_tolerance(course=None, lecture=None):
+    """生效的化学计算合理误差：讲次优先，其次课程，最后系统默认 2%。"""
+    return (_row_calc_tolerance(lecture) or _row_calc_tolerance(course)
+            or DEFAULT_CALC_TOLERANCE)
+
+
+def _parse_calc_tolerance(raw, fallback=0.0):
+    """解析表单提交的合理误差百分比；留空表示沿用上层默认（存 0）。"""
+    text = (raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return fallback
+    return value if 0 < value <= 100 else fallback
+
+
+def _scope_instruction(hw, tolerance_pct=None):
     """传入独立批改项编号及母题/小问题干，供模型核对学生答案页。"""
     try:
         keys = json.loads(hw["scope_selected"] or "[]")
@@ -6453,7 +6557,7 @@ def _scope_instruction(hw):
         if c.get("parent_no"):
             text += f"（归属母题 {c['parent_no']}）"
         labels.append(text)
-    return ("本讲次作业范围中的独立批改项及题干如下：\n- " + "\n- ".join(labels) + "\n"
+    text = ("本讲次作业范围中的独立批改项及题干如下：\n- " + "\n- ".join(labels) + "\n"
             "请每个编号分别输出一条批改结果，只批阅清单中的编号，范围之外不得输出；"
             "同一母题的多个小问必须逐问独立判断，不要合并，也不要为母题另输出一条结果。"
             "题干匹配时结合母题公共条件和小问题干与学生作答一起核对。"
@@ -6462,6 +6566,13 @@ def _scope_instruction(hw):
             "只有题干可确认对应时才填写学生页码。参考题干缺失或匹配不确定时 student_page=0，"
             "page_match 填 uncertain 或 not_found，并判为无法判定，提示人工核对原卷。"
             "不得仅按题号、答案结果或相邻题推断页面。范围内确实没有作答时，仍按未作答处理。")
+    if tolerance_pct:
+        text += (f"\n化学计算题合理误差：本讲统一把最终数值相对误差 ≤{tolerance_pct:g}% 视为「在合理范围内」。"
+                 "学生结果与该范围一致时判「对」，评语写作“误差在合理范围内（约 x%）”，"
+                 "不得写成“与标准答案一致”；超出该范围时判「错」或「半对」，"
+                 "并尽量回溯学生手写计算过程，指出从哪一步开始出现数值偏差"
+                 "（如某一步的物质的量、浓度或质量计算），把偏差位置写入本题评语。")
+    return text
 
 
 # ---------- 批改报告（Markdown） ----------

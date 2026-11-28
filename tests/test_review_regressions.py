@@ -419,6 +419,80 @@ class ReviewRegressionTest(unittest.TestCase):
         self.db.commit()
         self.assertNotIn("checked", checkbox_tag())
 
+    def test_calc_tolerance_resolves_lecture_course_and_default(self):
+        self.assertEqual(a._effective_calc_tolerance(None, None), 2.0)
+        self.assertEqual(
+            a._effective_calc_tolerance({"calc_tolerance": 5}, {"calc_tolerance": 0}), 5.0)
+        self.assertEqual(
+            a._effective_calc_tolerance({"calc_tolerance": 5}, {"calc_tolerance": 1.5}), 1.5)
+        self.assertEqual(a._parse_calc_tolerance("", 9), 0.0)
+        self.assertEqual(a._parse_calc_tolerance("3.5"), 3.5)
+        self.assertEqual(a._parse_calc_tolerance("abc", 4), 4)
+
+    def test_scope_instruction_uses_tolerance_wording_not_identical_claim(self):
+        self.db.execute("UPDATE lectures SET scope_candidates=?, scope_selected=? WHERE id=20",
+                        (json.dumps([{"key": "1", "no": "1", "stem": "计算浓度。"}]),
+                         json.dumps(["1"])))
+        self.db.commit()
+        hw = self.db.execute("SELECT * FROM lectures WHERE id=20").fetchone()
+        text = a._scope_instruction(hw, 2)
+        self.assertIn("≤2%", text)
+        self.assertIn("误差在合理范围内", text)
+        self.assertIn("不得写成“与标准答案一致”", text)
+        self.assertIn("回溯学生手写计算过程", text)
+
+    def test_lecture_scope_save_persists_calc_tolerance(self):
+        self.db.execute("UPDATE lectures SET scope_candidates=?, scope_selected=? WHERE id=20",
+                        (json.dumps([{"key": "1", "no": "1", "stem": "计算浓度。"}]),
+                         json.dumps(["1"])))
+        self.db.commit()
+        with mock.patch.object(a._grading_queue, "auto_enqueue_lecture", return_value=0):
+            response = self.client(2).post(
+                self.url("lecture_scope_save", hid=20),
+                data={"_csrf": "test-token", "no": "1", "calc_tolerance": "2.5"})
+        self.assertEqual(response.status_code, 302)
+        row = self.db.execute("SELECT calc_tolerance FROM lectures WHERE id=20").fetchone()
+        self.assertAlmostEqual(row["calc_tolerance"], 2.5)
+
+    def test_quick_note_endpoint_passes_lecture_calc_tolerance(self):
+        self.db.execute("UPDATE lectures SET calc_tolerance=3 WHERE id=20")
+        self.db.commit()
+        captured = {}
+
+        def fake(question_text, student_answer, standard_answer, verdict, calc_in_range,
+                 previous_note, api_url, api_key, model, **kwargs):
+            captured.update(kwargs)
+            return "评语", None
+
+        with mock.patch.object(a, "get_setting", return_value="x"), \
+                mock.patch.object(a, "ai_quick_note", side_effect=fake):
+            resp = self.client(2).post(
+                self.url("question_note_suggest", qid=40),
+                json={"verdict": "对", "calc_in_range": 1},
+                headers={"X-CSRF-Token": "test-token"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertAlmostEqual(captured.get("tolerance_pct"), 3.0)
+
+    def test_prompts_page_browses_all_system_prompts(self):
+        html = self.client(2).get(self.url("prompts_page")).get_data(as_text=True)
+        self.assertIn("其他系统内置 Prompt（仅浏览）", html)
+        for name in ("单题评语提示词", "教师助手系统提示词", "知识图谱无关性分析提示词",
+                     "价目截图识别提示词"):
+            self.assertIn(name, html)
+
+    def test_cannot_copy_browse_only_system_prompt(self):
+        self.db.execute(
+            "INSERT INTO prompts(teacher_id,kind,name,content,is_default) "
+            "VALUES(0,'kg_build','系统内置构建词','x',1)")
+        self.db.commit()
+        pid = self.db.execute(
+            "SELECT id FROM prompts WHERE kind='kg_build'").fetchone()["id"]
+        resp = self.client(2).post(
+            self.url("prompt_copy", pid=pid), data={"_csrf": "test-token"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM prompts WHERE teacher_id=2").fetchone()[0], 0)
+
     def test_report_markdown_keeps_inline_and_parenthesized_math(self):
         from utilities.report import render_markdown
         html = render_markdown(r"写错 $x$ 与 \(y+z\)", server_mathml=False)
