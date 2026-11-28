@@ -7703,8 +7703,9 @@ def student_wrong_questions():
     verdict_filter = (request.args.get("verdict") or "").strip()
     review_filter = (request.args.get("review") or "").strip()
     rows = db.execute(
-        "SELECT q.*, s.created_at AS submitted_at, s.lecture_id, "
+        "SELECT q.*, s.created_at AS submitted_at, s.lecture_id, s.file_path, "
         "l.title AS lecture_title, l.course_id, c.name AS course_name, "
+        "l.scope_candidates, l.scope_selected, "
         "CASE WHEN r.status='reviewed' THEN 1 ELSE 0 END AS student_reviewed "
         "FROM questions q "
         "JOIN submissions s ON s.id=q.submission_id "
@@ -7737,6 +7738,36 @@ def student_wrong_questions():
         course["count"] += 1
     counts = {"all": 0, "wrong": 0, "partial": 0, "open": 0, "reviewed": 0}
     by_course = {}
+    # 题干来自讲次保存的作业范围；原始页按学生提交文件与页码定位
+    stems_cache = {}
+    files_cache = {}
+    page_cache = {}
+
+    def _stem_for(row):
+        if row["lecture_id"] not in stems_cache:
+            try:
+                candidates = json.loads(row["scope_candidates"] or "[]")
+                selected = json.loads(row["scope_selected"] or "[]")
+            except (TypeError, ValueError):
+                candidates, selected = [], []
+            stems_cache[row["lecture_id"]] = {
+                str(item["no"]): str(item.get("combined_stem") or item.get("stem") or "")
+                for item in _scope_items(candidates, selected)}
+        return stems_cache[row["lecture_id"]].get(str(row["no"]), "")
+
+    def _source_for(row):
+        key = (row["file_path"], int(row["page_no"] or 0))
+        if key not in page_cache:
+            files = files_cache.get(row["file_path"])
+            if files is None:
+                files = file_list(row["file_path"])
+                files_cache[row["file_path"]] = files
+            file_name, page_no = _resolve_student_page(files, key[1])
+            if not file_name and files:
+                file_name = files[0]
+            page_cache[key] = (file_name, page_no)
+        return page_cache[key]
+
     for row, tags in tagged:
         if course_filter and row["course_id"] != course_filter:
             continue
@@ -7758,6 +7789,17 @@ def student_wrong_questions():
         item = {key: row[key] for key in row.keys()}
         item["tags"] = tags
         item["reviewed"] = bool(row["student_reviewed"])
+        stem = _stem_for(row)
+        if stem:
+            item["stem"] = stem
+        source_file, source_page = _source_for(row)
+        if source_file:
+            item["source_pdf_url"] = url_for("uploaded_file", filename=source_file)
+            item["source_is_pdf"] = str(source_file).lower().endswith(".pdf")
+            if source_page:
+                item["source_page_no"] = source_page
+                item["source_page_url"] = url_for(
+                    "uploaded_file", filename=source_file, page=source_page)
         lecture["questions"].append(item)
         course["count"] += 1
     for course in by_course.values():

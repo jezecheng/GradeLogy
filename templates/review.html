@@ -58,7 +58,7 @@
         </label>
         <label class="inline-check" title="勾选后，自动更新评语与报告会把落在合理误差内的计算答案视为可接受">
           <input type="checkbox" name="calc_in_range_{{ q.id }}" value="1"
-                 {% if q.calc_in_range %}checked{% endif %} class="calc-in-range"> 计算答案在合理范围内
+                 {% if q.calc_in_range or q.verdict == '对' %}checked{% endif %} class="calc-in-range"> 计算答案在合理范围内
         </label>
       </div>
       <div class="note-block">
@@ -404,14 +404,19 @@
     card.addEventListener('input', function () { dirty.add(card); });
     if (active) card.querySelectorAll('input, textarea, select, button').forEach(function (el) { el.disabled = true; });
 
-    // 判定下拉框：change 立即保存
+    // 计算答案是否在合理范围内
+    var rangeBox = card.querySelector('[name="calc_in_range_' + qid + '"]');
+
+    // 判定下拉框：change 立即保存；判定为「对」时默认接受合理范围
     var verdictSel = card.querySelector('[name="verdict_' + qid + '"]');
     if (verdictSel) {
-      verdictSel.addEventListener('change', function () { autoSave(card); });
+      verdictSel.addEventListener('change', function () {
+        if (verdictSel.value === '对' && rangeBox) rangeBox.checked = true;
+        autoSave(card);
+      });
     }
 
-    // 计算答案是否在合理范围内：勾选变化立即保存
-    var rangeBox = card.querySelector('[name="calc_in_range_' + qid + '"]');
+    // 勾选变化立即保存
     if (rangeBox) {
       rangeBox.addEventListener('change', function () { autoSave(card); });
     }

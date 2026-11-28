@@ -784,20 +784,29 @@ def ai_report_comment(questions, weak_points, evaluation, api_url, api_key, mode
 QUICK_NOTE_PROMPT = (
     "你是化学老师，正在人工复核一道题的评语。请根据题干、学生作答、标准答案、"
     "老师给出的本题判定，以及老师是否接受「计算答案在合理范围内」，重写这条本题评语。\n"
-    "规则：\n"
-    "1. 只输出评语正文，不要标题、不要 JSON、不要列表，控制在 120 字以内，语气直接、具体。\n"
-    "2. 结论必须与老师的判定一致：判定为「对」时只说明正确之处，不得再写失分点或扣分理由；"
-    "「半对」指出已得部分与仍缺要点；「错」指出关键错误与正确做法。\n"
-    "3. 判定为「无法判定」时说明需要人工核对什么。\n"
-    "4. 计算类答案：若老师接受合理范围内的结果，因有效数字、四舍五入等数值偏差不视为错误；"
-    "若老师不接受，则明确指出数值超出合理范围。\n"
+    "规则（按优先级从高到低）：\n"
+    "1. 结论必须与老师的判定一致，判定优先级最高：\n"
+    "   判定为「对」时只说明正确之处，不得出现失分点、扣分理由或“超出范围”等否定表述；"
+    "即使未勾选“合理范围”，也不得把正确结论改写成错误。\n"
+    "   判定为「半对」时指出已得部分与仍缺要点；判定为「错」时指出关键错误与正确做法。\n"
+    "2. 判定为「无法判定」时说明需要人工核对什么。\n"
+    "3. 仅在判定不是「对」时，才根据“是否接受合理范围”说明数值偏差："
+    "接受时，有效数字、四舍五入等偏差不视为错误；不接受时，指出数值超出合理范围。\n"
+    "4. 只输出评语正文，不要标题、不要 JSON、不要列表，控制在 120 字以内，语气直接、具体。\n"
     "5. 化学式、公式和符号一律用 LaTeX 并以 $...$ 包裹，例如 $\\mathrm{Na_2CO_3}$、$\\Delta$。"
 )
 
 
+def _clean_quick_note(reply):
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+    return text
+
+
 def ai_quick_note(question_text, student_answer, standard_answer, verdict,
                   calc_in_range, previous_note, api_url, api_key, model,
-                  max_tokens=400, timeout=60, usage_hook=None):
+                  max_tokens=800, timeout=60, usage_hook=None):
     """按老师当前的判定快速重写单题评语；失败返回 (None, 错误信息)。"""
     payload = {
         "题干": question_text or "",
@@ -809,15 +818,21 @@ def ai_quick_note(question_text, student_answer, standard_answer, verdict,
     }
     content = [{"type": "text", "text": QUICK_NOTE_PROMPT + "\n\n数据（JSON）：\n"
                 + json.dumps(payload, ensure_ascii=False)}]
-    reply, _finish, err = llm.chat(api_url, api_key, model, content,
-                                   max_tokens=max_tokens, timeout=timeout,
-                                   retries=1, usage_hook=usage_hook)
+
+    def request(limit):
+        return llm.chat(api_url, api_key, model, content, max_tokens=limit,
+                        timeout=timeout, retries=1, usage_hook=usage_hook)
+
+    reply, finish, err = request(max_tokens)
+    # 推理型模型可能把 token 预算耗在思考上导致正文为空或被截断，放宽上限重试一次
+    if not err and (finish or "").lower() == "length":
+        reply, finish, err = request(max(1200, max_tokens * 3))
     if err:
         return None, err
-    text = (reply or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
-    return (text[:500] or None), None
+    text = _clean_quick_note(reply)
+    if not text:
+        return None, "AI 未返回有效评语（输出为空或已被截断），请重试一次。"
+    return text[:500], None
 
 
 # ---------- 讲次级别的整体汇总 ----------

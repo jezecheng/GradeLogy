@@ -808,6 +808,21 @@ class TagRouteTest(unittest.TestCase):
         self.assertIn("半对 1", html)
         self.assertIn("未复习 2", html)
 
+    def test_wrong_questions_show_full_stem_and_source_page(self):
+        self._reveal_submission()
+        con = self._db()
+        con.execute("UPDATE questions SET page_no=1 WHERE id=40")
+        con.commit()
+        con.close()
+        with mock.patch.object(app_module, "pdf_page_count", return_value=2):
+            html = self.login(4).get(
+                self.url("student_wrong_questions")).get_data(as_text=True)
+        self.assertIn("查看完整题干与原始页", html)
+        self.assertIn("在反应方程式中配平并说明电子转移数。", html)
+        self.assertIn("原始页（第 1 页）", html)
+        self.assertIn("page=1", html)
+        self.assertIn("data-pdf-toggle", html)
+
     def test_wrong_question_link_jumps_to_visible_question_stem(self):
         self._reveal_submission()
         student = self.login(4)

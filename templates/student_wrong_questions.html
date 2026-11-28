@@ -66,6 +66,36 @@
         {% for t in q.tags %}<span class="chip">{{ t }}</span>{% endfor %}
         {% if q.reviewed %}<span class="tag tag-已提交">已复习</span>{% endif %}
       </div>
+      {% if q.stem or q.source_page_url or q.source_pdf_url %}
+      <details class="wq-source">
+        <summary>查看完整题干与原始页</summary>
+        {% if q.stem %}
+        <div class="wq-block">
+          <span class="wq-label">题干</span>
+          <p class="question-stem wq-stem">{{ q.stem }}</p>
+        </div>
+        {% endif %}
+        {% if q.source_page_url %}
+        <div class="wq-block">
+          <span class="wq-label">原始页（第 {{ q.source_page_no }} 页）</span>
+          <a href="{{ q.source_page_url }}" target="_blank" rel="noopener">
+            <img class="wq-source-img" src="{{ q.source_page_url }}"
+                 alt="原始第 {{ q.source_page_no }} 页" loading="lazy">
+          </a>
+        </div>
+        {% endif %}
+        {% if q.source_pdf_url %}
+        <p class="small" style="margin:6px 0">
+          <a class="btn-link" href="{{ q.source_pdf_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}"
+             data-pdf-toggle
+             data-pdf-src="{{ q.source_pdf_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}"
+             data-pdf-title="原始{{ 'PDF' if q.source_is_pdf else '图片' }}{% if q.source_page_no %} · 第 {{ q.source_page_no }} 页{% endif %}">
+            查看原始{{ 'PDF' if q.source_is_pdf else '图片' }}{% if q.source_page_no %}（第 {{ q.source_page_no }} 页）{% endif %}
+          </a>
+        </p>
+        {% endif %}
+      </details>
+      {% endif %}
       {% if q.ocr_text %}
       <div class="wq-block">
         <span class="wq-label">我的作答</span>
@@ -112,6 +142,8 @@
 </div>
 {% endif %}
 
+{% include "_pdf_panel.html" %}
+
 <style>
 .wq-tagbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
              margin: 4px 0 10px; font-size: 13px; }
@@ -153,6 +185,13 @@
            background: #f7f8fa; border-radius: 6px; padding: 6px 8px; }
 .wq-answer { margin: 6px 0; }
 .wq-answer > summary { cursor: pointer; font-size: 13px; color: #1456f0; }
+.wq-source { margin: 8px 0; padding: 4px 10px; border: 1px dashed #dbe1ea;
+             border-radius: 8px; }
+.wq-source > summary { cursor: pointer; font-size: 13px; color: #1456f0; }
+.wq-stem { background: #f7f8fa; border-radius: 6px; padding: 8px 10px;
+           font-size: 13px; line-height: 1.6; }
+.wq-source-img { display: block; max-width: 100%; margin-top: 4px;
+                 border: 1px solid #e3e7ee; border-radius: 6px; }
 .wq-foot { display: flex; align-items: center; justify-content: space-between;
            gap: 10px; margin-top: 6px; }
 </style>

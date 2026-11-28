@@ -381,6 +381,44 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.get_json()["ok"])
 
+    def test_ai_quick_note_retries_with_larger_budget_when_truncated(self):
+        replies = [("", "length", ""), ("学生结果正确。", "stop", "")]
+        limits = []
+
+        def fake_chat(api_url, api_key, model, content, max_tokens=0, **kwargs):
+            limits.append(max_tokens)
+            return replies.pop(0)
+
+        with mock.patch.object(pdfgrade.llm, "chat", side_effect=fake_chat):
+            note, err = pdfgrade.ai_quick_note(
+                "题干", "0.098", "0.1", "对", 0, "", "http://x", "k", "m")
+        self.assertIsNone(err)
+        self.assertEqual(note, "学生结果正确。")
+        self.assertEqual(len(limits), 2)
+        self.assertGreater(limits[1], limits[0])
+
+    def test_ai_quick_note_reports_empty_output_instead_of_silent_failure(self):
+        with mock.patch.object(pdfgrade.llm, "chat", return_value=("", "", "")):
+            note, err = pdfgrade.ai_quick_note(
+                "题干", "0.098", "0.1", "对", 0, "", "http://x", "k", "m")
+        self.assertIsNone(note)
+        self.assertIn("未返回有效评语", err)
+
+    def test_review_page_prechecks_calc_in_range_when_verdict_is_correct(self):
+        def checkbox_tag():
+            html = self.client(2).get(
+                self.url("submission_review", sid=30)).get_data(as_text=True)
+            start = html.index('name="calc_in_range_40"')
+            return html[start:html.index(">", start)]
+
+        self.db.execute("UPDATE questions SET verdict='对', calc_in_range=0 WHERE id=40")
+        self.db.commit()
+        self.assertIn("checked", checkbox_tag())
+
+        self.db.execute("UPDATE questions SET verdict='错' WHERE id=40")
+        self.db.commit()
+        self.assertNotIn("checked", checkbox_tag())
+
     def test_report_markdown_keeps_inline_and_parenthesized_math(self):
         from utilities.report import render_markdown
         html = render_markdown(r"写错 $x$ 与 \(y+z\)", server_mathml=False)
