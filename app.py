@@ -66,7 +66,7 @@ from utilities import kg_relevance as kg_relevance_utils
 from utilities import tags as tag_utils
 from utilities.time_utils import BEIJING_TZ, beijing_wall_now, now_beijing
 from utilities.teacher_views import workload
-from utilities.report import build_report_md, render_markdown
+from utilities.report import active_weak_points, build_report_md, render_markdown
 from utilities.sessions import (
     IDLE_TIMEOUT_SECONDS, auth_session_activity, create_auth_session,
     revoke_auth_session, revoke_sessions, session_epoch, touch_auth_session)
@@ -472,18 +472,23 @@ def _unauthenticated_response(expired=False):
     """Give fetch clients a detectable 401, while preserving normal page redirects."""
     if expired:
         flash("登录状态已失效，请重新登录。")
+    # 写操作无法重放（表单数据已随请求丢失），只带 GET 页面的 next；
+    # 登录后按角色回到各自首页，避免跳到只接受 POST 的地址导致 405。
+    target = url_for("login")
+    if request.method in ("GET", "HEAD") and request.path:
+        target = url_for("login", next=request.path)
     # Browser navigations must never render the JSON auth error as a page. Check
     # navigation headers before Accept: application/json, which some browsers
     # include alongside text/html even for a normal document request.
     if _browser_document_request():
-        return redirect(url_for("login", next=request.path))
+        return redirect(target)
     if _ajax_request():
         response = jsonify(ok=False, error="登录已失效，请重新登录。")
         response.status_code = 401
         if expired:
             response.headers["X-Session-Expired"] = "1"
         return response
-    return redirect(url_for("login", next=request.path))
+    return redirect(target)
 
 
 def _is_document_navigation():
@@ -802,9 +807,18 @@ def csrf_protect():
     expect = session.get("_csrf") or ""
     got = request.headers.get("X-CSRF-Token") or request.form.get("_csrf") or ""
     if not expect or not got or not secrets.compare_digest(expect, got):
+        # 本次请求不会被执行；不渲染 400 错误页，跳回首页（登录后由角色决定）。
         security_log.warning("CSRF 校验失败 method=%s path=%s ip=%s",
                              request.method, request.path, request.remote_addr)
-        abort(400, description="页面已过期或请求来源不可信，请刷新页面后重试。")
+        if g.user:
+            # 会话仍有效，但页面里的令牌已过期（空闲超时后重新登录、浏览器后退提交旧页面）。
+            if _ajax_request():
+                response = jsonify(ok=False, error="页面已过期，请刷新页面后重试。")
+                response.status_code = 401
+                response.headers["X-Session-Expired"] = "1"
+                return response
+            return redirect(url_for("index"))
+        return _unauthenticated_response(expired=True)
     # 只有通过 CSRF 验证的用户写操作才续期；匿名登录和无效请求不算用户活动。
     if g.user and request.endpoint != "session_activity":
         last_activity = touch_auth_session(get_db(), session.get("sid"), g.user["id"])
@@ -6460,7 +6474,8 @@ def generate_report(db, sub_id, teacher_id, reuse=False, operation=None):
                         lecture_id=sub["lecture_id"], submission_id=sub_id)
                 try:
                     detail = ai_report_comment(
-                        report_questions, summary.get("weak_points") or [],
+                        report_questions,
+                        active_weak_points(summary.get("weak_points") or [], report_questions),
                         summary.get("evaluation", ""), api_url, api_key, model,
                         prompt=_prompt_content("report", course["report_prompt_id"] if course else 0),
                         usage_hook=operation["usage_hook"],

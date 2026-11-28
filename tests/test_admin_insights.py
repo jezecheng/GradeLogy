@@ -573,9 +573,10 @@ class CourseExportTest(unittest.TestCase):
         self.assertEqual(teacher_export.status_code, 200)
         teacher_export.close()
         self.assertEqual(self.login(4).post(url, data={"_csrf": "test-token"}).status_code, 403)
-        # 匿名请求没有会话，会被全局 CSRF 校验先拦下
-        self.assertEqual(app_module.app.test_client().post(
-            url, data={"_csrf": "test-token"}).status_code, 400)
+        # 匿名请求没有会话，会被全局 CSRF 校验拦下并回到登录页（不渲染 400 错误页）
+        anonymous = app_module.app.test_client().post(url, data={"_csrf": "test-token"})
+        self.assertEqual(anonymous.status_code, 302)
+        self.assertIn("/login", anonymous.location)
 
     def test_download_rejects_foreign_or_traversal(self):
         foreign = "course_20_20260101_120000.zip"

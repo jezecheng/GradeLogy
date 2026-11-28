@@ -56,6 +56,37 @@ def _question_number_md(value):
     return f"**{number}**"
 
 
+def _question_no_key(value):
+    """把题号/题号文本归一化为可比较的键（去掉“第…题”、加粗与末尾句点）。"""
+    text = str(value or "").strip()
+    text = re.sub(r"^\*\*(.*?)\*\*$", r"\1", text).strip()
+    parent = re.fullmatch(r"第\s*(.*?)\s*题", text)
+    if parent:
+        text = parent.group(1).strip()
+    return text.rstrip(".").strip()
+
+
+def active_weak_points(weak_points, questions):
+    """过滤掉已被人工复核改判为“对”的失分归因，避免报告继续把它记为错误。"""
+    verdict_by_no = {}
+    for question in questions or []:
+        if hasattr(question, "get"):
+            key = _question_no_key(question.get("no"))
+            if key:
+                verdict_by_no[key] = str(question.get("verdict") or "").strip()
+    kept = []
+    for item in weak_points or []:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        key = _question_no_key(item.get("no"))
+        # 题号能对上且当前判定为“对”时不再计入失分；对不上的条目保留，避免丢失归因。
+        if key and verdict_by_no.get(key) == "对":
+            continue
+        kept.append(item)
+    return kept
+
+
 def _table_column_widths(rows):
     """按表头用途和内容长度估算各列比例，避免长文本列被平均挤窄。"""
     headers = rows[0] if rows else []
@@ -146,7 +177,8 @@ def build_report_md(student_name, lecture_title, date_label, questions, summary,
         stat.append(f"题目平均难度 {sum(rated) / len(rated):.1f} 星（已评估 {len(rated)}/{n_total} 题）")
     out += [" | ".join(stat), ""]
 
-    weak = (summary or {}).get("weak_points") or []
+    # 失分归因来自 AI 生成时的判定；人工复核改为“对”后必须同步剔除。
+    weak = active_weak_points((summary or {}).get("weak_points") or [], qs)
     out += ["### 失分归因", ""]
     if weak:
         out += ["| 题 | 类型 | 症结 |", "| --- | --- | --- |"]

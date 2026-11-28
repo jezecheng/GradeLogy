@@ -141,7 +141,24 @@ class SessionTimeoutTest(unittest.TestCase):
                 "X-Requested-With": "XMLHttpRequest",
                 "Accept": "application/json",
             })
-        self.assertEqual(response.status_code, 400)
+        # 令牌不匹配时请求不会执行，也不渲染 400：前端据此退回登录后首页。
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers.get("X-Session-Expired"), "1")
+        self.assertEqual(self.last_activity(), self.start_time)
+
+    def test_stale_csrf_form_post_redirects_to_role_home_not_error_page(self):
+        with self.at(self.start_time + 2000):
+            response = self.client.post("/password", data={
+                "_csrf": "stale-token", "old": "test-password", "new": "new-password"},
+                headers={"Accept": "text/html"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/")
+        # 请求未被执行：密码没有被改掉，空闲时间也没有被续期。
+        from werkzeug.security import check_password_hash
+        with self.app.app_context():
+            row = a.get_db().execute(
+                "SELECT password_hash FROM users WHERE id=?", (self.user_id,)).fetchone()
+        self.assertTrue(check_password_hash(row["password_hash"], "test-password"))
         self.assertEqual(self.last_activity(), self.start_time)
 
     def test_csrf_validated_form_action_counts_as_activity(self):

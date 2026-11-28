@@ -396,6 +396,22 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertIn("## 三、评价", md)
         self.assertNotIn("## 四、评价", md)
 
+    def test_report_drops_weak_points_corrected_to_right_in_manual_review(self):
+        md = a.build_report_md(
+            "学生", "讲次", "6月1日",
+            [{"no": "1.1", "verdict": "对"},
+             {"no": "1.3", "verdict": "半对"},
+             {"no": "2", "verdict": "对"}],
+            {"weak_points": [{"no": "1.1", "type": "方程式", "detail": "未配平"},
+                             {"no": "第2题", "type": "有效数字", "detail": "未修约"},
+                             {"no": "1.3", "type": "条件", "detail": "未注明加热"}]},
+            {})
+        # 人工复核改成“对”的题不再出现在失分归因里
+        self.assertNotIn("未配平", md)
+        self.assertNotIn("未修约", md)
+        self.assertIn("未注明加热", md)
+        self.assertIn("统计：✅ 2 | ❌ 0 | ⚠️ 1", md)
+
     def test_legacy_wide_knowledge_graph_table_is_compacted_for_page_width(self):
         md = (
             "## 四、知识图谱诊断\n\n"
