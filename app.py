@@ -6652,7 +6652,8 @@ def _weak_latest_attempts(db, student_id, course_id=None):
 
     同一题重复提交只算一次，避免重批把累计计数放大。
     """
-    sql = ("SELECT s.id AS submission_id, s.lecture_id, l.course_id, qt.tag, q.no, q.verdict "
+    sql = ("SELECT s.id AS submission_id, s.lecture_id, l.course_id, "
+           "l.title AS lecture_title, qt.tag, q.no, q.verdict "
            "FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
            "JOIN question_tags qt ON qt.lecture_id=l.id "
            "JOIN questions q ON q.submission_id=s.id AND q.no=qt.question_no "
@@ -6667,8 +6668,10 @@ def _weak_latest_attempts(db, student_id, course_id=None):
             (h["lecture_id"], h["no"]),
             {"submission_id": h["submission_id"], "course_id": h["course_id"],
              "lecture_id": h["lecture_id"],
+             "lecture_title": h["lecture_title"],
              "verdict": h["verdict"], "tags": set()})
         item["verdict"] = h["verdict"]
+        item["lecture_title"] = h["lecture_title"]
         item["submission_id"] = h["submission_id"]
         item["tags"].add(h["tag"])
     return list(latest.values())
@@ -7388,7 +7391,7 @@ def _weak_point_groups(db, student_id):
                 "last_seen_at": r["last_seen_at"] or "",
                 "right_count": 0, "partial_count": 0, "wrong_count": 0,
                 "total_count": 0, "stored": (0, 0, 0, 0), "prerequisites": [],
-                "verdicts": [],
+                "verdicts": [], "lectures": {},
             }
         item["tags"].append(r["tag"])
         if (r["last_seen_at"] or "") > item["last_seen_at"]:
@@ -7423,12 +7426,26 @@ def _weak_point_groups(db, student_id):
                 item["wrong_count"] += 1
             if attempt["verdict"] in ("对", "半对", "错"):
                 item["verdicts"].append(attempt["verdict"])
+            # 按讲次折叠展示：只记录真正出现错/半对的讲次
+            if attempt["verdict"] in ("错", "半对"):
+                lecture = item["lectures"].setdefault(attempt["lecture_id"], {
+                    "id": attempt["lecture_id"],
+                    "title": attempt["lecture_title"],
+                    "wrong": 0, "partial": 0, "total": 0,
+                })
+                lecture["total"] += 1
+                if attempt["verdict"] == "错":
+                    lecture["wrong"] += 1
+                else:
+                    lecture["partial"] += 1
 
     for item in groups.values():
         if not item["total_count"]:
             (item["right_count"], item["partial_count"],
              item["wrong_count"], item["total_count"]) = item["stored"]
         item["verdicts"] = item["verdicts"][-5:]
+        item["lectures"] = sorted(item["lectures"].values(),
+                                  key=lambda lecture: lecture["id"])
     return groups
 
 
@@ -7445,15 +7462,29 @@ def student_weak_points():
             nb = kg_utils.concept_neighbors(db, item["graph_id"], item["node_id"])
             if nb:
                 item["prerequisites"] = nb.get("prerequisites", [])
-        by_course.setdefault(item["course_id"], {
-            "name": item["course_name"], "weak_points": []})
-        by_course[item["course_id"]]["weak_points"].append(item)
+        course = by_course.setdefault(item["course_id"], {
+            "name": item["course_name"], "weak_total": 0, "lectures": {}})
+        course["weak_total"] += 1
         counts["all"] += 1
         counts[item["status"]] = counts.get(item["status"], 0) + 1
+        # 同一知识点在多个讲次都错过时，每个相关讲次下都展示一张卡片
+        lectures = item["lectures"] or [{
+            "id": 0, "title": "历史记录", "wrong": 0, "partial": 0, "total": 0}]
+        for lecture in lectures:
+            bucket = course["lectures"].setdefault(lecture["id"], {
+                "id": lecture["id"], "title": lecture["title"],
+                "wrong": lecture["wrong"], "partial": lecture["partial"],
+                "weak_points": []})
+            bucket["weak_points"].append(item)
+    sort_key = lambda w: (
+        WEAK_STATUS_RANK.get(w["status"], 0), -w["wrong_count"],
+        -w["partial_count"], -w["total_count"], w["title"])
     for group in by_course.values():
-        group["weak_points"].sort(key=lambda w: (
-            WEAK_STATUS_RANK.get(w["status"], 0), -w["wrong_count"],
-            -w["partial_count"], -w["total_count"], w["title"]))
+        group["lectures"] = sorted(
+            group["lectures"].values(),
+            key=lambda lecture: (lecture["id"] == 0, lecture["id"]))
+        for lecture in group["lectures"]:
+            lecture["weak_points"].sort(key=sort_key)
     return render_template("student_weak_points.html", by_course=by_course,
                            counts=counts)
 

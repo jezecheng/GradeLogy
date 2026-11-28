@@ -24,7 +24,7 @@
           <button type="button" class="wp-galaxy-view is-active" data-view="chart">星图</button>
           <button type="button" class="wp-galaxy-view" data-view="list">列表</button>
         </div>
-        <span class="kg-galaxy-hint">节点大小/颜色反映错误率 · 点击定位到下方卡片 · 滚轮缩放 · 拖拽平移</span>
+        <span class="kg-galaxy-hint">按知识图谱分类聚拢 · 点击分类星团聚焦 · 点击知识定位卡片 · 滚轮缩放</span>
       </div>
       <div class="wp-galaxy-courses" id="wp-galaxy-courses"></div>
     </div>
@@ -50,9 +50,18 @@
 <details class="card wp-course" open>
   <summary class="wp-course-head">
     <h2>{{ group.name }}</h2>
-    <span class="muted small">{{ group.weak_points | length }} 个知识点</span>
+    <span class="muted small">{{ group.weak_total }} 个知识点 · {{ group.lectures | length }} 个讲次</span>
   </summary>
-  {% for w in group.weak_points %}
+  {% for lecture in group.lectures %}
+  <details class="wp-lecture">
+    <summary class="wp-lecture-head">
+      <strong>{{ lecture.title }}</strong>
+      <span class="muted small">{{ lecture.weak_points | length }} 个知识点</span>
+      {% if lecture.wrong or lecture.partial %}
+      <span class="muted small">错 {{ lecture.wrong }} · 半对 {{ lecture.partial }}</span>
+      {% endif %}
+    </summary>
+  {% for w in lecture.weak_points %}
   <div class="weak-point-card" data-status="{{ w.status }}" data-group="{{ w.key }}">
     <div class="wp-head">
       <span class="wp-tag">{{ w.title }}</span>
@@ -118,6 +127,8 @@
     </form>
   </div>
   {% endfor %}
+  </details>
+  {% endfor %}
 </details>
 {% endfor %}
 
@@ -135,9 +146,10 @@
         card.hidden = filter !== 'all' && card.dataset.status !== filter;
       });
       if (filter !== 'all') {
-        Array.prototype.forEach.call(document.querySelectorAll('.wp-course'), function (course) {
-          course.open = true;
-        });
+        Array.prototype.forEach.call(
+          document.querySelectorAll('.wp-course, .wp-lecture'), function (panel) {
+            panel.open = true;
+          });
       }
     });
   });
@@ -165,6 +177,17 @@
 .wp-course[open] > summary::before { transform: rotate(90deg); }
 .wp-course-head h2 { margin: 0; }
 .wp-course-head .muted { margin-left: auto; }
+.wp-lecture { border-top: 1px solid #eef0f3; padding: 4px 0 2px; }
+.wp-lecture:first-of-type { border-top: 0; }
+.wp-lecture > summary { cursor: pointer; list-style: none; display: flex;
+                        align-items: baseline; gap: 10px; padding: 6px 0;
+                        color: #1f2937; }
+.wp-lecture > summary::-webkit-details-marker { display: none; }
+.wp-lecture > summary::before { content: '▸'; color: #8a8f99; font-size: 12px;
+                                transition: transform .15s; }
+.wp-lecture[open] > summary::before { transform: rotate(90deg); }
+.wp-lecture > summary .muted:first-of-type { margin-left: auto; }
+.wp-lecture .weak-point-card { margin-left: 14px; }
 .weak-point-card { border: 1px solid #e3e7ee; border-radius: 8px; padding: 12px;
                    margin-bottom: 10px; }
 .wp-head { display: flex; align-items: center; justify-content: space-between; }
@@ -208,6 +231,9 @@
 .wp-galaxy-list-item .wp-gl-meta { color: #94a3b8; font-size: 12px; }
 .wp-galaxy-list-item .wp-gl-rate { margin-left: auto; font-weight: 600; }
 .wp-galaxy-list-empty { color: #94a3b8; font-size: 13px; padding: 10px; }
+.wp-galaxy-list-group { margin: 12px 0 4px; padding: 0 10px; color: #7dd3fc;
+                        font-size: 12px; font-weight: 600; }
+.wp-galaxy-list-group:first-child { margin-top: 2px; }
 .kg-galaxy-legend i.wp-lit-weak,
 .kg-galaxy-legend i.wp-lit-reviewed,
 .kg-galaxy-legend i.wp-lit-mastered,

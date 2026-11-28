@@ -44,18 +44,19 @@
 
 {% if by_course %}
 {% for group in by_course %}
-<details class="card wq-course" open>
+<details class="card wq-course">
   <summary class="card-head">
     <h2>{{ group.name }}</h2>
     <span class="muted small">{{ group.count }} 道</span>
   </summary>
   {% for lecture in group.lectures %}
-  <div class="wq-lecture">
-    <div class="wq-lecture-head">
+  <details class="wq-lecture">
+    <summary class="wq-lecture-head">
       <strong>{{ lecture.title }}</strong>
       <span class="muted small">{{ lecture.submitted_at[:10] if lecture.submitted_at else '' }} · {{ lecture.questions | length }} 道</span>
-      <a class="btn-link" href="{{ url_for('student_lecture_page', hid=lecture.id) }}">回看讲次</a>
-    </div>
+      <a class="btn-link" href="{{ url_for('student_lecture_page', hid=lecture.id) }}"
+         onclick="event.stopPropagation()">回看讲次</a>
+    </summary>
     {% for q in lecture.questions %}
     <div class="wq-item">
       <div class="wq-head">
@@ -97,7 +98,7 @@
       </div>
     </div>
     {% endfor %}
-  </div>
+  </details>
   {% endfor %}
 </details>
 {% endfor %}
@@ -130,7 +131,16 @@
 .wq-course > summary h2 { margin: 0; }
 .wq-lecture { border-top: 1px solid #eef0f3; padding: 10px 0 2px; }
 .wq-lecture:first-of-type { border-top: 0; }
-.wq-lecture-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.wq-lecture > summary { cursor: pointer; list-style: none; display: flex;
+                        align-items: baseline; gap: 10px; flex-wrap: wrap;
+                        padding: 4px 0; color: #1f2937; }
+.wq-lecture > summary::-webkit-details-marker { display: none; }
+.wq-lecture > summary::before { content: '▸'; color: #8a8f99; font-size: 12px;
+                                transition: transform .15s; }
+.wq-lecture[open] > summary::before { transform: rotate(90deg); }
+.wq-lecture > summary .muted { margin-left: auto; }
+.wq-lecture > summary .btn-link { color: #1456f0; text-decoration: none; font-size: 13px; }
+.wq-lecture .wq-item { margin-left: 12px; }
 .wq-item { border: 1px solid #e3e7ee; border-radius: 8px; padding: 10px 12px;
            margin: 8px 0 10px; }
 .wq-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

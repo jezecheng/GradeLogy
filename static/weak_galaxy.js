@@ -30,6 +30,8 @@
   var fitTimers = [];
   var roamTouched = false;
   var resizeTimer = null;
+  var clusterFocus = null;
+  var lastNodes = [];
 
   viewButtons.forEach(function (button) {
     button.addEventListener('click', function () {
@@ -159,6 +161,51 @@
     }).join('');
   }
 
+  // 按知识图谱的一级/二级分类预分组：取 category 路径的前两段
+  var CLUSTER_PALETTE = ['#38bdf8', '#a78bfa', '#f472b6', '#34d399',
+    '#fbbf24', '#fb923c', '#22d3ee', '#c084fc'];
+
+  function categoryGroup(node) {
+    var segments = String(node.category || '').split('/')
+      .map(function (part) { return part.trim(); })
+      .filter(function (part) { return part.length > 0; });
+    if (!segments.length) segments = ['未分类'];
+    var use = segments.slice(0, 2);
+    return {
+      path: use.join('/'),
+      label: use.join(' · '),
+      depth: use.length
+    };
+  }
+
+  function clusterRadius(count) {
+    return Math.max(18, Math.min(46, 13 + Math.sqrt(count || 1) * 7));
+  }
+
+  function withAlpha(hex, alpha) {
+    var value = String(hex).replace('#', '');
+    var r = parseInt(value.slice(0, 2), 16);
+    var g = parseInt(value.slice(2, 4), 16);
+    var b = parseInt(value.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  }
+
+  function listRow(node) {
+    var status = STATUS[node.status] || STATUS.weak;
+    var trend = (node.trend || []).map(verdictSymbol).join(' ');
+    var meta = '错 ' + node.wrong_count + ' / 半对 ' + node.partial_count
+      + ' / 共 ' + node.total_count + ' 题'
+      + (trend ? ' · 近 ' + node.trend.length + ' 次 ' + trend : '');
+    return '<div class="wp-galaxy-list-item" data-key="' + escapeHtml(node.key) + '">'
+      + '<span class="wp-gl-name">' + escapeHtml(node.name) + '</span>'
+      + '<span class="wp-gl-meta" style="color:' + status.color + '">'
+      + status.label + '</span>'
+      + '<span class="wp-gl-meta">' + escapeHtml(meta) + '</span>'
+      + '<span class="wp-gl-rate" style="color:' + rateColor(node.error_rate) + '">'
+      + '错误率 ' + node.error_rate + '%</span>'
+      + '</div>';
+  }
+
   function renderList(course) {
     if (!listBox) return;
     var nodes = course.nodes.filter(function (node) {
@@ -172,20 +219,22 @@
         + '该课程暂无匹配到知识图谱的薄弱点，可查看下方卡片列表。</p>';
       return;
     }
-    listBox.innerHTML = nodes.map(function (node) {
-      var status = STATUS[node.status] || STATUS.weak;
-      var trend = (node.trend || []).map(verdictSymbol).join(' ');
-      var meta = '错 ' + node.wrong_count + ' / 半对 ' + node.partial_count
-        + ' / 共 ' + node.total_count + ' 题'
-        + (trend ? ' · 近 ' + node.trend.length + ' 次 ' + trend : '');
-      return '<div class="wp-galaxy-list-item" data-key="' + escapeHtml(node.key) + '">'
-        + '<span class="wp-gl-name">' + escapeHtml(node.name) + '</span>'
-        + '<span class="wp-gl-meta" style="color:' + status.color + '">'
-        + status.label + '</span>'
-        + '<span class="wp-gl-meta">' + escapeHtml(meta) + '</span>'
-        + '<span class="wp-gl-rate" style="color:' + rateColor(node.error_rate) + '">'
-        + '错误率 ' + node.error_rate + '%</span>'
-        + '</div>';
+    var groups = {};
+    var order = [];
+    nodes.forEach(function (node) {
+      var group = categoryGroup(node);
+      if (!groups[group.path]) {
+        groups[group.path] = { label: group.label, nodes: [] };
+        order.push(group.path);
+      }
+      groups[group.path].nodes.push(node);
+    });
+    order.sort(function (a, b) { return String(a).localeCompare(String(b), 'zh'); });
+    listBox.innerHTML = order.map(function (path) {
+      var group = groups[path];
+      return '<div class="wp-galaxy-list-group">' + escapeHtml(group.label)
+        + ' · ' + group.nodes.length + '</div>'
+        + group.nodes.map(listRow).join('');
     }).join('');
     Array.prototype.forEach.call(
       listBox.querySelectorAll('.wp-galaxy-list-item'), function (row) {
@@ -207,9 +256,23 @@
     }
 
     var lit = {};
+    var clusterMap = {};
+    var clusterOrder = [];
     course.nodes.forEach(function (node) {
-      if (node.weak) lit[String(node.id)] = true;
+      if (!node.weak) return;
+      lit[String(node.id)] = true;
+      var group = categoryGroup(node);
+      if (!clusterMap[group.path]) {
+        clusterMap[group.path] = {
+          path: group.path, label: group.label, count: 0, members: [],
+          color: CLUSTER_PALETTE[clusterOrder.length % CLUSTER_PALETTE.length]
+        };
+        clusterOrder.push(group.path);
+      }
+      clusterMap[group.path].count += 1;
+      clusterMap[group.path].members.push(String(node.id));
     });
+    clusterFocus = null;
 
     var data = course.nodes.map(function (node) {
       if (!node.weak) {
@@ -265,6 +328,34 @@
       };
     });
 
+    // 一级/二级分类星团：作为 hub 与成员相连，让 force 布局自然聚拢
+    clusterOrder.forEach(function (path) {
+      var cluster = clusterMap[path];
+      data.push({
+        id: 'cluster:' + path,
+        name: cluster.label,
+        kind: 'cluster',
+        path: path,
+        count: cluster.count,
+        labelText: cluster.label + ' · ' + cluster.count,
+        symbolSize: clusterRadius(cluster.count),
+        itemStyle: {
+          color: withAlpha(cluster.color, 0.18),
+          borderColor: withAlpha(cluster.color, 0.9),
+          borderWidth: 1.6,
+          shadowColor: cluster.color,
+          shadowBlur: 20
+        },
+        label: {
+          show: true,
+          position: 'bottom',
+          distance: 6,
+          color: '#cbd5e1',
+          fontSize: 11
+        }
+      });
+    });
+
     var edges = course.edges.map(function (edge) {
       var warm = lit[String(edge.src)] || lit[String(edge.dst)];
       return {
@@ -282,6 +373,26 @@
       };
     });
 
+    clusterOrder.forEach(function (path) {
+      var cluster = clusterMap[path];
+      cluster.members.forEach(function (memberId) {
+        edges.push({
+          source: 'cluster:' + path,
+          target: memberId,
+          relation: 'cluster',
+          symbol: ['none', 'none'],
+          lineStyle: {
+            color: cluster.color,
+            width: 0.9,
+            opacity: 0.2,
+            type: 'dashed',
+            curveness: 0
+          }
+        });
+      });
+    });
+    lastNodes = data;
+
     chart.setOption({
       backgroundColor: 'transparent',
       animationDuration: 300,
@@ -293,6 +404,10 @@
         formatter: function (params) {
           if (params.dataType !== 'node' || !params.data) return '';
           var node = params.data;
+          if (node.kind === 'cluster') {
+            return '<b>' + escapeHtml(node.name) + '</b>'
+              + '<br>' + node.count + ' 个薄弱知识点 · 点击聚焦该分类';
+          }
           if (node.kind === 'context') {
             return '<b>' + escapeHtml(node.name) + '</b>'
               + '<br><span style="color:#94a3b8">背景知识 · 用于理解前后置关系</span>';
@@ -326,9 +441,9 @@
         scaleLimit: { min: 0.2, max: 6 },
         force: {
           initLayout: 'circular',
-          repulsion: 220,
-          gravity: 0.08,
-          edgeLength: [60, 160],
+          repulsion: 300,
+          gravity: 0.06,
+          edgeLength: [50, 150],
           friction: 0.25,
           layoutAnimation: true
         },
@@ -337,7 +452,11 @@
           distance: 4,
           fontSize: 11,
           textBorderColor: 'rgba(5,9,20,.92)',
-          textBorderWidth: 2.5
+          textBorderWidth: 2.5,
+          formatter: function (params) {
+            return params.data && params.data.labelText
+              ? params.data.labelText : params.name;
+          }
         },
         labelLayout: { hideOverlap: true },
         lineStyle: { curveness: 0.15 },
@@ -365,9 +484,29 @@
 
     chart.off('click');
     chart.on('click', function (params) {
-      if (params.dataType !== 'node' || !params.data) return;
-      if (params.data.kind !== 'weak') return;
-      focusCard(params.data.key);
+      if (params.dataType !== 'node' || !params.data) {
+        if (clusterFocus) {
+          clusterFocus = null;
+          fitToView();
+        }
+        return;
+      }
+      var node = params.data;
+      if (node.kind === 'cluster') {
+        var cluster = clusterMap[node.path];
+        if (!cluster) return;
+        if (clusterFocus === node.path) {
+          clusterFocus = null;
+          fitToView();
+        } else {
+          clusterFocus = node.path;
+          roamTouched = true;
+          fitToIds([node.id].concat(cluster.members));
+        }
+        return;
+      }
+      if (node.kind !== 'weak') return;
+      focusCard(node.key);
     });
     scheduleFit();
   }
@@ -379,8 +518,11 @@
     var card = document.querySelector(
       '.weak-point-card[data-group="' + String(key).replace(/"/g, '\\"') + '"]');
     if (!card) return;
-    var panel = card.closest('details');
-    if (panel) panel.open = true;
+    var panel = card.parentElement;
+    while (panel) {
+      if (panel.tagName === 'DETAILS') panel.open = true;
+      panel = panel.parentElement;
+    }
     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     card.classList.add('is-focus');
     window.setTimeout(function () { card.classList.remove('is-focus'); }, 1800);
@@ -422,6 +564,42 @@
       series: [{
         center: [(minX + maxX) / 2, (minY + maxY) / 2],
         zoom: Math.min(Math.max(zoom, 0.3), 2.4)
+      }]
+    });
+  }
+
+  // 聚焦某个分类星团：只按该分类的节点范围缩放画布
+  function fitToIds(ids) {
+    if (!chart || !ids.length) return;
+    var series = chart.getModel().getSeriesByIndex(0);
+    if (!series) return;
+    var data = series.getData();
+    var indexById = {};
+    lastNodes.forEach(function (node, index) {
+      indexById[String(node.id)] = index;
+    });
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    ids.forEach(function (id) {
+      var index = indexById[String(id)];
+      if (index == null) return;
+      var layout = data.getItemLayout(index);
+      if (!layout || !isFinite(layout[0]) || !isFinite(layout[1])) return;
+      minX = Math.min(minX, layout[0]);
+      minY = Math.min(minY, layout[1]);
+      maxX = Math.max(maxX, layout[0]);
+      maxY = Math.max(maxY, layout[1]);
+    });
+    if (!isFinite(minX) || !isFinite(maxX)) return;
+    var width = Math.max(1, maxX - minX);
+    var height = Math.max(1, maxY - minY);
+    var zoom = Math.min(chart.getWidth() / width, chart.getHeight() / height) * 0.7;
+    chart.setOption({
+      series: [{
+        center: [(minX + maxX) / 2, (minY + maxY) / 2],
+        zoom: Math.min(Math.max(zoom, 0.4), 3)
       }]
     });
   }
