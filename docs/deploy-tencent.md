@@ -235,7 +235,8 @@ sudo sshd -t && sudo systemctl reload ssh
 | 内容 | 保存位置 | Rebuild 后 |
 |---|---|---|
 | 用户、密码哈希、课程、成绩、网页 AI 设置 | `data/data.sqlite` | 保留 |
-| 学生作业与标准答案 | `data/uploads/` | 保留 |
+| 学生作业与标准答案、知识图谱源资料 | `data/uploads/`（含 `uploads/kg/`） | 保留 |
+| 已归档的知识图谱源资料 | `data/archives/kg/` | 保留；不进入网页导出与自动备份，需手动复制 `data/` 才带走 |
 | 会话密钥及环境变量 AI 配置 | `.env` | 保留 |
 | 自动与手动备份 | `data/backups/` | 保留 |
 
