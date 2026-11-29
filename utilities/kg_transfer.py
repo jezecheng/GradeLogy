@@ -39,6 +39,29 @@ _DATA_TABLES = {
     "audits": "kg_audits",
     "members": "kg_members",
 }
+
+# 治理记录与 token 用量不随范围裁剪：全量包与仅图谱包都保留。
+_GOVERNANCE_TABLES = {
+    "category_maps": "kg_category_maps",
+    "dedup_runs": "kg_dedup_runs",
+    "relevance_runs": "kg_relevance_runs",
+    "cycle_runs": "kg_cycle_runs",
+}
+_GOVERNANCE_JSON_KEYS = {
+    "kg_category_maps": ("mappings", "rejected", "snapshot"),
+    "kg_dedup_runs": ("groups", "suggestions", "rejected", "snapshot", "plan", "progress"),
+    "kg_relevance_runs": ("suggestions", "rejected", "snapshot", "plan", "progress"),
+    "kg_cycle_runs": ("suggestions", "rejected", "snapshot"),
+    "kg_dedup_groups": ("node_ids", "clusters"),
+}
+_USAGE_EVENT_COLUMNS = (
+    "operation_id", "chunk_id", "attempt", "request_kind", "stage", "call_index",
+    "http_status", "request_size", "response_size", "debug_json", "debug_error",
+    "provider_request_id", "model", "prompt_tokens", "completion_tokens",
+    "total_tokens", "cached_tokens", "reasoning_tokens", "latency_ms",
+    "finish_reason", "estimated_cost", "pricing_json", "usage_json", "status",
+    "error", "created_at",
+)
 _COUNT_TABLES = {"knowledge_graphs": "graph",
                  **{table: key for key, table in _DATA_TABLES.items()}}
 _MEMBER_ROLES = {"manage", "edit", "use"}
@@ -257,6 +280,17 @@ _FIELD_GLOSSARY = {
         "user_id": "协作者在源实例中的用户 ID；导入时按 username 重新匹配",
         "role": "协作角色：manage / edit / use",
     },
+    "governance": {
+        "category_maps": "分类重构记录：mappings 为分类映射，snapshot 可用于回滚",
+        "dedup_runs": "智能去重记录：groups / suggestions 引用 node_id 或 keep_id",
+        "dedup_groups": "去重分批执行明细，run_id 指向 dedup_runs.id",
+        "relevance_runs": "无关性分析记录：suggestions 引用 node_id",
+        "cycle_runs": "成环修复记录：suggestions 引用 edge_id",
+    },
+    "usage": {
+        "operations": "AI 操作记录：operation_type / model / status / 起止时间",
+        "events": "逐次模型请求的 token 用量：输入、输出、缓存与接口地址",
+    },
 }
 
 
@@ -270,12 +304,13 @@ def _build_metadata(graph, counts, material_files, scope="full"):
             "confidence": "0~1 的模型自评置信度，不是经过教学审核的正确率",
         }
         guidance = [
-            "本包为仅知识图谱包，不包含原始资料、文本块、体检历史与协作成员",
+            "本包为仅知识图谱包，不包含原始资料文件、文本块与协作成员；治理记录与 token 用量已保留",
             "导入时必须为新图谱指定名称；原图谱名称已被有意省略",
             "kg_nodes / kg_edges 的 id 是包内局部 ID，导入到新平台时应重新分配",
             "先按 kg_nodes 建节点，再用旧 id 映射重建 kg_edges 的 src_id 与 dst_id",
             "relation 的 from/to 方向必须按 relation_types 的解释保留",
             "source_materials 已清空，无法据此追溯原始资料或重建资料内容",
+            "governance 与 usage 段保留体检/去重/分类/无关性/成环记录及全部 token 用量，不随范围裁剪",
         ]
     else:
         provenance = {
@@ -291,6 +326,7 @@ def _build_metadata(graph, counts, material_files, scope="full"):
             "relation 的 from/to 方向必须按 relation_types 的解释保留",
             "source_materials 中的数字是 kg_materials.id，可映射到 files/ 下的原始资料",
             "kg_chunks 与 kg_audits 是可选的历史信息，可在只需要图结构时忽略",
+            "governance 与 usage 段始终保留治理记录与全部 token 用量，不受导出范围影响",
         ]
     return {
         "format": FORMAT,
@@ -351,8 +387,8 @@ def _render_readme(metadata):
         "| `metadata.json` | 结构化元数据：关系语义、字段说明、数量与导入建议 |",
         "| `manifest.json` | 机器校验清单：格式版本、导出时间、各表行数与资料文件 SHA256 |",
         "| `data.json` | 图谱数据：图谱信息、节点与关系"
-        + ("（其余数据表为空数组）" if graph_only
-           else "、资料、文本块、体检历史与协作成员") + " |",
+        + ("（不含原始资料文件与文本块，但保留治理记录与 token 用量）" if graph_only
+           else "、资料、文本块、治理记录、token 用量与协作成员") + " |",
     ]
     if not graph_only:
         lines.append("| `files/<material_id>/<filename>` | 原始资料文件，按资料 ID 归档 |")
@@ -368,7 +404,8 @@ def _render_readme(metadata):
         f"- 关系边：{counts.get('kg_edges', 0)} 条",
     ]
     if graph_only:
-        lines.append("- 包范围：仅知识图谱，不含原始资料文件、文本块、体检历史与协作成员")
+        lines.append("- 包范围：仅知识图谱，不含原始资料文件与文本块；"
+                     "治理记录与 token 用量已保留")
     else:
         lines.append(f"- 原始资料：{material_count} 份（文本块 {chunk_count} 个）")
     lines += [
@@ -394,8 +431,10 @@ def _render_readme(metadata):
         "- `evidence`：关系边的资料依据，通常为原句或关键短语。",
     ]
     if graph_only:
-        lines.append(
-            "- `source_materials` 已清空：本包不包含原始资料，无法据此追溯或重建资料内容。")
+        lines += [
+            "- `source_materials` 已清空：本包不包含原始资料，无法据此追溯或重建资料内容。",
+            "- `governance` 与 `usage` 记录治理历史与 token 用量，不参与图结构重建。",
+        ]
     else:
         lines += [
             "- `source_materials` 形如 `,11,12,`，指向 `kg_materials.id`，"
@@ -404,6 +443,8 @@ def _render_readme(metadata):
             "可用于追溯概念的来源上下文。",
             "- `kg_audits` 与 `kg_members` 记录体检历史和协作成员，"
             "他们不是图谱结构本身；迁移到其他平台时可以忽略。",
+            "- `governance` 与 `usage` 记录治理历史与 token 用量"
+            "（输入、输出、缓存、API 与模型），不参与图结构重建。",
         ]
     lines += [
         "",
@@ -416,12 +457,13 @@ def _render_readme(metadata):
         "并按 `relation_types` 保留方向语义。",
     ]
     if graph_only:
-        lines.append("5. 本包不包含原始资料与文本块，只能恢复图谱结构，无法恢复资料内容。")
+        lines.append("5. 本包不包含原始资料与文本块，只能恢复图谱结构与治理记录，无法恢复资料内容。")
     else:
         lines += [
             "5. 如需追溯出处，把 `source_materials` 中的资料 ID 映射到 "
             "`files/<material_id>/` 下的原始文件。",
-            "6. 只关心图结构时，可以忽略 `kg_chunks`、`kg_audits` 与 `kg_members`。",
+            "6. 只关心图结构时，可以忽略 `kg_chunks`、`kg_audits`、`kg_members`、"
+            "`governance` 与 `usage`。",
         ]
     lines += [
         "",
@@ -456,12 +498,50 @@ def _render_readme(metadata):
     return "\n".join(lines)
 
 
+def _governance_export(db, graph_id):
+    """导出该图谱的全部治理记录，包含去重分组明细。"""
+    rows = {}
+    for key, table in _GOVERNANCE_TABLES.items():
+        rows[key] = _many(
+            db, f"SELECT * FROM {table} WHERE graph_id=? ORDER BY id", (graph_id,))
+    rows["dedup_groups"] = _many(
+        db,
+        "SELECT g.* FROM kg_dedup_groups g JOIN kg_dedup_runs r ON r.id=g.run_id"
+        " WHERE r.graph_id=? ORDER BY g.run_id, g.group_index", (graph_id,))
+    return rows
+
+
+def _usage_export(db, graph_id):
+    """导出该图谱所有已消耗 token 的 AI 操作与用量事件。"""
+    operations = _many(
+        db,
+        "SELECT id,operation_type,material_id,resource_key,model,status,"
+        "started_at,finished_at,error FROM ai_operations"
+        " WHERE resource_key=? OR material_id IN"
+        " (SELECT id FROM kg_materials WHERE graph_id=?) ORDER BY id",
+        (f"knowledge_graph:{graph_id}", graph_id))
+    ids = [row["id"] for row in operations]
+    events = []
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        events = _many(
+            db,
+            "SELECT operation_id,chunk_id,attempt,request_kind,stage,call_index,"
+            "http_status,request_size,response_size,debug_json,debug_error,"
+            "provider_request_id,model,prompt_tokens,completion_tokens,total_tokens,"
+            "cached_tokens,reasoning_tokens,latency_ms,finish_reason,estimated_cost,"
+            "pricing_json,usage_json,status,error,created_at FROM ai_usage_events"
+            f" WHERE operation_id IN ({marks}) ORDER BY id", tuple(ids))
+    return {"operations": operations, "events": events}
+
+
 def export_graph(db, graph_id, upload_dir, output_path, scope="full", archive_dir=None):
     """导出指定图谱为 version=2 ZIP，并返回 manifest。
 
     ``scope="full"`` 导出完整迁移包；``scope="graph"`` 仅导出图谱本身
-    （节点与关系），不包含原始资料文件、文本块、体检历史和协作成员，
-    节点/关系上的 source_materials 会被清空。
+    （节点与关系），不包含原始资料文件、文本块与协作成员，
+    节点/关系上的 source_materials 会被清空。两种范围都会保留治理记录与
+    token 用量明细。
 
     ``archive_dir`` 传入时，已归档（archived_at 非空）的资料从归档目录读取；
     不传则归档资料仍按 uploads 路径解析（与旧行为一致，缺失会报错）。
@@ -475,7 +555,7 @@ def export_graph(db, graph_id, upload_dir, output_path, scope="full", archive_di
     graph["name"] = ""
     data = {"graph": graph}
     for key, table in _DATA_TABLES.items():
-        if scope == "graph" and key not in ("nodes", "edges"):
+        if scope == "graph" and key not in ("nodes", "edges", "audits"):
             data[key] = []
             continue
         order = "user_id" if key == "members" else "id"
@@ -490,12 +570,23 @@ def export_graph(db, graph_id, upload_dir, output_path, scope="full", archive_di
     else:
         data["users"] = _username_metadata(
             db, graph, data["materials"], data["audits"], data["members"])
+    data["governance"] = _governance_export(db, graph_id)
+    data["usage"] = _usage_export(db, graph_id)
 
     output = os.path.abspath(os.fspath(output_path))
     parent = os.path.dirname(output)
     os.makedirs(parent, exist_ok=True)
     counts = {"knowledge_graphs": 1}
     counts.update({table: len(data[key]) for key, table in _DATA_TABLES.items()})
+    counts.update({
+        "kg_category_maps": len(data["governance"]["category_maps"]),
+        "kg_dedup_runs": len(data["governance"]["dedup_runs"]),
+        "kg_dedup_groups": len(data["governance"]["dedup_groups"]),
+        "kg_relevance_runs": len(data["governance"]["relevance_runs"]),
+        "kg_cycle_runs": len(data["governance"]["cycle_runs"]),
+        "ai_operations": len(data["usage"]["operations"]),
+        "ai_usage_events": len(data["usage"]["events"]),
+    })
     manifest = {
         "format": FORMAT,
         "version": VERSION,
@@ -690,6 +781,27 @@ def _validate_package(archive):
                     raise KGTransferError("kg_members 中存在非对象记录")
         else:
             _row_ids(data[key], table)
+    # 治理记录与用量明细是向后兼容的可选段：旧包没有也能导入。
+    governance = data.get("governance") or {}
+    if not isinstance(governance, dict):
+        raise KGTransferError("data.json 的 governance 必须是对象")
+    for key in ("category_maps", "dedup_runs", "dedup_groups",
+                "relevance_runs", "cycle_runs"):
+        rows = governance.get(key) or []
+        if not isinstance(rows, list):
+            raise KGTransferError(f"data.json 的 governance.{key} 必须是数组")
+        _row_ids(rows, key)
+    usage = data.get("usage") or {}
+    if not isinstance(usage, dict):
+        raise KGTransferError("data.json 的 usage 必须是对象")
+    operations = usage.get("operations") or []
+    events = usage.get("events") or []
+    if not isinstance(operations, list) or not isinstance(events, list):
+        raise KGTransferError("data.json 的 usage.operations/events 必须是数组")
+    _row_ids(operations, "ai_operations")
+    for row in events:
+        if not isinstance(row, dict):
+            raise KGTransferError("ai_usage_events 中存在非对象记录")
 
     entries = manifest.get("materials")
     if not isinstance(entries, list) or len(entries) != len(data["materials"]):
@@ -837,6 +949,37 @@ def _prepare_audits(audits):
             _collect_audit_ids(parsed[key], node_ids, edge_ids, material_ids)
         _collect_snapshot_ids(parsed["snapshot"], node_ids, edge_ids, material_ids)
         prepared.append((row, parsed))
+    return prepared, node_ids, edge_ids, material_ids
+
+
+def _prepare_governance(rows_by_key):
+    """解析治理记录中的 JSON 并收集引用的节点/关系/资料 ID。"""
+    prepared = {}
+    node_ids, edge_ids, material_ids = set(), set(), set()
+    for key in ("category_maps", "dedup_runs", "dedup_groups",
+                "relevance_runs", "cycle_runs"):
+        table = _GOVERNANCE_TABLES.get(key, "kg_dedup_groups")
+        prepared[key] = []
+        for row in rows_by_key.get(key) or []:
+            parsed = {}
+            for field in _GOVERNANCE_JSON_KEYS[table]:
+                raw = row.get(field)
+                if raw in (None, ""):
+                    parsed[field] = None
+                    continue
+                try:
+                    parsed[field] = json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError) as exc:
+                    raise KGTransferError(
+                        f"{table} #{row.get('id')} 的 {field} 不是合法 JSON") from exc
+                _collect_audit_ids(parsed[field], node_ids, edge_ids, material_ids)
+            if "snapshot" in parsed:
+                _collect_snapshot_ids(
+                    parsed["snapshot"], node_ids, edge_ids, material_ids)
+            # 去重候选组的 node_ids 是裸数组，需要按节点 ID 列表收集。
+            if key == "dedup_groups" and parsed.get("node_ids") is not None:
+                _add_id_list(node_ids, parsed["node_ids"], "node_ids")
+            prepared[key].append((row, parsed))
     return prepared, node_ids, edge_ids, material_ids
 
 
@@ -1033,12 +1176,19 @@ def import_graph(db, package_path, upload_dir, owner_id, course_id=None, name=No
             edges = data["edges"]
             audits = data["audits"]
             members = data["members"]
+            governance = data.get("governance") or {}
+            usage = data.get("usage") or {}
             old_graph_id = graph["id"]
             for key, rows in (("materials", materials), ("chunks", chunks), ("nodes", nodes),
                               ("edges", edges), ("audits", audits), ("members", members)):
                 for row in rows:
                     if row.get("graph_id") != old_graph_id:
                         raise KGTransferError(f"{key} 中存在不属于源图谱的记录")
+            for key in ("category_maps", "dedup_runs", "relevance_runs", "cycle_runs"):
+                for row in governance.get(key) or []:
+                    if row.get("graph_id") != old_graph_id:
+                        raise KGTransferError(
+                            f"governance.{key} 中存在不属于源图谱的记录")
             material_ids = set(_row_ids(materials, "kg_materials"))
             node_ids = set(_row_ids(nodes, "kg_nodes"))
             for chunk in chunks:
@@ -1050,6 +1200,11 @@ def import_graph(db, package_path, upload_dir, owner_id, course_id=None, name=No
 
             prepared_audits, audit_node_ids, audit_edge_ids, audit_material_ids = \
                 _prepare_audits(audits)
+            prepared_governance, gov_node_ids, gov_edge_ids, gov_material_ids = \
+                _prepare_governance(governance)
+            audit_node_ids |= gov_node_ids
+            audit_edge_ids |= gov_edge_ids
+            audit_material_ids |= gov_material_ids
             for row in nodes + edges:
                 audit_material_ids.update(_source_ids(row.get("source_materials")))
 
@@ -1168,6 +1323,159 @@ def import_graph(db, package_path, upload_dir, owner_id, course_id=None, name=No
                      target_user(audit, "created_by_username", "created_by"),
                      audit.get("created_at"), audit.get("applied_at")))
             _advance_sequence(db, "kg_audits", audit_seq)
+
+            def rewrite_gov(parsed):
+                result = {}
+                for field, value in parsed.items():
+                    if value is None:
+                        result[field] = None
+                    elif field == "snapshot":
+                        result[field] = _rewrite_snapshot(
+                            value, node_map, edge_map, material_map)
+                    else:
+                        result[field] = _rewrite_audit_value(
+                            value, node_map, edge_map, material_map)
+                return result
+
+            gov_maps = {}
+            gov_seqs = {}
+            for key, table in _GOVERNANCE_TABLES.items():
+                rows = [row for row, _ in prepared_governance[key]]
+                gov_maps[key], gov_seqs[key] = _make_id_map(db, table, rows)
+            group_rows = [row for row, _ in prepared_governance["dedup_groups"]]
+            group_map, group_seq = _make_id_map(db, "kg_dedup_groups", group_rows)
+
+            for row, parsed in prepared_governance["category_maps"]:
+                values = rewrite_gov(parsed)
+                db.execute(
+                    "INSERT INTO kg_category_maps(id,graph_id,status,model,error,mappings,"
+                    "rejected,snapshot,operation_id,created_by,created_at,applied_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (gov_maps["category_maps"][row["id"]], new_graph_id,
+                     row.get("status") or "待确认", row.get("model") or "",
+                     row.get("error") or "",
+                     _dump_audit_json(row.get("mappings"), values["mappings"]),
+                     _dump_audit_json(row.get("rejected"), values["rejected"]),
+                     _dump_audit_json(row.get("snapshot"), values["snapshot"]), None,
+                     target_user(row, "created_by_username", "created_by"),
+                     row.get("created_at"), row.get("applied_at")))
+            _advance_sequence(db, "kg_category_maps", gov_seqs["category_maps"])
+
+            for row, parsed in prepared_governance["dedup_runs"]:
+                values = rewrite_gov(parsed)
+                db.execute(
+                    "INSERT INTO kg_dedup_runs(id,graph_id,status,model,error,groups,"
+                    "suggestions,rejected,snapshot,operation_id,created_by,created_at,"
+                    "applied_at,plan,progress,graph_sig,started_at,finished_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (gov_maps["dedup_runs"][row["id"]], new_graph_id,
+                     row.get("status") or "待确认", row.get("model") or "",
+                     row.get("error") or "",
+                     _dump_audit_json(row.get("groups"), values["groups"]),
+                     _dump_audit_json(row.get("suggestions"), values["suggestions"]),
+                     _dump_audit_json(row.get("rejected"), values["rejected"]),
+                     _dump_audit_json(row.get("snapshot"), values["snapshot"]), None,
+                     target_user(row, "created_by_username", "created_by"),
+                     row.get("created_at"), row.get("applied_at"),
+                     _dump_audit_json(row.get("plan"), values["plan"]),
+                     _dump_audit_json(row.get("progress"), values["progress"]),
+                     row.get("graph_sig") or "",
+                     row.get("started_at"), row.get("finished_at")))
+            _advance_sequence(db, "kg_dedup_runs", gov_seqs["dedup_runs"])
+
+            for row, parsed in prepared_governance["dedup_groups"]:
+                values = rewrite_gov(parsed)
+                if parsed.get("node_ids") is not None:
+                    values["node_ids"] = _map_id_list(
+                        parsed["node_ids"], node_map, "node_ids")
+                old_run = row.get("run_id")
+                new_run = gov_maps["dedup_runs"].get(old_run)
+                if new_run is None:
+                    continue
+                db.execute(
+                    "INSERT INTO kg_dedup_groups(id,run_id,group_index,fingerprint,"
+                    "node_ids,member_names,status,clusters,error,attempts,started_at,"
+                    "finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (group_map[row["id"]], new_run, row.get("group_index") or 0,
+                     row.get("fingerprint") or "",
+                     _dump_audit_json(row.get("node_ids"), values["node_ids"]),
+                     row.get("member_names") or "", row.get("status") or "pending",
+                     _dump_audit_json(row.get("clusters"), values["clusters"]),
+                     row.get("error") or "", row.get("attempts") or 0,
+                     row.get("started_at"), row.get("finished_at")))
+            _advance_sequence(db, "kg_dedup_groups", group_seq)
+
+            for row, parsed in prepared_governance["relevance_runs"]:
+                values = rewrite_gov(parsed)
+                db.execute(
+                    "INSERT INTO kg_relevance_runs(id,graph_id,status,model,error,"
+                    "suggestions,rejected,snapshot,operation_id,created_by,created_at,"
+                    "applied_at,plan,progress,graph_sig,started_at,finished_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (gov_maps["relevance_runs"][row["id"]], new_graph_id,
+                     row.get("status") or "待确认", row.get("model") or "",
+                     row.get("error") or "",
+                     _dump_audit_json(row.get("suggestions"), values["suggestions"]),
+                     _dump_audit_json(row.get("rejected"), values["rejected"]),
+                     _dump_audit_json(row.get("snapshot"), values["snapshot"]), None,
+                     target_user(row, "created_by_username", "created_by"),
+                     row.get("created_at"), row.get("applied_at"),
+                     _dump_audit_json(row.get("plan"), values["plan"]),
+                     _dump_audit_json(row.get("progress"), values["progress"]),
+                     row.get("graph_sig") or "",
+                     row.get("started_at"), row.get("finished_at")))
+            _advance_sequence(db, "kg_relevance_runs", gov_seqs["relevance_runs"])
+
+            for row, parsed in prepared_governance["cycle_runs"]:
+                values = rewrite_gov(parsed)
+                db.execute(
+                    "INSERT INTO kg_cycle_runs(id,graph_id,status,model,error,suggestions,"
+                    "rejected,snapshot,operation_id,created_by,created_at,applied_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (gov_maps["cycle_runs"][row["id"]], new_graph_id,
+                     row.get("status") or "待确认", row.get("model") or "",
+                     row.get("error") or "",
+                     _dump_audit_json(row.get("suggestions"), values["suggestions"]),
+                     _dump_audit_json(row.get("rejected"), values["rejected"]),
+                     _dump_audit_json(row.get("snapshot"), values["snapshot"]), None,
+                     target_user(row, "created_by_username", "created_by"),
+                     row.get("created_at"), row.get("applied_at")))
+            _advance_sequence(db, "kg_cycle_runs", gov_seqs["cycle_runs"])
+
+            operations = usage.get("operations") or []
+            events = usage.get("events") or []
+            if operations:
+                op_map, op_seq = _make_id_map(db, "ai_operations", operations)
+                for operation in operations:
+                    old_material = operation.get("material_id")
+                    material_id = material_map.get(old_material) if old_material else None
+                    status = operation.get("status") or "success"
+                    if status in ("queued", "running"):
+                        status = "failed"
+                    db.execute(
+                        "INSERT INTO ai_operations(id,teacher_id,operation_type,material_id,"
+                        "resource_key,model,status,started_at,finished_at,error,result_json,"
+                        "debug_error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (op_map[operation["id"]], owner_id,
+                         operation.get("operation_type") or "kg_import", material_id,
+                         f"knowledge_graph:{new_graph_id}", operation.get("model") or "",
+                         status, operation.get("started_at") or graph.get("created_at"),
+                         operation.get("finished_at"), operation.get("error") or "", "", ""))
+                _advance_sequence(db, "ai_operations", op_seq)
+                columns = ", ".join(_USAGE_EVENT_COLUMNS)
+                marks = ",".join("?" for _ in _USAGE_EVENT_COLUMNS)
+                for event in events:
+                    operation_id = op_map.get(event.get("operation_id"))
+                    if operation_id is None:
+                        continue
+                    db.execute(
+                        f"INSERT INTO ai_usage_events({columns}) VALUES({marks})",
+                        tuple(operation_id if column == "operation_id"
+                              else None if column == "chunk_id"
+                              else 1 if column == "attempt"
+                              else "success" if column == "status"
+                              else event.get(column)
+                              for column in _USAGE_EVENT_COLUMNS))
 
             member_count = 0
             restored_members = set()

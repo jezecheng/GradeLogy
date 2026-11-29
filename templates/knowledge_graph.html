@@ -524,6 +524,11 @@ tr[data-material-archived="true"] { opacity: .92; }
 </p>
 
 </section><section id="graph-governance" data-tab-panel>
+{% if governance_busy %}
+<div class="kg-warn" data-gov-busy>
+  <p><b>{{ governance_busy }}进行中</b>，完成前不能发起或应用其他治理操作。可先离开本页，任务完成后刷新查看结果。</p>
+</div>
+{% endif %}
 {% if cycles %}
 <div class="kg-warn">
   <p><b>发现 {{ cycles | length }} 处前置关系成环</b>，成环会让依赖关系失去先后顺序。可让 AI 逐环给出修复建议并逐条采纳，也可到「浏览 → 关系边」删除或反向可疑关系。</p>
@@ -1018,6 +1023,13 @@ tr[data-material-archived="true"] { opacity: .92; }
   // 以下逻辑依赖分类重构 / 无关性分析等位于本脚本之后的面板，
   // 必须等 DOM 解析完成后再初始化，否则会漏掉这些面板与事件绑定。
   function initGovernance() {
+  {% if governance_busy %}
+  // 有任务进行时，统一禁用治理区内的所有操作按钮（服务端也会拒绝）。
+  document.querySelectorAll('#graph-governance button:not([data-gov-tile]), #graph-governance input[type="submit"]').forEach(function (el) {
+    el.disabled = true;
+    el.title = '有任务正在进行（{{ governance_busy }}），完成前不能执行其他治理操作';
+  });
+  {% endif %}
   // 治理功能 Tile：点击后在下方只展开对应子页；再次点击已选中卡片则全部收起（允许“全部不选”）。
   var govTiles = Array.prototype.slice.call(document.querySelectorAll('[data-gov-tile]'));
   var govPanels = Array.prototype.slice.call(document.querySelectorAll('[data-gov-panel]'));
@@ -1479,9 +1491,33 @@ tr[data-material-archived="true"] { opacity: .92; }
 
 </section><section id="graph-manage" data-tab-panel><details class="card ui-fold"><summary>构建与用量明细</summary><div class="kg-stats">  <div class="kg-stat"><b data-count="chunks">{{ counts.chunks }}</b><span>文本块</span></div>
   <div class="kg-stat"><b>{{ metrics.size_text }}</b><span>占用空间</span></div>
-  <div class="kg-stat"><b>{{ metrics.duration_text }}</b><span>构建总用时</span></div>
-  <div class="kg-stat"><b>{{ metrics.tokens_text }}</b><span>Token</span></div>
-  <div class="kg-stat kg-stat-model"><b>{{ metrics.models_text }}</b><span>使用模型</span></div></div></details>
+  <div class="kg-stat"><b>{{ metrics.duration_text }}</b><span>建图总用时</span></div>
+  <div class="kg-stat"><b>{{ metrics.requests_text }}</b><span>AI 请求</span></div>
+  <div class="kg-stat"><b>{{ metrics.input_text }}</b><span>输入 Token</span></div>
+  <div class="kg-stat"><b>{{ metrics.output_text }}</b><span>输出 Token</span></div>
+  <div class="kg-stat"><b>{{ metrics.cached_text }}</b><span>缓存 Token</span></div>
+  <div class="kg-stat"><b>{{ metrics.tokens_text }}</b><span>Token 合计</span></div></div>
+  {% if metrics['usage_rows'] %}
+  <table class="kg kg-usage-table">
+    <thead><tr><th>API 接口</th><th>模型</th><th>请求数</th><th>输入 Token</th><th>输出 Token</th><th>缓存 Token</th><th>合计</th></tr></thead>
+    <tbody>
+      {% for row in metrics['usage_rows'] %}
+      <tr>
+        <td>{{ row.api }}</td>
+        <td>{{ row.model }}</td>
+        <td>{{ row.requests }}</td>
+        <td>{{ row.input_text }}</td>
+        <td>{{ row.output_text }}</td>
+        <td>{{ row.cached_text }}</td>
+        <td>{{ row.total_text }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted small">暂无 AI 用量记录。</p>
+  {% endif %}
+  <p class="muted small">统计涵盖该图谱的建图、体检、智能去重、分类重构、无关性分析与成环分析等全部模型请求；缓存 Token 为命中提示词缓存的部分。</p></details>
 <details class="card kg-fold" id="kg-members">
   <summary class="card-head">
     <h2>协作成员 <span class="muted small">{{ members | length }} 位老师；创建者与管理员默认拥有管理权限</span></h2>

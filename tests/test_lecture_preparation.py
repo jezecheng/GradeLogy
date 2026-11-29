@@ -504,6 +504,86 @@ class LecturePreparationTest(unittest.TestCase):
         self.assertEqual(tuple(assessment), (4.5, 2.5))
         con.close()
 
+    def _add_batch_student(self, sid=5):
+        con = self._db()
+        con.execute(
+            "INSERT INTO users(id,username,password_hash,display_name,role,active,"
+            "must_change_password) VALUES(?,'student2','x','学生二','student',1,0)", (sid,))
+        con.commit()
+        con.close()
+
+    def _add_submission(self, sid, student_id, lecture_id=20, report_md="报告",
+                        published=0, reviewed=1, review_skipped=0):
+        con = self._db()
+        con.execute(
+            "INSERT INTO submissions(id,lecture_id,student_id,file_path,status,report_md,"
+            "report_published,review_skipped) VALUES(?,?,?,'student/x.pdf','待批改',?,?,?)",
+            (sid, lecture_id, student_id, report_md, published, review_skipped))
+        con.execute("INSERT INTO questions(submission_id,no,verdict,reviewed) "
+                    "VALUES(?, '1', '错', ?)", (sid, 1 if reviewed else 0))
+        con.commit()
+        con.close()
+
+    def test_lecture_page_offers_batch_publish_for_draft_reports(self):
+        self._add_batch_student()
+        self._add_submission(30, 4, report_md="报告A", reviewed=1)
+        self._add_submission(31, 5, report_md="报告B", reviewed=0)
+        page = self.client.get(self._url("lecture_detail", hid=20)).get_data(as_text=True)
+        self.assertIn('id="batch-publish-form"', page)
+        self.assertIn('data-batch-publish', page)
+        self.assertIn("一键发布所选报告", page)
+        ready = page[page.index('value="30"'):]
+        self.assertIn("data-batch-publish", ready[:ready.index(">")])
+        self.assertNotIn("disabled", ready[:ready.index(">")])
+        pending = page[page.index('value="31"'):]
+        self.assertIn("disabled", pending[:pending.index(">")])
+
+    def test_batch_publish_releases_ready_drafts_and_skips_incomplete(self):
+        self._add_batch_student()
+        self._add_submission(30, 4, report_md="报告A", reviewed=1)
+        self._add_submission(31, 5, report_md="报告B", reviewed=1)
+        self._add_submission(32, 4, report_md="报告C", reviewed=0)
+        self._add_submission(33, 5, report_md="", reviewed=1)
+        self._add_submission(34, 4, report_md="报告D", reviewed=1, published=1)
+
+        response = self._post(
+            "lecture_reports_publish",
+            {"submission_id": ["30", "31", "32", "33", "34", "30"]}, hid=20)
+        self.assertEqual(response.status_code, 302)
+
+        con = self._db()
+        rows = {r["id"]: (r["report_published"], r["status"]) for r in con.execute(
+            "SELECT id,report_published,status FROM submissions")}
+        con.close()
+        self.assertEqual(rows[30], (1, "已批改"))
+        self.assertEqual(rows[31], (1, "已批改"))
+        self.assertEqual(rows[32], (0, "待批改"))
+        self.assertEqual(rows[33], (0, "待批改"))
+        self.assertEqual(rows[34], (1, "待批改"))
+
+        # 重复提交不会撤回已发布的报告
+        self._post("lecture_reports_publish", {"submission_id": ["30"]}, hid=20)
+        con = self._db()
+        published = con.execute(
+            "SELECT report_published FROM submissions WHERE id=30").fetchone()[0]
+        con.close()
+        self.assertEqual(published, 1)
+
+    def test_batch_publish_ignores_submissions_from_other_lectures(self):
+        con = self._db()
+        con.execute("INSERT INTO lectures(id,course_id,title) VALUES(21,10,'第二讲')")
+        con.commit()
+        con.close()
+        self._add_submission(35, 4, lecture_id=21, report_md="别的讲次", reviewed=1)
+
+        response = self._post("lecture_reports_publish", {"submission_id": ["35"]}, hid=20)
+        self.assertEqual(response.status_code, 302)
+        con = self._db()
+        published = con.execute(
+            "SELECT report_published FROM submissions WHERE id=35").fetchone()[0]
+        con.close()
+        self.assertEqual(published, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2300,6 +2300,76 @@ class KGRouteTest(unittest.TestCase):
         self.assertIn("12,345", html)
         self.assertIn("test-model", html)
 
+    def test_usage_metrics_cover_all_operations_grouped_by_api_and_model(self):
+        graph = self._create_graph()
+        con = self._db()
+        con.execute(
+            "INSERT INTO kg_materials(graph_id,filename,stored_name,sha256,size,status,"
+            "uploaded_by) VALUES(?,?,?,?,0,'完成',2)",
+            (graph["id"], "a.pdf", f"kg/{graph['id']}/a.pdf", "a" * 64))
+        material_id = con.execute(
+            "SELECT id FROM kg_materials").fetchone()["id"]
+        build_op = con.execute(
+            "INSERT INTO ai_operations(teacher_id,operation_type,material_id,resource_key,"
+            "model,status,started_at) VALUES(2,'kg_build',?,?,'model-a','success',"
+            "'2026-01-02 03:00:00')",
+            (material_id, f"knowledge_graph:{graph['id']}")).lastrowid
+        audit_op = con.execute(
+            "INSERT INTO ai_operations(teacher_id,operation_type,material_id,resource_key,"
+            "model,status,started_at) VALUES(2,'kg_audit',NULL,?,'model-b','success',"
+            "'2026-01-02 03:05:00')",
+            (f"knowledge_graph:{graph['id']}",)).lastrowid
+        con.execute(
+            "INSERT INTO ai_usage_events(operation_id,attempt,model,debug_json,"
+            "prompt_tokens,completion_tokens,cached_tokens,total_tokens,status)"
+            " VALUES(?,1,'model-a',?,100,20,40,120,'success')",
+            (build_op, json.dumps({"url": "https://api.example.com/v1/chat"})))
+        con.execute(
+            "INSERT INTO ai_usage_events(operation_id,attempt,model,debug_json,"
+            "prompt_tokens,completion_tokens,cached_tokens,total_tokens,status)"
+            " VALUES(?,1,'model-b',?,5,3,0,8,'success')",
+            (audit_op, json.dumps({"url": "https://api.other.com/v1/chat"})))
+        con.commit()
+        con.close()
+        html = self.client.get(
+            self.url("knowledge_graph_detail", gid=graph["id"])).get_data(as_text=True)
+        # 建图（material_id 关联）与体检（resource_key 关联）的用量都应统计。
+        self.assertIn("https://api.example.com", html)
+        self.assertIn("https://api.other.com", html)
+        self.assertIn("model-a", html)
+        self.assertIn("model-b", html)
+        self.assertIn("128", html)   # 合计 120 + 8
+        self.assertIn("105", html)   # 输入 100 + 5
+        self.assertIn("23", html)    # 输出 20 + 3
+        self.assertIn("40", html)    # 缓存 40
+
+    def test_governance_actions_blocked_while_any_task_runs(self):
+        graph = self._create_graph()
+        con = self._db()
+        con.execute(
+            "INSERT INTO ai_operations(teacher_id,operation_type,resource_key,model,"
+            "status,started_at) VALUES(2,'kg_dedup',?,'m','running','2026-01-02 03:00:00')",
+            (f"knowledge_graph:{graph['id']}",))
+        con.commit()
+        con.close()
+        # 进行中的任务存在时，发起新的治理与对既有记录的应用/忽略/回滚都应被拦截。
+        for endpoint, extra in (("knowledge_graph_audit_run", {}),
+                                ("knowledge_graph_cycle_run", {}),
+                                ("knowledge_graph_cycle_discard", {"rid": 1}),
+                                ("knowledge_graph_dedup_rollback", {"did": 1})):
+            resp = self._post(endpoint, gid=graph["id"], **extra)
+            self.assertEqual(resp.status_code, 302, endpoint)
+            self.assertTrue(resp.headers["Location"].startswith("/knowledge-graphs/"),
+                            endpoint)
+        con = self._db()
+        types = [row["operation_type"] for row in con.execute(
+            "SELECT operation_type FROM ai_operations")]
+        con.close()
+        self.assertEqual(types, ["kg_dedup"])
+        html = self.client.get(
+            self.url("knowledge_graph_detail", gid=graph["id"])).get_data(as_text=True)
+        self.assertIn("完成前不能发起或应用其他治理操作", html)
+
     def test_edit_member_can_modify_but_not_rename(self):
         graph = self._create_graph()
         ids = self._add_graph_nodes(graph["id"], "A", "B")
@@ -2833,8 +2903,11 @@ class KGTransferTest(unittest.TestCase):
             metadata = json.loads(archive.read("metadata.json"))
             readme = archive.read("README.md").decode("utf-8")
         self.assertEqual(names, {"manifest.json", "data.json", "metadata.json", "README.md"})
-        for key in ("materials", "chunks", "audits", "members"):
+        for key in ("materials", "chunks", "members"):
             self.assertEqual(data[key], [])
+        # 治理记录不随范围裁剪：仅图谱包也保留体检记录。
+        self.assertEqual(len(data["audits"]), 1)
+        self.assertEqual(data["audits"][0]["status"], "已应用")
         self.assertEqual(data["users"], {})
         self.assertEqual(data["graph"]["name"], "")
         self.assertEqual(len(data["nodes"]), 2)
@@ -2851,7 +2924,7 @@ class KGTransferTest(unittest.TestCase):
         gid = result["graph_id"]
         self.assertEqual(result["counts"], {
             "materials": 0, "chunks": 0, "nodes": 2,
-            "edges": 1, "audits": 0, "members": 0})
+            "edges": 1, "audits": 1, "members": 0})
         self.assertEqual(self.target.execute(
             "SELECT COUNT(*) FROM kg_materials WHERE graph_id=?", (gid,)).fetchone()[0], 0)
         nodes = {row["name"]: row for row in self.target.execute(
@@ -2865,6 +2938,83 @@ class KGTransferTest(unittest.TestCase):
         self.assertEqual(edge["dst_id"], nodes["电子守恒"]["id"])
         self.assertEqual(edge["source_materials"], "")
         self.assertEqual(edge["evidence"], "教材原文")
+        audit = self.target.execute(
+            "SELECT * FROM kg_audits WHERE graph_id=?", (gid,)).fetchone()
+        self.assertIsNotNone(audit)
+        self.assertEqual(audit["status"], "已应用")
+        self.assertIsNone(audit["operation_id"])
+        self.assertEqual(audit["created_by"], 20)
+        suggestion = json.loads(audit["suggestions"])[0]
+        self.assertEqual(suggestion["keep_id"], nodes["氧化还原"]["id"])
+        self.assertEqual(suggestion["node_ids"],
+                         [nodes["氧化还原"]["id"], nodes["电子守恒"]["id"]])
+        self.assertEqual(self.target.execute(
+            "SELECT COUNT(*) FROM ai_operations WHERE resource_key=?",
+            (f"knowledge_graph:{gid}",)).fetchone()[0], 0)
+
+    def test_export_import_keeps_governance_and_usage_for_both_scopes(self):
+        con = self.source
+        con.execute(
+            "INSERT INTO kg_cycle_runs(graph_id,status,suggestions,created_by)"
+            " VALUES(7,'待确认',?,2)",
+            (json.dumps([{"action": "reverse_edge", "edge_id": 41,
+                          "reason": "方向反了"}], ensure_ascii=False),))
+        run_id = con.execute(
+            "INSERT INTO kg_dedup_runs(graph_id,status,groups,created_by)"
+            " VALUES(7,'待确认','[]',2)").lastrowid
+        con.execute(
+            "INSERT INTO kg_dedup_groups(run_id,group_index,fingerprint,node_ids,"
+            "member_names,status) VALUES(?,0,'fp',?,'氧化还原/电子守恒','pending')",
+            (run_id, json.dumps([31, 32])))
+        operation_id = con.execute(
+            "INSERT INTO ai_operations(teacher_id,operation_type,material_id,model,"
+            "status,started_at) VALUES(2,'kg_build',11,'model-a','success',"
+            "'2026-01-02 03:00:00')").lastrowid
+        con.execute(
+            "INSERT INTO ai_usage_events(operation_id,attempt,model,debug_json,"
+            "prompt_tokens,completion_tokens,cached_tokens,total_tokens,status)"
+            " VALUES(?,1,'model-a',?,100,20,40,120,'success')",
+            (operation_id, json.dumps({"url": "https://api.example.com/v1/chat"})))
+        con.commit()
+
+        for scope in ("full", "graph"):
+            package = os.path.join(self.temp.name, f"governance-{scope}.zip")
+            manifest = kg_transfer.export_graph(
+                self.source, 7, self.source_upload, package, scope=scope)
+            self.assertEqual(manifest["counts"]["kg_cycle_runs"], 1)
+            self.assertEqual(manifest["counts"]["kg_dedup_runs"], 1)
+            self.assertEqual(manifest["counts"]["kg_dedup_groups"], 1)
+            self.assertEqual(manifest["counts"]["ai_operations"], 1)
+            self.assertEqual(manifest["counts"]["ai_usage_events"], 1)
+            result = kg_transfer.import_graph(
+                self.target, package, self.target_upload, 20,
+                name=f"治理导入-{scope}")
+            gid = result["graph_id"]
+            self.assertEqual(self.target.execute(
+                "SELECT COUNT(*) FROM kg_cycle_runs WHERE graph_id=?",
+                (gid,)).fetchone()[0], 1)
+            self.assertEqual(self.target.execute(
+                "SELECT COUNT(*) FROM kg_dedup_runs WHERE graph_id=?",
+                (gid,)).fetchone()[0], 1)
+            groups = self.target.execute(
+                "SELECT g.node_ids FROM kg_dedup_groups g JOIN kg_dedup_runs r"
+                " ON r.id=g.run_id WHERE r.graph_id=?", (gid,)).fetchall()
+            self.assertEqual(len(groups), 1)
+            new_nodes = {row["name"]: row["id"] for row in self.target.execute(
+                "SELECT id,name FROM kg_nodes WHERE graph_id=?", (gid,))}
+            self.assertEqual(json.loads(groups[0]["node_ids"]),
+                             [new_nodes["氧化还原"], new_nodes["电子守恒"]])
+            events = self.target.execute(
+                "SELECT e.model,e.prompt_tokens,e.completion_tokens,e.cached_tokens,"
+                " e.total_tokens FROM ai_usage_events e JOIN ai_operations o"
+                " ON o.id=e.operation_id WHERE o.resource_key=?",
+                (f"knowledge_graph:{gid}",)).fetchall()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["model"], "model-a")
+            self.assertEqual(
+                (events[0]["prompt_tokens"], events[0]["completion_tokens"],
+                 events[0]["cached_tokens"], events[0]["total_tokens"]),
+                (100, 20, 40, 120))
 
     def test_cli_status_export_and_import(self):
         source_db = os.path.join(self.temp.name, "source.db")

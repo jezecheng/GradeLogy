@@ -29,6 +29,8 @@
 {% set chosen = hw.scope_selected|fromjson or [] %}
 {% set grade_ready = hw.answer_pdf and cands and chosen %}
 {% set scope_busy = scope_operation and scope_operation.status in ('queued', 'running') %}
+{% set draft_ns = namespace(count=0) %}
+{% for s in subs %}{% if s.report_md and not s.report_published %}{% set draft_ns.count = draft_ns.count + 1 %}{% endif %}{% endfor %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('course_detail', cid=course.id) }}">← 返回 {{ course.name }}</a>
 </nav>
@@ -41,6 +43,15 @@
     <h2>提交与批阅（{{ subs|length }} 份）</h2>
     <button type="button" class="small" data-dialog-open="upload-for-dialog">代学生上传</button>
   </div>
+  {% if draft_ns.count %}
+  <form method="post" action="{{ url_for('lecture_reports_publish', hid=hw.id) }}"
+        id="batch-publish-form" class="batch-publish-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="small"><input type="checkbox" data-batch-all> 全选可发布的草稿（{{ draft_ns.count }} 份）</label>
+    <button type="submit" class="small" data-batch-submit disabled>一键发布所选报告</button>
+    <span class="muted small" data-batch-status>勾选后可一次发布多位学生的报告与逐题批改；仅完成人工复核或已跳过复核的草稿可选。</span>
+  </form>
+  {% endif %}
   {% if not grade_ready %}
   <button type="button" class="ghost small" data-open-details="lecture-preparation">完成批阅准备</button>
   <p class="muted small">{% if not hw.answer_pdf %}上传教师版标准答案 PDF 后才能使用 AI 批阅。{% elif not cands %}请先在「作业范围」选择教师版页码并保存，生成题目清单。{% else %}请先在「作业范围」勾选本讲题目并保存，AI 批阅才会执行。{% endif %}</p>
@@ -92,6 +103,15 @@
   {% set grading_active = job_status in ('queued', 'running') %}
   <div class="sub-card" data-submission-row data-search="{{ s.display_name }} {{ s.username }}">
     <div class="sub-head">
+      {% if s.report_md and not s.report_published %}
+      {% set publish_ready = not grading_active and s.report_job_status not in ('queued', 'running')
+         and s.n_questions and (s.review_skipped or s.n_reviewed >= s.n_questions) %}
+      <label class="batch-select" title="{% if publish_ready %}勾选这份报告一起发布{% elif grading_active %}AI 正在批阅，完成后才能发布{% elif s.report_job_status in ('queued', 'running') %}评阅报告正在生成{% elif not s.n_questions %}还没有逐题批阅结果{% else %}全部题目完成人工复核后才能发布{% endif %}">
+        <input type="checkbox" name="submission_id" value="{{ s.id }}" form="batch-publish-form"
+               data-batch-publish {% if not publish_ready %}disabled{% endif %}>
+        选择
+      </label>
+      {% endif %}
       <strong>{{ s.display_name }}</strong>
       <span class="muted">{{ s.username }} · {{ s.created_at|localtime }}</span>
       <span class="tag tag-{{ s.status }}">{{ s.status }}</span>
@@ -909,6 +929,58 @@
       });
     });
   });
+})();
+// 批量发布草稿报告：勾选多位学生后一次发布，已发布的不会被撤回
+(function () {
+  var form = document.getElementById('batch-publish-form');
+  if (!form) return;
+  var boxes = Array.prototype.slice.call(
+    document.querySelectorAll('input[data-batch-publish]'));
+  var all = form.querySelector('[data-batch-all]');
+  var submit = form.querySelector('[data-batch-submit]');
+  var statusText = form.querySelector('[data-batch-status]');
+  function usable() {
+    return boxes.filter(function (b) { return !b.disabled; });
+  }
+  function picked() {
+    return boxes.filter(function (b) { return b.checked && !b.disabled; });
+  }
+  function refresh() {
+    var count = picked().length;
+    if (submit) {
+      submit.disabled = count === 0;
+      submit.textContent = count ? '一键发布所选 ' + count + ' 份报告' : '一键发布所选报告';
+    }
+    var enabled = usable();
+    if (all) {
+      all.checked = enabled.length > 0 && count === enabled.length;
+      all.indeterminate = count > 0 && count < enabled.length;
+    }
+    if (statusText) {
+      statusText.textContent = count
+        ? '将发布 ' + count + ' 份报告；学生端立即可见。'
+        : '勾选后可一次发布多位学生的报告与逐题批改；仅完成人工复核或已跳过复核的草稿可选。';
+    }
+  }
+  boxes.forEach(function (b) { b.addEventListener('change', refresh); });
+  if (all) all.addEventListener('change', function () {
+    usable().forEach(function (b) { b.checked = all.checked; });
+    refresh();
+  });
+  form.addEventListener('submit', function (e) {
+    var count = picked().length;
+    if (!count) { e.preventDefault(); return; }
+    if (form.dataset.confirmed === '1') return;
+    e.preventDefault();
+    confirmDialog('将向 ' + count + ' 位学生发布评阅报告和逐题批改结果，学生端立即可见。确定发布吗？',
+                  '一键发布').then(function (ok) {
+      if (!ok) return;
+      form.dataset.confirmed = '1';
+      busyOn(submit, '发布中…');
+      form.submit();
+    });
+  });
+  refresh();
 })();
 (function () {
   var status = document.getElementById('scope-build-status');

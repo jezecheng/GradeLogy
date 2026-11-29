@@ -283,6 +283,12 @@ td.right > * + * { margin-left: 10px; }
 .sub-card { border: 1px solid #eef0f3; border-radius: 8px; padding: 14px; margin-bottom: 14px; }
 .sub-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .sub-head form { margin-left: auto; }
+.batch-publish-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; margin: 0 0 12px; background: #f7f9fc;
+  border: 1px solid #e6ebf2; border-radius: 8px; }
+.batch-publish-form input[type="checkbox"], .batch-select input[type="checkbox"] { width: auto; }
+.batch-select { display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; color: #4a5563; white-space: nowrap; }
 .student-report-action { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .student-report-button { display: inline-flex; align-items: center; justify-content: center;
   padding: 7px 12px; border-radius: 6px; background: #1456f0; color: #fff;

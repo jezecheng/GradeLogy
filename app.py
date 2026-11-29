@@ -899,6 +899,34 @@ def require_password_change():
     return redirect(url_for("change_password"))
 
 
+# 图谱治理中会修改数据或再次调用 AI 的入口；有任务进行时统一拒绝。
+_KG_GOVERNANCE_ENDPOINTS = {
+    "knowledge_graph_audit_run", "knowledge_graph_audit_apply",
+    "knowledge_graph_audit_rollback", "knowledge_graph_audit_discard",
+    "knowledge_graph_dedup_run", "knowledge_graph_dedup_resume",
+    "knowledge_graph_dedup_check", "knowledge_graph_dedup_apply",
+    "knowledge_graph_dedup_rollback", "knowledge_graph_dedup_discard",
+    "knowledge_graph_relevance_run", "knowledge_graph_relevance_resume",
+    "knowledge_graph_relevance_apply", "knowledge_graph_relevance_discard",
+    "knowledge_graph_relevance_rollback",
+    "knowledge_graph_cycle_run", "knowledge_graph_cycle_apply",
+    "knowledge_graph_cycle_discard", "knowledge_graph_cycle_rollback",
+    "knowledge_graph_category_run", "knowledge_graph_category_apply",
+    "knowledge_graph_category_rollback", "knowledge_graph_category_discard",
+}
+
+
+@_routes.before_request
+def block_kg_governance_while_busy():
+    """同一图谱有任务排队或执行时，不允许再发起或应用其他治理操作。"""
+    if not g.user or request.endpoint not in _KG_GOVERNANCE_ENDPOINTS:
+        return None
+    gid = (request.view_args or {}).get("gid")
+    if not gid:
+        return None
+    return _kg_busy_redirect(get_db(), gid)
+
+
 def login_required(f):
     @wraps(f)
     def wrapper(*a, **kw):
@@ -4252,16 +4280,63 @@ def _kg_db_usage(db, graph_id):
     return items, total
 
 
+_KG_OPERATION_LABELS = {
+    "kg_build": "建图",
+    "kg_audit": "图谱体检",
+    "kg_dedup": "智能去重",
+    "kg_category": "分类重构",
+    "kg_relevance": "无关性分析",
+    "kg_cycle": "成环分析",
+}
+
+
+def _kg_running_task(db, graph_id):
+    """返回该图谱正在排队或执行的 AI 任务名称；没有则返回空串。"""
+    row = db.execute(
+        "SELECT operation_type FROM ai_operations"
+        " WHERE status IN ('queued','running') AND (resource_key=?"
+        " OR material_id IN (SELECT id FROM kg_materials WHERE graph_id=?))"
+        " ORDER BY id DESC LIMIT 1",
+        (f"knowledge_graph:{graph_id}", graph_id)).fetchone()
+    if row:
+        return _KG_OPERATION_LABELS.get(row["operation_type"], "AI 任务")
+    building = db.execute(
+        "SELECT 1 FROM kg_materials WHERE graph_id=? AND status IN (?,?) LIMIT 1",
+        (graph_id, kg_utils.STATUS_PENDING, kg_utils.STATUS_BUILDING)).fetchone()
+    return "建图" if building else ""
+
+
+def _kg_busy_redirect(db, graph_id):
+    """有任务进行时拒绝其他治理操作；返回重定向响应或 None。"""
+    busy = _kg_running_task(db, graph_id)
+    if not busy:
+        return None
+    flash(f"该图谱正在{busy}，完成前不能执行其他治理操作。")
+    return redirect(url_for("knowledge_graph_detail", gid=graph_id))
+
+
+def _kg_count_text(value):
+    return f"{int(value):,}" if value is not None else "0"
+
+
+def _kg_api_label(url):
+    """把请求 URL 归一成接口地址，例如 https://api.deepseek.com。"""
+    if not url:
+        return "未记录接口"
+    from urllib.parse import urlsplit
+    parts = urlsplit(str(url))
+    if not parts.scheme or not parts.netloc:
+        return str(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def _kg_metrics(db, graph_id):
-    """图谱空间占用、累计建图耗时、token 与涉及过的模型。"""
+    """图谱空间占用、累计建图耗时与全部 token 用量（按接口与模型分组）。"""
+    # 建图操作由 material_id 关联；治理操作统一使用 resource_key 关联。
     usage_sql = (
-        "o.material_id IN (SELECT id FROM kg_materials WHERE graph_id=?)"
-        " OR o.id IN (SELECT operation_id FROM kg_audits"
-        " WHERE graph_id=? AND operation_id IS NOT NULL)"
-        " OR o.id IN (SELECT operation_id FROM kg_cycle_runs"
-        " WHERE graph_id=? AND operation_id IS NOT NULL)"
-        " OR o.id IN (SELECT operation_id FROM kg_category_maps"
-        " WHERE graph_id=? AND operation_id IS NOT NULL)")
+        "(o.resource_key=? OR o.material_id IN"
+        " (SELECT id FROM kg_materials WHERE graph_id=?))")
+    usage_params = (f"knowledge_graph:{graph_id}", graph_id)
     material = db.execute(
         "SELECT COALESCE(SUM(size),0) AS bytes,"
         " COALESCE(SUM(CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL"
@@ -4269,14 +4344,36 @@ def _kg_metrics(db, graph_id):
         " ELSE 0 END),0) AS seconds"
         " FROM kg_materials WHERE graph_id=?", (graph_id,)).fetchone()
     usage = db.execute(
-        "SELECT SUM(e.total_tokens) AS tokens FROM ai_usage_events e"
-        " JOIN ai_operations o ON o.id=e.operation_id WHERE " + usage_sql,
-        (graph_id, graph_id, graph_id, graph_id)).fetchone()
-    models = [row["model"] for row in db.execute(
-        "SELECT DISTINCT o.model FROM ai_operations o WHERE o.model<>'' AND ("
-        + usage_sql + ") ORDER BY o.model",
-        (graph_id, graph_id, graph_id, graph_id))]
-    tokens = usage["tokens"] if usage else None
+        "SELECT SUM(e.prompt_tokens) AS prompt_tokens,"
+        " SUM(e.completion_tokens) AS completion_tokens,"
+        " SUM(e.cached_tokens) AS cached_tokens,"
+        " SUM(e.total_tokens) AS total_tokens,"
+        " COUNT(*) AS requests"
+        " FROM ai_usage_events e JOIN ai_operations o ON o.id=e.operation_id"
+        " WHERE " + usage_sql, usage_params).fetchone()
+    usage_rows = []
+    for row in db.execute(
+            "SELECT CASE WHEN json_valid(e.debug_json)"
+            " THEN json_extract(e.debug_json,'$.url') END AS api_url,"
+            " COALESCE(NULLIF(e.model,''), o.model, '') AS model_name,"
+            " COUNT(*) AS requests,"
+            " SUM(e.prompt_tokens) AS prompt_tokens,"
+            " SUM(e.completion_tokens) AS completion_tokens,"
+            " SUM(e.cached_tokens) AS cached_tokens,"
+            " SUM(e.total_tokens) AS total_tokens"
+            " FROM ai_usage_events e JOIN ai_operations o ON o.id=e.operation_id"
+            " WHERE " + usage_sql +
+            " GROUP BY 1, 2 ORDER BY total_tokens DESC, requests DESC",
+            usage_params).fetchall():
+        usage_rows.append({
+            "api": _kg_api_label(row["api_url"]),
+            "model": row["model_name"] or "未记录模型",
+            "requests": _kg_count_text(row["requests"]),
+            "input_text": _kg_count_text(row["prompt_tokens"]),
+            "output_text": _kg_count_text(row["completion_tokens"]),
+            "cached_text": _kg_count_text(row["cached_tokens"]),
+            "total_text": _kg_count_text(row["total_tokens"]),
+        })
     db_items, db_bytes = _kg_db_usage(db, graph_id)
     file_bytes = material["bytes"] or 0
     return {
@@ -4286,8 +4383,12 @@ def _kg_metrics(db, graph_id):
         "db_rows": db_items,
         "duration_text": (_kg_duration_text(material["seconds"])
                           if material["seconds"] else "—"),
-        "tokens_text": f"{int(tokens):,}" if tokens is not None else "—",
-        "models_text": "、".join(models) if models else "—",
+        "tokens_text": _kg_count_text(usage["total_tokens"]),
+        "input_text": _kg_count_text(usage["prompt_tokens"]),
+        "output_text": _kg_count_text(usage["completion_tokens"]),
+        "cached_text": _kg_count_text(usage["cached_tokens"]),
+        "requests_text": _kg_count_text(usage["requests"]),
+        "usage_rows": usage_rows,
     }
 
 
@@ -4344,7 +4445,8 @@ def _kg_build_worker_in_context(graph_id, material_id, teacher_id):
                             db.commit()
                             return
                         operation = _start_ai_operation(
-                            teacher_id, "kg_build", model, material_id=material_id)
+                            teacher_id, "kg_build", model, material_id=material_id,
+                            resource_key=f"knowledge_graph:{graph_id}")
                         try:
                             result = kg_utils.build_material(
                                 db, material_id, api_url, api_key, model,
@@ -4801,6 +4903,7 @@ def knowledge_graph_detail(gid):
         "SELECT id,status,error FROM ai_operations WHERE operation_type='kg_cycle' "
         "AND resource_key=? ORDER BY id DESC LIMIT 1", (f"knowledge_graph:{gid}",)).fetchone()
     role = _kg_role(graph)
+    governance_busy = _kg_running_task(db, gid)
     members = db.execute(
         "SELECT m.user_id, m.role, u.username, u.display_name FROM kg_members m"
         " JOIN users u ON u.id=m.user_id WHERE m.graph_id=? ORDER BY m.role, u.display_name",
@@ -4829,6 +4932,7 @@ def knowledge_graph_detail(gid):
         graph_relevance_operation=graph_relevance_operation,
         cycle_runs=cycle_runs,
         graph_cycle_operation=graph_cycle_operation,
+        governance_busy=governance_busy,
         archived_count=sum(1 for m in materials if m.get("archived_at")),
         archived_savings=kg_archive.archive_savings(materials),
         metrics=_kg_metrics(db, gid),
@@ -7631,6 +7735,80 @@ def submission_report_publish(sid):
     flash("评阅报告和逐题批改已一并发布，学生可在「我的学习」里查看。"
           if publish else "报告和逐题批改已撤回，学生不再可见。")
     return redirect(url_for("submission_report", sid=sid))
+
+
+@_routes.route("/lecture/<oid:hid>/reports/publish", methods=["POST"])
+@role_required("teacher")
+def lecture_reports_publish(hid):
+    """讲次页勾选多份草稿报告后，一次性发布给对应学生。"""
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        abort(404)
+    own_course(hw["course_id"])
+
+    ids = []
+    for raw in request.form.getlist("submission_id"):
+        try:
+            sid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if sid > 0 and sid not in ids:
+            ids.append(sid)
+    if not ids:
+        flash("请先勾选要发布的学生报告。")
+        return redirect(url_for("lecture_detail", hid=hid))
+
+    published, skipped = [], []
+    for sid in ids:
+        sub = db.execute(
+            "SELECT s.*,u.display_name FROM submissions s JOIN users u ON u.id=s.student_id "
+            "WHERE s.id=? AND s.lecture_id=?", (sid, hid)).fetchone()
+        if not sub:
+            continue
+        name = sub["display_name"]
+        if sub["report_published"]:
+            skipped.append(f"{name}（已发布）")
+            continue
+        report_job = db.execute(
+            "SELECT status FROM ai_operations WHERE submission_id=? "
+            "AND operation_type='report_generate' ORDER BY id DESC LIMIT 1",
+            (sid,)).fetchone()
+        if report_job and report_job["status"] in ("queued", "running"):
+            skipped.append(f"{name}（评阅报告正在生成）")
+            continue
+        if not sub["report_md"]:
+            skipped.append(f"{name}（还没有评阅报告）")
+            continue
+        rows = db.execute("SELECT COUNT(*),SUM(reviewed=0) FROM questions WHERE submission_id=?",
+                          (sid,)).fetchone()
+        if not rows[0] or (rows[1] and not sub["review_skipped"]):
+            skipped.append(f"{name}（人工复核未完成）")
+            continue
+        operation = latest_operation(db, sid)
+        if operation and operation["status"] in ("queued", "running"):
+            skipped.append(f"{name}（批阅任务未完成）")
+            continue
+        db.execute("UPDATE submissions SET report_published=1,status='已批改' WHERE id=?",
+                   (sid,))
+        published.append(sub)
+
+    db.commit()
+    for sub in published:
+        refreshed = db.execute("SELECT * FROM submissions WHERE id=?", (sub["id"],)).fetchone()
+        try:
+            _update_student_weak_points(db, refreshed)
+        except Exception:
+            log.exception("更新学生薄弱点失败 submission=%s", sub["id"])
+
+    if published:
+        names = "、".join(sub["display_name"] for sub in published)
+        flash(f"已向 {len(published)} 位学生发布评阅报告和逐题批改：{names}。")
+    if skipped:
+        flash("以下报告未发布：" + "；".join(skipped) + "。")
+    if not published and not skipped:
+        flash("没有找到可发布的报告，请刷新页面后重试。")
+    return redirect(url_for("lecture_detail", hid=hid))
 
 
 @_routes.route("/submission/<oid:sid>/report/save", methods=["POST"])
