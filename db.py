@@ -470,6 +470,22 @@ CREATE TABLE IF NOT EXISTS kg_relevance_runs(
   finished_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_kg_relevance_runs_graph
   ON kg_relevance_runs(graph_id, id);
+-- 成环修复：AI 针对前置关系成环给出反向/删除建议，逐条确认后应用，应用前保存快照
+CREATE TABLE IF NOT EXISTS kg_cycle_runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  graph_id INTEGER NOT NULL REFERENCES knowledge_graphs(id),
+  status TEXT NOT NULL DEFAULT '待确认',
+  model TEXT DEFAULT '',
+  error TEXT DEFAULT '',
+  suggestions TEXT DEFAULT '[]',
+  rejected TEXT DEFAULT '[]',
+  snapshot TEXT DEFAULT '',
+  operation_id INTEGER,
+  created_by INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  applied_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_kg_cycle_runs_graph
+  ON kg_cycle_runs(graph_id, id);
 -- 图谱协作：manage 可改名/删除/管理成员，edit 可加语料与改关系，use 可在自己的课程中引入
 CREATE TABLE IF NOT EXISTS kg_members(
   graph_id INTEGER NOT NULL REFERENCES knowledge_graphs(id),
@@ -771,6 +787,10 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
                     "AND operation_type='kg_relevance'",
                     ("服务重启，无关性分析已中断，可点击「继续分析」从未完成的批次续跑",))
+        con.execute("UPDATE ai_operations SET status='failed', error=?, "
+                    "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
+                    "AND operation_type='kg_cycle'",
+                    ("服务重启，成环分析已中断，可重新点击「让 AI 分析成环并给建议」",))
         con.execute("UPDATE ai_operations SET status='failed', error=?, "
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
                     "AND operation_type<>'kg_build'",

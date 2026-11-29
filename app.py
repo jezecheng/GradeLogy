@@ -699,6 +699,9 @@ SYSTEM_PROMPT_CATALOG = (
     {"kind": "kg_relevance", "name": "知识图谱无关性分析提示词", "category": "知识图谱治理",
      "replaceable": False, "content": kg_relevance_utils.RELEVANCE_PROMPT,
      "hint": "分批分析概念与本学科是否无关时调用。"},
+    {"kind": "kg_cycle", "name": "知识图谱成环修复提示词", "category": "知识图谱治理",
+     "replaceable": False, "content": kg_utils.CYCLE_PROMPT,
+     "hint": "前置关系成环时，给出反向/删除关系的修复建议。"},
     {"kind": "price_ocr", "name": "价目截图识别提示词", "category": "系统维护",
      "replaceable": False, "content": ai_routes.PRICE_IMAGE_PROMPT,
      "hint": "管理员上传模型价目截图、自动识别价格时调用。"},
@@ -4226,6 +4229,11 @@ KG_DB_TABLES = (
      "+LENGTH(error)+LENGTH(suggestions)+LENGTH(rejected)+LENGTH(snapshot)"
      "+LENGTH(created_at)+LENGTH(COALESCE(applied_at,''))+56),0) AS b"
      " FROM kg_audits WHERE graph_id=?"),
+    ("成环修复", "kg_cycle_runs",
+     "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(status)+LENGTH(model)"
+     "+LENGTH(error)+LENGTH(suggestions)+LENGTH(rejected)+LENGTH(snapshot)"
+     "+LENGTH(created_at)+LENGTH(COALESCE(applied_at,''))+56),0) AS b"
+     " FROM kg_cycle_runs WHERE graph_id=?"),
     ("协作成员", "kg_members",
      "SELECT COUNT(*) AS n, COUNT(*)*40 AS b FROM kg_members WHERE graph_id=?"),
 )
@@ -4250,6 +4258,8 @@ def _kg_metrics(db, graph_id):
         "o.material_id IN (SELECT id FROM kg_materials WHERE graph_id=?)"
         " OR o.id IN (SELECT operation_id FROM kg_audits"
         " WHERE graph_id=? AND operation_id IS NOT NULL)"
+        " OR o.id IN (SELECT operation_id FROM kg_cycle_runs"
+        " WHERE graph_id=? AND operation_id IS NOT NULL)"
         " OR o.id IN (SELECT operation_id FROM kg_category_maps"
         " WHERE graph_id=? AND operation_id IS NOT NULL)")
     material = db.execute(
@@ -4261,10 +4271,11 @@ def _kg_metrics(db, graph_id):
     usage = db.execute(
         "SELECT SUM(e.total_tokens) AS tokens FROM ai_usage_events e"
         " JOIN ai_operations o ON o.id=e.operation_id WHERE " + usage_sql,
-        (graph_id, graph_id, graph_id)).fetchone()
+        (graph_id, graph_id, graph_id, graph_id)).fetchone()
     models = [row["model"] for row in db.execute(
         "SELECT DISTINCT o.model FROM ai_operations o WHERE o.model<>'' AND ("
-        + usage_sql + ") ORDER BY o.model", (graph_id, graph_id, graph_id))]
+        + usage_sql + ") ORDER BY o.model",
+        (graph_id, graph_id, graph_id, graph_id))]
     tokens = usage["tokens"] if usage else None
     db_items, db_bytes = _kg_db_usage(db, graph_id)
     file_bytes = material["bytes"] or 0
@@ -4646,6 +4657,8 @@ def _kg_dedup_view(row):
     for group in groups:
         group["action_label"] = kg_dedup_utils.DEDUP_ACTION_LABEL.get(
             group.get("action"), group.get("action") or "")
+    # 待处理簇默认按 AI 置信度降序排列，便于优先核对把握更高的合并建议。
+    groups.sort(key=lambda g: g.get("confidence") or 0, reverse=True)
     status = row["status"]
     return {
         "id": row["id"], "status": status,
@@ -4678,6 +4691,8 @@ def _kg_relevance_view(row):
         progress = {}
     if not isinstance(items, list):
         items = []
+    # 待处理项默认按 AI 置信度降序排列，便于优先核对把握更高的摘除建议。
+    items.sort(key=lambda it: it.get("confidence") or 0, reverse=True)
     status = row["status"]
     return {
         "id": row["id"], "status": status,
@@ -4689,6 +4704,31 @@ def _kg_relevance_view(row):
         "operation_id": row["operation_id"] or 0,
         "progress": progress,
         "resumable": kg_relevance_utils.run_is_resumable(status, progress),
+    }
+
+
+def _kg_cycle_view(row):
+    """把一条成环修复记录转成模板可直接渲染的结构。"""
+    try:
+        items = json.loads(row["suggestions"] or "[]")
+    except (TypeError, ValueError):
+        items = []
+    try:
+        rejected = json.loads(row["rejected"] or "[]")
+    except (TypeError, ValueError):
+        rejected = []
+    if not isinstance(items, list):
+        items = []
+    # 待处理建议默认按 AI 置信度降序，优先核对把握更高的修复。
+    items.sort(key=lambda it: it.get("confidence") or 0, reverse=True)
+    return {
+        "id": row["id"], "status": row["status"],
+        "model": row["model"] or "", "error": row["error"] or "",
+        "created_at": _localtime(row["created_at"]),
+        "applied_at": _localtime(row["applied_at"]) if row["applied_at"] else "",
+        "items": items, "rejected": rejected if isinstance(rejected, list) else [],
+        "has_snapshot": bool(row["snapshot"]),
+        "operation_id": row["operation_id"] or 0,
     }
 
 
@@ -4754,6 +4794,12 @@ def knowledge_graph_detail(gid):
     graph_relevance_operation = db.execute(
         "SELECT id,status,error FROM ai_operations WHERE operation_type='kg_relevance' "
         "AND resource_key=? ORDER BY id DESC LIMIT 1", (f"knowledge_graph:{gid}",)).fetchone()
+    cycle_runs = [_kg_cycle_view(row) for row in db.execute(
+        "SELECT * FROM kg_cycle_runs WHERE graph_id=? ORDER BY id DESC LIMIT 3",
+        (gid,)).fetchall()]
+    graph_cycle_operation = db.execute(
+        "SELECT id,status,error FROM ai_operations WHERE operation_type='kg_cycle' "
+        "AND resource_key=? ORDER BY id DESC LIMIT 1", (f"knowledge_graph:{gid}",)).fetchone()
     role = _kg_role(graph)
     members = db.execute(
         "SELECT m.user_id, m.role, u.username, u.display_name FROM kg_members m"
@@ -4781,6 +4827,8 @@ def knowledge_graph_detail(gid):
         dedup_batch=kg_dedup_utils.DEDUP_APPLY_BATCH,
         relevances=relevances,
         graph_relevance_operation=graph_relevance_operation,
+        cycle_runs=cycle_runs,
+        graph_cycle_operation=graph_cycle_operation,
         archived_count=sum(1 for m in materials if m.get("archived_at")),
         archived_savings=kg_archive.archive_savings(materials),
         metrics=_kg_metrics(db, gid),
@@ -5893,6 +5941,176 @@ def knowledge_graph_relevance_rollback(gid, rid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
+def _kg_cycle_run(gid, rid):
+    row = get_db().execute(
+        "SELECT * FROM kg_cycle_runs WHERE id=? AND graph_id=?",
+        (rid, gid)).fetchone()
+    if not row:
+        abort(404)
+    return row
+
+
+@_routes.route("/knowledge-graphs/<oid:gid>/cycles/analyze", methods=["POST"])
+@role_required("teacher", "admin")
+def knowledge_graph_cycle_run(gid):
+    """针对前置关系成环，让模型逐环给出反向/删除建议：异步执行，结果存 kg_cycle_runs。"""
+    _kg_graph(gid, edit=True)
+    db = get_db()
+    if not kg_utils.prerequisite_cycles(db, gid):
+        flash("当前没有前置关系成环，无需分析")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
+    if err:
+        db.execute(
+            "INSERT INTO kg_cycle_runs(graph_id,status,model,error,created_by)"
+            " VALUES(?,?,?,?,?)",
+            (gid, kg_utils.AUDIT_FAILED, "", err, g.user["id"]))
+        db.commit()
+        flash(f"成环分析未执行：{err}")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_kg_audit")
+    created_by = g.user["id"]
+
+    def runner(database, operation):
+        try:
+            suggestions, rejected, run_err = kg_utils.analyze_cycles(
+                database, gid, api_url, api_key, model,
+                usage_hook=operation["usage_hook"], max_tokens=max_tokens)
+        except Exception as e:  # noqa: BLE001
+            run_err = str(e)
+            kg_log.exception("知识图谱成环分析失败 graph=%s", gid)
+            suggestions, rejected = [], []
+        status = (kg_utils.AUDIT_FAILED if run_err
+                  else (kg_utils.AUDIT_PENDING if suggestions else kg_utils.AUDIT_CLEAN))
+        database.execute(
+            "INSERT INTO kg_cycle_runs(graph_id,status,model,error,suggestions,"
+            "rejected,operation_id,created_by) VALUES(?,?,?,?,?,?,?,?)",
+            (gid, status, model, (run_err or "")[:500],
+             json.dumps(suggestions, ensure_ascii=False),
+             json.dumps(rejected, ensure_ascii=False), operation["id"],
+             created_by))
+        database.commit()
+        kg_log.info("知识图谱成环分析 user=#%s graph=%s status=%s 建议=%s 拦截=%s",
+                    created_by, gid, status, len(suggestions), len(rejected))
+        _finish_ai_operation(operation, "failed" if run_err else "success", run_err)
+
+    operation, queue_err = _ai_task_queue.submit(
+        g.user["id"], "kg_cycle", model=model, runner=runner,
+        resource_key=f"knowledge_graph:{gid}", dedup_key=f"kg_cycle|{gid}")
+    if queue_err:
+        flash(queue_err)
+    else:
+        flash("成环分析已加入后台队列，可离开当前页面。")
+    return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+
+@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/apply", methods=["POST"])
+@role_required("teacher", "admin")
+def knowledge_graph_cycle_apply(gid, rid):
+    """应用选中的成环修复建议：反向或删除关系，剩余建议保留待确认。"""
+    _kg_graph(gid, edit=True)
+    db = get_db()
+    run = _kg_cycle_run(gid, rid)
+    if run["status"] != kg_utils.AUDIT_PENDING:
+        flash("该成环分析结果已处理，不能重复应用")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    try:
+        items = json.loads(run["suggestions"] or "[]")
+    except (TypeError, ValueError):
+        items = []
+    if not isinstance(items, list):
+        items = []
+    selected = set()
+    for part in (request.form.get("edge_ids") or "").split(","):
+        try:
+            selected.add(int(part))
+        except (TypeError, ValueError):
+            continue
+    chosen = [item for item in items
+              if not selected or item.get("edge_id") in selected]
+    suggestions = [{"action": item["action"], "edge_id": item["edge_id"],
+                    "reason": item.get("reason") or ""} for item in chosen]
+    if not suggestions:
+        flash("没有可应用的成环修复建议")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    valid, rejected, _ = kg_utils.validate_audit_suggestions(
+        db, gid, suggestions, max_items=len(suggestions))
+    if not valid:
+        flash("这些修复建议未通过校验，请重新分析" + (
+            f"（{rejected[0]['reason']}）" if rejected else ""))
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    snapshot = kg_utils.apply_audit(db, gid, valid, commit=False)
+    applied_ids = {item["edge_id"] for item in valid}
+    remaining = [item for item in items if item.get("edge_id") not in applied_ids]
+    status = kg_utils.AUDIT_APPLIED if not remaining else kg_utils.AUDIT_PENDING
+    saved_snapshot = run["snapshot"] or json.dumps(snapshot, ensure_ascii=False)
+    db.execute(
+        "UPDATE kg_cycle_runs SET status=?,suggestions=?,snapshot=?,"
+        "applied_at=CURRENT_TIMESTAMP WHERE id=?",
+        (status, json.dumps(remaining, ensure_ascii=False), saved_snapshot, rid))
+    db.commit()
+    kg_log.info("应用知识图谱成环修复 user=%s#%s graph=%s run=%s 修复=%s 剩余=%s",
+                g.user["username"], g.user["id"], gid, rid, len(valid), len(remaining))
+    message = [f"已修复 {len(valid)} 处成环"]
+    if rejected:
+        message.append(f"{len(rejected)} 条未通过校验，已保留")
+    message.append(f"剩余 {len(remaining)} 条待确认" if remaining
+                   else "后续没有建图或编辑时可回滚")
+    flash("；".join(message) + "。")
+    return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+
+@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/discard", methods=["POST"])
+@role_required("teacher", "admin")
+def knowledge_graph_cycle_discard(gid, rid):
+    _kg_graph(gid, edit=True)
+    db = get_db()
+    run = _kg_cycle_run(gid, rid)
+    if run["status"] not in (kg_utils.AUDIT_PENDING, kg_utils.AUDIT_FAILED,
+                             kg_utils.AUDIT_CLEAN):
+        flash("该成环分析结果已处理")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    db.execute("UPDATE kg_cycle_runs SET status=? WHERE id=?",
+               ((kg_utils.AUDIT_APPLIED if run["snapshot"]
+                 else kg_utils.AUDIT_DISCARDED), rid))
+    db.commit()
+    flash("已忽略这次成环建议" if not run["snapshot"]
+          else "已忽略剩余成环建议；此前已应用的修复仍可回滚")
+    return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+
+@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/rollback", methods=["POST"])
+@role_required("teacher", "admin")
+def knowledge_graph_cycle_rollback(gid, rid):
+    _kg_graph(gid, edit=True)
+    db = get_db()
+    run = _kg_cycle_run(gid, rid)
+    if run["status"] != kg_utils.AUDIT_APPLIED or not run["snapshot"]:
+        flash("这条成环分析结果没有可回滚的快照")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    later = db.execute(
+        "SELECT id FROM kg_cycle_runs WHERE graph_id=? AND id>? AND status=? LIMIT 1",
+        (gid, rid, kg_utils.AUDIT_APPLIED)).fetchone()
+    if later:
+        flash("之后已有新的成环修复被应用，请先回滚最新的那条")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    try:
+        snapshot = json.loads(run["snapshot"])
+    except (TypeError, ValueError):
+        snapshot = {}
+    try:
+        kg_utils.restore_snapshot(db, gid, snapshot, commit=False)
+    except ValueError as exc:
+        db.rollback()
+        flash(str(exc))
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+    db.execute("UPDATE kg_cycle_runs SET status=? WHERE id=?",
+               (kg_utils.AUDIT_ROLLED_BACK, rid))
+    db.commit()
+    flash("已回滚到成环修复应用前的图谱状态")
+    return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+
 @_routes.route("/knowledge-graphs/<oid:gid>/categories/analyze", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_category_run(gid):
@@ -6070,6 +6288,7 @@ def knowledge_graph_delete(gid):
     db.execute("DELETE FROM kg_audits WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_category_maps WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_relevance_runs WHERE graph_id=?", (gid,))
+    db.execute("DELETE FROM kg_cycle_runs WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_members WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_chunks WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_edges WHERE graph_id=?", (gid,))

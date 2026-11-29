@@ -1447,6 +1447,43 @@ class KGRouteTest(unittest.TestCase):
         con.close()
         self.assertTrue(a)
 
+    def test_dedup_view_sorts_groups_by_confidence_desc(self):
+        groups = [
+            {"node_ids": [1, 2], "keep_id": 1, "keep_name": "低",
+             "member_names": ["低a", "低b"], "confidence": 0.5},
+            {"node_ids": [3, 4], "keep_id": 3, "keep_name": "高",
+             "member_names": ["高a", "高b"], "confidence": 0.95},
+            {"node_ids": [5, 6], "keep_id": 5, "keep_name": "中",
+             "member_names": ["中a", "中b"], "confidence": 0.7},
+        ]
+        row = {
+            "id": 1, "status": "待确认", "model": "m", "error": "",
+            "created_at": "2026-01-01 00:00:00", "applied_at": None,
+            "groups": json.dumps(groups, ensure_ascii=False),
+            "rejected": "[]", "progress": "{}", "snapshot": None,
+            "operation_id": None,
+        }
+        view = app_module._kg_dedup_view(row)
+        self.assertEqual(
+            [g["keep_name"] for g in view["groups"]], ["高", "中", "低"])
+
+    def test_relevance_view_sorts_items_by_confidence_desc(self):
+        items = [
+            {"node_id": 1, "name": "低", "confidence": 0.5, "edge_count": 0},
+            {"node_id": 2, "name": "高", "confidence": 0.95, "edge_count": 1},
+            {"node_id": 3, "name": "中", "confidence": 0.7, "edge_count": 0},
+        ]
+        row = {
+            "id": 1, "status": "待确认", "model": "m", "error": "",
+            "created_at": "2026-01-01 00:00:00", "applied_at": None,
+            "suggestions": json.dumps(items, ensure_ascii=False),
+            "rejected": "[]", "progress": "{}", "snapshot": None,
+            "operation_id": None,
+        }
+        view = app_module._kg_relevance_view(row)
+        self.assertEqual(
+            [it["name"] for it in view["items"]], ["高", "中", "低"])
+
     def _concept(self, graph_id, name, category="概念"):
         con = self._db()
         cur = con.execute(
@@ -2097,6 +2134,61 @@ class KGRouteTest(unittest.TestCase):
         con.close()
         self.assertEqual(audit["status"], kg.AUDIT_FAILED)
         self.assertIn("未配置 AI", audit["error"])
+
+    def test_cycle_run_without_ai_config_records_failure(self):
+        graph = self._create_graph()
+        ids = self._add_graph_nodes(graph["id"], "A", "B")
+        self._add_graph_edge(graph["id"], ids["A"], ids["B"])
+        self._add_graph_edge(graph["id"], ids["B"], ids["A"])
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("", "", "", "未配置 AI")):
+            resp = self.client.post(
+                self.url("knowledge_graph_cycle_run", gid=graph["id"]),
+                data={"_csrf": "test-token"}, follow_redirects=True)
+        self.assertIn("未配置 AI", resp.get_data(as_text=True))
+        con = self._db()
+        run = con.execute("SELECT * FROM kg_cycle_runs WHERE graph_id=?",
+                          (graph["id"],)).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kg.AUDIT_FAILED)
+        self.assertIn("未配置 AI", run["error"])
+
+    def test_cycle_apply_reverse_breaks_cycle_and_rollback(self):
+        graph = self._create_graph()
+        ids = self._add_graph_nodes(graph["id"], "A", "B", "C")
+        self._add_graph_edge(graph["id"], ids["A"], ids["B"])
+        self._add_graph_edge(graph["id"], ids["B"], ids["C"])
+        ca = self._add_graph_edge(graph["id"], ids["C"], ids["A"])  # 形成 A→B→C→A
+        con = self._db()
+        run_id = con.execute(
+            "INSERT INTO kg_cycle_runs(graph_id,status,suggestions,created_by)"
+            " VALUES(?, '待确认', ?, 2)",
+            (graph["id"], json.dumps([{
+                "action": "reverse_edge", "edge_id": ca,
+                "reason": "方向反了", "label": "反转关系", "confidence": 0.8}],
+                ensure_ascii=False))).lastrowid
+        con.commit()
+        con.close()
+
+        self._post("knowledge_graph_cycle_apply", data={"edge_ids": str(ca)},
+                   gid=graph["id"], rid=run_id)
+        con = self._db()
+        run = con.execute("SELECT * FROM kg_cycle_runs WHERE id=?", (run_id,)).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kg.AUDIT_APPLIED)
+        self.assertTrue(run["snapshot"])
+        html = self.client.get(
+            self.url("knowledge_graph_detail", gid=graph["id"])).get_data(as_text=True)
+        self.assertNotIn("前置关系成环", html)
+
+        self._post("knowledge_graph_cycle_rollback", gid=graph["id"], rid=run_id)
+        con = self._db()
+        run = con.execute("SELECT * FROM kg_cycle_runs WHERE id=?", (run_id,)).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kg.AUDIT_ROLLED_BACK)
+        html = self.client.get(
+            self.url("knowledge_graph_detail", gid=graph["id"])).get_data(as_text=True)
+        self.assertIn("发现 1 处前置关系成环", html)
 
     def test_category_run_without_ai_config_records_failure(self):
         graph = self._create_graph()

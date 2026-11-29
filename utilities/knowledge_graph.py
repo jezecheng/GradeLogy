@@ -890,6 +890,80 @@ def analyze_graph(db, graph_id, api_url, api_key, model, usage_hook=None,
     return validate_audit_suggestions(db, graph_id, data.get("suggestions"))
 
 
+CYCLE_PROMPT = """你是学科知识图谱的审校专家。系统检测到若干「前置关系」成环，导致依赖顺序无法成立。
+请针对每个环给出最小修复建议：通常反向或删除环上的一条前置关系即可打破环。
+
+### 可提出的建议（action 只能取这两种）
+1. reverse_edge：某条前置关系方向反了，应反向。给出 edge_id。
+2. delete_edge：某条前置关系确实是错误或多余，应删除。给出 edge_id。
+
+### 约束
+- 只针对下面列出的环上关系（E 开头的 edge_id）提建议，每个环至少给出一条能打破该环的建议。
+- 优先反向而不是删除；只有关系本身缺乏依据时才删除。
+- 反向须确保不会与其它前置关系制造新环；系统会逐条校验，不合规的建议会被丢弃。
+- 每条建议给出简短中文理由（reason，不超过 60 字）与置信度 confidence（0~1，表示你对这条修复建议的把握）。
+- 只输出合法 JSON。
+
+### 输出格式（严格输出合法 JSON）
+{"suggestions": [
+  {"action": "reverse_edge", "edge_id": 12, "reason": "定义说明 A 是学习 B 之前的基础", "confidence": 0.86},
+  {"action": "delete_edge", "edge_id": 15, "reason": "资料中没有该关系依据", "confidence": 0.72}
+]}
+"""
+
+
+def analyze_cycles(db, graph_id, api_url, api_key, model, usage_hook=None,
+                   max_tokens=AUDIT_MAX_TOKENS):
+    """针对前置关系成环，让模型给出反向/删除建议；返回 (建议, 被拦截, 错误)。"""
+    cycles = prerequisite_cycles(db, graph_id)
+    if not cycles:
+        return [], [], "当前没有前置关系成环，无需分析"
+    lines = ["### 前置成环明细（E 开头是关系 ID）"]
+    for index, cycle in enumerate(cycles, 1):
+        lines.append(f"[环 {index}] 涉及概念：{'、'.join(cycle['node_names'])}")
+        for edge in cycle["edges"]:
+            line = (f"  E{edge['id']}: {edge['src_name']} --前置--> {edge['dst_name']}"
+                    f"｜置信度 {round((edge['confidence'] or 0) * 100)}%")
+            if edge.get("evidence"):
+                line += f"｜依据：{edge['evidence']}"
+            lines.append(line)
+    catalog = "\n".join(lines)
+    try:
+        reply, finish, err = llm.chat(
+            api_url, api_key, model,
+            [{"type": "text", "text": CYCLE_PROMPT + "\n\n" + catalog}],
+            max_tokens=max_tokens, usage_hook=usage_hook, report_running=True,
+            stage="kg_cycle")
+    except Exception as e:  # noqa: BLE001 成环分析失败不影响图谱本身
+        return [], [], str(e)
+    if err:
+        return [], [], err
+    if finish == "length" or not (reply or "").strip():
+        return [], [], (f"{TRUNCATED_MARK}（max_tokens={max_tokens}），"
+                        "可改用非推理模型或调大输出上限")
+    data = llm.extract_json(reply)
+    if not isinstance(data, dict):
+        return [], [], "模型未返回合法 JSON"
+    # 只保留反向/删除两类建议，其余动作由校验逻辑统一拦截
+    raw = [item for item in (data.get("suggestions") or [])
+           if isinstance(item, dict)
+           and str(item.get("action") or "").strip() in ("reverse_edge", "delete_edge")]
+    if not raw:
+        return [], [], ""
+    confidence_by_edge = {}
+    for item in raw:
+        try:
+            edge_id = int(item.get("edge_id"))
+        except (TypeError, ValueError):
+            continue
+        confidence_by_edge.setdefault(edge_id, _clamp(item.get("confidence"), 0.5))
+    valid, rejected, _ = validate_audit_suggestions(
+        db, graph_id, raw, max_items=len(raw))
+    for item in valid:
+        item["confidence"] = confidence_by_edge.get(item.get("edge_id"), 0.5)
+    return valid, rejected, ""
+
+
 def _audit_state():
     return {"deleted": set(), "reversed": set(), "merged": [], "dropped": set()}
 

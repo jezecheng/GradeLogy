@@ -110,6 +110,15 @@ tr[data-material-archived="true"] { opacity: .92; }
 .kg-cat-batch[open] > summary::before { transform: rotate(90deg); }
 .kg-cat-batch-tip { margin-left: auto; color: #1456f0; font-size: 12px; }
 .kg-cat-batch .kg-audit { border-top: 0; padding-top: 2px; }
+/* AI 任务（体检/去重/分类/无关性）单次运行可折叠，折叠后仅显示摘要行 */
+.kg-task-run > summary { list-style: none; cursor: pointer; }
+.kg-task-run > summary::-webkit-details-marker { display: none; }
+.kg-task-run > summary::before { content: '▸'; color: #8a8f99; font-size: 12px;
+  transition: transform .15s; }
+.kg-task-run[open] > summary::before { transform: rotate(90deg); }
+.kg-task-summary-count { margin-left: auto; color: #1456f0; font-size: 12px;
+  white-space: nowrap; }
+.kg-task-summary-count.kg-failed { color: #b91c1c; }
 .kg-gov-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px; margin: 4px 0 12px; }
 .kg-gov-tile { text-align: left; border: 1px solid #e5e7eb; border-radius: 12px;
@@ -517,7 +526,7 @@ tr[data-material-archived="true"] { opacity: .92; }
 </section><section id="graph-governance" data-tab-panel>
 {% if cycles %}
 <div class="kg-warn">
-  <p><b>发现 {{ cycles | length }} 处前置关系成环</b>，成环会让依赖关系失去先后顺序。可到「浏览 → 关系边」删除或反向可疑关系，也可以先跑一次「图谱体检」。</p>
+  <p><b>发现 {{ cycles | length }} 处前置关系成环</b>，成环会让依赖关系失去先后顺序。可让 AI 逐环给出修复建议并逐条采纳，也可到「浏览 → 关系边」删除或反向可疑关系。</p>
   <ul class="kg-cycle-list">
     {% for c in cycles %}
     <li>
@@ -526,6 +535,91 @@ tr[data-material-archived="true"] { opacity: .92; }
     </li>
     {% endfor %}
   </ul>
+  {% if can_edit %}
+  {% set cycle_busy = graph_cycle_operation and graph_cycle_operation.status in ('queued', 'running') %}
+  <form class="kg-audit-run" method="post" data-ai-queue-form data-ai-busy-label="分析中…"
+        data-ai-operation-id="{{ graph_cycle_operation.id if cycle_busy else '' }}"
+        data-ai-status-url="{{ url_for('ai_operation_status', operation_id=graph_cycle_operation.id) if cycle_busy else '' }}"
+        action="{{ url_for('knowledge_graph_cycle_run', gid=graph.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="ghost small{% if cycle_busy %} is-busy{% endif %}"
+            {% if cycle_busy %}disabled aria-busy="true"{% endif %}>
+      {% if cycle_busy %}<span class="spinner" aria-hidden="true"></span>分析中…{% else %}让 AI 分析成环并给建议{% endif %}
+    </button>
+    <span class="muted small">AI 会针对每个环建议「反向」或「删除」某条前置关系；可逐条勾选采纳或忽略，应用后可回滚。</span>
+  </form>
+  {% if graph_cycle_operation and graph_cycle_operation.status == 'failed' %}<p class="danger-text small" role="status">上次成环分析失败：{{ graph_cycle_operation.error or '请重试。' }}</p>{% endif %}
+  {% endif %}
+  {% for r in cycle_runs %}
+  <details class="kg-audit kg-task-run" data-cycle-run="{{ r.id }}"{% if r.status == '待确认' or r.error %} open{% endif %}>
+    <summary class="kg-audit-head kg-task-summary">
+      <span class="kg-audit-status">{{ r.status }}</span>
+      <span class="muted small">{{ r.created_at }}{% if r.applied_at %} · 应用 {{ r.applied_at }}{% endif %}{% if r.model %} · {{ r.model }}{% endif %}</span>
+      <span class="kg-task-summary-count muted small">{%- if r['items'] %}{{ r['items']|length }} 条待确认{% endif -%}{% if r.rejected %} · {{ r.rejected|length }} 条未通过{% endif -%}{% if r.error %} · 失败{% endif -%}</span>
+    </summary>
+    {% if r.error %}<p class="kg-request-error">{{ r.error }}</p>{% endif %}
+    {% set editable = can_edit and r.status == '待确认' %}
+    {% if r['items'] %}
+    <div class="kg-dedup-toolbar">
+      {% if editable %}
+      <button type="button" class="ghost small kg-cycle-select-all">全选</button>
+      <button type="button" class="ghost small kg-cycle-clear-all">取消全选</button>
+      {% endif %}
+      <span class="kg-dedup-count-summary">已选 <span class="kg-cycle-count">{{ r['items'] | length }}</span> / {{ r['items'] | length }} 条</span>
+    </div>
+    <table class="kg-dedup-table">
+      <thead>
+        <tr>
+          {% if editable %}<th class="kg-dedup-col-check"></th>{% endif %}
+          <th>修复建议</th>
+          <th>类型</th>
+          <th>理由</th>
+          <th class="kg-dedup-col-confidence">置信度</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for item in r['items'] %}
+        <tr>
+          {% if editable %}<td class="kg-dedup-col-check"><input type="checkbox" class="kg-cycle-check" value="{{ item.edge_id }}" checked></td>{% endif %}
+          <td>{{ item.label }}</td>
+          <td>{% if item.action == 'reverse_edge' %}反向{% else %}删除{% endif %}</td>
+          <td>{{ item.reason or '—' }}</td>
+          <td>{{ ((item.confidence or 0) * 100) | round(0) | int }}%</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if r.rejected %}
+    <details>
+      <summary class="muted small">{{ r.rejected | length }} 条建议未通过校验</summary>
+      <ul class="kg-cycle-list">
+        {% for item in r.rejected %}<li>{{ item.text or '修复建议' }}：{{ item.reason }}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    {% if editable and r['items'] %}
+    <div class="kg-audit-actions">
+      <form method="post" class="kg-cycle-apply-form"
+            action="{{ url_for('knowledge_graph_cycle_apply', gid=graph.id, rid=r.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="edge_ids" class="kg-cycle-edge-ids" value="">
+        <button class="ghost small kg-cycle-apply-btn">应用选中 <span class="kg-cycle-count">{{ r['items'] | length }}</span> 条修复</button>
+      </form>
+      <form method="post" action="{{ url_for('knowledge_graph_cycle_discard', gid=graph.id, rid=r.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="ghost small">忽略全部</button>
+      </form>
+    </div>
+    {% elif can_edit and r.status == '已应用' and r.has_snapshot %}
+    <form method="post" action="{{ url_for('knowledge_graph_cycle_rollback', gid=graph.id, rid=r.id) }}"
+          onsubmit="return confirm('回滚会检查后续变更；没有新建图或编辑时才恢复快照。继续？')">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button class="ghost small">回滚</button>
+    </form>
+    {% endif %}
+  </details>
+  {% endfor %}
 </div>
 {% endif %}
 
@@ -574,11 +668,12 @@ tr[data-material-archived="true"] { opacity: .92; }
   <p class="muted small">还没有体检记录。</p>
   {% endif %}
   {% for a in audits %}
-  <div class="kg-audit">
-    <div class="kg-audit-head">
+  <details class="kg-audit kg-task-run"{% if a.status == '待确认' or a.error %} open{% endif %}>
+    <summary class="kg-audit-head kg-task-summary">
       <span class="kg-audit-status">{{ a.status }}</span>
       <span class="muted small">{{ a.created_at }}{% if a.applied_at %} · 应用 {{ a.applied_at }}{% endif %}{% if a.model %} · {{ a.model }}{% endif %}</span>
-    </div>
+      {% if a['items'] %}<span class="kg-task-summary-count muted small">{{ a['items']|length }} 条建议{% if a.rejected %} · {{ a.rejected|length }} 条未通过{% endif %}</span>{% elif a.error %}<span class="kg-task-summary-count kg-failed">失败</span>{% endif %}
+    </summary>
     {% if a.error %}
     <p class="kg-request-error">{{ a.error }}</p>
     {% endif %}
@@ -628,7 +723,7 @@ tr[data-material-archived="true"] { opacity: .92; }
       <button class="ghost small">回滚</button>
     </form>
     {% endif %}
-  </div>
+  </details>
   {% endfor %}
 </details>
 
@@ -668,11 +763,12 @@ tr[data-material-archived="true"] { opacity: .92; }
   <p class="muted small">还没有去重记录。</p>
   {% endif %}
   {% for d in dedups %}
-  <div class="kg-audit" data-dedup-run="{{ d.id }}" data-page-size="{{ dedup_batch }}">
-    <div class="kg-audit-head">
+  <details class="kg-audit kg-task-run" data-dedup-run="{{ d.id }}" data-page-size="{{ dedup_batch }}"{% if d.status in ('待确认', '进行中') or d.error %} open{% endif %}>
+    <summary class="kg-audit-head kg-task-summary">
       <span class="kg-audit-status">{{ d.status }}</span>
       <span class="muted small">{{ d.created_at }}{% if d.applied_at %} · 应用 {{ d.applied_at }}{% endif %}{% if d.model %} · {{ d.model }}{% endif %}</span>
-    </div>
+      <span class="kg-task-summary-count muted small">{%- if d.groups %}{{ d.groups|length }} 簇{% endif -%}{% if d.progress and d.progress.total %} · 共 {{ d.progress.total }} 组 · 完成 {{ d.progress.done or 0 }}{% endif -%}{% if d.rejected %} · {{ d.rejected|length }} 簇未通过{% endif -%}{% if d.error %} · 失败{% endif -%}</span>
+    </summary>
     {% if d.error %}<p class="kg-request-error">{{ d.error }}</p>{% endif %}
     {% if d.progress and d.progress.total %}
     <p class="muted small">候选组 {{ d.progress.total }} 组 · 已完成 {{ d.progress.done or 0 }} · 失败 {{ d.progress.failed or 0 }} · 判定中 {{ d.progress.running or 0 }} · 待处理 {{ d.progress.pending or 0 }}{% if d.progress.updated_at %} · 更新 {{ d.progress.updated_at }}{% endif %}</p>
@@ -790,7 +886,7 @@ tr[data-material-archived="true"] { opacity: .92; }
       <button class="ghost small">回滚</button>
     </form>
     {% endif %}
-  </div>
+  </details>
   {% endfor %}
 </details>
 <script>
@@ -919,7 +1015,10 @@ tr[data-material-archived="true"] { opacity: .92; }
   }
   document.querySelectorAll('[data-dedup-run]').forEach(initRun);
 
-  // 治理功能 Tile：点击后在下方展开对应子页，其它子页收起。
+  // 以下逻辑依赖分类重构 / 无关性分析等位于本脚本之后的面板，
+  // 必须等 DOM 解析完成后再初始化，否则会漏掉这些面板与事件绑定。
+  function initGovernance() {
+  // 治理功能 Tile：点击后在下方只展开对应子页；再次点击已选中卡片则全部收起（允许“全部不选”）。
   var govTiles = Array.prototype.slice.call(document.querySelectorAll('[data-gov-tile]'));
   var govPanels = Array.prototype.slice.call(document.querySelectorAll('[data-gov-panel]'));
   function selectGovTile(key) {
@@ -936,7 +1035,13 @@ tr[data-material-archived="true"] { opacity: .92; }
   }
   govTiles.forEach(function (tile) {
     tile.addEventListener('click', function () {
-      selectGovTile(tile.getAttribute('data-gov-tile'));
+      var key = tile.getAttribute('data-gov-tile');
+      if (tile.classList.contains('is-active')) {
+        // 再次点击已选中的卡片 → 收起全部子页，允许“全部不选”。
+        selectGovTile(null);
+      } else {
+        selectGovTile(key);
+      }
     });
   });
   if (govTiles.length) {
@@ -990,7 +1095,51 @@ tr[data-material-archived="true"] { opacity: .92; }
     sync();
   });
 
-  // 治理任务进度：轮询通用状态接口，原地更新进度条与逐批状态，不打断当前页面。
+  // 成环修复建议：勾选同步、计数与应用确认。
+  document.querySelectorAll('[data-cycle-run]').forEach(function (run) {
+    var checks = run.querySelectorAll('.kg-cycle-check');
+    if (!checks.length) return;
+    function sync() {
+      var selected = [];
+      checks.forEach(function (cb) { if (cb.checked) selected.push(cb.value); });
+      run.querySelectorAll('.kg-cycle-edge-ids').forEach(function (input) {
+        input.value = selected.join(',');
+      });
+      run.querySelectorAll('.kg-cycle-count').forEach(function (cnt) {
+        cnt.textContent = selected.length;
+      });
+      run.querySelectorAll('.kg-cycle-apply-btn').forEach(function (btn) {
+        btn.disabled = selected.length === 0;
+      });
+    }
+    checks.forEach(function (cb) { cb.addEventListener('change', sync); });
+    run.querySelectorAll('.kg-cycle-select-all').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        checks.forEach(function (cb) { cb.checked = true; });
+        sync();
+      });
+    });
+    run.querySelectorAll('.kg-cycle-clear-all').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        checks.forEach(function (cb) { cb.checked = false; });
+        sync();
+      });
+    });
+    run.querySelectorAll('.kg-cycle-apply-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        var count = run.querySelectorAll('.kg-cycle-check:checked').length;
+        if (!count) {
+          e.preventDefault();
+          return;
+        }
+        if (!confirm('将按选中的 ' + count + ' 条建议反向或删除前置关系；应用后可回滚。继续？')) {
+          e.preventDefault();
+        }
+      });
+    });
+    sync();
+  });
+
   document.querySelectorAll('[data-kg-progress]').forEach(function (box) {
   var statusUrl = box.getAttribute('data-status-url');
   if (!statusUrl) return;
@@ -1057,6 +1206,12 @@ tr[data-material-archived="true"] { opacity: .92; }
   }
   poll();
   });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initGovernance);
+  } else {
+    initGovernance();
+  }
 })();
 </script>
 
@@ -1217,11 +1372,12 @@ tr[data-material-archived="true"] { opacity: .92; }
   <p class="muted small">还没有无关性分析记录。</p>
   {% endif %}
   {% for r in relevances %}
-  <div class="kg-audit" data-relevance-run="{{ r.id }}">
-    <div class="kg-audit-head">
+  <details class="kg-audit kg-task-run" data-relevance-run="{{ r.id }}"{% if r.status in ('待确认', '进行中') or r.error %} open{% endif %}>
+    <summary class="kg-audit-head kg-task-summary">
       <span class="kg-audit-status">{{ r.status }}</span>
       <span class="muted small">{{ r.created_at }}{% if r.applied_at %} · 应用 {{ r.applied_at }}{% endif %}{% if r.model %} · {{ r.model }}{% endif %}</span>
-    </div>
+      <span class="kg-task-summary-count muted small">{%- if r['items'] %}{{ r['items']|length }} 个待摘除{% endif -%}{% if r.progress and r.progress.total %} · 共 {{ r.progress.total }} 批 · 完成 {{ r.progress.done or 0 }}{% endif -%}{% if r.rejected %} · {{ r.rejected|length }} 条未通过{% endif -%}{% if r.error %} · 失败{% endif -%}</span>
+    </summary>
     {% if r.error %}<p class="kg-request-error">{{ r.error }}</p>{% endif %}
     {% if r.progress and r.progress.total %}
     <p class="muted small">共 {{ r.progress.total }} 批 · 已完成 {{ r.progress.done or 0 }} · 失败 {{ r.progress.failed or 0 }} · 判定中 {{ r.progress.running or 0 }} · 待处理 {{ r.progress.pending or 0 }}{% if r.progress.updated_at %} · 更新 {{ r.progress.updated_at }}{% endif %}</p>
@@ -1316,7 +1472,7 @@ tr[data-material-archived="true"] { opacity: .92; }
       <button class="ghost small">回滚</button>
     </form>
     {% endif %}
-  </div>
+  </details>
   {% endfor %}
 </details>
 {% endif %}
