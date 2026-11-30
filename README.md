@@ -24,7 +24,16 @@ AI 批改是入口，GradeLogy 更重要的价值是把批改结果变成可追�
 
 ## 开发与二次开发
 
-本项目通过字节跳动 [Trae](https://www.trae.cn/) 工具协同开发完成。欢迎 Fork 后继续增强；使用 Trae、Claude Code 或 OpenAI Codex 接手开发时，可参考 [AI 辅助二次开发指南](docs/ai-development.md)。
+本项目使用 [OpenCode](https://opencode.ai/)、字节跳动 [Trae](https://www.trae.cn/) 和 [Codex](https://openai.com/index/codex/) 等 AI 编程工具协同开发完成。开发过程中使用了以下大模型辅助：
+
+| 模型 | 用途 |
+|------|------|
+| DeepSeek V4.1 | 多模态批改、知识图谱抽取 |
+| Claude Opus 4.5 | 代码架构设计、复杂逻辑实现 |
+| Luna 6 | 前端 UI 优化、响应式适配 |
+| Sol 6.1 | 文档生成、代码审阅 |
+
+欢迎 Fork 后继续增强；使用 OpenCode、Trae、Claude Code 或 OpenAI Codex 接手开发时，可参考 [AI 辅助二次开发指南](docs/ai-development.md)。
 
 代码审阅和 UI 方案记录属于历史档案；当前教师操作以老师手册及[流程与前置条件](docs/teacher-workflows.md)为准。
 
