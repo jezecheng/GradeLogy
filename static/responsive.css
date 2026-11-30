@@ -144,6 +144,8 @@ img, svg, canvas, video { max-width: 100%; }
   .lecture-summary-body table.report-table { display: block; overflow-x: auto; white-space: nowrap; }
   .kg-galaxy { min-height: 320px; height: 56dvh; }
   .kg-drawer { width: 100%; }
+  /* 课程学情雷达图：移动端高度缩小 */
+  #radar-chart { height: 260px !important; }
 }
 
 /* ===== xs：≤380（最小屏手机） ===== */
@@ -160,6 +162,8 @@ img, svg, canvas, video { max-width: 100%; }
   .usage-chart-y { width: 34px; }
   .usage-chart-stack { width: 22px; }
   .kg-galaxy { min-height: 280px; height: 52dvh; }
+  /* 课程学情雷达图：超小屏进一步缩小 */
+  #radar-chart { height: 220px !important; }
 }
 
 /* ===== 手机横屏 / 短高度视口：压缩垂直 chrome ===== */

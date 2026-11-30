@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>错题本 - {{ g.user.display_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/katex/katex.min.css') }}">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 12pt;
+      line-height: 1.6;
+      color: #1f2937;
+      margin: 0;
+      padding: 20px;
+      background: #fff;
+    }
+    @media print {
+      body { padding: 0; }
+      .no-print { display: none !important; }
+      .wq-item { break-inside: avoid; }
+      .wq-course { break-before: page; }
+      .wq-course:first-child { break-before: auto; }
+    }
+    @page {
+      size: A4;
+      margin: 15mm 12mm;
+    }
+    .print-header {
+      text-align: center;
+      border-bottom: 2px solid #1456f0;
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    .print-header h1 {
+      margin: 0 0 4px;
+      font-size: 20pt;
+      color: #1456f0;
+    }
+    .print-header .meta {
+      font-size: 10pt;
+      color: #6b7280;
+    }
+    .print-actions {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      margin-bottom: 20px;
+      padding: 12px;
+      background: #f3f4f6;
+      border-radius: 8px;
+    }
+    .print-actions button {
+      padding: 8px 20px;
+      font-size: 14px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .print-actions .btn-print {
+      background: #1456f0;
+      color: #fff;
+    }
+    .print-actions .btn-back {
+      background: #fff;
+      border: 1px solid #d1d5db;
+      color: #374151;
+    }
+    .summary {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      font-size: 11pt;
+    }
+    .summary-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .summary-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .summary-item .label { color: #6b7280; }
+    .summary-item .value { font-weight: 600; }
+    .wq-course {
+      margin-bottom: 24px;
+    }
+    .wq-course-head {
+      font-size: 14pt;
+      font-weight: 600;
+      color: #1f2937;
+      border-bottom: 1px solid #e5e7eb;
+      padding-bottom: 6px;
+      margin-bottom: 12px;
+    }
+    .wq-lecture {
+      margin-bottom: 16px;
+    }
+    .wq-lecture-head {
+      font-size: 11pt;
+      font-weight: 600;
+      color: #374151;
+      background: #f3f4f6;
+      padding: 6px 10px;
+      border-radius: 4px;
+      margin-bottom: 8px;
+    }
+    .wq-item {
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      background: #fff;
+    }
+    .wq-item-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .wq-no {
+      font-weight: 600;
+      font-size: 11pt;
+    }
+    .verdict {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 10pt;
+      font-weight: 500;
+    }
+    .verdict-wrong {
+      background: #fee2e2;
+      color: #dc2626;
+    }
+    .verdict-partial {
+      background: #fef3c7;
+      color: #d97706;
+    }
+    .chip {
+      display: inline-block;
+      padding: 2px 8px;
+      background: #e0e7ff;
+      color: #4338ca;
+      border-radius: 999px;
+      font-size: 9pt;
+    }
+    .tag-reviewed {
+      background: #d1fae5;
+      color: #059669;
+    }
+    .wq-block {
+      margin: 8px 0;
+    }
+    .wq-label {
+      display: block;
+      font-size: 9pt;
+      color: #6b7280;
+      margin-bottom: 2px;
+      font-weight: 500;
+    }
+    .wq-text {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 11pt;
+      line-height: 1.5;
+      background: #f9fafb;
+      border-radius: 4px;
+      padding: 6px 8px;
+      border: 1px solid #f3f4f6;
+    }
+    .wq-stem {
+      background: #fffbeb;
+      border: 1px solid #fef3c7;
+    }
+    .wq-answer {
+      background: #ecfdf5;
+      border: 1px solid #d1fae5;
+    }
+    .wq-comment {
+      background: #f0f9ff;
+      border: 1px solid #e0f2fe;
+    }
+    .print-footer {
+      margin-top: 30px;
+      padding-top: 12px;
+      border-top: 1px solid #e5e7eb;
+      font-size: 9pt;
+      color: #9ca3af;
+      text-align: center;
+    }
+    .empty-notice {
+      text-align: center;
+      padding: 40px;
+      color: #6b7280;
+    }
+  </style>
+</head>
+<body>
+  <div class="print-actions no-print">
+    <button class="btn-print" onclick="window.print()">🖨️ 打印 / 导出 PDF</button>
+    <button class="btn-back" onclick="history.back()">← 返回错题本</button>
+  </div>
+
+  <div class="print-header">
+    <h1>📚 我的错题本</h1>
+    <p class="meta">{{ g.user.display_name }} · 导出于 {{ export_time }}</p>
+  </div>
+
+  {% if by_course %}
+  <div class="summary">
+    <div class="summary-row">
+      <div class="summary-item">
+        <span class="label">共计：</span>
+        <span class="value">{{ total_count }} 道错题</span>
+      </div>
+      {% if filters.get('course') %}
+      <div class="summary-item">
+        <span class="label">课程：</span>
+        <span class="value">{{ course_name or '已筛选' }}</span>
+      </div>
+      {% endif %}
+      {% if verdict_filter %}
+      <div class="summary-item">
+        <span class="label">类型：</span>
+        <span class="value">{{ verdict_filter }}</span>
+      </div>
+      {% endif %}
+      {% if review_filter %}
+      <div class="summary-item">
+        <span class="label">状态：</span>
+        <span class="value">{{ '未复习' if review_filter == 'open' else '已复习' }}</span>
+      </div>
+      {% endif %}
+      {% if tag_filter %}
+      <div class="summary-item">
+        <span class="label">知识点：</span>
+        <span class="value">{{ tag_filter | join(', ') }}</span>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  {% for course in by_course %}
+  <div class="wq-course">
+    <div class="wq-course-head">📖 {{ course.name }}（{{ course.count }} 道）</div>
+    {% for lecture in course.lectures %}
+    <div class="wq-lecture">
+      <div class="wq-lecture-head">{{ lecture.title }}{% if lecture.submitted_at %} · {{ lecture.submitted_at[:10] }}{% endif %}</div>
+      {% for q in lecture.questions %}
+      <div class="wq-item">
+        <div class="wq-item-head">
+          <span class="wq-no">第 {{ q.no }} {{ '小问' if '.' in (q.no | string) else '题' }}</span>
+          <span class="verdict verdict-{{ 'wrong' if q.verdict == '错' else 'partial' }}">{{ q.verdict }}</span>
+          {% for t in q.tags %}<span class="chip">{{ t }}</span>{% endfor %}
+          {% if q.reviewed %}<span class="chip tag-reviewed">已复习</span>{% endif %}
+        </div>
+
+        {% if q.stem %}
+        <div class="wq-block">
+          <span class="wq-label">📝 题干</span>
+          <pre class="wq-text wq-stem">{{ q.stem }}</pre>
+        </div>
+        {% endif %}
+
+        {% if q.ocr_text %}
+        <div class="wq-block">
+          <span class="wq-label">✍️ 我的作答</span>
+          <pre class="wq-text">{{ q.ocr_text }}</pre>
+        </div>
+        {% endif %}
+
+        {% if q.standard_answer %}
+        <div class="wq-block">
+          <span class="wq-label">✅ 标准答案</span>
+          <pre class="wq-text wq-answer">{{ q.standard_answer }}</pre>
+        </div>
+        {% endif %}
+
+        {% if q.ai_comment or q.note %}
+        <div class="wq-block">
+          <span class="wq-label">💬 老师评语</span>
+          <pre class="wq-text wq-comment">{{ q.ai_comment or q.note }}</pre>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+
+  <div class="print-footer">
+    GradeLogy 错题本 · 生成于 {{ export_time }}
+  </div>
+
+  {% else %}
+  <div class="empty-notice">
+    <p>当前筛选条件下没有错题。</p>
+    <p><a href="{{ url_for('student_wrong_questions') }}">← 返回错题本</a></p>
+  </div>
+  {% endif %}
+
+  <script src="{{ url_for('static', filename='vendor/katex/katex.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/katex/auto-render.min.js') }}"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', function() {
+      renderMathInElement(document.body, {
+        delimiters: [
+          {left: '$$', right: '$$', display: true},
+          {left: '$', right: '$', display: false},
+          {left: '\\[', right: '\\]', display: true},
+          {left: '\\(', right: '\\)', display: false}
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</body>
+</html>

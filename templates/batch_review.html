@@ -1,0 +1,1022 @@
+{% extends "base.html" %}
+{% block title %}批量复核 - {{ hw.title }}{% endblock %}
+{% block body_class %}batch-review-workspace{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('lecture_detail', hid=hw.id) }}">← 返回 {{ hw.title }}</a>
+</nav>
+<h1>按题批量复核</h1>
+<p class="muted">{{ course.name }} · {{ hw.title }} · 已批改 {{ n_graded }} 份</p>
+
+<div class="batch-review-container">
+  <!-- 题目导航栏 -->
+  <div class="batch-review-nav card">
+    <div class="question-nav-header">
+      <button type="button" id="prev-question" class="nav-btn" disabled>← 上一题</button>
+      <span id="question-indicator" class="question-indicator">第 1 题（共 {{ questions_list|length }} 题）</span>
+      <button type="button" id="next-question" class="nav-btn">下一题 →</button>
+    </div>
+    <div class="question-selector">
+      <label>跳转到题目
+        <select id="question-select" class="small">
+          {% for q in questions_list %}
+          <option value="{{ q.no }}" data-index="{{ loop.index0 }}">{{ q.no }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+  </div>
+
+  <!-- 题目信息卡 -->
+  <div class="card question-info-card">
+    <div class="question-header">
+      <h2 id="question-title">题目信息</h2>
+      <div class="question-tags" id="question-tags"></div>
+    </div>
+    <div class="question-stem" id="question-stem">
+      <span class="muted">加载中...</span>
+    </div>
+    <details class="standard-answer-toggle">
+      <summary>查看标准答案</summary>
+      <div class="standard-answer" id="standard-answer"></div>
+    </details>
+  </div>
+
+  <!-- AI 信心指数与快捷操作 -->
+  <div class="card batch-actions-card">
+    <div class="confidence-summary">
+      <span class="confidence-label">AI 信心指数：</span>
+      <span id="avg-confidence" class="confidence-value">--%</span>
+      <span id="confidence-level" class="confidence-level"></span>
+      <span class="muted small" id="confidence-hint"></span>
+    </div>
+    <div class="batch-action-buttons">
+      <button type="button" id="confirm-high-confidence" class="action-btn primary"
+              title="将所有 AI 信心值 ≥80% 且未复核的记录标记为已复核">
+        🚀 高信心快速通过
+      </button>
+      <button type="button" id="confirm-all" class="action-btn"
+              title="将当前题的所有未复核记录标记为已复核">
+        ✓ 一键全部确认
+      </button>
+    </div>
+    <div class="review-progress">
+      <span>复核进度：</span>
+      <span id="reviewed-count">0</span>/<span id="total-count">0</span>
+      <span class="progress-bar-mini">
+        <span id="progress-fill" class="progress-fill" style="width:0%"></span>
+      </span>
+    </div>
+  </div>
+
+  <!-- 判定统计 -->
+  <div class="card verdict-stats-card">
+    <h3>判定分布</h3>
+    <div class="verdict-bar" id="verdict-bar">
+      <span class="verdict-seg verdict-right" data-verdict="对" title="对"></span>
+      <span class="verdict-seg verdict-partial" data-verdict="半对" title="半对"></span>
+      <span class="verdict-seg verdict-wrong" data-verdict="错" title="错"></span>
+      <span class="verdict-seg verdict-unknown" data-verdict="无法判定" title="无法判定"></span>
+    </div>
+    <div class="verdict-labels" id="verdict-labels">
+      <span class="verdict-label"><span class="dot right"></span>对 <b id="stat-right">0</b></span>
+      <span class="verdict-label"><span class="dot partial"></span>半对 <b id="stat-partial">0</b></span>
+      <span class="verdict-label"><span class="dot wrong"></span>错 <b id="stat-wrong">0</b></span>
+      <span class="verdict-label"><span class="dot unknown"></span>无法判定 <b id="stat-unknown">0</b></span>
+    </div>
+  </div>
+
+  <!-- 批量修改判定 -->
+  <div class="card batch-verdict-card">
+    <h3>批量修改判定</h3>
+    <div class="batch-verdict-form">
+      <label>将全班该题统一改为
+        <select id="batch-verdict" class="small">
+          <option value="">（不修改）</option>
+          <option value="对">对</option>
+          <option value="半对">半对</option>
+          <option value="错">错</option>
+          <option value="无法判定">无法判定</option>
+        </select>
+      </label>
+      <label class="inline-check">
+        <input type="checkbox" id="batch-mark-reviewed" checked> 同时标记为已复核
+      </label>
+      <button type="button" id="apply-batch-verdict" class="action-btn">应用</button>
+    </div>
+  </div>
+
+  <!-- 学生作答列表 -->
+  <div class="card student-answers-card">
+    <div class="card-head">
+      <h3>全班作答（<span id="student-count">0</span> 人）</h3>
+      <div class="filter-controls">
+        <label class="small">筛选
+          <select id="filter-status" class="small">
+            <option value="all">全部</option>
+            <option value="pending">待复核</option>
+            <option value="reviewed">已复核</option>
+            <option value="wrong">错/半对</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="student-grid" id="student-grid">
+      <p class="muted" style="padding:20px; text-align:center">加载中...</p>
+    </div>
+  </div>
+</div>
+
+<template id="student-card-template">
+  <div class="student-card" data-question-id="" data-student-id="">
+    <div class="student-header">
+      <span class="student-name"></span>
+      <span class="student-username muted"></span>
+      <span class="confidence-chip" style="display:none"></span>
+      <span class="reviewed-badge"></span>
+    </div>
+    <div class="student-answer">
+      <div class="answer-label">学生作答</div>
+      <div class="answer-content latex-preview"></div>
+    </div>
+    <div class="student-controls">
+      <label>判定
+        <select class="verdict-select small">
+          <option value="">（未判定）</option>
+          <option value="对">对</option>
+          <option value="半对">半对</option>
+          <option value="错">错</option>
+          <option value="无法判定">无法判定</option>
+        </select>
+      </label>
+      <button type="button" class="reviewed-toggle small">标记已复核</button>
+    </div>
+    <div class="student-note">
+      <div class="note-label">评语</div>
+      <div class="note-content muted small"></div>
+    </div>
+    <div class="save-status small muted"></div>
+  </div>
+</template>
+
+<script>
+(function() {
+  var csrf = '{{ csrf_token() }}';
+  var lectureId = {{ hw.id }};
+  var questionsList = {{ questions_list|tojson }};
+  var tagByKey = {{ tag_by_key|tojson }};
+  var currentIndex = 0;
+  var currentData = null;
+
+  var questionSelect = document.getElementById('question-select');
+  var prevBtn = document.getElementById('prev-question');
+  var nextBtn = document.getElementById('next-question');
+  var questionIndicator = document.getElementById('question-indicator');
+  var studentGrid = document.getElementById('student-grid');
+  var cardTemplate = document.getElementById('student-card-template');
+  var filterStatus = document.getElementById('filter-status');
+
+  function updateNavigation() {
+    prevBtn.disabled = currentIndex <= 0;
+    nextBtn.disabled = currentIndex >= questionsList.length - 1;
+    questionIndicator.textContent = '第 ' + (currentIndex + 1) + ' 题（共 ' + questionsList.length + ' 题）';
+    questionSelect.value = questionsList[currentIndex].no;
+  }
+
+  function renderKatex(el) {
+    if (window.renderKatexIn) {
+      window.renderKatexIn(el);
+    } else {
+      var tries = 0;
+      var timer = setInterval(function() {
+        tries++;
+        if (window.renderKatexIn) {
+          window.renderKatexIn(el);
+          clearInterval(timer);
+        } else if (tries > 50) {
+          clearInterval(timer);
+        }
+      }, 100);
+    }
+  }
+
+  function loadQuestion(qno) {
+    studentGrid.innerHTML = '<p class="muted" style="padding:20px; text-align:center">加载中...</p>';
+    
+    fetch('/lecture/' + lectureId + '/batch-review/question/' + encodeURIComponent(qno), {
+      headers: {'Accept': 'application/json'}
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data.ok) {
+        studentGrid.innerHTML = '<p class="danger-text" style="padding:20px">加载失败：' + (data.error || '未知错误') + '</p>';
+        return;
+      }
+      currentData = data;
+      renderQuestion(data);
+    })
+    .catch(function(err) {
+      studentGrid.innerHTML = '<p class="danger-text" style="padding:20px">加载失败：' + err.message + '</p>';
+    });
+  }
+
+  function renderQuestion(data) {
+    // 题目标题和标签
+    document.getElementById('question-title').textContent = '第 ' + data.question_no + ' 题';
+    var tagsEl = document.getElementById('question-tags');
+    tagsEl.innerHTML = '';
+    var tags = tagByKey[data.question_no] || [];
+    tags.forEach(function(tag) {
+      var span = document.createElement('span');
+      span.className = 'tag tag-knowledge';
+      span.textContent = tag;
+      tagsEl.appendChild(span);
+    });
+
+    // 题干
+    var stemEl = document.getElementById('question-stem');
+    stemEl.textContent = data.stem || '（无题干）';
+    renderKatex(stemEl);
+
+    // 标准答案
+    var answerEl = document.getElementById('standard-answer');
+    answerEl.textContent = data.standard_answer || '（无标准答案）';
+    renderKatex(answerEl);
+
+    // AI 信心指数
+    var avgConfidence = data.avg_confidence;
+    var avgConfidenceEl = document.getElementById('avg-confidence');
+    var confidenceLevelEl = document.getElementById('confidence-level');
+    var confidenceHintEl = document.getElementById('confidence-hint');
+    if (avgConfidence !== null) {
+      var pct = Math.round(avgConfidence * 100);
+      avgConfidenceEl.textContent = pct + '%';
+      avgConfidenceEl.style.setProperty('--confidence-hue', Math.round(avgConfidence * 120));
+      if (avgConfidence >= 0.8) {
+        confidenceLevelEl.textContent = '（高）';
+        confidenceLevelEl.className = 'confidence-level high';
+      } else if (avgConfidence >= 0.5) {
+        confidenceLevelEl.textContent = '（中）';
+        confidenceLevelEl.className = 'confidence-level medium';
+      } else {
+        confidenceLevelEl.textContent = '（低）';
+        confidenceLevelEl.className = 'confidence-level low';
+      }
+      confidenceHintEl.textContent = data.high_confidence_count + ' 人信心值≥80%';
+    } else {
+      avgConfidenceEl.textContent = '--%';
+      confidenceLevelEl.textContent = '';
+      confidenceHintEl.textContent = '';
+    }
+
+    // 复核进度
+    document.getElementById('reviewed-count').textContent = data.reviewed_count;
+    document.getElementById('total-count').textContent = data.total;
+    var progressPct = data.total > 0 ? Math.round(data.reviewed_count / data.total * 100) : 0;
+    document.getElementById('progress-fill').style.width = progressPct + '%';
+
+    // 判定统计
+    var stats = data.verdict_stats;
+    var total = data.total || 1;
+    document.getElementById('stat-right').textContent = stats['对'] || 0;
+    document.getElementById('stat-partial').textContent = stats['半对'] || 0;
+    document.getElementById('stat-wrong').textContent = stats['错'] || 0;
+    document.getElementById('stat-unknown').textContent = stats['无法判定'] || 0;
+    
+    // 更新判定条
+    var bar = document.getElementById('verdict-bar');
+    bar.querySelector('[data-verdict="对"]').style.width = ((stats['对'] || 0) / total * 100) + '%';
+    bar.querySelector('[data-verdict="半对"]').style.width = ((stats['半对'] || 0) / total * 100) + '%';
+    bar.querySelector('[data-verdict="错"]').style.width = ((stats['错'] || 0) / total * 100) + '%';
+    bar.querySelector('[data-verdict="无法判定"]').style.width = ((stats['无法判定'] || 0) / total * 100) + '%';
+
+    // 学生计数
+    document.getElementById('student-count').textContent = data.total;
+
+    // 渲染学生卡片
+    renderStudentCards(data.students);
+  }
+
+  function renderStudentCards(students) {
+    studentGrid.innerHTML = '';
+    if (!students || !students.length) {
+      studentGrid.innerHTML = '<p class="muted" style="padding:20px; text-align:center">暂无作答数据</p>';
+      return;
+    }
+
+    students.forEach(function(s) {
+      var card = cardTemplate.content.cloneNode(true).querySelector('.student-card');
+      card.dataset.questionId = s.question_id;
+      card.dataset.studentId = s.student_id;
+      card.dataset.verdict = s.verdict || '';
+      card.dataset.reviewed = s.reviewed ? '1' : '0';
+
+      card.querySelector('.student-name').textContent = s.display_name;
+      card.querySelector('.student-username').textContent = s.username;
+      
+      // 信心值
+      var confidenceChip = card.querySelector('.confidence-chip');
+      if (s.confidence !== null) {
+        var pct = Math.round(s.confidence * 100);
+        confidenceChip.textContent = 'AI ' + pct + '%';
+        confidenceChip.style.setProperty('--confidence-hue', Math.round(s.confidence * 120));
+        confidenceChip.style.display = '';
+      }
+
+      // 复核状态
+      var badge = card.querySelector('.reviewed-badge');
+      if (s.reviewed) {
+        badge.textContent = '✓ 已复核';
+        badge.className = 'reviewed-badge is-done';
+      } else {
+        badge.textContent = '待复核';
+        badge.className = 'reviewed-badge is-pending';
+      }
+
+      // 作答内容
+      var answerContent = card.querySelector('.answer-content');
+      answerContent.textContent = s.ocr_text || '（空）';
+      if (!s.ocr_text) answerContent.classList.add('is-empty');
+      renderKatex(answerContent);
+
+      // 判定选择
+      var verdictSelect = card.querySelector('.verdict-select');
+      verdictSelect.value = s.verdict || '';
+      verdictSelect.addEventListener('change', function() {
+        saveQuestion(s.question_id, {verdict: verdictSelect.value});
+        card.dataset.verdict = verdictSelect.value;
+      });
+
+      // 复核按钮
+      var reviewedBtn = card.querySelector('.reviewed-toggle');
+      reviewedBtn.textContent = s.reviewed ? '已复核 ✓' : '标记已复核';
+      reviewedBtn.className = 'reviewed-toggle small' + (s.reviewed ? ' reviewed-on' : '');
+      reviewedBtn.addEventListener('click', function() {
+        var newReviewed = card.dataset.reviewed !== '1';
+        saveQuestion(s.question_id, {reviewed: newReviewed ? 1 : 0}, function() {
+          card.dataset.reviewed = newReviewed ? '1' : '0';
+          reviewedBtn.textContent = newReviewed ? '已复核 ✓' : '标记已复核';
+          reviewedBtn.className = 'reviewed-toggle small' + (newReviewed ? ' reviewed-on' : '');
+          badge.textContent = newReviewed ? '✓ 已复核' : '待复核';
+          badge.className = 'reviewed-badge ' + (newReviewed ? 'is-done' : 'is-pending');
+          updateLocalProgress(newReviewed ? 1 : -1);
+        });
+      });
+
+      // 评语
+      var noteContent = card.querySelector('.note-content');
+      noteContent.textContent = s.note || '（无评语）';
+
+      studentGrid.appendChild(card);
+    });
+
+    applyFilter();
+  }
+
+  function saveQuestion(qid, payload, callback) {
+    var card = studentGrid.querySelector('[data-question-id="' + qid + '"]');
+    var statusEl = card ? card.querySelector('.save-status') : null;
+    if (statusEl) statusEl.textContent = '保存中...';
+
+    // 收集完整的 payload
+    var fullPayload = Object.assign({
+      reviewed: card ? (card.dataset.reviewed === '1' ? 1 : 0) : 0,
+      verdict: payload.verdict !== undefined ? payload.verdict : (card ? card.dataset.verdict : ''),
+      ocr_text: '',
+      standard_answer: '',
+      note: '',
+      calc_in_range: 0
+    }, payload);
+
+    fetch('/question/' + qid + '/reviewed', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf
+      },
+      body: JSON.stringify(fullPayload)
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (statusEl) {
+        if (data.ok) {
+          statusEl.textContent = '✓ 已保存';
+          setTimeout(function() { statusEl.textContent = ''; }, 2000);
+        } else {
+          statusEl.textContent = '保存失败';
+          statusEl.style.color = '#c62828';
+        }
+      }
+      if (callback) callback(data);
+    })
+    .catch(function(err) {
+      if (statusEl) {
+        statusEl.textContent = '保存失败';
+        statusEl.style.color = '#c62828';
+      }
+    });
+  }
+
+  function updateLocalProgress(delta) {
+    var countEl = document.getElementById('reviewed-count');
+    var totalEl = document.getElementById('total-count');
+    var fillEl = document.getElementById('progress-fill');
+    var current = parseInt(countEl.textContent, 10) + delta;
+    var total = parseInt(totalEl.textContent, 10);
+    countEl.textContent = current;
+    fillEl.style.width = (total > 0 ? Math.round(current / total * 100) : 0) + '%';
+  }
+
+  function applyFilter() {
+    var filter = filterStatus.value;
+    var cards = studentGrid.querySelectorAll('.student-card');
+    cards.forEach(function(card) {
+      var reviewed = card.dataset.reviewed === '1';
+      var verdict = card.dataset.verdict || '';
+      var show = true;
+      if (filter === 'pending') show = !reviewed;
+      else if (filter === 'reviewed') show = reviewed;
+      else if (filter === 'wrong') show = verdict === '错' || verdict === '半对';
+      card.style.display = show ? '' : 'none';
+    });
+  }
+
+  // 高信心快速通过
+  document.getElementById('confirm-high-confidence').addEventListener('click', function() {
+    if (!currentData) return;
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '处理中...';
+    
+    fetch('/lecture/' + lectureId + '/batch-review/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf
+      },
+      body: JSON.stringify({
+        question_no: currentData.question_no,
+        high_confidence_only: true,
+        confidence_threshold: 0.8
+      })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      btn.disabled = false;
+      btn.textContent = '🚀 高信心快速通过';
+      if (data.ok) {
+        showFlash('已确认 ' + data.affected + ' 条高信心记录');
+        loadQuestion(currentData.question_no);
+      } else {
+        alert('操作失败：' + (data.error || '未知错误'));
+      }
+    })
+    .catch(function(err) {
+      btn.disabled = false;
+      btn.textContent = '🚀 高信心快速通过';
+      alert('操作失败：' + err.message);
+    });
+  });
+
+  // 一键全部确认
+  document.getElementById('confirm-all').addEventListener('click', function() {
+    if (!currentData) return;
+    var pending = currentData.total - currentData.reviewed_count;
+    if (pending === 0) {
+      alert('当前题目已全部复核完成');
+      return;
+    }
+    if (!confirm('确定要将当前题的 ' + pending + ' 条未复核记录全部标记为已复核吗？')) return;
+    
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '处理中...';
+    
+    fetch('/lecture/' + lectureId + '/batch-review/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf
+      },
+      body: JSON.stringify({
+        question_no: currentData.question_no,
+        high_confidence_only: false
+      })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      btn.disabled = false;
+      btn.textContent = '✓ 一键全部确认';
+      if (data.ok) {
+        showFlash('已确认 ' + data.affected + ' 条记录');
+        loadQuestion(currentData.question_no);
+      } else {
+        alert('操作失败：' + (data.error || '未知错误'));
+      }
+    })
+    .catch(function(err) {
+      btn.disabled = false;
+      btn.textContent = '✓ 一键全部确认';
+      alert('操作失败：' + err.message);
+    });
+  });
+
+  // 批量修改判定
+  document.getElementById('apply-batch-verdict').addEventListener('click', function() {
+    if (!currentData) return;
+    var verdict = document.getElementById('batch-verdict').value;
+    if (!verdict) {
+      alert('请选择要修改的判定');
+      return;
+    }
+    var markReviewed = document.getElementById('batch-mark-reviewed').checked;
+    if (!confirm('确定要将当前题的全班判定统一修改为「' + verdict + '」吗？' +
+                 (markReviewed ? '同时会标记为已复核。' : ''))) return;
+    
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '处理中...';
+    
+    fetch('/lecture/' + lectureId + '/batch-review/update', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf
+      },
+      body: JSON.stringify({
+        question_no: currentData.question_no,
+        verdict: verdict,
+        mark_reviewed: markReviewed
+      })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      btn.disabled = false;
+      btn.textContent = '应用';
+      if (data.ok) {
+        showFlash('已修改 ' + data.affected + ' 条记录');
+        loadQuestion(currentData.question_no);
+      } else {
+        alert('操作失败：' + (data.error || '未知错误'));
+      }
+    })
+    .catch(function(err) {
+      btn.disabled = false;
+      btn.textContent = '应用';
+      alert('操作失败：' + err.message);
+    });
+  });
+
+  // 导航事件
+  prevBtn.addEventListener('click', function() {
+    if (currentIndex > 0) {
+      currentIndex--;
+      updateNavigation();
+      loadQuestion(questionsList[currentIndex].no);
+    }
+  });
+
+  nextBtn.addEventListener('click', function() {
+    if (currentIndex < questionsList.length - 1) {
+      currentIndex++;
+      updateNavigation();
+      loadQuestion(questionsList[currentIndex].no);
+    }
+  });
+
+  questionSelect.addEventListener('change', function() {
+    var idx = parseInt(questionSelect.selectedOptions[0].dataset.index, 10);
+    currentIndex = idx;
+    updateNavigation();
+    loadQuestion(questionsList[currentIndex].no);
+  });
+
+  filterStatus.addEventListener('change', applyFilter);
+
+  // 键盘导航
+  document.addEventListener('keydown', function(e) {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'ArrowLeft' || e.key === 'h') {
+      prevBtn.click();
+    } else if (e.key === 'ArrowRight' || e.key === 'l') {
+      nextBtn.click();
+    }
+  });
+
+  // 初始化
+  updateNavigation();
+  if (questionsList.length > 0) {
+    loadQuestion(questionsList[0].no);
+  }
+})();
+</script>
+<style>
+/* 批量复核页面样式 */
+.batch-review-container {
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.batch-review-nav {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--bg-card, #fff);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.question-nav-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.nav-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--border-color, #ddd);
+  background: var(--bg-card, #fff);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.nav-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #f5f5f5);
+}
+
+.nav-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.question-indicator {
+  font-weight: 600;
+  min-width: 150px;
+  text-align: center;
+}
+
+.question-info-card {
+  margin-top: 12px;
+}
+
+.question-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.question-header h2 {
+  margin: 0;
+}
+
+.question-stem {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--bg-soft, #f9f9f9);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+.standard-answer-toggle {
+  margin-top: 8px;
+}
+
+.standard-answer-toggle summary {
+  cursor: pointer;
+  color: var(--link-color, #4a6fa5);
+  font-size: 14px;
+}
+
+.standard-answer {
+  margin-top: 8px;
+  padding: 12px;
+  background: var(--bg-soft, #f0f7ff);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+.batch-actions-card {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.confidence-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.confidence-value {
+  font-weight: 600;
+  font-size: 18px;
+  color: hsl(var(--confidence-hue, 60), 70%, 40%);
+}
+
+.confidence-level.high { color: #22c55e; }
+.confidence-level.medium { color: #eab308; }
+.confidence-level.low { color: #ef4444; }
+
+.batch-action-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.action-btn {
+  padding: 8px 16px;
+  border: 1px solid var(--border-color, #ddd);
+  background: var(--bg-card, #fff);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: all 0.2s;
+}
+
+.action-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #f5f5f5);
+}
+
+.action-btn.primary {
+  background: var(--primary-color, #4a6fa5);
+  color: #fff;
+  border-color: var(--primary-color, #4a6fa5);
+}
+
+.action-btn.primary:hover:not(:disabled) {
+  background: var(--primary-dark, #3d5d8a);
+}
+
+.action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.review-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.progress-bar-mini {
+  width: 100px;
+  height: 8px;
+  background: var(--bg-soft, #eee);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--success-color, #22c55e);
+  transition: width 0.3s;
+}
+
+.verdict-stats-card {
+  margin-top: 12px;
+}
+
+.verdict-stats-card h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.verdict-bar {
+  display: flex;
+  height: 24px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-soft, #eee);
+}
+
+.verdict-seg {
+  height: 100%;
+  transition: width 0.3s;
+}
+
+.verdict-seg.verdict-right { background: #22c55e; }
+.verdict-seg.verdict-partial { background: #eab308; }
+.verdict-seg.verdict-wrong { background: #ef4444; }
+.verdict-seg.verdict-unknown { background: #94a3b8; }
+
+.verdict-labels {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.verdict-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.verdict-label .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.verdict-label .dot.right { background: #22c55e; }
+.verdict-label .dot.partial { background: #eab308; }
+.verdict-label .dot.wrong { background: #ef4444; }
+.verdict-label .dot.unknown { background: #94a3b8; }
+
+.batch-verdict-card {
+  margin-top: 12px;
+}
+
+.batch-verdict-card h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.batch-verdict-form {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.student-answers-card {
+  margin-top: 12px;
+}
+
+.student-answers-card .card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.student-answers-card h3 {
+  margin: 0;
+}
+
+.student-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.student-card {
+  border: 1px solid var(--border-color, #ddd);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--bg-card, #fff);
+  transition: box-shadow 0.2s;
+}
+
+.student-card:hover {
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.student-card[data-reviewed="1"] {
+  border-color: var(--success-color, #22c55e);
+  background: var(--bg-success-soft, #f0fdf4);
+}
+
+.student-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.student-name {
+  font-weight: 600;
+}
+
+.confidence-chip {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: hsl(var(--confidence-hue, 60), 50%, 90%);
+  color: hsl(var(--confidence-hue, 60), 70%, 30%);
+}
+
+.reviewed-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  margin-left: auto;
+}
+
+.reviewed-badge.is-done {
+  background: var(--success-soft, #dcfce7);
+  color: var(--success-color, #16a34a);
+}
+
+.reviewed-badge.is-pending {
+  background: var(--warning-soft, #fef3c7);
+  color: var(--warning-color, #ca8a04);
+}
+
+.student-answer {
+  margin: 8px 0;
+}
+
+.answer-label, .note-label {
+  font-size: 12px;
+  color: var(--text-muted, #666);
+  margin-bottom: 4px;
+}
+
+.answer-content {
+  padding: 8px;
+  background: var(--bg-soft, #f5f5f5);
+  border-radius: 4px;
+  font-size: 14px;
+  min-height: 60px;
+  max-height: 200px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.answer-content.is-empty {
+  color: var(--text-muted, #999);
+  font-style: italic;
+}
+
+.student-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.reviewed-toggle {
+  margin-left: auto;
+}
+
+.reviewed-toggle.reviewed-on {
+  background: var(--success-color, #22c55e);
+  color: #fff;
+  border-color: var(--success-color, #22c55e);
+}
+
+.student-note {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color, #eee);
+}
+
+.note-content {
+  font-size: 13px;
+  max-height: 60px;
+  overflow: hidden;
+}
+
+.save-status {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+/* 移动端响应式 */
+@media (max-width: 768px) {
+  .batch-review-nav {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  
+  .question-nav-header {
+    justify-content: space-between;
+  }
+  
+  .batch-actions-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  
+  .batch-action-buttons {
+    flex-direction: column;
+  }
+  
+  .review-progress {
+    margin-left: 0;
+    justify-content: center;
+  }
+  
+  .student-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .batch-verdict-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+</style>
+{% endblock %}

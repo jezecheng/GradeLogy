@@ -51,6 +51,58 @@
 <button type="button" data-tab="course-settings">课程设置</button>
 </div>
 <section id="course-lectures" data-tab-panel>
+<details class="card ui-fold" data-fold="course-overview-{{ course.id }}">
+  <summary class="card-head">
+    <h2>学情概览</h2>
+    <span class="muted small">知识掌握度与学习趋势分析</span>
+  </summary>
+  <div style="padding: 12px 0;">
+    <div class="inline-form" style="margin-bottom: 16px;">
+      <label style="display: flex; align-items: center; gap: 8px;">
+        对比学生
+        <select id="course-overview-student" style="min-width: 160px;">
+          <option value="">仅显示班级平均</option>
+          {% for s in students %}
+          <option value="{{ s.id }}">{{ s.display_name }}{% if s.student_no %}（{{ s.student_no }}）{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    {# 雷达图部分 #}
+    <div style="margin-bottom: 24px;">
+      <h3 style="font-size: 14px; font-weight: 600; margin: 0 0 8px; color: #475569;">知识模块掌握度</h3>
+      <div id="radar-empty" class="muted" style="text-align: center; padding: 24px 0;" hidden>
+        暂无学情数据，完成批改并发布报告后可查看
+      </div>
+      <div id="radar-chart-wrapper">
+        <div id="radar-chart" data-course-id="{{ course.id }}"
+             style="width: 100%; height: 320px; max-width: 500px; margin: 0 auto;"></div>
+      </div>
+      <p class="muted small" style="margin-top: 8px;">
+        数据来源：已发布报告的知识点标签统计。绿色为所选学生，蓝色为班级平均。
+      </p>
+    </div>
+
+    {# 趋势图部分 #}
+    <div style="border-top: 1px solid #e2e8f0; padding-top: 16px;">
+      <h3 style="font-size: 14px; font-weight: 600; margin: 0 0 8px; color: #475569; display: flex; align-items: center; gap: 8px;">
+        跨讲次学习趋势
+        <span id="course-trend-indicator" style="font-size: 13px;" hidden></span>
+      </h3>
+      <div id="course-trend-nodata" class="muted" style="text-align: center; padding: 24px 0;" hidden>
+        暂无趋势数据，完成批改并发布报告后可查看
+      </div>
+      <div id="course-trend-chart"
+           data-url="{{ url_for('course_trend', cid=course.id) }}"
+           style="width: 100%; height: 280px;"></div>
+      <p class="muted small" style="margin-top: 8px;">
+        数据来源：已发布报告的各讲次正确率。橙色为所选学生，蓝色为班级平均。
+      </p>
+    </div>
+  </div>
+</details>
+
 <div class="card">
   <div class="card-head">
     <h2>讲次（{{ lectures|length }}）</h2>
@@ -497,4 +549,7 @@
   });
 })();
 </script>
+<script defer src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script defer src="{{ url_for('static', filename='course_radar.js') }}"></script>
+<script defer src="{{ url_for('static', filename='course_trend.js') }}"></script>
 {% endblock %}

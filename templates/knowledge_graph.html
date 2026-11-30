@@ -43,6 +43,26 @@ details.kg-fold > summary h2 { margin: 0; }
 .kg-failed { color: #b91c1c; }
 .kg-materials-latest { margin-left: auto; max-width: 32%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+/* 热力图视图控件 */
+.kg-view-toggle { display: inline-flex; gap: 0; border: 1px solid #e5e7eb; border-radius: 8px;
+  overflow: hidden; background: #fff; }
+.kg-view-btn { display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px;
+  border: none; background: none; cursor: pointer; font-size: 12px; color: #6b7280;
+  transition: background .15s, color .15s; }
+.kg-view-btn:hover { background: #f3f4f6; }
+.kg-view-btn.is-active { background: #1456f0; color: #fff; }
+.kg-view-btn svg { width: 14px; height: 14px; }
+.kg-heatmap-controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.kg-heatmap-filter { display: flex; align-items: center; gap: 12px; }
+.kg-course-select-label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.kg-course-select-label span { color: #6b7280; white-space: nowrap; }
+.kg-course-select-label select { padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 6px;
+  font-size: 13px; min-width: 160px; cursor: pointer; }
+.kg-heatmap-stats { font-size: 12px; color: #6b7280; }
+.kg-heatmap-stats b { color: #111827; }
+.kg-heatmap-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+  margin-right: 4px; vertical-align: middle; }
+.kg-galaxy-legend.kg-heatmap-legend { gap: 12px; }
 .kg-table-wrap { max-height: 52vh; overflow: auto; border: 1px solid #eef0f3;
   border-radius: 10px; }
 .kg-table-wrap table.kg { margin: 0; }
@@ -233,16 +253,47 @@ tr[data-material-archived="true"] { opacity: .92; }
   </summary>
   <div class="kg-galaxy-shell" id="kg-galaxy-shell"
        data-url="{{ url_for('knowledge_graph_graph_data', gid=graph.id) }}"
+       data-heatmap-url="{{ url_for('knowledge_graph_heatmap_data', gid=graph.id) }}"
        data-scope-url="{{ url_for('knowledge_graph_scope_data', gid=graph.id) }}"
        data-neighbors-url="{{ url_for('knowledge_graph_neighbors_data', gid=graph.id) }}">
     <div class="kg-galaxy-toolbar">
       <div class="kg-galaxy-toolbar-row">
-        <div class="kg-galaxy-legend" aria-hidden="true">
+        <div class="kg-galaxy-legend" aria-hidden="true" id="kg-galaxy-legend">
           <span><i class="prerequisite"></i>前置</span>
           <span><i class="contains"></i>包含</span>
           <span><i class="related"></i>相关</span>
         </div>
+        <div class="kg-galaxy-legend kg-heatmap-legend" id="kg-heatmap-legend" hidden>
+          <span><i style="background:#22c55e"></i>掌握好 (&lt;30%)</span>
+          <span><i style="background:#eab308"></i>需巩固 (30-60%)</span>
+          <span><i style="background:#ef4444"></i>薄弱 (&gt;60%)</span>
+          <span><i style="background:#6b7280"></i>无数据</span>
+        </div>
         <span class="kg-galaxy-hint">点击星团逐层下钻 · 滚轮缩放 · 拖拽平移</span>
+      </div>
+      <div class="kg-galaxy-toolbar-row kg-heatmap-controls">
+        <div class="kg-view-toggle">
+          <button type="button" class="kg-view-btn is-active" id="kg-view-normal" title="普通视图">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+            普通
+          </button>
+          <button type="button" class="kg-view-btn" id="kg-view-heatmap" title="热力图视图">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            热力图
+          </button>
+        </div>
+        <div class="kg-heatmap-filter" id="kg-heatmap-filter" hidden>
+          <label class="kg-course-select-label">
+            <span>课程筛选</span>
+            <select id="kg-heatmap-course">
+              <option value="">请选择课程查看掌握度</option>
+              {% for course in linked_courses %}
+              <option value="{{ course.id }}">{{ course.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <span class="kg-heatmap-stats" id="kg-heatmap-stats"></span>
+        </div>
       </div>
       <div class="kg-galaxy-crumb-row">
         <button type="button" class="kg-galaxy-back" id="kg-galaxy-back" disabled

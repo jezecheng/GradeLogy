@@ -84,8 +84,45 @@ def save_upload(file_storage, course_id, lecture_id, student_id=0, filename=None
     return f"{rel_dir}/{fname}"
 
 
+CORRECTION_ALLOWED_EXT = {"png", "jpg", "jpeg", "webp"}
+CORRECTION_MAX_SIZE_MB = 5
+
+
+def _validate_correction_image(file_storage):
+    """校验订正图片：格式 jpg/png/webp，大小 ≤5MB。"""
+    orig = secure_filename(file_storage.filename or "upload")
+    ext = orig.rsplit(".", 1)[1].lower() if "." in orig else "bin"
+    if ext not in CORRECTION_ALLOWED_EXT:
+        raise ValueError("订正图片只支持 png / jpg / webp 格式")
+    if ext not in MAGIC_HEADS:
+        raise ValueError("订正图片只支持 png / jpg / webp 格式")
+    head = file_storage.stream.read(16)
+    file_storage.stream.seek(0)
+    if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or \
+            (ext == "webp" and head[8:12] != b"WEBP"):
+        raise ValueError("文件内容与扩展名不符，请重新选择图片")
+    size = file_storage.content_length
+    if size is None:
+        file_storage.stream.seek(0, os.SEEK_END)
+        size = file_storage.stream.tell()
+        file_storage.stream.seek(0)
+    if size > CORRECTION_MAX_SIZE_MB * 1024 * 1024:
+        raise ValueError(f"订正图片不能超过 {CORRECTION_MAX_SIZE_MB}MB")
+    return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig or 'file.' + ext}"
+
+
+def save_correction_image(file_storage, student_id):
+    """保存错题订正图片到 corrections/student_<id>/ 目录。"""
+    fname = _validate_correction_image(file_storage)
+    rel_dir = f"corrections/student_{student_id}"
+    abs_dir = os.path.join(cfg.get("STORAGE_DIR"), *rel_dir.split("/"))
+    os.makedirs(abs_dir, exist_ok=True)
+    file_storage.save(os.path.join(abs_dir, fname))
+    return f"{rel_dir}/{fname}"
+
+
 def _student_files(uid):
-    """学生可访问的文件白名单：自己的提交原件 + 自己提交下的题目裁剪图 + 所选课程的讲次学生版讲义。
+    """学生可访问的文件白名单：自己的提交原件 + 自己提交下的题目裁剪图 + 所选课程的讲次学生版讲义 + 自己的订正图片。
 
     教师版答案、未选课程的材料、他人作业一律不在集合内，避免知道路径就能下载。
     """
@@ -103,6 +140,9 @@ def _student_files(uid):
             JOIN enrollments e ON e.course_id=h.course_id AND e.student_id=?
             WHERE h.student_pdf != ''""", (uid,)):
         paths.add(os.path.normpath(r["student_pdf"]).replace("\\", "/"))
+    for r in db.execute("SELECT image_path FROM question_corrections "
+                        "WHERE student_id=? AND image_path != ''", (uid,)):
+        paths.add(os.path.normpath(r["image_path"]).replace("\\", "/"))
     return paths
 
 

@@ -71,7 +71,7 @@ from utilities.sessions import (
     IDLE_TIMEOUT_SECONDS, auth_session_activity, create_auth_session,
     revoke_auth_session, revoke_sessions, session_epoch, touch_auth_session)
 from utilities.uploads import (_student_files, _validate_upload, allowed_file, file_list,
-                               save_upload, can_read_file)
+                               save_upload, can_read_file, save_correction_image)
 from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 DEFAULT_TAG_HORIZONTAL_PROMPT,
                                 DEFAULT_TAG_VERTICAL_PROMPT, LECTURE_SUMMARY_PROMPT,
@@ -1611,6 +1611,107 @@ def course_detail(cid):
                             can_manage_teachers=is_course_owner(course))
 
 
+@_routes.route("/course/<oid:cid>/radar.json")
+@role_required("teacher", "admin")
+def course_radar_json(cid):
+    """课程学情雷达图数据：按知识模块聚合各讲次的正确率。
+
+    返回 {dimensions, class_avg, student?, student_name?}；
+    维度是知识点标签的第一级分类，正确率 = 对 / (对 + 半对 + 错)。
+    """
+    own_course(cid)
+    db = get_db()
+    student_id = request.args.get("student_id", type=int)
+
+    # 获取所有已发布报告的提交（有知识点标签且已批阅）
+    # 按知识模块（标签第一级分类或标签本身）聚合
+    rows = db.execute("""
+        SELECT qt.tag, q.verdict, s.student_id
+        FROM question_tags qt
+        JOIN lectures l ON l.id = qt.lecture_id
+        JOIN submissions s ON s.lecture_id = l.id AND s.report_published = 1
+        JOIN questions q ON q.submission_id = s.id
+            AND (q.no = qt.question_no
+                 OR CAST(q.no AS TEXT) = CAST(qt.question_no AS TEXT)
+                 OR INSTR(qt.question_no, q.no) > 0
+                 OR INSTR(q.no, qt.question_no) > 0)
+        WHERE l.course_id = ? AND q.verdict IN ('对', '半对', '错')
+          AND TRIM(qt.tag) <> ''
+    """, (cid,)).fetchall()
+
+    if not rows:
+        return jsonify(dimensions=[], class_avg=[], student=None, student_name=None)
+
+    # 按标签聚合（将标签作为模块）
+    module_stats = {}  # {module: {class: {right, total}, student: {right, total}}}
+    for row in rows:
+        tag = str(row["tag"] or "").strip()
+        if not tag:
+            continue
+        # 取标签第一级作为模块（如果标签含有分隔符）
+        module = tag.split("/")[0].split("-")[0].split("·")[0].strip()
+        if not module:
+            module = tag
+
+        if module not in module_stats:
+            module_stats[module] = {
+                "class": {"right": 0, "total": 0},
+                "student": {"right": 0, "total": 0}
+            }
+
+        stats = module_stats[module]
+        verdict = row["verdict"]
+        is_right = 1 if verdict == "对" else 0
+
+        # 班级统计
+        stats["class"]["total"] += 1
+        stats["class"]["right"] += is_right
+
+        # 学生统计（如果指定了学生）
+        if student_id and row["student_id"] == student_id:
+            stats["student"]["total"] += 1
+            stats["student"]["right"] += is_right
+
+    # 过滤掉样本太少的模块，并限制维度数量 3-8 个
+    MIN_SAMPLES = 3
+    filtered = [(m, s) for m, s in module_stats.items()
+                if s["class"]["total"] >= MIN_SAMPLES]
+    filtered.sort(key=lambda x: -x[1]["class"]["total"])
+
+    if len(filtered) < 3:
+        return jsonify(dimensions=[], class_avg=[], student=None, student_name=None)
+
+    # 限制为 3-8 个维度
+    if len(filtered) > 8:
+        filtered = filtered[:8]
+
+    dimensions = [m for m, _ in filtered]
+    class_avg = [
+        round(s["class"]["right"] / max(s["class"]["total"], 1), 2)
+        for _, s in filtered
+    ]
+
+    student_data = None
+    student_name = None
+    if student_id:
+        user = db.execute("SELECT display_name FROM users WHERE id = ?",
+                          (student_id,)).fetchone()
+        if user:
+            student_name = user["display_name"]
+            student_data = [
+                round(s["student"]["right"] / max(s["student"]["total"], 1), 2)
+                if s["student"]["total"] > 0 else None
+                for _, s in filtered
+            ]
+
+    return jsonify(
+        dimensions=dimensions,
+        class_avg=class_avg,
+        student=student_data,
+        student_name=student_name
+    )
+
+
 @_routes.route("/course/<oid:cid>/export", methods=["POST"])
 @role_required("teacher", "admin")
 def course_export_start(cid):
@@ -1917,6 +2018,7 @@ def lecture_detail(hid):
     lecture_weak_tags = [s["tag"] for s in tag_stats
                          if s.get("n_wrong", 0) > 0 or s.get("n_partial", 0) > 0]
     lecture_kg_chains = _kg_weakness_chains(db, course["id"], lecture_weak_tags)
+    has_kg = bool(_course_graph_ids(db, course["id"]))
     return render_template(
         "lecture.html", hw=hw, course=course, subs=subs, students=students,
         qstats=qstats, n_subs=n_subs, n_graded=n_graded, n_reviewed=n_reviewed,
@@ -1932,8 +2034,244 @@ def lecture_detail(hid):
         difficulty_by_key=difficulty_by_key,
         ai_tag_count=ai_tag_count,
         lecture_kg_chains=lecture_kg_chains,
+        has_kg=has_kg,
         tag_analysis=tag_utils.latest_analysis(db, "horizontal", lecture_id=hid),
         ai_operations=_ai_operation_history(lecture_id=hid, limit=8))
+
+
+# ---------- 批量复核 ----------
+@_routes.route("/lecture/<oid:hid>/batch-review")
+@role_required("teacher")
+def lecture_batch_review(hid):
+    """按题批量复核页面：同一道题显示全班所有学生的作答。"""
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        abort(404)
+    course = own_course(hw["course_id"])
+    try:
+        scope_candidates = json.loads(hw["scope_candidates"] or "[]")
+        scope_selected = json.loads(hw["scope_selected"] or "[]")
+    except (TypeError, ValueError):
+        scope_candidates, scope_selected = [], []
+    # 获取所有题号列表
+    questions_list = _scope_items(scope_candidates, scope_selected) if scope_selected else _scope_items(scope_candidates)
+    if not questions_list:
+        flash("请先上传答案 PDF 并划定作业范围")
+        return redirect(url_for("lecture_detail", hid=hid))
+    # 统计已批改的提交数
+    n_graded = db.execute("""
+        SELECT COUNT(DISTINCT s.id) FROM submissions s
+        JOIN questions q ON q.submission_id = s.id
+        WHERE s.lecture_id = ?
+    """, (hid,)).fetchone()[0]
+    if not n_graded:
+        flash("还没有完成 AI 批阅的作业，无法进行批量复核")
+        return redirect(url_for("lecture_detail", hid=hid))
+    return render_template(
+        "batch_review.html", hw=hw, course=course,
+        questions_list=questions_list,
+        n_graded=n_graded,
+        tag_by_key=tag_utils.lecture_tags_by_key(db, hid))
+
+
+@_routes.route("/lecture/<oid:hid>/batch-review/question/<path:qno>")
+@role_required("teacher")
+def lecture_batch_review_question(hid, qno):
+    """获取某题全班作答数据（JSON API）。"""
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        return {"ok": False, "error": "讲次不存在"}, 404
+    own_course(hw["course_id"])
+    # 获取所有学生对该题的作答
+    rows = db.execute("""
+        SELECT q.id AS question_id, q.no, q.ocr_text, q.standard_answer, q.verdict,
+               q.note, q.reviewed, q.confidence, q.ai_comment, q.calc_in_range,
+               s.id AS submission_id, s.student_id, s.file_path,
+               u.display_name, u.username
+        FROM questions q
+        JOIN submissions s ON s.id = q.submission_id
+        JOIN users u ON u.id = s.student_id
+        WHERE s.lecture_id = ? AND q.no = ?
+        ORDER BY u.display_name
+    """, (hid, qno)).fetchall()
+    # 获取该题的题干（从 scope_candidates 中提取）
+    try:
+        scope_candidates = json.loads(hw["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        scope_candidates = []
+    stem = ""
+    standard_answer = ""
+    for q in scope_candidates:
+        if q.get("no") == qno or q.get("key") == qno:
+            stem = q.get("stem", "")
+            break
+        # 检查子题
+        for part in (q.get("subquestions") or []):
+            part_key = part.get("key") or f"{q.get('key', q.get('no'))}.{scope_candidates.index(q) + 1}"
+            if part.get("no") == qno or part_key == qno:
+                stem = part.get("stem", "")
+                break
+    # 计算统计信息
+    total = len(rows)
+    reviewed_count = sum(1 for r in rows if r["reviewed"])
+    high_confidence_count = sum(1 for r in rows if r["confidence"] is not None and r["confidence"] >= 0.8)
+    avg_confidence = None
+    confidences = [r["confidence"] for r in rows if r["confidence"] is not None]
+    if confidences:
+        avg_confidence = sum(confidences) / len(confidences)
+    # 判定统计
+    verdict_stats = {"对": 0, "半对": 0, "错": 0, "无法判定": 0, "": 0}
+    for r in rows:
+        v = r["verdict"] or ""
+        if v in verdict_stats:
+            verdict_stats[v] += 1
+        else:
+            verdict_stats[""] += 1
+    # 获取标准答案（从第一个有标准答案的记录中取）
+    for r in rows:
+        if r["standard_answer"]:
+            standard_answer = r["standard_answer"]
+            break
+    students = []
+    for r in rows:
+        students.append({
+            "question_id": r["question_id"],
+            "submission_id": r["submission_id"],
+            "student_id": r["student_id"],
+            "display_name": r["display_name"],
+            "username": r["username"],
+            "ocr_text": r["ocr_text"] or "",
+            "verdict": r["verdict"] or "",
+            "note": r["note"] or "",
+            "reviewed": bool(r["reviewed"]),
+            "confidence": r["confidence"],
+            "ai_comment": r["ai_comment"] or "",
+            "calc_in_range": bool(r["calc_in_range"]),
+        })
+    return {
+        "ok": True,
+        "question_no": qno,
+        "stem": stem,
+        "standard_answer": standard_answer,
+        "total": total,
+        "reviewed_count": reviewed_count,
+        "high_confidence_count": high_confidence_count,
+        "avg_confidence": avg_confidence,
+        "verdict_stats": verdict_stats,
+        "students": students,
+    }
+
+
+@_routes.route("/lecture/<oid:hid>/batch-review/confirm", methods=["POST"])
+@role_required("teacher")
+def lecture_batch_review_confirm(hid):
+    """批量确认：将指定题目的所有未复核记录标记为已复核。"""
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        return {"ok": False, "error": "讲次不存在"}, 404
+    own_course(hw["course_id"])
+    payload = request.get_json(silent=True) or {}
+    qno = payload.get("question_no", "")
+    # 仅确认高信心题目
+    high_confidence_only = payload.get("high_confidence_only", False)
+    confidence_threshold = float(payload.get("confidence_threshold", 0.8))
+    if not qno:
+        return {"ok": False, "error": "缺少题号"}
+    # 构建查询条件
+    if high_confidence_only:
+        affected = db.execute("""
+            UPDATE questions SET reviewed = 1
+            WHERE id IN (
+                SELECT q.id FROM questions q
+                JOIN submissions s ON s.id = q.submission_id
+                WHERE s.lecture_id = ? AND q.no = ? AND q.reviewed = 0
+                AND q.confidence IS NOT NULL AND q.confidence >= ?
+            )
+        """, (hid, qno, confidence_threshold)).rowcount
+    else:
+        affected = db.execute("""
+            UPDATE questions SET reviewed = 1
+            WHERE id IN (
+                SELECT q.id FROM questions q
+                JOIN submissions s ON s.id = q.submission_id
+                WHERE s.lecture_id = ? AND q.no = ? AND q.reviewed = 0
+            )
+        """, (hid, qno)).rowcount
+    # 同时更新 submission 的 review_skipped 状态
+    db.execute("""
+        UPDATE submissions SET review_skipped = 0
+        WHERE id IN (
+            SELECT DISTINCT s.id FROM submissions s
+            JOIN questions q ON q.submission_id = s.id
+            WHERE s.lecture_id = ? AND q.no = ?
+        )
+    """, (hid, qno))
+    db.commit()
+    log.info("批量确认复核 lecture=%s question=%s affected=%s high_confidence_only=%s",
+             hid, qno, affected, high_confidence_only)
+    return {"ok": True, "affected": affected}
+
+
+@_routes.route("/lecture/<oid:hid>/batch-review/update", methods=["POST"])
+@role_required("teacher")
+def lecture_batch_review_update(hid):
+    """批量修改判定：将指定题目的所有记录修改为某个判定。"""
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        return {"ok": False, "error": "讲次不存在"}, 404
+    own_course(hw["course_id"])
+    payload = request.get_json(silent=True) or {}
+    qno = payload.get("question_no", "")
+    verdict = payload.get("verdict", "")
+    mark_reviewed = payload.get("mark_reviewed", False)
+    # 可选：仅更新特定学生的记录
+    question_ids = payload.get("question_ids", [])
+    if not qno:
+        return {"ok": False, "error": "缺少题号"}
+    if verdict not in ("", "对", "半对", "错", "无法判定"):
+        return {"ok": False, "error": "无效的判定值"}
+    if question_ids:
+        # 仅更新指定的记录
+        placeholders = ",".join("?" * len(question_ids))
+        if mark_reviewed:
+            db.execute(f"""
+                UPDATE questions SET verdict = ?, reviewed = 1
+                WHERE id IN ({placeholders})
+            """, (verdict, *question_ids))
+        else:
+            db.execute(f"""
+                UPDATE questions SET verdict = ?
+                WHERE id IN ({placeholders})
+            """, (verdict, *question_ids))
+        affected = len(question_ids)
+    else:
+        # 更新该题所有记录
+        if mark_reviewed:
+            affected = db.execute("""
+                UPDATE questions SET verdict = ?, reviewed = 1
+                WHERE id IN (
+                    SELECT q.id FROM questions q
+                    JOIN submissions s ON s.id = q.submission_id
+                    WHERE s.lecture_id = ? AND q.no = ?
+                )
+            """, (verdict, hid, qno)).rowcount
+        else:
+            affected = db.execute("""
+                UPDATE questions SET verdict = ?
+                WHERE id IN (
+                    SELECT q.id FROM questions q
+                    JOIN submissions s ON s.id = q.submission_id
+                    WHERE s.lecture_id = ? AND q.no = ?
+                )
+            """, (verdict, hid, qno)).rowcount
+    db.commit()
+    log.info("批量修改判定 lecture=%s question=%s verdict=%s affected=%s",
+             hid, qno, verdict, affected)
+    return {"ok": True, "affected": affected}
 
 
 @_routes.route("/lecture/<oid:hid>/upload-for", methods=["POST"])
@@ -3415,6 +3753,133 @@ def lecture_grading_status(hid):
     })
 
 
+@_routes.route("/lecture/<oid:hid>/mini-graph.json")
+@role_required("teacher")
+def lecture_mini_graph(hid):
+    """讲次页迷你知识图谱：返回本讲选中题目的知识点标签对应的节点+一跳前置/相关节点。
+
+    节点含错误率（基于本讲全班逐题判定），用于着色；超过 30 节点时 truncated=True。
+    """
+    db = get_db()
+    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+    if not hw:
+        abort(404)
+    course = own_course(hw["course_id"])
+
+    # 获取课程关联的图谱
+    graph_ids = _course_graph_ids(db, course["id"])
+    if not graph_ids:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": 0, "has_graph": False})
+
+    # 获取本讲标签及其错误率统计
+    tag_stats = tag_utils.lecture_stats(db, hid)
+    if not tag_stats:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": 0, "has_graph": True, "no_tags": True})
+
+    # 加载图谱节点
+    ph = ",".join("?" * len(graph_ids))
+    all_nodes = db.execute(
+        f"SELECT id,graph_id,name,definition,category FROM kg_nodes WHERE graph_id IN ({ph})",
+        graph_ids).fetchall()
+    name_to_node = {n["name"]: n for n in all_nodes}
+    node_by_id = {n["id"]: n for n in all_nodes}
+    links = _course_tag_links(db, course["id"])
+
+    # 匹配标签到图谱节点，记录错误率
+    lecture_node_ids = set()
+    error_rate_by_node = {}
+    tag_name_by_node = {}
+    for stat in tag_stats:
+        tag = stat["tag"]
+        node, _ = _resolve_tag_node(db, course["id"], all_nodes, name_to_node,
+                                    tag, links, node_by_id)
+        if node:
+            lecture_node_ids.add(node["id"])
+            total = stat["n_total"] or 1
+            error_rate = (stat["n_wrong"] + stat["n_partial"] * 0.5) / total
+            # 如果同一个节点对应多个标签，取最高错误率
+            if node["id"] not in error_rate_by_node or error_rate > error_rate_by_node[node["id"]]:
+                error_rate_by_node[node["id"]] = error_rate
+                tag_name_by_node[node["id"]] = tag
+
+    if not lecture_node_ids:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": len(tag_stats), "has_graph": True,
+            "no_matching_nodes": True})
+
+    # 获取一跳邻居：前置和相关节点
+    neighbor_ids = set()
+    edge_rows = []
+    for gid in graph_ids:
+        edges = db.execute(
+            "SELECT id,src_id,dst_id,relation FROM kg_edges WHERE graph_id=?", (gid,)).fetchall()
+        for edge in edges:
+            src, dst = edge["src_id"], edge["dst_id"]
+            if src in lecture_node_ids or dst in lecture_node_ids:
+                edge_rows.append(edge)
+                neighbor_ids.add(src)
+                neighbor_ids.add(dst)
+
+    # 合并本讲节点与邻居节点
+    all_shown_ids = lecture_node_ids | neighbor_ids
+    MAX_NODES = 30
+    truncated = len(all_shown_ids) > MAX_NODES
+
+    # 如果超出限制，优先保留本讲节点，然后按连接度选邻居
+    if truncated:
+        neighbor_only = neighbor_ids - lecture_node_ids
+        # 计算邻居的连接度（与本讲节点的连接数）
+        neighbor_degree = {nid: 0 for nid in neighbor_only}
+        for edge in edge_rows:
+            src, dst = edge["src_id"], edge["dst_id"]
+            if src in neighbor_only and dst in lecture_node_ids:
+                neighbor_degree[src] += 1
+            if dst in neighbor_only and src in lecture_node_ids:
+                neighbor_degree[dst] += 1
+        sorted_neighbors = sorted(neighbor_only, key=lambda x: -neighbor_degree.get(x, 0))
+        remaining_slots = MAX_NODES - len(lecture_node_ids)
+        kept_neighbors = set(sorted_neighbors[:max(0, remaining_slots)])
+        all_shown_ids = lecture_node_ids | kept_neighbors
+
+    # 构建返回的节点列表
+    result_nodes = []
+    for nid in all_shown_ids:
+        node = node_by_id.get(nid)
+        if not node:
+            continue
+        is_lecture_tag = nid in lecture_node_ids
+        error_rate = error_rate_by_node.get(nid)
+        result_nodes.append({
+            "id": nid,
+            "name": node["name"],
+            "category": node["category"] or "",
+            "definition": node["definition"] or "",
+            "error_rate": round(error_rate, 3) if error_rate is not None else None,
+            "is_lecture_tag": is_lecture_tag,
+            "tag_name": tag_name_by_node.get(nid, ""),
+        })
+
+    # 构建返回的边列表（只包含两端都在显示列表中的边）
+    result_edges = []
+    for edge in edge_rows:
+        if edge["src_id"] in all_shown_ids and edge["dst_id"] in all_shown_ids:
+            result_edges.append({
+                "source": edge["src_id"],
+                "target": edge["dst_id"],
+                "relation": edge["relation"],
+            })
+
+    return jsonify(ok=True, nodes=result_nodes, edges=result_edges, stats={
+        "total_nodes": len(all_shown_ids),
+        "lecture_tags": len(lecture_node_ids),
+        "has_graph": True,
+        "truncated": truncated,
+        "full_count": len(lecture_node_ids | neighbor_ids),
+    })
+
+
 @_routes.route("/submission/<oid:sid>/grading-status")
 @role_required("teacher")
 def submission_grading_status(sid):
@@ -4062,6 +4527,144 @@ def course_knowledge_graphs_save(cid):
                 g.user["username"], g.user["id"], cid, sorted(chosen))
     flash(f"已关联 {len(chosen)} 张知识图谱" if chosen else "已解除全部知识图谱关联")
     return redirect(url_for("course_detail", cid=cid))
+
+
+@_routes.route("/course/<oid:cid>/trend.json")
+@role_required("teacher", "admin")
+def course_trend(cid):
+    """返回课程各讲次的正确率趋势数据，支持班级整体和单个学生。
+
+    查询参数:
+        student_id: 可选，不传返回班级平均，传则同时返回该学生数据
+
+    返回 JSON:
+        {
+          "lectures": ["第1讲", "第2讲", ...],
+          "class_avg": [0.72, 0.68, ...],
+          "student": [0.65, 0.70, ...] | null,
+          "trend": "up" | "down" | "flat"
+        }
+    """
+    own_course(cid)
+    db = get_db()
+    student_id = request.args.get("student_id", type=int)
+
+    # 只统计已发布报告的讲次（report_published=1 的提交）
+    lectures = db.execute("""
+        SELECT h.id, h.title FROM lectures h
+        WHERE h.course_id=? AND EXISTS (
+            SELECT 1 FROM submissions s
+            WHERE s.lecture_id=h.id AND s.report_published=1
+        )
+        ORDER BY h.title COLLATE NOCASE, h.id""", (cid,)).fetchall()
+
+    if not lectures:
+        return jsonify({
+            "lectures": [],
+            "class_avg": [],
+            "student": None,
+            "trend": "flat"
+        })
+
+    lecture_ids = [lec["id"] for lec in lectures]
+    lecture_titles = [lec["title"] for lec in lectures]
+
+    # 计算每讲的班级平均正确率
+    class_avg = []
+    for lid in lecture_ids:
+        row = db.execute("""
+            SELECT
+                SUM(CASE WHEN q.verdict='对' THEN 1 ELSE 0 END) AS n_right,
+                COUNT(*) AS n_total
+            FROM questions q
+            JOIN submissions s ON s.id=q.submission_id
+            WHERE s.lecture_id=? AND s.report_published=1
+        """, (lid,)).fetchone()
+        if row and row["n_total"] and row["n_total"] > 0:
+            class_avg.append(round(row["n_right"] / row["n_total"], 4))
+        else:
+            class_avg.append(None)
+
+    # 过滤掉无数据的讲次
+    valid_indices = [i for i, v in enumerate(class_avg) if v is not None]
+    if not valid_indices:
+        return jsonify({
+            "lectures": [],
+            "class_avg": [],
+            "student": None,
+            "trend": "flat"
+        })
+
+    filtered_titles = [lecture_titles[i] for i in valid_indices]
+    filtered_class_avg = [class_avg[i] for i in valid_indices]
+    filtered_lecture_ids = [lecture_ids[i] for i in valid_indices]
+
+    # 计算单个学生的正确率（如果指定）
+    student_data = None
+    if student_id:
+        student_rates = []
+        for lid in filtered_lecture_ids:
+            row = db.execute("""
+                SELECT
+                    SUM(CASE WHEN q.verdict='对' THEN 1 ELSE 0 END) AS n_right,
+                    COUNT(*) AS n_total
+                FROM questions q
+                JOIN submissions s ON s.id=q.submission_id
+                WHERE s.lecture_id=? AND s.student_id=? AND s.report_published=1
+            """, (lid, student_id)).fetchone()
+            if row and row["n_total"] and row["n_total"] > 0:
+                student_rates.append(round(row["n_right"] / row["n_total"], 4))
+            else:
+                student_rates.append(None)
+        student_data = student_rates
+
+    # 计算趋势：比较最近 3 讲的斜率
+    trend = _calculate_trend(filtered_class_avg)
+
+    return jsonify({
+        "lectures": filtered_titles,
+        "class_avg": filtered_class_avg,
+        "student": student_data,
+        "trend": trend
+    })
+
+
+def _calculate_trend(values):
+    """根据最近 3 个有效数据点计算趋势。
+
+    返回: "up"（上升）、"down"（下降）或 "flat"（平稳）
+    """
+    # 过滤掉 None 值
+    valid = [v for v in values if v is not None]
+    if len(valid) < 2:
+        return "flat"
+
+    # 取最近 3 个数据点
+    recent = valid[-3:] if len(valid) >= 3 else valid
+
+    # 简单线性回归计算斜率
+    n = len(recent)
+    if n < 2:
+        return "flat"
+
+    x_mean = (n - 1) / 2
+    y_mean = sum(recent) / n
+
+    numerator = sum((i - x_mean) * (recent[i] - y_mean) for i in range(n))
+    denominator = sum((i - x_mean) ** 2 for i in range(n))
+
+    if denominator == 0:
+        return "flat"
+
+    slope = numerator / denominator
+
+    # 阈值判定：斜率绝对值超过 0.03（3%）视为有变化
+    if slope > 0.03:
+        return "up"
+    elif slope < -0.03:
+        return "down"
+    else:
+        return "flat"
 
 
 def _course_graph_ids(db, cid):
@@ -4913,6 +5516,11 @@ def knowledge_graph_detail(gid):
         "SELECT id, username, display_name FROM users WHERE role='teacher'"
         " AND active=1 AND id<>? ORDER BY display_name",
         (graph["created_by"],)) if row["id"] not in member_ids]
+    # 获取关联此图谱的课程列表（用于热力图筛选）
+    linked_courses = db.execute(
+        "SELECT c.id, c.name FROM courses c "
+        "JOIN course_knowledge_graphs ckg ON ckg.course_id = c.id "
+        "WHERE ckg.graph_id = ? ORDER BY c.name", (gid,)).fetchall()
     return render_template(
         "knowledge_graph.html", graph=graph, materials=materials,
         counts=kg_utils.graph_counts(db, gid),
@@ -4937,6 +5545,7 @@ def knowledge_graph_detail(gid):
         archived_savings=kg_archive.archive_savings(materials),
         metrics=_kg_metrics(db, gid),
         members=members, teacher_candidates=teacher_candidates,
+        linked_courses=linked_courses,
         role=role, role_label=KG_ROLE_LABEL.get(role, "只读"),
         role_labels=KG_ROLE_LABEL,
         max_upload_mb=cfg.get("KG_MAX_UPLOAD_MB"),
@@ -4957,6 +5566,112 @@ def knowledge_graph_graph_data(gid):
     for node in payload["nodes"]:
         node["url"] = url_for("knowledge_graph_concept", gid=gid, nid=node["id"])
     return jsonify(payload)
+
+
+@_routes.route("/knowledge-graphs/<oid:gid>/heatmap.json")
+@role_required("teacher", "admin")
+def knowledge_graph_heatmap_data(gid):
+    """热力图数据：返回每个节点在指定课程下的掌握度（错误率、答题数、涉及讲次）。"""
+    graph = _kg_graph(gid)
+    db = get_db()
+    course_id = request.args.get("course_id", type=int)
+
+    # 获取图谱基础信息
+    total_nodes = db.execute(
+        "SELECT COUNT(*) FROM kg_nodes WHERE graph_id=?", (gid,)).fetchone()[0]
+
+    if not course_id:
+        return jsonify({
+            "nodes": {},
+            "course_name": "",
+            "stats": {"covered_nodes": 0, "total_nodes": total_nodes}
+        })
+
+    # 验证课程与图谱关联
+    linked = db.execute(
+        "SELECT 1 FROM course_knowledge_graphs WHERE course_id=? AND graph_id=?",
+        (course_id, gid)).fetchone()
+    if not linked:
+        return jsonify({
+            "nodes": {},
+            "course_name": "",
+            "stats": {"covered_nodes": 0, "total_nodes": total_nodes},
+            "error": "该课程未关联此知识图谱"
+        })
+
+    course = db.execute("SELECT name FROM courses WHERE id=?", (course_id,)).fetchone()
+    course_name = course["name"] if course else ""
+
+    # 获取所有图谱节点
+    nodes = db.execute(
+        "SELECT id, name, normalized FROM kg_nodes WHERE graph_id=?", (gid,)).fetchall()
+    node_by_normalized = {row["normalized"]: row["id"] for row in nodes}
+    node_by_name = {row["name"]: row["id"] for row in nodes}
+
+    # 查询该课程下所有已批改的题目及其标签
+    # 通过 question_tags 关联到 kg_nodes（通过标签名匹配节点名或 normalized）
+    rows = db.execute("""
+        SELECT qt.tag, q.verdict, l.title AS lecture_title
+        FROM question_tags qt
+        JOIN lectures l ON l.id = qt.lecture_id
+        JOIN submissions s ON s.lecture_id = l.id
+        JOIN questions q ON q.submission_id = s.id AND q.no = qt.question_no
+        WHERE l.course_id = ?
+          AND q.verdict IN ('对', '半对', '错')
+          AND s.report_published = 1
+    """, (course_id,)).fetchall()
+
+    # 聚合每个节点的统计数据
+    node_stats = {}  # node_id -> {right, partial, wrong, lectures}
+    for row in rows:
+        tag = (row["tag"] or "").strip()
+        if not tag:
+            continue
+
+        # 尝试匹配节点：先按 normalized，再按 name
+        tag_normalized = kg_text.normalize_concept(tag)
+        node_id = node_by_normalized.get(tag_normalized) or node_by_name.get(tag)
+        if not node_id:
+            continue
+
+        if node_id not in node_stats:
+            node_stats[node_id] = {"right": 0, "partial": 0, "wrong": 0, "lectures": set()}
+
+        verdict = row["verdict"]
+        if verdict == "对":
+            node_stats[node_id]["right"] += 1
+        elif verdict == "半对":
+            node_stats[node_id]["partial"] += 1
+        elif verdict == "错":
+            node_stats[node_id]["wrong"] += 1
+
+        node_stats[node_id]["lectures"].add(row["lecture_title"])
+
+    # 计算每个节点的错误率并格式化输出
+    result_nodes = {}
+    for node_id, stats in node_stats.items():
+        total = stats["right"] + stats["partial"] + stats["wrong"]
+        if total == 0:
+            continue
+        # 错误率：错 + 半对*0.5 / 总数
+        error_rate = (stats["wrong"] + stats["partial"] * 0.5) / total
+        result_nodes[str(node_id)] = {
+            "error_rate": round(error_rate, 3),
+            "total_questions": total,
+            "right": stats["right"],
+            "partial": stats["partial"],
+            "wrong": stats["wrong"],
+            "lectures": sorted(stats["lectures"])
+        }
+
+    return jsonify({
+        "nodes": result_nodes,
+        "course_name": course_name,
+        "stats": {
+            "covered_nodes": len(result_nodes),
+            "total_nodes": total_nodes
+        }
+    })
 
 
 @_routes.route("/knowledge-graphs/<oid:gid>/neighbors.json")
@@ -6530,6 +7245,64 @@ def student_lecture(hid):
     return hw
 
 
+def _student_overview_stats(db, student_id, lectures):
+    """计算学生首页学习概览的四个统计数据。"""
+    now = datetime.now(timezone.utc)
+    # 1. 待交作业数：未提交且未过截止时间的讲次
+    pending_count = 0
+    for lecture in lectures:
+        if lecture["my_subs"]:
+            continue
+        raw_deadline = lecture["deadline"]
+        parsed = _parse_display_time(raw_deadline, "legacy")
+        if parsed is None:
+            # 无截止时间的未提交讲次也计入待交
+            pending_count += 1
+        elif parsed.astimezone(timezone.utc) >= now:
+            pending_count += 1
+
+    # 2. 累计薄弱点数：status='weak' 的记录
+    weak_count = db.execute(
+        "SELECT COUNT(*) FROM student_weak_points "
+        "WHERE student_id=? AND status='weak'",
+        (student_id,)).fetchone()[0]
+
+    # 3. 错题未复习数：verdict 为 '错' 或 '半对' 且未标记为 reviewed
+    # 只统计已公布的批改结果中的错题
+    unreview_count = db.execute("""
+        SELECT COUNT(*)
+        FROM questions q
+        JOIN submissions s ON s.id=q.submission_id
+        WHERE s.student_id=? AND q.verdict IN ('错','半对')
+        AND s.report_published=1
+        AND s.id=(SELECT MAX(s2.id) FROM submissions s2
+            WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id)
+        AND NOT EXISTS (
+            SELECT 1 FROM student_question_reviews r
+            WHERE r.question_id=q.id AND r.student_id=s.student_id
+            AND r.status='reviewed'
+        )""", (student_id,)).fetchone()[0]
+
+    # 4. 本周新增错题数：verdict 为 '错' 或 '半对'，且提交时间在本周内
+    week_ago = (now - timedelta(days=7)).isoformat()
+    new_wrong_count = db.execute("""
+        SELECT COUNT(*)
+        FROM questions q
+        JOIN submissions s ON s.id=q.submission_id
+        WHERE s.student_id=? AND q.verdict IN ('错','半对')
+        AND s.report_published=1
+        AND s.id=(SELECT MAX(s2.id) FROM submissions s2
+            WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id)
+        AND s.created_at >= ?""", (student_id, week_ago)).fetchone()[0]
+
+    return {
+        "pending": pending_count,
+        "weak": weak_count,
+        "unreview": unreview_count,
+        "new_wrong": new_wrong_count,
+    }
+
+
 STUDENT_DEADLINE_WINDOW_DAYS = 7
 
 
@@ -6639,11 +7412,14 @@ def student_home():
         JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
         LEFT JOIN exam_scores s ON s.exam_id=x.id AND s.student_id=?
         ORDER BY x.id DESC""", (g.user["id"], g.user["id"])).fetchall()
+    # 学习概览统计
+    overview = _student_overview_stats(db, g.user["id"], lectures)
     return render_template("student_home.html", course_groups=course_groups,
                            exams=exams, acc_by=acc_by,
                            grading_active_ids=grading_active_ids,
                            due_soon_tasks=due_soon_tasks, overdue_tasks=overdue_tasks,
-                           deadline_window_days=STUDENT_DEADLINE_WINDOW_DAYS)
+                           deadline_window_days=STUDENT_DEADLINE_WINDOW_DAYS,
+                           overview=overview)
 
 
 @_routes.route("/student/lecture/<oid:hid>", methods=["GET", "POST"])
@@ -7865,6 +8641,104 @@ MAX_CONTEXT_PER_WEAK = 6
 _KG_RELATION_ORDER = {"prerequisite": 0, "contains": 1, "related": 2}
 
 
+def _compute_review_order(weak_points, graph_nodes, graph_edges, limit=5):
+    """基于知识图谱前置关系计算最优复习顺序。
+
+    算法：
+    1. 构建前置关系的邻接表（prerequisite: A -> B 表示学 B 需要先学 A）
+    2. 对薄弱点节点做拓扑排序（前置在前）
+    3. 按 (前置深度升序, 错误率降序) 排序
+    4. 返回前 limit 个推荐节点
+
+    Args:
+        weak_points: 薄弱点列表，每项包含 node_id, graph_id, title, wrong_count 等
+        graph_nodes: {node_id: node_row} 图谱节点字典
+        graph_edges: 边列表，包含 src_id, dst_id, relation
+        limit: 返回推荐数量上限
+
+    Returns:
+        推荐列表，每项包含 key, title, error_rate, depth, reason
+    """
+    if not weak_points:
+        return []
+
+    # 筛选出 status='weak' 且有 node_id 的薄弱点
+    weak_nodes = [w for w in weak_points if w.get("status") == "weak" and w.get("node_id")]
+    if not weak_nodes:
+        return []
+
+    weak_node_ids = {w["node_id"] for w in weak_nodes}
+
+    # 构建前置关系邻接表：prereq_of[B] = [A1, A2, ...] 表示学 B 需要先学 A1, A2
+    prereq_of = {}
+    for edge in graph_edges:
+        if edge["relation"] != "prerequisite":
+            continue
+        src_id, dst_id = edge["src_id"], edge["dst_id"]
+        # prerequisite: src -> dst 表示 src 是 dst 的前置
+        prereq_of.setdefault(dst_id, []).append(src_id)
+
+    # 计算每个薄弱点的前置深度（BFS 反向遍历）
+    def compute_depth(node_id):
+        """计算节点的前置链深度（该节点依赖多少层前置知识）。"""
+        visited = set()
+        depth = 0
+        current_level = [node_id]
+        while current_level:
+            next_level = []
+            for nid in current_level:
+                for prereq_id in prereq_of.get(nid, []):
+                    if prereq_id not in visited:
+                        visited.add(prereq_id)
+                        next_level.append(prereq_id)
+            if next_level:
+                depth += 1
+            current_level = next_level
+        return depth
+
+    # 对每个薄弱点计算深度和错误率
+    scored = []
+    for w in weak_nodes:
+        node_id = w["node_id"]
+        total = w.get("total_count", 0) or 1
+        error_rate = round((w.get("wrong_count", 0) + w.get("partial_count", 0) * 0.5) / total * 100)
+        depth = compute_depth(node_id)
+
+        # 检查是否有未掌握的前置知识也是薄弱点
+        prereq_ids = prereq_of.get(node_id, [])
+        weak_prereqs = [pid for pid in prereq_ids if pid in weak_node_ids]
+
+        # 生成推荐理由
+        if weak_prereqs:
+            reason = "先补前置基础"
+        elif depth == 0:
+            reason = "基础概念，优先掌握"
+        elif error_rate >= 70:
+            reason = "错误率高，需重点复习"
+        else:
+            reason = "按知识顺序推荐"
+
+        scored.append({
+            "key": w["key"],
+            "title": w.get("title", ""),
+            "node_id": node_id,
+            "graph_id": w.get("graph_id"),
+            "error_rate": error_rate,
+            "depth": depth,
+            "has_weak_prereqs": len(weak_prereqs) > 0,
+            "reason": reason,
+            "course_id": w.get("course_id"),
+        })
+
+    # 排序策略：
+    # 1. 没有薄弱前置的优先（可以直接学）
+    # 2. 前置深度浅的优先（更基础）
+    # 3. 错误率高的优先（更需要复习）
+    scored.sort(key=lambda x: (x["has_weak_prereqs"], x["depth"], -x["error_rate"]))
+
+    return scored[:limit]
+
+
 def _weak_group_key(row):
     """同一 KG 节点合并展示；没匹配到节点的按标签单独成组。"""
     if row["node_id"]:
@@ -7993,8 +8867,30 @@ def student_weak_points():
             key=lambda lecture: (lecture["id"] == 0, lecture["id"]))
         for lecture in group["lectures"]:
             lecture["weak_points"].sort(key=sort_key)
+
+    # 计算推荐复习顺序
+    review_order = []
+    has_graph = False
+    if groups:
+        # 收集所有薄弱点关联的图谱节点和边
+        graph_ids = {item["graph_id"] for item in groups.values() if item.get("graph_id")}
+        if graph_ids:
+            has_graph = True
+            graph_nodes = {}
+            graph_edges = []
+            for gid in graph_ids:
+                for node in db.execute(
+                        "SELECT * FROM kg_nodes WHERE graph_id=?", (gid,)):
+                    graph_nodes[node["id"]] = node
+                for edge in db.execute(
+                        "SELECT * FROM kg_edges WHERE graph_id=?", (gid,)):
+                    graph_edges.append(edge)
+            review_order = _compute_review_order(
+                list(groups.values()), graph_nodes, graph_edges, limit=5)
+
     return render_template("student_weak_points.html", by_course=by_course,
-                           counts=counts)
+                           counts=counts, review_order=review_order,
+                           has_graph=has_graph)
 
 
 @_routes.route("/student/weak-points/galaxy.json")
@@ -8200,16 +9096,15 @@ def _tags_for_question(tag_map, no):
     return []
 
 
-@_routes.route("/student/wrong-questions")
-@role_required("student")
-def student_wrong_questions():
-    """学生错题本：收录老师已公开批改结果中的错题与半对题。"""
+def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
+                              verdict_filter="", review_filter="",
+                              include_source=True):
+    """获取学生错题本数据，供页面展示和打印导出共用。
+
+    返回 (by_course, courses, counts, filters, course_name) 元组。
+    """
     db = get_db()
-    course_filter = request.args.get("course", type=int) or 0
-    tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
-                  if t.strip()]
-    verdict_filter = (request.args.get("verdict") or "").strip()
-    review_filter = (request.args.get("review") or "").strip()
+    tag_filter = tag_filter or []
     rows = db.execute(
         "SELECT q.*, s.created_at AS submitted_at, s.lecture_id, s.file_path, "
         "l.title AS lecture_title, l.course_id, c.name AS course_name, "
@@ -8226,8 +9121,7 @@ def student_wrong_questions():
         "  WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id) "
         "AND s.report_published=1 "
         "ORDER BY c.name, l.id DESC, q.id",
-        (g.user["id"],)).fetchall()
-    # 先按知识点筛选，再按课程汇总可选范围
+        (student_id,)).fetchall()
     tag_maps = {}
     tagged = []
     for row in rows:
@@ -8246,10 +9140,10 @@ def student_wrong_questions():
         course["count"] += 1
     counts = {"all": 0, "wrong": 0, "partial": 0, "open": 0, "reviewed": 0}
     by_course = {}
-    # 题干来自讲次保存的作业范围；原始页按学生提交文件与页码定位
     stems_cache = {}
     files_cache = {}
     page_cache = {}
+    course_name = ""
 
     def _stem_for(row):
         if row["lecture_id"] not in stems_cache:
@@ -8291,6 +9185,8 @@ def student_wrong_questions():
         course = by_course.setdefault(row["course_id"], {
             "id": row["course_id"], "name": row["course_name"],
             "lectures": {}, "count": 0})
+        if course_filter and row["course_id"] == course_filter:
+            course_name = row["course_name"]
         lecture = course["lectures"].setdefault(row["lecture_id"], {
             "id": row["lecture_id"], "title": row["lecture_title"],
             "submitted_at": row["submitted_at"], "questions": []})
@@ -8300,14 +9196,15 @@ def student_wrong_questions():
         stem = _stem_for(row)
         if stem:
             item["stem"] = stem
-        source_file, source_page = _source_for(row)
-        if source_file:
-            item["source_pdf_url"] = url_for("uploaded_file", filename=source_file)
-            item["source_is_pdf"] = str(source_file).lower().endswith(".pdf")
-            if source_page:
-                item["source_page_no"] = source_page
-                item["source_page_url"] = url_for(
-                    "uploaded_file", filename=source_file, page=source_page)
+        if include_source:
+            source_file, source_page = _source_for(row)
+            if source_file:
+                item["source_pdf_url"] = url_for("uploaded_file", filename=source_file)
+                item["source_is_pdf"] = str(source_file).lower().endswith(".pdf")
+                if source_page:
+                    item["source_page_no"] = source_page
+                    item["source_page_url"] = url_for(
+                        "uploaded_file", filename=source_file, page=source_page)
         lecture["questions"].append(item)
         course["count"] += 1
     for course in by_course.values():
@@ -8315,9 +9212,23 @@ def student_wrong_questions():
     filters = {key: value for key, value in (
         ("course", course_filter or ""), ("tags", ",".join(tag_filter)),
         ("verdict", verdict_filter), ("review", review_filter)) if value}
+    return list(by_course.values()), list(courses.values()), counts, filters, course_name
+
+
+@_routes.route("/student/wrong-questions")
+@role_required("student")
+def student_wrong_questions():
+    """学生错题本：收录老师已公开批改结果中的错题与半对题。"""
+    course_filter = request.args.get("course", type=int) or 0
+    tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
+                  if t.strip()]
+    verdict_filter = (request.args.get("verdict") or "").strip()
+    review_filter = (request.args.get("review") or "").strip()
+    by_course, courses, counts, filters, _ = _get_wrong_questions_data(
+        g.user["id"], course_filter, tag_filter, verdict_filter, review_filter)
     return render_template(
-        "student_wrong_questions.html", by_course=list(by_course.values()),
-        courses=list(courses.values()), counts=counts, filters=filters,
+        "student_wrong_questions.html", by_course=by_course,
+        courses=courses, counts=counts, filters=filters,
         tag_filter=tag_filter, verdict_filter=verdict_filter,
         review_filter=review_filter)
 
@@ -8349,6 +9260,126 @@ def student_question_review():
     args = {key: request.form.get(key) for key in
             ("course", "tags", "verdict", "review") if request.form.get(key)}
     return redirect(url_for("student_wrong_questions", **args))
+
+
+@_routes.route("/student/question/<int:qid>/correction", methods=["POST"])
+@role_required("student")
+def student_question_correction_add(qid):
+    """学生为自己的错题添加订正记录（文字或图片）。"""
+    db = get_db()
+    owned = db.execute(
+        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+        "WHERE q.id=? AND s.student_id=?",
+        (qid, g.user["id"])).fetchone()
+    if not owned:
+        if _ajax_request():
+            return jsonify(ok=False, error="找不到该题目或无权访问"), 404
+        abort(404)
+    content = (request.form.get("content") or "").strip()
+    image_path = ""
+    if "image" in request.files:
+        f = request.files["image"]
+        if f and f.filename:
+            try:
+                image_path = save_correction_image(f, g.user["id"])
+            except ValueError as e:
+                if _ajax_request():
+                    return jsonify(ok=False, error=str(e)), 400
+                flash(str(e))
+                return redirect(url_for("student_wrong_questions"))
+    if not content and not image_path:
+        if _ajax_request():
+            return jsonify(ok=False, error="请输入订正内容或上传订正图片"), 400
+        flash("请输入订正内容或上传订正图片")
+        return redirect(url_for("student_wrong_questions"))
+    db.execute(
+        "INSERT INTO question_corrections(question_id, student_id, content, image_path) "
+        "VALUES(?, ?, ?, ?)",
+        (qid, g.user["id"], content or None, image_path or None))
+    db.commit()
+    if _ajax_request():
+        return jsonify(ok=True, message="订正已保存")
+    flash("订正已保存")
+    return redirect(url_for("student_wrong_questions"))
+
+
+@_routes.route("/student/question/<int:qid>/corrections")
+@role_required("student")
+def student_question_corrections(qid):
+    """获取学生自己对某题的全部订正历史。"""
+    db = get_db()
+    owned = db.execute(
+        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+        "WHERE q.id=? AND s.student_id=?",
+        (qid, g.user["id"])).fetchone()
+    if not owned:
+        return jsonify(ok=False, error="找不到该题目或无权访问"), 404
+    rows = db.execute(
+        "SELECT id, content, image_path, created_at FROM question_corrections "
+        "WHERE question_id=? AND student_id=? ORDER BY created_at DESC",
+        (qid, g.user["id"])).fetchall()
+    corrections = []
+    for r in rows:
+        item = {"id": r["id"], "content": r["content"],
+                "created_at": _format_display_time(r["created_at"], "legacy")}
+        if r["image_path"]:
+            item["image_url"] = url_for("uploaded_file", filename=r["image_path"])
+        corrections.append(item)
+    return jsonify(ok=True, corrections=corrections)
+
+
+@_routes.route("/student/question/<int:qid>/mastered", methods=["POST"])
+@role_required("student")
+def student_question_mastered(qid):
+    """学生将某题标记为已掌握（等同于 reviewed 状态）。"""
+    db = get_db()
+    owned = db.execute(
+        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+        "WHERE q.id=? AND s.student_id=?",
+        (qid, g.user["id"])).fetchone()
+    if not owned:
+        if _ajax_request():
+            return jsonify(ok=False, error="找不到该题目或无权访问"), 404
+        abort(404)
+    db.execute(
+        "INSERT INTO student_question_reviews(student_id,question_id,status,updated_at) "
+        "VALUES(?,?,'reviewed',CURRENT_TIMESTAMP) "
+        "ON CONFLICT(student_id,question_id) DO UPDATE SET "
+        "status='reviewed', updated_at=CURRENT_TIMESTAMP",
+        (g.user["id"], qid))
+    db.commit()
+    if _ajax_request():
+        return jsonify(ok=True, message="已标记为已掌握")
+    flash("已标记为已掌握")
+    return redirect(url_for("student_wrong_questions"))
+
+
+@_routes.route("/student/wrong-questions/print")
+@role_required("student")
+def student_wrong_questions_print():
+    """错题本打印/导出 PDF 页面：渲染打印友好的 HTML，用户可用浏览器打印到 PDF。"""
+    course_filter = request.args.get("course", type=int) or 0
+    tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
+                  if t.strip()]
+    verdict_filter = (request.args.get("verdict") or "").strip()
+    review_filter = (request.args.get("review") or "").strip()
+    by_course, _, _, filters, course_name = _get_wrong_questions_data(
+        g.user["id"], course_filter, tag_filter, verdict_filter, review_filter,
+        include_source=False)
+    total_count = sum(c["count"] for c in by_course)
+    if not by_course:
+        flash("当前筛选条件下暂无错题可导出")
+        return redirect(url_for("student_wrong_questions", **filters))
+    return render_template(
+        "wrong_questions_print.html",
+        by_course=by_course,
+        filters=filters,
+        tag_filter=tag_filter,
+        verdict_filter=verdict_filter,
+        review_filter=review_filter,
+        course_name=course_name,
+        total_count=total_count,
+        export_time=now_beijing().strftime("%Y-%m-%d %H:%M"))
 
 
 def _consistency_issues():

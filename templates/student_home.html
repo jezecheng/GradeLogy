@@ -6,6 +6,29 @@
 
 <p><a href="{{ url_for('student_weak_points') }}">🔗 我的薄弱点图谱</a> <span class="muted small">（按知识点管理复习进度）</span></p>
 
+<section class="student-overview-cards">
+  <a href="{{ url_for('student_home') }}#student-deadlines-title" class="student-overview-card">
+    <span class="student-overview-icon">📋</span>
+    <span class="student-overview-num">{{ overview.pending }}</span>
+    <span class="student-overview-label">待交作业</span>
+  </a>
+  <a href="{{ url_for('student_weak_points') }}" class="student-overview-card">
+    <span class="student-overview-icon">⚠️</span>
+    <span class="student-overview-num">{{ overview.weak }}</span>
+    <span class="student-overview-label">薄弱点</span>
+  </a>
+  <a href="{{ url_for('student_wrong_questions') }}?review=open" class="student-overview-card">
+    <span class="student-overview-icon">📝</span>
+    <span class="student-overview-num">{{ overview.unreview }}</span>
+    <span class="student-overview-label">错题未复习</span>
+  </a>
+  <a href="{{ url_for('student_wrong_questions') }}" class="student-overview-card">
+    <span class="student-overview-icon">🆕</span>
+    <span class="student-overview-num">{{ overview.new_wrong }}</span>
+    <span class="student-overview-label">本周新增错题</span>
+  </a>
+</section>
+
 <section class="student-deadlines" aria-labelledby="student-deadlines-title">
   <h2 id="student-deadlines-title">近期截止与逾期</h2>
   <p class="muted small">近期截止显示未来 {{ deadline_window_days }} 天；逾期区仅列出还没有提交的作业。截止时间按你的显示时区显示。</p>

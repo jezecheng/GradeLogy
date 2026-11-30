@@ -303,6 +303,18 @@ CREATE TABLE IF NOT EXISTS student_question_reviews(
   UNIQUE(student_id, question_id));
 CREATE INDEX IF NOT EXISTS idx_sqr_student_status
   ON student_question_reviews(student_id, status);
+-- 错题订正记录：学生对错题的文字/图片订正，可多次提交
+CREATE TABLE IF NOT EXISTS question_corrections (
+    id INTEGER PRIMARY KEY,
+    question_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    content TEXT,
+    image_path TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (question_id) REFERENCES questions(id),
+    FOREIGN KEY (student_id) REFERENCES users(id));
+CREATE INDEX IF NOT EXISTS idx_qc_question ON question_corrections(question_id);
+CREATE INDEX IF NOT EXISTS idx_qc_student ON question_corrections(student_id);
 -- 学科知识图谱：图本身、原始资料、切块文本、概念节点与前置/包含/相关边
 -- 全部驻留 data.sqlite；资料文件位于 uploads/kg/<graph_id>/，随备份包一起迁移
 CREATE TABLE IF NOT EXISTS knowledge_graphs(

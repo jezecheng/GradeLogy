@@ -5,6 +5,29 @@
 <p class="muted">由每次作业人工复核后自动更新。同一知识点下的多个标签已合并，统计为各讲最近一次判定；你可以标记「已复习」或「已掌握」来管理复习进度。</p>
 
 {% if by_course %}
+{# 推荐复习顺序卡片 #}
+<div class="card review-order-card">
+  <h2>📚 今日推荐复习</h2>
+  {% if review_order %}
+  <p class="muted small">基于知识图谱的前置关系，为你推荐最优复习顺序（先基础后综合）</p>
+  <ol class="review-order-list">
+    {% for item in review_order %}
+    <li class="review-order-item" data-target="{{ item.key }}">
+      <span class="review-order-name">{{ item.title }}</span>
+      <span class="review-order-meta">
+        <span class="review-order-rate" title="错误率">{{ item.error_rate }}%</span>
+        <span class="review-order-reason">{{ item.reason }}</span>
+      </span>
+    </li>
+    {% endfor %}
+  </ol>
+  {% elif has_graph %}
+  <p class="muted">🎉 太棒了！当前没有需要复习的薄弱知识点。</p>
+  {% else %}
+  <p class="muted">暂无推荐，关联知识图谱后可获得个性化复习建议。</p>
+  {% endif %}
+</div>
+
 <details class="card wp-galaxy-card" open>
   <summary class="card-head">
     <h2>薄弱点星图 <span class="muted small">（只点亮需要复习的知识点）</span></h2>
@@ -155,6 +178,38 @@
   });
 })();
 </script>
+<script>
+// 推荐复习顺序点击定位
+(function () {
+  var items = Array.prototype.slice.call(document.querySelectorAll('.review-order-item'));
+  items.forEach(function (item) {
+    item.addEventListener('click', function () {
+      var targetKey = item.dataset.target;
+      if (!targetKey) return;
+      // 查找对应的薄弱点卡片
+      var card = document.querySelector('.weak-point-card[data-group="' + targetKey + '"]');
+      if (!card) return;
+      // 展开所有父级 details
+      var parent = card.parentElement;
+      while (parent) {
+        if (parent.tagName === 'DETAILS') {
+          parent.open = true;
+        }
+        parent = parent.parentElement;
+      }
+      // 滚动到卡片位置
+      setTimeout(function () {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // 添加高亮效果
+        card.classList.add('is-focus');
+        setTimeout(function () {
+          card.classList.remove('is-focus');
+        }, 2000);
+      }, 100);
+    });
+  });
+})();
+</script>
 <script defer src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script defer src="{{ url_for('static', filename='weak_galaxy.js') }}"></script>
 {% else %}
@@ -247,9 +302,30 @@
   background: linear-gradient(90deg, #34d399, #fbbf24 52%, #ef4444); }
 .wp-error-scale b, .wp-error-scale span { color: #94a3b8; font-weight: 500; }
 .weak-point-card.is-focus { box-shadow: 0 0 0 2px #f59e0b; }
+/* 推荐复习顺序卡片 */
+.review-order-card { margin-bottom: 16px; background: linear-gradient(135deg, #fefce8 0%, #fff7ed 100%);
+                     border: 1px solid #fde68a; }
+.review-order-card h2 { margin: 0 0 8px; font-size: 18px; color: #92400e; }
+.review-order-list { margin: 0; padding: 0; list-style: none; counter-reset: review-step; }
+.review-order-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+                     margin: 6px 0; background: #fff; border-radius: 8px; cursor: pointer;
+                     border: 1px solid #fde68a; transition: all .15s; counter-increment: review-step; }
+.review-order-item::before { content: counter(review-step); display: flex; align-items: center;
+                             justify-content: center; width: 24px; height: 24px; flex-shrink: 0;
+                             background: #f59e0b; color: #fff; font-weight: 600; font-size: 13px;
+                             border-radius: 50%; }
+.review-order-item:hover { background: #fffbeb; border-color: #f59e0b;
+                           box-shadow: 0 2px 8px rgba(245, 158, 11, .15); }
+.review-order-name { font-weight: 600; color: #1f2937; flex: 1; }
+.review-order-meta { display: flex; align-items: center; gap: 10px; }
+.review-order-rate { background: #fee2e2; color: #c93338; padding: 2px 8px;
+                     border-radius: 999px; font-size: 12px; font-weight: 600; }
+.review-order-reason { color: #78716c; font-size: 12px; }
 @media (max-width: 640px) {
   .wp-galaxy { height: min(68vh, 680px); min-height: 420px; }
   .wp-galaxy-list { max-height: 65vh; }
+  .review-order-item { flex-wrap: wrap; }
+  .review-order-meta { width: 100%; margin-left: 36px; }
 }
 </style>
 {% endblock %}

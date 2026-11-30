@@ -43,6 +43,15 @@
 {% endif %}
 
 {% if by_course %}
+<div class="wq-actions">
+  <a class="wq-export-btn" href="{{ url_for('student_wrong_questions_print', course=filters.get('course') or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}"
+     target="_blank" rel="noopener" title="在新窗口打开打印页面，可导出为 PDF">
+    📄 导出 PDF
+  </a>
+</div>
+{% endif %}
+
+{% if by_course %}
 {% for group in by_course %}
 <details class="card wq-course">
   <summary class="card-head">
@@ -114,6 +123,50 @@
         <pre class="wq-text question-comment">{{ q.standard_answer }}</pre>
       </details>
       {% endif %}
+      <!-- 订正功能区域 -->
+      <div class="wq-correction-section" data-question-id="{{ q.id }}">
+        <div class="wq-correction-actions">
+          <button type="button" class="wq-correction-toggle btn-link" onclick="toggleCorrectionForm(this)">
+            ✏️ 添加订正
+          </button>
+          <button type="button" class="wq-history-toggle btn-link" onclick="toggleCorrectionHistory(this, {{ q.id }})">
+            📋 查看订正记录
+          </button>
+          {% if not q.reviewed %}
+          <form method="post" action="{{ url_for('student_question_mastered', qid=q.id) }}" class="wq-mastered-form" style="display:inline">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="wq-mastered-btn btn-link">✅ 标记已掌握</button>
+          </form>
+          {% endif %}
+        </div>
+        <!-- 订正表单（默认隐藏） -->
+        <div class="wq-correction-form" style="display:none">
+          <form method="post" action="{{ url_for('student_question_correction_add', qid=q.id) }}" enctype="multipart/form-data">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <div class="wq-form-group">
+              <label class="wq-label">文字订正</label>
+              <textarea name="content" class="wq-textarea" rows="3" placeholder="输入你的订正内容..."></textarea>
+            </div>
+            <div class="wq-form-group">
+              <label class="wq-label">图片订正（可选，jpg/png/webp，≤5MB）</label>
+              <input type="file" name="image" accept="image/jpeg,image/png,image/webp" class="wq-file-input">
+              <div class="wq-preview" style="display:none">
+                <img class="wq-preview-img" alt="预览">
+                <button type="button" class="wq-preview-remove" onclick="removeCorrectionPreview(this)">×</button>
+              </div>
+            </div>
+            <div class="wq-form-actions">
+              <button type="submit" class="wq-submit-btn">提交订正</button>
+              <button type="button" class="btn-link" onclick="toggleCorrectionForm(this)">取消</button>
+            </div>
+          </form>
+        </div>
+        <!-- 订正历史（默认隐藏） -->
+        <div class="wq-correction-history" style="display:none">
+          <div class="wq-history-loading">加载中...</div>
+          <div class="wq-history-list"></div>
+        </div>
+      </div>
       <div class="wq-foot">
         <span class="muted small">提交于 {{ q.submitted_at[:10] if q.submitted_at else '' }}</span>
         <form method="post" action="{{ url_for('student_question_review') }}" class="wq-review-form">
@@ -152,6 +205,13 @@
                  padding: 4px 12px; font-size: 13px; color: #4b5563;
                  text-decoration: none; }
 .wp-filter-btn.is-active { background: #1456f0; border-color: #1456f0; color: #fff; }
+.wq-actions { display: flex; justify-content: flex-end; margin: 8px 0 16px; }
+.wq-export-btn { display: inline-flex; align-items: center; gap: 6px;
+                 padding: 8px 16px; font-size: 13px; font-weight: 500;
+                 color: #1456f0; background: #f0f4ff; border: 1px solid #c7d6fe;
+                 border-radius: 6px; text-decoration: none;
+                 transition: background .15s, border-color .15s; }
+.wq-export-btn:hover { background: #e0e9ff; border-color: #a5b8fc; }
 .wq-course > summary { cursor: pointer; list-style: none; display: flex;
                        align-items: baseline; gap: 10px; margin-bottom: 6px;
                        justify-content: flex-start; color: #1f2937; }
@@ -194,5 +254,156 @@
                  border: 1px solid #e3e7ee; border-radius: 6px; }
 .wq-foot { display: flex; align-items: center; justify-content: space-between;
            gap: 10px; margin-top: 6px; }
+@media (max-width: 600px) {
+  .wq-actions { justify-content: center; margin: 12px 0; }
+  .wq-export-btn { width: 100%; justify-content: center; padding: 10px 16px; }
+}
+/* 订正功能样式 */
+.wq-correction-section { margin: 10px 0 6px; padding-top: 8px;
+                          border-top: 1px dashed #e3e7ee; }
+.wq-correction-actions { display: flex; gap: 12px; flex-wrap: wrap;
+                          align-items: center; }
+.wq-correction-toggle, .wq-history-toggle { font-size: 13px; }
+.wq-mastered-btn { font-size: 13px; color: #059669; }
+.wq-mastered-btn:hover { color: #047857; }
+.wq-correction-form { margin-top: 10px; padding: 12px;
+                       background: #f9fafb; border-radius: 8px;
+                       border: 1px solid #e3e7ee; }
+.wq-form-group { margin-bottom: 10px; }
+.wq-textarea { width: 100%; padding: 8px 10px; border: 1px solid #d0d5de;
+               border-radius: 6px; font-size: 14px; font-family: inherit;
+               resize: vertical; min-height: 60px; box-sizing: border-box; }
+.wq-textarea:focus { outline: none; border-color: #1456f0;
+                      box-shadow: 0 0 0 2px rgba(20,86,240,0.1); }
+.wq-file-input { font-size: 13px; margin-top: 4px; }
+.wq-preview { position: relative; display: inline-block; margin-top: 8px; }
+.wq-preview-img { max-width: 200px; max-height: 150px; border-radius: 6px;
+                  border: 1px solid #e3e7ee; }
+.wq-preview-remove { position: absolute; top: -6px; right: -6px;
+                     width: 20px; height: 20px; border-radius: 50%;
+                     background: #ef4444; color: #fff; border: none;
+                     font-size: 14px; line-height: 1; cursor: pointer; }
+.wq-form-actions { display: flex; gap: 10px; align-items: center; }
+.wq-submit-btn { padding: 6px 16px; background: #1456f0; color: #fff;
+                 border: none; border-radius: 6px; font-size: 13px;
+                 font-weight: 500; cursor: pointer; }
+.wq-submit-btn:hover { background: #0d47d9; }
+.wq-submit-btn:disabled { background: #9ca3af; cursor: not-allowed; }
+.wq-correction-history { margin-top: 10px; }
+.wq-history-loading { font-size: 13px; color: #8a8f99; padding: 8px 0; }
+.wq-history-list { display: flex; flex-direction: column; gap: 8px; }
+.wq-history-item { padding: 10px 12px; background: #f9fafb;
+                   border-radius: 6px; border: 1px solid #e3e7ee; }
+.wq-history-time { font-size: 12px; color: #8a8f99; margin-bottom: 4px; }
+.wq-history-content { font-size: 13px; line-height: 1.5;
+                      white-space: pre-wrap; word-break: break-word; }
+.wq-history-image { margin-top: 8px; }
+.wq-history-image img { max-width: 100%; max-height: 300px;
+                        border-radius: 6px; border: 1px solid #e3e7ee;
+                        cursor: pointer; }
+.wq-history-empty { font-size: 13px; color: #8a8f99; padding: 8px 0; }
+@media (max-width: 600px) {
+  .wq-correction-actions { gap: 8px; }
+  .wq-correction-form { padding: 10px; }
+  .wq-preview-img { max-width: 150px; }
+}
 </style>
+<script>
+function toggleCorrectionForm(btn) {
+  var section = btn.closest('.wq-correction-section');
+  var form = section.querySelector('.wq-correction-form');
+  var isHidden = form.style.display === 'none';
+  form.style.display = isHidden ? 'block' : 'none';
+  if (isHidden) {
+    section.querySelector('.wq-correction-history').style.display = 'none';
+  }
+}
+
+function toggleCorrectionHistory(btn, questionId) {
+  var section = btn.closest('.wq-correction-section');
+  var history = section.querySelector('.wq-correction-history');
+  var isHidden = history.style.display === 'none';
+  if (isHidden) {
+    section.querySelector('.wq-correction-form').style.display = 'none';
+    history.style.display = 'block';
+    loadCorrectionHistory(section, questionId);
+  } else {
+    history.style.display = 'none';
+  }
+}
+
+function loadCorrectionHistory(section, questionId) {
+  var loading = section.querySelector('.wq-history-loading');
+  var list = section.querySelector('.wq-history-list');
+  loading.style.display = 'block';
+  list.innerHTML = '';
+  fetch('/student/question/' + questionId + '/corrections', {
+    headers: { 'Accept': 'application/json' }
+  })
+  .then(function(resp) { return resp.json(); })
+  .then(function(data) {
+    loading.style.display = 'none';
+    if (!data.ok) {
+      list.innerHTML = '<div class="wq-history-empty">加载失败：' + (data.error || '未知错误') + '</div>';
+      return;
+    }
+    if (!data.corrections || data.corrections.length === 0) {
+      list.innerHTML = '<div class="wq-history-empty">暂无订正记录</div>';
+      return;
+    }
+    data.corrections.forEach(function(c) {
+      var item = document.createElement('div');
+      item.className = 'wq-history-item';
+      var html = '<div class="wq-history-time">' + escapeHtml(c.created_at) + '</div>';
+      if (c.content) {
+        html += '<div class="wq-history-content">' + escapeHtml(c.content) + '</div>';
+      }
+      if (c.image_url) {
+        html += '<div class="wq-history-image"><a href="' + escapeHtml(c.image_url) + '" target="_blank"><img src="' + escapeHtml(c.image_url) + '" alt="订正图片" loading="lazy"></a></div>';
+      }
+      item.innerHTML = html;
+      list.appendChild(item);
+    });
+  })
+  .catch(function(err) {
+    loading.style.display = 'none';
+    list.innerHTML = '<div class="wq-history-empty">加载失败，请稍后重试</div>';
+  });
+}
+
+function escapeHtml(text) {
+  var div = document.createElement('div');
+  div.textContent = text || '';
+  return div.innerHTML;
+}
+
+function removeCorrectionPreview(btn) {
+  var preview = btn.closest('.wq-preview');
+  var input = preview.previousElementSibling;
+  if (input && input.type === 'file') {
+    input.value = '';
+  }
+  preview.style.display = 'none';
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  document.querySelectorAll('.wq-file-input').forEach(function(input) {
+    input.addEventListener('change', function(e) {
+      var file = e.target.files[0];
+      var preview = e.target.nextElementSibling;
+      if (!preview || !preview.classList.contains('wq-preview')) return;
+      if (file && file.type.startsWith('image/')) {
+        var reader = new FileReader();
+        reader.onload = function(ev) {
+          preview.querySelector('.wq-preview-img').src = ev.target.result;
+          preview.style.display = 'inline-block';
+        };
+        reader.readAsDataURL(file);
+      } else {
+        preview.style.display = 'none';
+      }
+    });
+  });
+});
+</script>
 {% endblock %}

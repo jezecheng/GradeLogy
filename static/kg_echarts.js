@@ -66,6 +66,33 @@
   var prefersReduced = window.matchMedia
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // ---- 热力图模式状态 ----
+  var heatmapMode = false;
+  var heatmapData = null;
+  var heatmapCourseId = '';
+  var normalLegend = document.getElementById('kg-galaxy-legend');
+  var heatmapLegend = document.getElementById('kg-heatmap-legend');
+  var heatmapFilter = document.getElementById('kg-heatmap-filter');
+  var heatmapStats = document.getElementById('kg-heatmap-stats');
+  var viewNormalBtn = document.getElementById('kg-view-normal');
+  var viewHeatmapBtn = document.getElementById('kg-view-heatmap');
+  var heatmapCourseSelect = document.getElementById('kg-heatmap-course');
+
+  // 颜色配置：绿色（掌握好）-> 黄色（需巩固）-> 红色（薄弱）
+  var HEATMAP_COLORS = {
+    good: '#22c55e',      // error_rate < 0.3
+    medium: '#eab308',    // 0.3 <= error_rate <= 0.6
+    weak: '#ef4444',      // error_rate > 0.6
+    noData: '#6b7280'     // 无数据
+  };
+
+  function errorRateToColor(errorRate) {
+    if (errorRate === null || errorRate === undefined) return HEATMAP_COLORS.noData;
+    if (errorRate < 0.3) return HEATMAP_COLORS.good;
+    if (errorRate <= 0.6) return HEATMAP_COLORS.medium;
+    return HEATMAP_COLORS.weak;
+  }
+
   fetch(shell.dataset.url, { headers: { Accept: 'application/json' } })
     .then(function (response) {
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -165,6 +192,169 @@
     nodes.forEach(function (node) { nodeById[String(node.id)] = node; });
     tree = buildTree(nodes);
     initializeSearch();
+    initializeHeatmapControls();
+  }
+
+  // ---- 热力图控制 ----
+
+  function initializeHeatmapControls() {
+    if (viewNormalBtn) {
+      viewNormalBtn.addEventListener('click', function () {
+        if (!heatmapMode) return;
+        setHeatmapMode(false);
+      });
+    }
+    if (viewHeatmapBtn) {
+      viewHeatmapBtn.addEventListener('click', function () {
+        if (heatmapMode) return;
+        setHeatmapMode(true);
+      });
+    }
+    if (heatmapCourseSelect) {
+      heatmapCourseSelect.addEventListener('change', function () {
+        heatmapCourseId = heatmapCourseSelect.value;
+        if (heatmapMode) {
+          loadHeatmapData();
+        }
+      });
+    }
+  }
+
+  function setHeatmapMode(enabled) {
+    heatmapMode = enabled;
+    if (viewNormalBtn) viewNormalBtn.classList.toggle('is-active', !enabled);
+    if (viewHeatmapBtn) viewHeatmapBtn.classList.toggle('is-active', enabled);
+    if (normalLegend) normalLegend.hidden = enabled;
+    if (heatmapLegend) heatmapLegend.hidden = !enabled;
+    if (heatmapFilter) heatmapFilter.hidden = !enabled;
+
+    if (enabled) {
+      if (heatmapCourseId) {
+        loadHeatmapData();
+      } else {
+        heatmapData = null;
+        updateHeatmapStats(null);
+        applyHeatmapColors();
+      }
+    } else {
+      heatmapData = null;
+      applyHeatmapColors();
+    }
+  }
+
+  function loadHeatmapData() {
+    if (!heatmapCourseId || !shell.dataset.heatmapUrl) {
+      heatmapData = null;
+      updateHeatmapStats(null);
+      applyHeatmapColors();
+      return;
+    }
+    var url = shell.dataset.heatmapUrl + '?course_id=' + encodeURIComponent(heatmapCourseId);
+    fetch(url, { headers: { Accept: 'application/json' } })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
+      .then(function (payload) {
+        heatmapData = payload;
+        updateHeatmapStats(payload);
+        applyHeatmapColors();
+      })
+      .catch(function () {
+        heatmapData = null;
+        updateHeatmapStats(null);
+        applyHeatmapColors();
+      });
+  }
+
+  function updateHeatmapStats(payload) {
+    if (!heatmapStats) return;
+    if (!payload || !payload.stats) {
+      heatmapStats.textContent = '';
+      return;
+    }
+    var stats = payload.stats;
+    heatmapStats.innerHTML = '覆盖 <b>' + stats.covered_nodes + '</b> / '
+      + stats.total_nodes + ' 个概念'
+      + (payload.course_name ? '（' + escapeHtml(payload.course_name) + '）' : '');
+  }
+
+  function applyHeatmapColors() {
+    if (!chart) return;
+    var view = viewStack[viewStack.length - 1];
+    if (!view || view.kind !== 'nodes') {
+      // 星团视图下只能显示提示，无法给星团上色
+      return;
+    }
+    // 获取当前视图状态（缩放和平移）
+    var series = chart.getModel().getSeriesByIndex(0);
+    var currentZoom = 1;
+    var currentCenter = null;
+    if (series && series.coordinateSystem) {
+      var coord = series.coordinateSystem;
+      currentZoom = coord.getZoom ? coord.getZoom() : 1;
+    }
+    // 获取当前 option 中的 center
+    var currentOption = chart.getOption();
+    if (currentOption && currentOption.series && currentOption.series[0]) {
+      currentCenter = currentOption.series[0].center;
+    }
+
+    // 更新节点颜色而不重置整个图表
+    var viewNodes = view.nodes || [];
+    var hubCut = Math.max(3, Math.round(viewNodes.length * 0.05));
+    var newData = viewNodes.map(function (node, index) {
+      var id = String(node.id);
+      var isHub = (currentRank[id] || 0) < hubCut;
+
+      // 热力图模式：根据掌握度决定颜色
+      var color, shadowColor;
+      var heatData = heatmapMode ? getHeatmapNodeData(id) : null;
+      if (heatmapMode) {
+        color = heatData ? errorRateToColor(heatData.error_rate) : HEATMAP_COLORS.noData;
+        shadowColor = color;
+      } else {
+        color = colorByName[node.category] || PALETTE[0];
+        shadowColor = color;
+      }
+
+      return {
+        id: id,
+        name: node.name,
+        value: node.degree,
+        kind: 'node',
+        category: node.category || '未分类',
+        degree: node.degree,
+        definition: node.definition,
+        confidence: node.confidence,
+        heatData: heatData,
+        symbolSize: radiusFor(node.degree),
+        itemStyle: {
+          color: color,
+          borderColor: isHub ? 'rgba(255,255,255,.85)' : 'rgba(255,255,255,.42)',
+          borderWidth: isHub ? 1.6 : 0.6,
+          shadowColor: shadowColor,
+          shadowBlur: isHub ? 24 : 8
+        }
+      };
+    });
+
+    // 只更新数据，保持缩放/平移状态
+    var updateOption = {
+      series: [{
+        data: newData
+      }]
+    };
+    if (currentCenter) {
+      updateOption.series[0].center = currentCenter;
+      updateOption.series[0].zoom = currentZoom;
+    }
+    chart.setOption(updateOption);
+  }
+
+  function getHeatmapNodeData(nodeId) {
+    if (!heatmapData || !heatmapData.nodes) return null;
+    return heatmapData.nodes[String(nodeId)] || null;
   }
 
   function initializeSearch() {
@@ -308,12 +498,32 @@
             return '<b>' + escapeHtml(data.name) + '</b><br>'
               + data.count + ' 个概念 · 点击进入模块';
           }
-          return '<b>' + escapeHtml(data.name) + '</b><br>'
-            + escapeHtml(data.category) + ' · 连接度 ' + data.degree
-            + (data.definition
-              ? '<br><span style="color:#94a3b8">'
-                + escapeHtml(data.definition.slice(0, 90)) + '</span>'
-              : '');
+          var html = '<b>' + escapeHtml(data.name) + '</b><br>'
+            + escapeHtml(data.category) + ' · 连接度 ' + data.degree;
+
+          // 热力图模式：显示掌握度详情
+          if (heatmapMode && data.heatData) {
+            var hd = data.heatData;
+            var errorPct = Math.round(hd.error_rate * 100);
+            var statusText = errorPct < 30 ? '掌握良好' : (errorPct <= 60 ? '需要巩固' : '薄弱知识点');
+            var statusColor = errorPct < 30 ? '#22c55e' : (errorPct <= 60 ? '#eab308' : '#ef4444');
+            html += '<br><span style="color:' + statusColor + ';font-weight:bold">'
+              + statusText + ' (' + errorPct + '% 错误率)</span>';
+            html += '<br>答题数：<b>' + hd.total_questions + '</b>'
+              + '（对 ' + hd.right + ' / 半对 ' + hd.partial + ' / 错 ' + hd.wrong + '）';
+            if (hd.lectures && hd.lectures.length) {
+              html += '<br>涉及讲次：' + escapeHtml(hd.lectures.slice(0, 5).join('、'));
+              if (hd.lectures.length > 5) {
+                html += ' 等 ' + hd.lectures.length + ' 讲';
+              }
+            }
+          } else if (heatmapMode && !data.heatData) {
+            html += '<br><span style="color:#6b7280">暂无批改数据</span>';
+          } else if (data.definition) {
+            html += '<br><span style="color:#94a3b8">'
+              + escapeHtml(data.definition.slice(0, 90)) + '</span>';
+          }
+          return html;
         }
       },
       series: [{
@@ -542,8 +752,19 @@
     var graphNodes = viewNodes.map(function (node, index) {
       var id = String(node.id);
       dataIndexById[id] = index;
-      var color = colorByName[node.category] || PALETTE[0];
       var isHub = (currentRank[id] || 0) < hubCut;
+
+      // 热力图模式：根据掌握度决定颜色
+      var color, shadowColor;
+      var heatData = heatmapMode ? getHeatmapNodeData(id) : null;
+      if (heatmapMode) {
+        color = heatData ? errorRateToColor(heatData.error_rate) : HEATMAP_COLORS.noData;
+        shadowColor = color;
+      } else {
+        color = colorByName[node.category] || PALETTE[0];
+        shadowColor = color;
+      }
+
       return {
         id: id,
         name: node.name,
@@ -553,12 +774,13 @@
         degree: node.degree,
         definition: node.definition,
         confidence: node.confidence,
+        heatData: heatData,
         symbolSize: radiusFor(node.degree),
         itemStyle: {
           color: color,
           borderColor: isHub ? 'rgba(255,255,255,.85)' : 'rgba(255,255,255,.42)',
           borderWidth: isHub ? 1.6 : 0.6,
-          shadowColor: color,
+          shadowColor: shadowColor,
           shadowBlur: isHub ? 24 : 8
         }
       };
