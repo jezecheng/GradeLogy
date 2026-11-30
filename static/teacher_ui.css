@@ -107,6 +107,17 @@
 @media (min-width: 1200px) and (max-width: 1700px) {
   .review-workspace.pdf-open .review-row { grid-template-columns: 1fr; }
 }
+/* iPad 竖屏（768-1023px）：优化布局 */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .teacher-ui .container { padding: 0 16px; }
+  .teacher-topbar { padding: 12px 16px; }
+  .settings-workspace .settings-grid { grid-template-columns: 1fr; gap: 16px; }
+  .graph-workspace .kg-galaxy { height: min(60dvh, 500px); }
+}
+/* iPad 横屏（1024-1199px）：侧边栏隐藏，但内容可更宽 */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .teacher-ui .container { max-width: 960px; }
+}
 @media (max-width: 767px) {
   .teacher-ui { padding-bottom: calc(76px + env(safe-area-inset-bottom));
                 padding-left: var(--safe-left, 0); padding-right: var(--safe-right, 0); }

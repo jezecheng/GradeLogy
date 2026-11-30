@@ -127,6 +127,29 @@
   {% endif %}
 </div>
 
+{% if has_kg %}
+<details class="card scope-card" id="mini-kg" data-fold="mini-kg">
+  <summary class="card-head">
+    <h2>本讲知识点图谱</h2>
+    <span class="muted small">基于本讲知识点标签的结构关系</span>
+  </summary>
+  <p class="muted small">显示本讲涉及的知识点及其前置/相关知识；节点颜色反映你在本讲的掌握情况（报告发布后可见）。
+    <span class="legend-inline"><span class="legend-dot" style="background:#22c55e"></span>已掌握</span>
+    <span class="legend-inline"><span class="legend-dot" style="background:#eab308"></span>需巩固</span>
+    <span class="legend-inline"><span class="legend-dot" style="background:#ef4444"></span>薄弱</span>
+    <span class="legend-inline"><span class="legend-dot" style="background:#94a3b8"></span>关联知识</span>
+  </p>
+  <div id="kg-mini-container" class="kg-mini-chart"
+       data-url="{{ url_for('student_lecture_mini_graph', hid=hw.id) }}">
+    <p id="kg-mini-loading" class="muted small" style="text-align:center;padding:40px 0">
+      <span class="spinner" aria-hidden="true"></span> 加载图谱中…
+    </p>
+    <p id="kg-mini-error" class="danger-text small" style="text-align:center;padding:20px 0" hidden></p>
+    <p id="kg-mini-empty" class="muted small" style="text-align:center;padding:40px 0" hidden></p>
+  </div>
+</details>
+{% endif %}
+
 <script>
 (function () {
   var form = document.querySelector('.student-submission-form');
@@ -163,4 +186,8 @@
 </script>
 
 {% include "_pdf_panel.html" %}
+{% if has_kg %}
+<script defer src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script defer src="{{ url_for('static', filename='kg_mini.js') }}"></script>
+{% endif %}
 {% endblock %}

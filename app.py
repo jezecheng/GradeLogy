@@ -3880,6 +3880,172 @@ def lecture_mini_graph(hid):
     })
 
 
+@_routes.route("/student/lecture/<oid:hid>/mini-graph.json")
+@role_required("student")
+def student_lecture_mini_graph(hid):
+    """学生端讲次页迷你知识图谱：显示本讲知识点结构，不显示班级错误率。
+
+    与教师版类似，但：
+    - 只显示本学生自己的错误率（如果有批改结果）
+    - 若无该学生的批改数据，则不显示错误率（节点为灰色）
+    """
+    db = get_db()
+    hw = student_lecture(hid)  # 权限检查：学生必须加入该课程
+
+    # 获取课程关联的图谱
+    graph_ids = _course_graph_ids(db, hw["course_id"])
+    if not graph_ids:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": 0, "has_graph": False})
+
+    # 获取本讲标签
+    tag_by_key = tag_utils.lecture_tags_by_key(db, hid)
+    if not tag_by_key:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": 0, "has_graph": True, "no_tags": True})
+
+    # 获取该学生在本讲的最新提交及其逐题判定
+    latest_sub = db.execute(
+        "SELECT id FROM submissions WHERE lecture_id=? AND student_id=? "
+        "AND report_published=1 ORDER BY id DESC LIMIT 1",
+        (hid, g.user["id"])).fetchone()
+
+    student_verdicts = {}  # question_key -> verdict
+    if latest_sub:
+        questions = db.execute(
+            "SELECT no, verdict FROM questions WHERE submission_id=?",
+            (latest_sub["id"],)).fetchall()
+        for q in questions:
+            student_verdicts[str(q["no"])] = q["verdict"]
+
+    # 计算每个标签对应的错误率（基于该学生的判定）
+    tag_error_rates = {}
+    for qkey, tags in tag_by_key.items():
+        verdict = student_verdicts.get(qkey)
+        if verdict:
+            # 对=0, 半对=0.5, 错=1, 无法判定=不计入
+            if verdict == "对":
+                rate = 0.0
+            elif verdict == "半对":
+                rate = 0.5
+            elif verdict == "错":
+                rate = 1.0
+            else:
+                rate = None
+            if rate is not None:
+                for tag in tags:
+                    # 如果同一标签对应多道题，取最大错误率
+                    if tag not in tag_error_rates or (rate > tag_error_rates[tag]):
+                        tag_error_rates[tag] = rate
+
+    # 加载图谱节点
+    ph = ",".join("?" * len(graph_ids))
+    all_nodes = db.execute(
+        f"SELECT id,graph_id,name,definition,category FROM kg_nodes WHERE graph_id IN ({ph})",
+        graph_ids).fetchall()
+    name_to_node = {n["name"]: n for n in all_nodes}
+    node_by_id = {n["id"]: n for n in all_nodes}
+    links = _course_tag_links(db, hw["course_id"])
+
+    # 收集所有本讲标签
+    all_tags = set()
+    for tags in tag_by_key.values():
+        all_tags.update(tags)
+
+    # 匹配标签到图谱节点
+    lecture_node_ids = set()
+    error_rate_by_node = {}
+    tag_name_by_node = {}
+    for tag in all_tags:
+        node, _ = _resolve_tag_node(db, hw["course_id"], all_nodes, name_to_node,
+                                    tag, links, node_by_id)
+        if node:
+            lecture_node_ids.add(node["id"])
+            error_rate = tag_error_rates.get(tag)
+            # 只在学生有对应判定时设置错误率
+            if error_rate is not None:
+                if node["id"] not in error_rate_by_node or error_rate > error_rate_by_node[node["id"]]:
+                    error_rate_by_node[node["id"]] = error_rate
+                    tag_name_by_node[node["id"]] = tag
+            elif node["id"] not in tag_name_by_node:
+                tag_name_by_node[node["id"]] = tag
+
+    if not lecture_node_ids:
+        return jsonify(ok=True, nodes=[], edges=[], stats={
+            "total_nodes": 0, "lecture_tags": len(all_tags), "has_graph": True,
+            "no_matching_nodes": True})
+
+    # 获取一跳邻居：前置和相关节点
+    neighbor_ids = set()
+    edge_rows = []
+    for gid in graph_ids:
+        edges = db.execute(
+            "SELECT id,src_id,dst_id,relation FROM kg_edges WHERE graph_id=?", (gid,)).fetchall()
+        for edge in edges:
+            src, dst = edge["src_id"], edge["dst_id"]
+            if src in lecture_node_ids or dst in lecture_node_ids:
+                edge_rows.append(edge)
+                neighbor_ids.add(src)
+                neighbor_ids.add(dst)
+
+    # 合并本讲节点与邻居节点
+    all_shown_ids = lecture_node_ids | neighbor_ids
+    MAX_NODES = 30
+    truncated = len(all_shown_ids) > MAX_NODES
+
+    # 如果超出限制，优先保留本讲节点，然后按连接度选邻居
+    if truncated:
+        neighbor_only = neighbor_ids - lecture_node_ids
+        neighbor_degree = {nid: 0 for nid in neighbor_only}
+        for edge in edge_rows:
+            src, dst = edge["src_id"], edge["dst_id"]
+            if src in neighbor_only and dst in lecture_node_ids:
+                neighbor_degree[src] += 1
+            if dst in neighbor_only and src in lecture_node_ids:
+                neighbor_degree[dst] += 1
+        sorted_neighbors = sorted(neighbor_only, key=lambda x: -neighbor_degree.get(x, 0))
+        remaining_slots = MAX_NODES - len(lecture_node_ids)
+        kept_neighbors = set(sorted_neighbors[:max(0, remaining_slots)])
+        all_shown_ids = lecture_node_ids | kept_neighbors
+
+    # 构建返回的节点列表
+    result_nodes = []
+    for nid in all_shown_ids:
+        node = node_by_id.get(nid)
+        if not node:
+            continue
+        is_lecture_tag = nid in lecture_node_ids
+        error_rate = error_rate_by_node.get(nid)
+        result_nodes.append({
+            "id": nid,
+            "name": node["name"],
+            "category": node["category"] or "",
+            "definition": node["definition"] or "",
+            "error_rate": round(error_rate, 3) if error_rate is not None else None,
+            "is_lecture_tag": is_lecture_tag,
+            "tag_name": tag_name_by_node.get(nid, ""),
+        })
+
+    # 构建返回的边列表（只包含两端都在显示列表中的边）
+    result_edges = []
+    for edge in edge_rows:
+        if edge["src_id"] in all_shown_ids and edge["dst_id"] in all_shown_ids:
+            result_edges.append({
+                "source": edge["src_id"],
+                "target": edge["dst_id"],
+                "relation": edge["relation"],
+            })
+
+    return jsonify(ok=True, nodes=result_nodes, edges=result_edges, stats={
+        "total_nodes": len(all_shown_ids),
+        "lecture_tags": len(lecture_node_ids),
+        "has_graph": True,
+        "truncated": truncated,
+        "full_count": len(lecture_node_ids | neighbor_ids),
+        "has_student_data": bool(student_verdicts),
+    })
+
+
 @_routes.route("/submission/<oid:sid>/grading-status")
 @role_required("teacher")
 def submission_grading_status(sid):
@@ -7508,9 +7674,13 @@ def student_lecture_page(hid):
         submission["student_status"] = (
             "待公布" if submission["status"] == "已批改" and not submission["report_published"]
             else submission["status"])
+    # 判断课程是否关联知识图谱，且本讲有标签
+    has_kg = bool(_course_graph_ids(db, hw["course_id"])) and bool(
+        tag_utils.lecture_tags_by_key(db, hid))
     return render_template("student_lecture.html", hw=hw, subs=subs, items=items,
                            question_groups=question_groups,
                            revealed=revealed, locked=locked,
+                           has_kg=has_kg,
                            auto_grade_limit=_grading_queue.attempt_limit(hw["teacher_id"]))
 
 

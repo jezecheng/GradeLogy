@@ -32,7 +32,7 @@ img, svg, canvas, video { max-width: 100%; }
   .teacher-ui .container { max-width: 1080px; }
 }
 
-/* ===== lg：≤960（iPad 竖屏 / 折叠屏内屏竖屏 / 手机横屏） ===== */
+/* ===== lg：≤960（iPad 竖屏 / 折叠屏内屏竖屏 / 鸿蒙 MatePad / 手机横屏） ===== */
 @media (max-width: 960px) {
   .container { margin: 16px auto; padding: 0 18px; }
   h1 { font-size: 22px; }
@@ -56,9 +56,14 @@ img, svg, canvas, video { max-width: 100%; }
   /* 学生/管理员顶部导航：允许换行 */
   .nav { flex-wrap: wrap; padding: 10px 16px; gap: 10px 16px; }
   .nav .brand { margin-right: 0; }
+  /* 课程学情图表：平板适配 */
+  #radar-chart { height: 300px !important; max-width: 480px; }
+  #course-trend-chart { height: 260px !important; }
+  /* 批量复核页面：平板两列布局 */
+  .student-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
 }
 
-/* ===== md：≤768（手机 / iPad mini 竖屏 / 折叠屏内屏竖屏） ===== */
+/* ===== md：≤768（手机 / iPad mini 竖屏 / 折叠屏内屏竖屏 / 鸿蒙 MatePad） ===== */
 @media (max-width: 768px) {
   .container { margin: 14px auto; padding: 0 14px; }
   .card { padding: 14px; border-radius: 8px; margin-bottom: 14px; }
@@ -68,9 +73,10 @@ img, svg, canvas, video { max-width: 100%; }
   /* iOS 聚焦输入框自动缩放：表单控件字号保持 16px */
   input, textarea, select { font-size: 16px; }
 
-  /* 触控目标：主操作不小于 44px */
+  /* 触控目标：主操作不小于 44px（符合 WCAG 触控目标指南） */
   button:not(.small):not(.difficulty-star):not(.difficulty-reset):not(.tag-knowledge):not(.kg-galaxy-crumb):not(.assistant-resize),
-  .btn-link, a.back-button, .report-download-button, .student-report-button {
+  .btn-link, a.back-button, .report-download-button, .student-report-button,
+  .action-btn, .nav-btn, .reviewed-toggle {
     min-height: 44px;
   }
 
@@ -125,7 +131,7 @@ img, svg, canvas, video { max-width: 100%; }
                         max-width: none; top: calc(8px + var(--safe-top)); }
 }
 
-/* ===== sm：≤522（iPhone Duo 外屏 / 大屏手机） ===== */
+/* ===== sm：≤522（iPhone Duo 外屏 / 大屏手机 / 主流安卓 390-412px） ===== */
 @media (max-width: 522px) {
   .container { padding: 0 12px; }
   h1 { font-size: 20px; }
@@ -146,9 +152,13 @@ img, svg, canvas, video { max-width: 100%; }
   .kg-drawer { width: 100%; }
   /* 课程学情雷达图：移动端高度缩小 */
   #radar-chart { height: 260px !important; }
+  /* 课程学情趋势图：移动端高度缩小 */
+  #course-trend-chart { height: 240px !important; }
+  /* 批量复核页面：学生卡片网格适配 */
+  .student-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 }
 
-/* ===== xs：≤380（最小屏手机） ===== */
+/* ===== xs：≤380（最小屏手机，含 360px 小屏安卓/鸿蒙） ===== */
 @media (max-width: 380px) {
   .container { padding: 0 10px; }
   h1 { font-size: 18px; }
@@ -164,6 +174,22 @@ img, svg, canvas, video { max-width: 100%; }
   .kg-galaxy { min-height: 280px; height: 52dvh; }
   /* 课程学情雷达图：超小屏进一步缩小 */
   #radar-chart { height: 220px !important; }
+  /* 课程学情趋势图：超小屏进一步缩小 */
+  #course-trend-chart { height: 220px !important; }
+}
+
+/* ===== 360px 精准断点（小屏安卓/鸿蒙专用） ===== */
+@media (max-width: 360px) {
+  .container { padding: 0 8px; }
+  h1 { font-size: 17px; }
+  .card { padding: 10px; border-radius: 6px; }
+  .nav { padding: 8px 10px; gap: 4px 8px; font-size: 12px; }
+  .nav .brand { font-size: 14px; }
+  /* 批量复核页面学生卡片：小屏单列 */
+  .student-grid { grid-template-columns: 1fr !important; }
+  .student-card { padding: 10px; }
+  /* 按钮保证触控目标 */
+  button, .action-btn, .nav-btn { min-height: 44px; padding: 10px 12px; }
 }
 
 /* ===== 手机横屏 / 短高度视口：压缩垂直 chrome ===== */
@@ -178,6 +204,20 @@ img, svg, canvas, video { max-width: 100%; }
   .teacher-ui .assistant-panel { top: 56px; bottom: calc(60px + var(--safe-bottom)); }
   .assistant-fab { width: 48px; height: 48px; bottom: calc(12px + var(--safe-bottom)); }
   .log-viewer { height: 46vh; }
+
+  /* 横屏下学生/管理员顶部导航收敛 */
+  .nav { padding: 8px 16px; gap: 8px 12px; font-size: 13px; }
+  .nav .brand { font-size: 15px; }
+  
+  /* 横屏下卡片和表单更紧凑 */
+  .card { padding: 12px 14px; margin-bottom: 12px; }
+  h1 { font-size: 18px; margin-bottom: 8px; }
+  h2 { font-size: 15px; margin-bottom: 6px; }
+  dialog.modal { padding: 14px 16px; max-height: 85dvh; }
+  
+  /* 课程学情图表横屏适配 */
+  #radar-chart { height: 200px !important; }
+  #course-trend-chart { height: 200px !important; }
 }
 
 /* ===== 折叠屏内屏竖屏 ~962：两栏内容可并排，但顶栏导航保持紧凑 ===== */
@@ -188,10 +228,57 @@ img, svg, canvas, video { max-width: 100%; }
   .review-row { grid-template-columns: 1fr; }
 }
 
+/* ===== iPad Pro 11" / iPad 10.9" 竖屏 ~834px：介于 md 和 lg 之间 ===== */
+@media (min-width: 769px) and (max-width: 860px) {
+  .dashboard-grid { grid-template-columns: 1fr; }
+  .monitor-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ===== iPad mini 横屏 / iPad Pro 12.9" 竖屏 ~1024px ===== */
+@media (min-width: 961px) and (max-width: 1100px) {
+  .monitor-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .usage-visual-card { grid-template-columns: 240px minmax(0, 1fr); }
+}
+
 /* ===== 宽屏桌面 >1600：工作区扩展 ===== */
 @media (min-width: 1601px) {
   .teacher-ui .container { max-width: 1560px; }
   .review-workspace .container, .graph-workspace .container { max-width: 1820px; }
+  /* 知识图谱治理tiles大屏优化：限制最大宽度 */
+  .kg-gov-tiles { max-width: 1200px; }
+  /* 热力图控件在大屏下更宽松 */
+  .kg-heatmap-controls { gap: 24px; }
+  .kg-course-select-label select { min-width: 220px; }
+}
+
+/* ===== 超宽屏 >2560 (2K/4K)：避免内容过度拉伸 ===== */
+@media (min-width: 2561px) {
+  .container { max-width: 1400px; }
+  .teacher-ui .container { max-width: 1680px; }
+  .review-workspace .container, .graph-workspace .container { max-width: 2000px; }
+  /* 知识图谱大屏限制 */
+  .kg-galaxy { max-height: 860px; }
+  .kg-table-wrap { max-height: 60vh; }
+  .kg-gov-tiles { max-width: 1400px; gap: 16px; }
+}
+
+/* ===== 大屏桌面 >1440：课程学情双图并排布局 ===== */
+@media (min-width: 1441px) {
+  .course-overview-charts {
+    display: grid;
+    grid-template-columns: minmax(320px, 500px) minmax(400px, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+  .course-overview-charts > div {
+    border-top: 0 !important;
+    padding-top: 0 !important;
+  }
+  .course-overview-charts > div:last-child {
+    border-left: 1px solid #e2e8f0;
+    padding-left: 24px;
+  }
+  #radar-chart { max-width: none; }
 }
 
 /* 全高面板使用动态视口高度，避让移动浏览器地址栏 */

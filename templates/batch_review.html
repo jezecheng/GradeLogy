@@ -731,13 +731,14 @@
 }
 
 .action-btn {
-  padding: 8px 16px;
+  padding: 10px 16px;
   border: 1px solid var(--border-color, #ddd);
   background: var(--bg-card, #fff);
   border-radius: 6px;
   cursor: pointer;
   font-size: 14px;
   transition: all 0.2s;
+  min-height: 44px;
 }
 
 .action-btn:hover:not(:disabled) {
@@ -865,7 +866,7 @@
 
 .student-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 16px;
   margin-top: 16px;
 }
@@ -984,11 +985,41 @@
   font-size: 12px;
 }
 
+/* ===== 大屏桌面优化（>1600px）===== */
+@media (min-width: 1601px) {
+  .batch-review-container {
+    max-width: 1560px;
+  }
+  .student-grid {
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    gap: 20px;
+  }
+  .student-card {
+    padding: 16px;
+  }
+  .answer-content {
+    min-height: 80px;
+    max-height: 260px;
+  }
+}
+
+/* ===== 超宽屏幕（>2560px 4K）===== */
+@media (min-width: 2561px) {
+  .batch-review-container {
+    max-width: 1820px;
+  }
+  .student-grid {
+    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  }
+}
+
 /* 移动端响应式 */
 @media (max-width: 768px) {
   .batch-review-nav {
     flex-direction: column;
     align-items: stretch;
+    top: 72px; /* 教师顶栏高度 */
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
   }
   
   .question-nav-header {
@@ -1016,6 +1047,108 @@
   .batch-verdict-form {
     flex-direction: column;
     align-items: stretch;
+  }
+  
+  .verdict-labels {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+}
+
+/* 小屏手机适配（360px 安卓/鸿蒙） */
+@media (max-width: 380px) {
+  .question-indicator {
+    font-size: 13px;
+    min-width: auto;
+  }
+  
+  .nav-btn {
+    padding: 8px 10px;
+    font-size: 13px;
+    min-height: 44px;
+  }
+  
+  .student-card {
+    padding: 10px;
+  }
+  
+  .answer-content {
+    font-size: 13px;
+    padding: 6px;
+    min-height: 50px;
+  }
+  
+  .student-controls {
+    flex-wrap: wrap;
+  }
+  
+  .confidence-summary {
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  
+  .confidence-value {
+    font-size: 16px;
+  }
+  
+  .action-btn {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+}
+
+/* 教师 UI 下的粘性导航调整 */
+.teacher-ui .batch-review-nav {
+  top: 72px;
+}
+@media (max-width: 767px) {
+  .teacher-ui .batch-review-nav {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* 横屏短高度：收敛导航和卡片 */
+@media (orientation: landscape) and (max-height: 540px) {
+  .batch-review-nav {
+    padding: 8px 12px;
+  }
+  .nav-btn {
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  .question-indicator {
+    font-size: 13px;
+    min-width: 120px;
+  }
+  .batch-actions-card {
+    padding: 10px 14px;
+    gap: 12px;
+  }
+  .student-card {
+    padding: 8px 10px;
+  }
+  .answer-content {
+    max-height: 120px;
+  }
+}
+
+/* xs 超小屏幕（≤380px）*/
+@media (max-width: 380px) {
+  .question-indicator {
+    font-size: 12px;
+    min-width: 100px;
+  }
+  .nav-btn {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .action-btn {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  .verdict-labels {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
 </style>

@@ -1,6 +1,7 @@
 /**
  * 讲次页迷你知识图谱：显示本讲知识点标签对应的节点+一跳前置/相关节点，
  * 节点颜色反映本讲该知识点的错误率（绿=低，黄=中，红=高）。
+ * 支持教师端（全班数据）和学生端（个人数据）两种视图。
  */
 (function () {
   'use strict';
@@ -17,6 +18,8 @@
   if (!dataUrl) return;
 
   var RELATION_LABEL = { prerequisite: '前置', contains: '包含', related: '相关' };
+  // 是否为学生视图（由 API 返回判断）
+  var isStudentView = false;
 
   fetch(dataUrl, { headers: { Accept: 'application/json' } })
     .then(function (response) {
@@ -36,6 +39,9 @@
     if (loading) loading.style.display = 'none';
 
     var stats = data.stats || {};
+    // 判断是否为学生视图（API 返回 has_student_data 字段）
+    isStudentView = 'has_student_data' in stats;
+
     // 课程未关联图谱 - 整个卡片应该被隐藏（通过模板判断）
     if (!stats.has_graph) {
       container.closest('.card').style.display = 'none';
@@ -45,9 +51,13 @@
     // 本讲无标签或无匹配节点
     if (stats.no_tags || stats.no_matching_nodes || !data.nodes || !data.nodes.length) {
       if (emptyBox) {
-        emptyBox.textContent = stats.no_tags
-          ? '本讲尚未生成知识点标签，请先在「作业范围」生成标签。'
-          : '本讲标签未能匹配到图谱节点。';
+        if (stats.no_tags) {
+          emptyBox.textContent = isStudentView
+            ? '本讲尚未设置知识点标签。'
+            : '本讲尚未生成知识点标签，请先在「作业范围」生成标签。';
+        } else {
+          emptyBox.textContent = '本讲标签未能匹配到图谱节点。';
+        }
         emptyBox.hidden = false;
       }
       return;
@@ -158,9 +168,16 @@
           }
           if (d.error_rate != null) {
             var pct = Math.round(d.error_rate * 100);
-            var label = pct < 30 ? '良好' : (pct < 60 ? '需关注' : '薄弱');
-            html += '<br>本讲错误率：<b style="color:' + errorRateColor(d.error_rate) + '">'
-              + pct + '% (' + label + ')</b>';
+            // 学生视图：显示"掌握情况"，教师视图：显示"错误率"
+            if (isStudentView) {
+              var label = pct < 30 ? '已掌握' : (pct < 60 ? '需巩固' : '薄弱');
+              html += '<br>掌握情况：<b style="color:' + errorRateColor(d.error_rate) + '">'
+                + label + '</b>';
+            } else {
+              var label = pct < 30 ? '良好' : (pct < 60 ? '需关注' : '薄弱');
+              html += '<br>本讲错误率：<b style="color:' + errorRateColor(d.error_rate) + '">'
+                + pct + '% (' + label + ')</b>';
+            }
           } else {
             html += '<br><span style="color:#9ca3af">关联知识点</span>';
           }
