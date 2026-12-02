@@ -3455,6 +3455,122 @@ def exam_create(cid):
     return redirect(url_for("course_detail", cid=cid))
 
 
+# =============================================================================
+# 考试独立链路：上传试卷/答案 + OCR scope 识别（与讲次完全独立）
+# =============================================================================
+
+@_routes.route("/exam/<int:eid>/upload", methods=["POST"])
+@role_required("teacher")
+def exam_upload(eid):
+    """上传试卷/答案 PDF，后台触发 scope OCR。
+
+    mode 由 form['mode'] 决定：
+        'combined' 一体上传：exam_pdf = form['combined_pdf']；answer_pdf 为空
+        'split'    分开上传：exam_pdf = form['exam_pdf']；answer_pdf = form['answer_pdf']（可选）
+    """
+    db = get_db()
+    exam = own_exam(eid)
+    mode = request.form.get("mode", "split")
+
+    try:
+        exam_file = request.files.get("exam_pdf") or request.files.get("combined_pdf")
+        answer_file = request.files.get("answer_pdf")
+        save_dir = os.path.join(_upload_dir(), f"exam_{eid}")
+        os.makedirs(save_dir, exist_ok=True)
+
+        exam_name = save_upload(exam_file, save_dir) if exam_file else exam["exam_pdf"]
+        answer_name = save_upload(answer_file, save_dir) if answer_file else exam["answer_pdf"]
+
+        db.execute(
+            "UPDATE exams SET exam_pdf=?, answer_pdf=?, "
+            "scope_candidates='', scope_selected='', "
+            "parse_status='queued', parse_error='' WHERE id=?",
+            (exam_name or "", answer_name or "", eid))
+        db.commit()
+
+        # 后台触发 scope 生成（异步，不阻塞响应）
+        threading.Thread(
+            target=_exam_scope_background,
+            args=(eid, mode, exam_name or "", answer_name or ""),
+            daemon=True).start()
+
+        flash("文件已上传，正在后台识别题目范围，稍后自动刷新结果。")
+    except (ValueError, OSError) as e:
+        flash(f"上传失败：{e}")
+    return redirect(url_for("exam_detail", eid=eid))
+
+
+def _exam_scope_background(eid, mode, exam_pdf_name, answer_pdf_name):
+    """考试 scope OCR 后台任务 —— 独立于讲次链路。"""
+    import app as _app
+    from utilities.exam_parse import exam_scope_parse
+
+    try:
+        with _app.app.app_context():
+            db = _app.get_db()
+            if not db.execute("SELECT 1 FROM exams WHERE id=?", (eid,)).fetchone():
+                return
+            key = db.execute(
+                "SELECT base_url, api_key, model FROM ai_api_keys WHERE is_active=1 LIMIT 1"
+            ).fetchone()
+            if not key:
+                db.execute("UPDATE exams SET parse_status='failed', "
+                           "parse_error='未配置 AI API Key' WHERE id=?", (eid,))
+                db.commit()
+                return
+
+            exam_path = os.path.join(_upload_dir(), f"exam_{eid}", exam_pdf_name) if exam_pdf_name else ""
+            answer_path = os.path.join(_upload_dir(), f"exam_{eid}", answer_pdf_name) if answer_pdf_name else ""
+
+            db.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
+            db.commit()
+
+            questions, err = exam_scope_parse(
+                exam_pdf=exam_path,
+                api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
+                answer_pdf=answer_path or None,
+                mode=mode,
+            )
+            if err:
+                db.execute("UPDATE exams SET parse_status='failed', "
+                           "parse_error=? WHERE id=?", (err[:500], eid))
+                db.commit()
+                return
+
+            import json as _json
+            db.execute("UPDATE exams SET parse_status='done', scope_candidates=?, "
+                       "parse_error='' WHERE id=?", (_json.dumps(questions, ensure_ascii=False), eid))
+            db.commit()
+            log.info("exam_scope_background 完成 exam=%s questions=%d", eid, len(questions))
+    except Exception:
+        log.exception("exam_scope_background 异常 exam=%s", eid)
+        try:
+            with _app.app.app_context():
+                db = _app.get_db()
+                db.execute("UPDATE exams SET parse_status='failed', "
+                           "parse_error='后台任务异常' WHERE id=?", (eid,))
+                db.commit()
+        except Exception:
+            pass
+
+
+@_routes.route("/exam/<int:eid>/scope/status")
+@role_required("teacher")
+def exam_scope_status(eid):
+    """考试 scope OCR 状态查询（前端轮询）。"""
+    db = get_db()
+    exam = own_exam(eid)
+    import json
+    candidates = json.loads(exam["scope_candidates"] or "[]") if exam["scope_candidates"] else []
+    return jsonify({
+        "parse_status": exam["parse_status"] or "",
+        "parse_error": exam["parse_error"] or "",
+        "questions_count": len(candidates),
+        "exam_pdf": bool(exam["exam_pdf"]),
+        "answer_pdf": bool(exam["answer_pdf"]),
+    })
+
+
 @_routes.route("/exam/<int:eid>")
 @role_required("teacher")
 def exam_detail(eid):

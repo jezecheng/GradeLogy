@@ -28,3 +28,4 @@ tmp_imports/
 # 截图等本地杂物
 .screenshots/
 .DS_Store
+*.db

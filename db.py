@@ -815,7 +815,21 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "WHERE status='进行中'")
         con.execute("UPDATE kg_relevance_runs SET status='已中断', finished_at=datetime('now','+8 hours') "
                     "WHERE status='进行中'")
-        con.execute("""
+    # 轻量迁移：考试独立的试卷/答案 OCR 链路，支持一体/分开两种上传模式
+    ecols = {r[1] for r in con.execute("PRAGMA table_info(exams)")}
+    if "exam_pdf" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN exam_pdf TEXT DEFAULT ''")
+    if "answer_pdf" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN answer_pdf TEXT DEFAULT ''")
+    if "scope_candidates" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN scope_candidates TEXT DEFAULT ''")
+    if "scope_selected" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN scope_selected TEXT DEFAULT ''")
+    if "parse_status" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN parse_status TEXT DEFAULT ''")
+    if "parse_error" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN parse_error TEXT DEFAULT ''")
+    con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(
                 SELECT 1 FROM ai_operations o WHERE o.id=ai_usage_events.operation_id
