@@ -12,6 +12,102 @@
   {% if exam.description %} · {{ exam.description }}{% endif %}
 </p>
 
+{# ---------- 试卷/答案 PDF 上传区（独立于讲次） ---------- #}
+<div class="card">
+  <h2>试卷与答案</h2>
+
+  {% if exam.parse_status == 'queued' or exam.parse_status == 'running' %}
+  <div class="exam-parse-status" data-exam-status="{{ exam.id }}">
+    <span class="muted">⏳ 正在后台识别题目范围…</span>
+    <small class="muted">进度会自动刷新</small>
+  </div>
+  {% elif exam.parse_status == 'done' %}
+  <div class="exam-parse-status success">
+    ✅ 题目识别完成：{{ scope_items|length }} 个独立批改项（全选）
+  </div>
+  {% elif exam.parse_status == 'failed' %}
+  <div class="exam-parse-status error">
+    ❌ 识别失败：{{ exam.parse_error or '未知错误' }}
+  </div>
+  {% endif %}
+
+  <form id="exam-upload-form" method="post" action="{{ url_for('exam_upload', eid=exam.id) }}"
+        enctype="multipart/form-data" data-exam-upload>
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+    {# 两种上传模式 tab —— 默认分开 #}
+    <div class="upload-mode-tabs">
+      <label class="upload-mode-tab active" data-mode="split">
+        <input type="radio" name="mode" value="split" checked> 分开上传
+        <small class="muted">试卷 PDF + 单独答案 PDF</small>
+      </label>
+      <label class="upload-mode-tab" data-mode="combined">
+        <input type="radio" name="mode" value="combined"> 一体上传
+        <small class="muted">一份 PDF 同时含试卷和答案</small>
+      </label>
+    </div>
+
+    {# 分开模式：试卷 PDF + 答案 PDF（可选） #}
+    <div class="upload-fields" id="mode-split" data-mode-fields="split">
+      <div class="upload-field">
+        <label>试卷 PDF <span class="required">*</span> <small class="muted">含完整题干，用于 scope 识别</small></label>
+        <input type="file" name="exam_pdf" accept="application/pdf" required>
+        {% if exam.exam_pdf %}
+        <small class="muted">当前已上传：{{ exam.exam_pdf }}</small>
+        {% endif %}
+      </div>
+      <div class="upload-field">
+        <label>答案 PDF <small class="muted">可选，单独的教师版答案页</small></label>
+        <input type="file" name="answer_pdf" accept="application/pdf">
+        {% if exam.answer_pdf %}
+        <small class="muted">当前已上传：{{ exam.answer_pdf }}</small>
+        {% endif %}
+      </div>
+    </div>
+
+    {# 一体模式：一份 PDF #}
+    <div class="upload-fields hidden" id="mode-combined" data-mode-fields="combined">
+      <div class="upload-field">
+        <label>一体 PDF <span class="required">*</span>
+          <small class="muted">同时包含试卷题干和答案；AI 会自动跳过答案区，只提取题干</small>
+        </label>
+        <input type="file" name="combined_pdf" accept="application/pdf" required>
+        {% if exam.exam_pdf %}
+        <small class="muted">当前已上传（一体模式下就是这份 PDF）：{{ exam.exam_pdf }}</small>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="upload-submit-bar">
+      <button type="submit">上传并识别题目</button>
+      <small class="muted">上传后自动在后台识别题目范围，所有识别到的题目默认全选</small>
+    </div>
+  </form>
+</div>
+
+{# ---------- Scope 结果（只读展示，无勾选） ---------- #}
+{% if candidates %}
+<div class="card">
+  <h2>题目清单（{{ scope_items|length }} 个批改项，全选）</h2>
+  <table class="table-scroll">
+    <thead>
+      <tr><th style="width:60px">编号</th><th style="width:100px">题号</th><th>题干</th><th style="width:200px">考查点</th></tr>
+    </thead>
+    <tbody>
+      {% for item in scope_items %}
+      <tr>
+        <td class="mono">{{ item.no or '' }}</td>
+        <td class="muted">{{ item.source_no or '' }}</td>
+        <td>{{ item.stem|e }}</td>
+        <td class="muted">{{ item.hint or '' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# ---------- 成绩录入（原有功能） ---------- #}
 <div class="card">
   <h2>成绩录入（{{ rows|length }} 名学生）</h2>
   {% if rows %}
@@ -47,8 +143,62 @@
   <p class="muted">课程里还没有学生，先到课程页添加学生。</p>
   {% endif %}
 </div>
+
 <script>
-// 将已有分数切换为缺考/待录入会清除分数，先明确提示，避免无意覆盖成绩。
+// ============ 上传模式 tab 切换 ============
+(function () {
+  var tabs = document.querySelectorAll('.upload-mode-tab');
+  var fields = document.querySelectorAll('.upload-fields');
+  function switchMode(mode) {
+    tabs.forEach(function (t) {
+      t.classList.toggle('active', t.dataset.mode === mode);
+      var radio = t.querySelector('input[type=radio]');
+      if (radio) radio.checked = (radio.value === mode);
+    });
+    fields.forEach(function (f) {
+      f.classList.toggle('hidden', f.dataset.modeFields !== mode);
+      // 切换时切换 required
+      var isMatch = f.dataset.modeFields === mode;
+      f.querySelectorAll('input[type=file]').forEach(function (inp) {
+        inp.required = isMatch;
+      });
+    });
+  }
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () { switchMode(tab.dataset.mode); });
+  });
+  // 初始化 —— 取 checked 的 radio 对应的 tab
+  var checked = document.querySelector('.upload-mode-tab input:checked');
+  if (checked) switchMode(checked.value);
+})();
+
+// ============ 上传后自动轮询 scope 状态 ============
+(function () {
+  var statusEl = document.querySelector('[data-exam-status]');
+  if (!statusEl) return;
+  var eid = statusEl.dataset.examStatus;
+  var url = '/exam/' + eid + '/scope/status';
+
+  function poll() {
+    fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+      if (data.parse_status === 'done') {
+        statusEl.innerHTML = '✅ 题目识别完成：' + data.questions_count + ' 道大题';
+        statusEl.classList.add('success');
+        // 刷新页面显示 scope 结果
+        setTimeout(function () { location.reload(); }, 500);
+      } else if (data.parse_status === 'failed') {
+        statusEl.innerHTML = '❌ 识别失败：' + (data.parse_error || '未知错误');
+        statusEl.classList.add('error');
+      } else {
+        // 继续轮询
+        setTimeout(poll, 3000);
+      }
+    }).catch(function () { setTimeout(poll, 5000); });
+  }
+  setTimeout(poll, 2000);
+})();
+
+// ============ 成绩状态切换清除确认 ============
 (function () {
   document.querySelectorAll('[data-exam-status]').forEach(function (select) {
     var previous = select.value;

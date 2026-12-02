@@ -315,6 +315,27 @@ details summary { cursor: pointer; color: #1456f0; }
 .tag-exam-absent { background: #eef1f5; color: #5b6472; }
 .tag-exam-recorded { background: #e6f6ec; color: #18794e; }
 .exam-status-label { display: block; margin-bottom: 2px; color: #667085; font-size: 11px; }
+
+/* 考试独立链路：PDF 上传 + 两种模式 tab */
+.upload-mode-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.upload-mode-tab {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 10px 16px; border: 1px solid #e3e7ee; border-radius: 8px;
+  cursor: pointer; background: #fafbfc; transition: all .15s;
+}
+.upload-mode-tab input[type=radio] { display: none; }
+.upload-mode-tab.active { border-color: #1456f0; background: #eef2ff; color: #1456f0; }
+.upload-mode-tab small { display: block; font-size: 11px; color: #667085; }
+.upload-mode-tab.active small { color: #1456f0; opacity: .75; }
+.upload-fields { display: flex; flex-direction: column; gap: 12px; }
+.upload-fields.hidden { display: none; }
+.upload-field label { display: block; font-weight: 500; margin-bottom: 4px; color: #3b4351; }
+.upload-field input[type=file] { margin-bottom: 4px; }
+.upload-submit-bar { margin-top: 14px; display: flex; align-items: center; gap: 12px; }
+.upload-submit-bar small { color: #667085; }
+.exam-parse-status { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; background: #f2f4f7; color: #3b4351; }
+.exam-parse-status.success { background: #e6f6ec; color: #18794e; }
+.exam-parse-status.error { background: #fdecec; color: #c93338; }
 .tag-批改中 { background: #fff4e0; color: #b25e09; }
 .tag-已批改 { background: #e6f6ec; color: #18794e; }
 /* 题目的知识点标签与按标签聚合的统计 */

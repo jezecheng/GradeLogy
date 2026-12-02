@@ -3475,11 +3475,27 @@ def exam_upload(eid):
     try:
         exam_file = request.files.get("exam_pdf") or request.files.get("combined_pdf")
         answer_file = request.files.get("answer_pdf")
-        save_dir = os.path.join(_upload_dir(), f"exam_{eid}")
-        os.makedirs(save_dir, exist_ok=True)
 
-        exam_name = save_upload(exam_file, save_dir) if exam_file else exam["exam_pdf"]
-        answer_name = save_upload(answer_file, save_dir) if answer_file else exam["answer_pdf"]
+        # 考试独立存储路径：course_X/exams/exam_Y/
+        course_id = exam["course_id"]
+        rel_dir = f"course_{course_id}/exams/exam_{eid}"
+        abs_dir = os.path.join(_upload_dir(), *rel_dir.split("/"))
+        os.makedirs(abs_dir, exist_ok=True)
+
+        exam_name = ""
+        answer_name = ""
+        if exam_file and exam_file.filename:
+            fname = _validate_upload(exam_file)
+            exam_file.save(os.path.join(abs_dir, fname))
+            exam_name = f"{rel_dir}/{fname}"
+        elif exam["exam_pdf"]:
+            exam_name = exam["exam_pdf"]
+        if answer_file and answer_file.filename:
+            fname = _validate_upload(answer_file)
+            answer_file.save(os.path.join(abs_dir, fname))
+            answer_name = f"{rel_dir}/{fname}"
+        elif exam["answer_pdf"]:
+            answer_name = exam["answer_pdf"]
 
         db.execute(
             "UPDATE exams SET exam_pdf=?, answer_pdf=?, "
@@ -3519,8 +3535,8 @@ def _exam_scope_background(eid, mode, exam_pdf_name, answer_pdf_name):
                 db.commit()
                 return
 
-            exam_path = os.path.join(_upload_dir(), f"exam_{eid}", exam_pdf_name) if exam_pdf_name else ""
-            answer_path = os.path.join(_upload_dir(), f"exam_{eid}", answer_pdf_name) if answer_pdf_name else ""
+            exam_path = os.path.join(_upload_dir(), exam_pdf_name) if exam_pdf_name else ""
+            answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
 
             db.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
             db.commit()
@@ -3538,10 +3554,23 @@ def _exam_scope_background(eid, mode, exam_pdf_name, answer_pdf_name):
                 return
 
             import json as _json
-            db.execute("UPDATE exams SET parse_status='done', scope_candidates=?, "
-                       "parse_error='' WHERE id=?", (_json.dumps(questions, ensure_ascii=False), eid))
+            # 考试默认全选所有 scope 项，不需要教师手动勾选
+            all_keys = []
+            for q in questions:
+                subs = q.get("subquestions") or []
+                if subs:
+                    for sq in subs:
+                        all_keys.append(sq.get("key") or "")
+                else:
+                    all_keys.append(q.get("key") or "")
+            all_keys = [k for k in all_keys if k]
+            db.execute("UPDATE exams SET parse_status='done', scope_candidates=?, scope_selected=?, "
+                       "parse_error='' WHERE id=?",
+                       (_json.dumps(questions, ensure_ascii=False),
+                        _json.dumps(all_keys, ensure_ascii=False), eid))
             db.commit()
-            log.info("exam_scope_background 完成 exam=%s questions=%d", eid, len(questions))
+            log.info("exam_scope_background 完成 exam=%s questions=%d selected=%d",
+                     eid, len(questions), len(all_keys))
     except Exception:
         log.exception("exam_scope_background 异常 exam=%s", eid)
         try:
@@ -3584,7 +3613,20 @@ def exam_detail(eid):
         JOIN users u ON u.id=e.student_id
         LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
         WHERE e.course_id=? AND u.active=1 ORDER BY u.display_name""", (eid, exam["course_id"])).fetchall()
-    return render_template("exam.html", exam=exam, course=course, rows=rows)
+
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    try:
+        selected_keys = _json.loads(exam["scope_selected"] or "[]")
+    except (TypeError, ValueError):
+        selected_keys = []
+    scope_items = _scope_items(candidates, selected_keys) if candidates else []
+
+    return render_template("exam.html", exam=exam, course=course, rows=rows,
+                           candidates=candidates, scope_items=scope_items)
 
 
 @_routes.route("/exam/<int:eid>/scores", methods=["POST"])
