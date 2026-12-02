@@ -38,7 +38,7 @@ RUN if [ -n "$APT_MIRROR" ]; then \
       fi; \
     fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata gosu \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -51,8 +51,8 @@ RUN if [ -n "$PIP_INDEX_URL" ]; then \
 COPY . .
 
 # 非 root 运行；/data 是唯一需要持久化的目录
+# 容器以 root 启动（方便 entrypoint chown bind mount 的 /data），之后 gosu 降权到 app
 RUN useradd -m -u 1000 app && mkdir -p /data && chown -R app:app /app /data
-USER app
 
 VOLUME ["/data"]
 EXPOSE 5000
@@ -62,5 +62,19 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # 单进程多线程：后台 AI/PDF 任务共用执行锁，同一进程同一时刻只执行一个后台 AI 任务；SQLite 写入不跨进程
 # 批阅单次上限 300 秒，worker 超时留一倍余量即可
-CMD ["gunicorn", "-w", "1", "--threads", "8", "--timeout", "600", \
-     "-b", "0.0.0.0:5000", "--access-logfile", "-", "wsgi:app"]
+# entrypoint.sh 先确保 /data 权限正确（bind mount 覆盖 build-time chown 的宿主机目录）
+COPY <<'ENTRYPOINT' /entrypoint.sh
+#!/bin/bash
+# 以 root 入口 → 修 /data 权限 → 降权给 app 用户启动 gunicorn
+if [ "$(id -u)" = "0" ]; then
+  chown -R 1000:1000 /data 2>/dev/null || true
+  exec gosu app gunicorn -w 1 --threads 8 --timeout 600 \
+       -b 0.0.0.0:5000 --access-logfile - "$@"
+else
+  exec gunicorn "$@"
+fi
+ENTRYPOINT
+RUN chmod +x /entrypoint.sh
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["wsgi:app"]
