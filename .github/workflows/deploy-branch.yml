@@ -1,0 +1,91 @@
+# GitHub Actions：功能分支自动部署（与 main 同机，端口 6000，数据目录隔离）
+#
+# 与 deploy.yml 用完全相同的 SERVER_HOST / SERVER_USER / SERVER_SSH_KEY secrets。
+# 服务器上需要提前 clone 好分支仓库：
+#   git clone --branch feat/multi-subject-phase1 \
+#             https://github.com/jezecheng/GradeLogy.git \
+#             /srv/gradelogy-branch
+#   cd /srv/gradelogy-branch && git remote set-url origin git@github.com:jezecheng/GradeLogy.git
+#
+# push 到 feat/multi-subject-phase1 分支 → 自动拉取 + 重建 + 健康检查 → http://SERVER_HOST:6000/
+
+name: Deploy branch
+
+on:
+  push:
+    branches: [feat/multi-subject-phase1]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-branch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: 检查部署密钥是否已配置
+        id: check
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          if [ -n "$SERVER_HOST" ] && [ -n "$SERVER_SSH_KEY" ]; then
+            echo "enabled=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=0" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: check
+    if: needs.check.outputs.enabled == '1'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 连接服务器并拉取分支 + 重建容器
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          script: |
+            set -e
+            BRANCH="${{ github.ref_name }}"
+            APP_DIR="/srv/gradelogy-branch"
+
+            # 如果服务器上还没 clone 过这个分支，就先 clone
+            if [ ! -d "$APP_DIR/.git" ]; then
+              echo "=== 首次 clone 分支 $BRANCH ==="
+              git clone --branch "$BRANCH" \
+                https://github.com/jezecheng/GradeLogy.git "$APP_DIR"
+              cd "$APP_DIR"
+              git remote set-url origin git@github.com:jezecheng/GradeLogy.git
+            fi
+
+            cd "$APP_DIR"
+            echo "=== git pull branch=$BRANCH ==="
+            git fetch --depth=1 origin "$BRANCH"
+            git reset --hard "origin/$BRANCH"
+
+            export GIT_COMMIT="$(git rev-parse --short HEAD)"
+            export GIT_BRANCH="$BRANCH"
+            export GIT_COMMIT_DATE="$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')"
+
+            echo "=== docker compose up branch (commit=$GIT_COMMIT) ==="
+            # 用分支专用的 compose 文件，端口 6000，数据目录 data-branch
+            docker compose -f docker-compose.branch.yml build
+            docker compose -f docker-compose.branch.yml up -d --remove-orphans
+
+            echo "=== health check port 6000 ==="
+            sleep 10
+            curl -sf http://127.0.0.1:6000/healthz || {
+              echo "health check FAILED on port 6000"
+              docker compose -f docker-compose.branch.yml logs --tail=80
+              exit 1
+            }
+
+            echo "=== deploy ok ==="
+            echo "Branch $BRANCH deployed to port 6000, commit $GIT_COMMIT"
+            docker compose -f docker-compose.branch.yml ps
