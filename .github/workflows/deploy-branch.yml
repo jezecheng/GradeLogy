@@ -74,7 +74,9 @@ jobs:
             export GIT_COMMIT_DATE="$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')"
 
             echo "=== docker compose up branch (commit=$GIT_COMMIT) ==="
-            # 用分支专用的 compose 文件，端口 6000，数据目录 data-branch
+            # 分支数据目录：bind mount 首次创建是 root，容器内 app(uid 1000) 写不了 → 提前 mkdir + chown
+            mkdir -p "$APP_DIR/data-branch"
+            chown -R 1000:1000 "$APP_DIR/data-branch" 2>/dev/null || true
             docker compose -f docker-compose.branch.yml build
             docker compose -f docker-compose.branch.yml up -d --remove-orphans
 
