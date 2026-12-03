@@ -28,6 +28,62 @@
   {% endfor %}
   <div class="small question-stem exam-method-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="method">{{ q.method or '—' }}</div>
 {% endmacro %}
+{% macro question_grading(q, key) %}
+  {% set scoring = q.get('scoring_points') or [] %}
+  {% set rules = q.get('grading_rules') or {} %}
+  {% set full = q.get('full_score') %}
+  {% if scoring or rules or full %}
+  <details class="exam-grading-details">
+    <summary class="small muted">📋 评分信息{% if full %} · {{ full }}分{% endif %}</summary>
+    <div class="exam-grading-content">
+      {% if scoring %}
+      <div class="scoring-points" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}">
+        <div class="small muted">评分点</div>
+        <table class="scoring-table">
+          {% for sp in scoring %}
+          <tr>
+            <td class="scoring-point">{{ sp.point }}</td>
+            <td class="scoring-score mono">{{ sp.score }}分</td>
+            {% if sp.keywords %}<td class="scoring-keywords small muted">{{ sp.keywords|join('、') }}</td>{% endif %}
+          </tr>
+          {% endfor %}
+        </table>
+      </div>
+      {% endif %}
+      {% if rules %}
+      <div class="grading-rules" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}">
+        {% if rules.partial_credit %}
+        <div class="small muted">部分给分</div>
+        <div class="grading-rule">{{ rules.partial_credit }}</div>
+        {% endif %}
+        {% if rules.common_errors %}
+        <div class="small muted">常见错误</div>
+        <ul class="grading-errors">{% for err in rules.common_errors %}<li>{{ err }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if rules.equivalent_answers %}
+        <div class="small muted">等价答案</div>
+        <div class="equivalent-answers">{% for eq in rules.equivalent_answers %}<span class="tag tag-equiv">{{ eq }}</span>{% endfor %}</div>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </details>
+  {% endif %}
+  {% set scoring_suggest = q.get('scoring_points_suggestion') %}
+  {% if scoring_suggest %}
+  <details class="exam-grading-suggestion">
+    <summary class="small muted">💡 AI 评分建议</summary>
+    <table class="scoring-table">
+      {% for sp in scoring_suggest %}
+      <tr>
+        <td class="scoring-point">{{ sp.point }}</td>
+        <td class="scoring-score mono">{{ sp.score }}分</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </details>
+  {% endif %}
+{% endmacro %}
 {% macro analysis_draft(q) %}
   {% if q.get('analysis_suggestion') is mapping %}
   <details class="exam-analysis-draft"><summary class="small muted">AI 待复核建议（未覆盖正式内容）</summary>
@@ -297,6 +353,7 @@
           <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}">+ 添加解题步骤</div>
           {% endif %}
           {{ analysis_draft(q) }}
+          {{ question_grading(q, qkey) }}
         </td>
         <td>
           {{ question_tags(q, qkey) }}
@@ -350,6 +407,7 @@
           <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}">+ 添加解题步骤</div>
           {% endif %}
           {{ analysis_draft(part) }}
+          {{ question_grading(part, part_key) }}
         </td>
         <td>
           {{ question_tags(part, part_key) }}

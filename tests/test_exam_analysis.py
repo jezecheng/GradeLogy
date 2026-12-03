@@ -3,6 +3,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ except ImportError:
 from PIL import Image
 
 import app as a
+import db as db_module
 from utilities import exam_analysis as analysis, exam_images, exam_parse
 from utilities.sessions import session_epoch
 
@@ -209,6 +211,66 @@ class ExamAnalysisTest(unittest.TestCase):
         self.assertNotIn("difficulty", answers["q0"])
         self.assertNotIn("solution", answers["q0"])
 
+    def test_answer_extract_includes_scoring_points_and_grading_rules(self):
+        """Verify scoring points and grading rules are extracted from answer PDF."""
+        wire = {"answers": [{
+            "key": "q0", "answer": "2A", "answer_confidence": 95, "answer_needs_image": False,
+            "full_score": 10,
+            "scoring_points": [
+                {"point": "正确列出欧姆定律公式", "score": 3, "keywords": ["I=U/R", "欧姆定律"]},
+                {"point": "代入数值计算", "score": 4, "keywords": ["4V", "2Ω"]},
+                {"point": "得出正确答案", "score": 3, "keywords": ["2A"]}
+            ],
+            "grading_rules": {
+                "partial_credit": "方法正确但计算错误扣3分",
+                "common_errors": ["单位错误扣1分", "未写过程扣2分"],
+                "equivalent_answers": ["2A", "2安培", "$2\\text{A}$"]
+            }
+        }]}
+        questions = [{"key": "q0", "no": "1", "stem": "求电流"}]
+        with mock.patch.object(exam_parse, "_file_parts", return_value=([], "")), mock.patch.object(
+                exam_parse.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            answers, error = exam_parse.exam_answer_extract("answer.pdf", questions, "url", "key", "model")
+        self.assertEqual(error, "")
+        self.assertEqual(answers["q0"]["full_score"], 10)
+        self.assertEqual(len(answers["q0"]["scoring_points"]), 3)
+        self.assertEqual(answers["q0"]["scoring_points"][0]["point"], "正确列出欧姆定律公式")
+        self.assertEqual(answers["q0"]["scoring_points"][0]["score"], 3)
+        self.assertEqual(answers["q0"]["grading_rules"]["partial_credit"], "方法正确但计算错误扣3分")
+        self.assertEqual(len(answers["q0"]["grading_rules"]["common_errors"]), 2)
+        self.assertEqual(len(answers["q0"]["grading_rules"]["equivalent_answers"]), 3)
+
+    def test_analysis_refines_scoring_points_when_original_is_missing(self):
+        """AI analysis can suggest scoring points for questions without them."""
+        q = copy.deepcopy(self.question)
+        wire = {"key": "q0", **result(),
+                "scoring_points_refined": [{"point": "关键步骤", "score": 5, "keywords": ["关键词"]}],
+                "grading_rules_refined": {"partial_credit": "部分给分", "common_errors": ["常见错误"]}}
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            data, error = analysis.analyze_question("q0", q, None, "url", "key", "model", self.root)
+        self.assertEqual(error, "")
+        self.assertEqual(data["scoring_points_refined"][0]["point"], "关键步骤")
+        # Apply and verify scoring is populated
+        status = analysis.apply_analysis([q], "q0", dict(q), signature, data, "", self.root)
+        self.assertEqual(status, "done")
+        self.assertEqual(q["scoring_points"][0]["point"], "关键步骤")
+        self.assertEqual(q["grading_rules"]["partial_credit"], "部分给分")
+
+    def test_analysis_does_not_overwrite_manual_scoring_edits(self):
+        """Teacher-edited scoring points are protected from AI overwrite."""
+        q = copy.deepcopy(self.question)
+        q["scoring_points"] = [{"point": "教师评分点", "score": 10, "keywords": []}]
+        analysis.mark_edited(q, "scoring_points")
+        wire = {"key": "q0", **result(),
+                "scoring_points_refined": [{"point": "AI评分点", "score": 5, "keywords": []}]}
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            data, error = analysis.analyze_question("q0", q, None, "url", "key", "model", self.root)
+        status = analysis.apply_analysis([q], "q0", dict(q), signature, data, "", self.root)
+        self.assertEqual(status, "done")
+        self.assertEqual(q["scoring_points"][0]["point"], "教师评分点")
+
 
 class ExamAnalysisWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -388,6 +450,135 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
         self.assertIn("exam_analysis.js", html)
         self.assertIn("题干 96%", html)
         self.assertIn("答案 97%", html)
+
+
+class ExamRecoveryTest(unittest.TestCase):
+    """Test automatic recovery of interrupted exam tasks on service restart."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Save original paths before any test modifies them."""
+        import config as cfg
+        cls._orig_cfg_data_dir = cfg.DATA_DIR
+        cls._orig_cfg_db_path = cfg.DB_PATH
+        cls._orig_app_db_path = a.app.config.get("DB_PATH")
+        cls._orig_db_module_path = db_module.DB_PATH
+
+    @classmethod
+    def tearDownClass(cls):
+        """Restore original paths after all tests."""
+        import config as cfg
+        cfg.DATA_DIR = cls._orig_cfg_data_dir
+        cfg.DB_PATH = cls._orig_cfg_db_path
+        if cls._orig_app_db_path is not None:
+            a.app.config["DB_PATH"] = cls._orig_app_db_path
+        else:
+            a.app.config.pop("DB_PATH", None)
+        db_module.DB_PATH = cls._orig_db_module_path
+
+    def test_interrupted_exam_scope_task_is_marked_for_recovery(self):
+        """Verify that interrupted exam_scope tasks get status='interrupted'."""
+        import config as cfg
+        root = Path(tempfile.mkdtemp(prefix="gradelogy-exam-recovery-scope-"))
+        db_path = str(root / "data.sqlite")
+        cfg.DATA_DIR = str(root)
+        cfg.DB_PATH = db_path
+        a.app.config["DB_PATH"] = db_path
+        db_module.DB_PATH = db_path
+        a.app.config["TESTING"] = True
+        a.app.config["UPLOAD_FOLDER"] = str(root / "uploads")
+        try:
+            with a.app.app_context():
+                a.init_db(recover_interrupted=False)
+                db = a.get_db()
+                db.execute("INSERT INTO users(id,username,password_hash,role,display_name) VALUES(2,'t','x','teacher','T')")
+                db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'C',2)")
+                db.execute("INSERT INTO exams(id,course_id,title) VALUES(20,10,'E')")
+                db.execute("INSERT INTO ai_operations(id,teacher_id,operation_type,exam_id,status,started_at) "
+                           "VALUES(100,2,'exam_scope',20,'running',datetime('now'))")
+                db.commit()
+                a.close_db()
+
+            # Simulate restart with recovery
+            a.init_db(recover_interrupted=True)
+
+            with a.app.app_context():
+                db = a.get_db()
+                row = db.execute("SELECT status,error FROM ai_operations WHERE id=100").fetchone()
+                self.assertEqual(row["status"], "interrupted")
+                self.assertIn("正在自动恢复", row["error"])
+                a.close_db()
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_interrupted_exam_analysis_task_is_marked_for_recovery(self):
+        """Verify that interrupted exam_analysis tasks get status='interrupted'."""
+        import config as cfg
+        root = Path(tempfile.mkdtemp(prefix="gradelogy-exam-recovery-analysis-"))
+        db_path = str(root / "data.sqlite")
+        cfg.DATA_DIR = str(root)
+        cfg.DB_PATH = db_path
+        a.app.config["DB_PATH"] = db_path
+        db_module.DB_PATH = db_path
+        a.app.config["TESTING"] = True
+        a.app.config["UPLOAD_FOLDER"] = str(root / "uploads")
+        try:
+            with a.app.app_context():
+                a.init_db(recover_interrupted=False)
+                db = a.get_db()
+                db.execute("INSERT INTO users(id,username,password_hash,role,display_name) VALUES(2,'t','x','teacher','T')")
+                db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'C',2)")
+                db.execute("INSERT INTO exams(id,course_id,title) VALUES(20,10,'E')")
+                db.execute("INSERT INTO ai_operations(id,teacher_id,operation_type,exam_id,status,started_at) "
+                           "VALUES(101,2,'exam_analysis',20,'queued',datetime('now'))")
+                db.commit()
+                a.close_db()
+
+            a.init_db(recover_interrupted=True)
+
+            with a.app.app_context():
+                db = a.get_db()
+                row = db.execute("SELECT status,error FROM ai_operations WHERE id=101").fetchone()
+                self.assertEqual(row["status"], "interrupted")
+                self.assertIn("正在自动恢复", row["error"])
+                a.close_db()
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_other_tasks_still_marked_failed(self):
+        """Verify that non-exam tasks are still marked as failed."""
+        import config as cfg
+        root = Path(tempfile.mkdtemp(prefix="gradelogy-exam-recovery-other-"))
+        db_path = str(root / "data.sqlite")
+        cfg.DATA_DIR = str(root)
+        cfg.DB_PATH = db_path
+        a.app.config["DB_PATH"] = db_path
+        db_module.DB_PATH = db_path
+        a.app.config["TESTING"] = True
+        a.app.config["UPLOAD_FOLDER"] = str(root / "uploads")
+        try:
+            with a.app.app_context():
+                a.init_db(recover_interrupted=False)
+                db = a.get_db()
+                db.execute("INSERT INTO users(id,username,password_hash,role,display_name) VALUES(2,'t','x','teacher','T')")
+                db.execute("INSERT INTO ai_operations(id,teacher_id,operation_type,submission_id,status,started_at) "
+                           "VALUES(102,2,'grade',999,'running',datetime('now'))")
+                db.commit()
+                a.close_db()
+
+            a.init_db(recover_interrupted=True)
+
+            with a.app.app_context():
+                db = a.get_db()
+                row = db.execute("SELECT status,error FROM ai_operations WHERE id=102").fetchone()
+                self.assertEqual(row["status"], "failed")
+                self.assertIn("重新提交", row["error"])
+                a.close_db()
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

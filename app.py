@@ -3551,7 +3551,8 @@ def exam_upload(eid):
 def _exam_source_current(database, operation, eid, exam_name, answer_name):
     row = database.execute("SELECT exam_pdf,answer_pdf FROM exams WHERE id=?", (eid,)).fetchone()
     latest = database.execute("SELECT id FROM ai_operations WHERE (exam_id=? OR resource_key=?) "
-                              "AND operation_type IN ('exam_scope','exam_analysis') ORDER BY id DESC LIMIT 1",
+                              "AND operation_type IN ('exam_scope','exam_analysis') "
+                              "AND status NOT IN ('interrupted','failed') ORDER BY id DESC LIMIT 1",
                               (eid, f"exam:{eid}")).fetchone()
     return bool(row and (row["exam_pdf"] or "") == exam_name and (row["answer_pdf"] or "") == answer_name
                 and (latest is None or latest["id"] == operation["id"]))
@@ -6063,6 +6064,116 @@ def start_kg_recovery():
     if rows:
         kg_log.info("已恢复 %s 份知识图谱资料的建图队列", len(rows))
     return len(rows)
+
+
+def start_exam_recovery():
+    """服务启动后自动恢复中断的考试识别和分析任务。"""
+    with _service_app_context():
+        try:
+            db = get_db()
+            # 查找所有被标记为 interrupted 的考试任务
+            rows = db.execute("""
+                SELECT o.id, o.operation_type, o.teacher_id, o.exam_id, o.metadata_json,
+                       e.exam_pdf, e.answer_pdf, e.course_id, e.title,
+                       k.base_url, k.api_key, k.model
+                FROM ai_operations o
+                JOIN exams e ON e.id = o.exam_id
+                LEFT JOIN ai_api_keys k ON k.teacher_id = o.teacher_id AND k.is_active = 1
+                WHERE o.status = 'interrupted'
+                  AND o.operation_type IN ('exam_scope', 'exam_analysis')
+                ORDER BY o.id
+            """).fetchall()
+            if not rows:
+                return 0
+
+            recovered = 0
+            for row in rows:
+                eid = row["exam_id"]
+                exam_pdf = row["exam_pdf"] or ""
+                answer_pdf = row["answer_pdf"] or ""
+                api_url = row["base_url"] or ""
+                api_key = row["api_key"] or ""
+                model = row["model"] or ""
+                teacher_id = row["teacher_id"]
+                op_type = row["operation_type"]
+
+                # 检查是否有更新的任务覆盖了这个任务
+                newer = db.execute(
+                    "SELECT 1 FROM ai_operations WHERE exam_id=? AND operation_type=? "
+                    "AND id > ? AND status NOT IN ('interrupted','failed') LIMIT 1",
+                    (eid, op_type, row["id"])).fetchone()
+                if newer:
+                    # 有更新的任务，标记这个为失败
+                    db.execute("UPDATE ai_operations SET status='failed', "
+                               "error='已被更新的任务替代' WHERE id=?", (row["id"],))
+                    db.commit()
+                    continue
+
+                # 检查 AI 配置是否可用
+                if not api_key:
+                    db.execute("UPDATE ai_operations SET status='failed', "
+                               "error='服务重启后 AI 配置不可用，请手动重试' WHERE id=?", (row["id"],))
+                    db.execute("UPDATE exams SET parse_status='failed', "
+                               "parse_error='服务重启后 AI 配置不可用' WHERE id=?", (eid,))
+                    db.commit()
+                    continue
+
+                # 解析元数据以获取 mode
+                try:
+                    metadata = json.loads(row["metadata_json"] or "{}")
+                except (TypeError, ValueError):
+                    metadata = {}
+                mode = "combined" if not answer_pdf else "split"
+
+                if op_type == "exam_scope":
+                    # 重新提交 scope 任务
+                    def make_runner(e, m, ep, ap, endpoint):
+                        def runner(database, operation):
+                            _exam_scope_runner(database, operation, e, m, ep, ap, ai_endpoint=endpoint)
+                        return runner
+
+                    operation, queue_err = _ai_task_queue.submit(
+                        teacher_id, "exam_scope", model=model,
+                        runner=make_runner(eid, mode, exam_pdf, answer_pdf, (api_url, api_key, model)),
+                        course_id=row["course_id"],
+                        resource_key=f"exam:{eid}",
+                        dedup_key=f"exam_scope|{eid}")
+
+                    if not queue_err:
+                        db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+                        db.execute("UPDATE exams SET parse_status='queued' WHERE id=?", (eid,))
+                        # 标记旧任务为已恢复
+                        db.execute("UPDATE ai_operations SET status='failed', "
+                                   "error='服务重启，已自动重新排队' WHERE id=?", (row["id"],))
+                        db.commit()
+                        recovered += 1
+                        log.info("已恢复考试识别任务 exam=%s title=%s", eid, row["title"])
+                    else:
+                        db.execute("UPDATE ai_operations SET status='failed', "
+                                   "error=? WHERE id=?", (f"恢复失败：{queue_err}", row["id"]))
+                        db.commit()
+
+                elif op_type == "exam_analysis":
+                    # 重新提交分析任务
+                    result = _queue_exam_analysis(eid)
+                    if result.get("queued"):
+                        db.execute("UPDATE ai_operations SET status='failed', "
+                                   "error='服务重启，已自动重新排队' WHERE id=?", (row["id"],))
+                        db.commit()
+                        recovered += 1
+                        log.info("已恢复考试分析任务 exam=%s title=%s", eid, row["title"])
+                    else:
+                        db.execute("UPDATE ai_operations SET status='failed', "
+                                   "error=? WHERE id=?",
+                                   (f"恢复失败：{result.get('error', '未知错误')}", row["id"]))
+                        db.commit()
+
+        finally:
+            close_db()
+
+    if recovered:
+        log.info("已恢复 %s 个考试任务", recovered)
+    return recovered
 
 
 @_routes.route("/knowledge-graphs")
@@ -11020,6 +11131,7 @@ def initialize_app(application, start_workers=True):
         init_db(recover_interrupted=start_workers)
         if start_workers:
             start_kg_recovery()
+            start_exam_recovery()
             start_auto_backup()
             start_model_sync()
             start_auto_grade()

@@ -48,7 +48,7 @@ AI_OPERATION_LABEL = {
     "connection_test": "接口连接测试",
     "model_sync": "模型清单同步",
 }
-AI_STATUS_LABEL = {"queued": "排队中", "running": "进行中", "success": "成功", "failed": "失败"}
+AI_STATUS_LABEL = {"queued": "排队中", "running": "进行中", "success": "成功", "failed": "失败", "interrupted": "已中断"}
 
 
 def _now_in_peak():

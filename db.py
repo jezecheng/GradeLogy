@@ -826,9 +826,14 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
                     "AND operation_type='kg_cycle'",
                     ("服务重启，成环分析已中断，可重新点击「让 AI 分析成环并给建议」",))
+        # 考试识别和分析任务：标记中断但保留 exam_id，启动时由 start_exam_recovery 自动恢复
+        con.execute("UPDATE ai_operations SET status='interrupted', error=?, "
+                    "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
+                    "AND operation_type IN ('exam_scope','exam_analysis')",
+                    ("服务重启，考试任务已中断，正在自动恢复",))
         con.execute("UPDATE ai_operations SET status='failed', error=?, "
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
-                    "AND operation_type NOT IN ('kg_build','kg_dedup','kg_relevance','kg_cycle')",
+                    "AND operation_type NOT IN ('kg_build','kg_dedup','kg_relevance','kg_cycle','exam_scope','exam_analysis')",
                     ("服务重启，后台 AI 任务已中断，请重新提交",))
         # 去重逐组状态落库：重启后正在进行/排队中的运行标记为「已中断」，
         # 失败/进行中的候选组回到待处理，已完成组保留结果供断点续跑。

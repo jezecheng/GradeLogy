@@ -340,8 +340,26 @@ details summary { cursor: pointer; color: #1456f0; }
 .tag-已批改 { background: #e6f6ec; color: #18794e; }
 /* 题目的知识点标签与按标签聚合的统计 */
 .tag-knowledge { background: #eef2ff; color: #1456f0; margin: 1px 4px 1px 0; white-space: nowrap; }
+.tag-method { background: #fff7ed; color: #9a3412; margin: 1px 4px 1px 0; white-space: nowrap; }
+.tag-equiv { background: #f0fdf4; color: #166534; margin: 1px 4px 1px 0; }
 .tag-stat-chip { background: #f2f4f7; color: #3b4351; border: 1px solid #e3e7ee; cursor: default; }
 .tag-stat-chip b { color: #c93338; margin-left: 4px; }
+/* 考试评分信息 */
+.exam-grading-details { margin-top: 8px; }
+.exam-grading-details > summary { color: #666; cursor: pointer; }
+.exam-grading-content { padding: 8px 0; }
+.scoring-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0; }
+.scoring-table td { padding: 4px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+.scoring-point { color: #374151; }
+.scoring-score { color: #047857; font-weight: 500; white-space: nowrap; }
+.scoring-keywords { color: #9ca3af; font-size: 11px; }
+.grading-rules { margin-top: 8px; }
+.grading-rule { font-size: 13px; color: #4b5563; padding: 4px 0; }
+.grading-errors { margin: 4px 0; padding-left: 20px; font-size: 13px; color: #dc2626; }
+.grading-errors li { margin: 2px 0; }
+.equivalent-answers { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.exam-grading-suggestion { margin-top: 4px; }
+.exam-grading-suggestion > summary { color: #ca8a04; cursor: pointer; }
 /* 作业范围：题干展开与标签手动编辑 */
 .tag-list { display: flex; flex-wrap: wrap; gap: 2px 0; align-items: center; }
 .tag-editor { margin-top: 4px; }
