@@ -139,26 +139,41 @@
 
 {% if browse_groups %}
 <div class="card">
-  <div class="card-head"><h2>其他系统内置 Prompt（仅浏览）</h2></div>
+  <div class="card-head">
+    <h2>系统全部 Prompt（实时同步）</h2>
+    {% if subjects %}
+    <div class="subject-selector">
+      <label class="small">学科：
+        <select id="prompt-subject-select">
+          {% for s in subjects %}<option value="{{ s }}" {% if s == default_subject %}selected{% endif %}>{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% endif %}
+  </div>
   <p class="muted small">
-    以下 Prompt 由系统的固定流程直接调用，其输入输出与程序解析强绑定，暂不开放替换；
-    可在此查看其规则，了解 AI 的判定、打标与治理口径。
+    以下是系统当前使用的全部 Prompt，按业务场景分类。部分提示词支持按学科生成不同版本，
+    选择学科后点击展开可查看对应内容。批改/报告/横向/纵向分析 4 类可复制替换，其余由固定流程调用。
   </p>
   {% for group in browse_groups %}
-  <h3 class="small" style="margin:16px 0 4px">{{ group.category }}</h3>
-  {% for p in group['items'] %}
-  <details class="prompt-item">
-    <summary>
-      <span class="prompt-name">{{ p.name }}</span>
-      <span class="sys-badge">系统内置</span>
-      <span class="muted small">仅浏览 · 不可替换</span>
-    </summary>
-    <div class="prompt-body">
-      {% if p.hint %}<p class="muted small">{{ p.hint }}</p>{% endif %}
-      <textarea rows="12" readonly>{{ p.content }}</textarea>
+  <details class="category-group" {% if loop.first %}open{% endif %}>
+    <summary class="category-header"><h3>{{ group.category }} <span class="muted small">（{{ group.items|length }} 个）</span></h3></summary>
+    <div class="category-items">
+    {% for p in group['items'] %}
+    <details class="prompt-item" data-prompt-key="{{ p.key }}">
+      <summary>
+        <span class="prompt-name">{{ p.name }}</span>
+        {% if p.has_subject_variant %}<span class="subject-badge">按学科</span>{% endif %}
+        <span class="sys-badge">系统内置</span>
+      </summary>
+      <div class="prompt-body">
+        <p class="muted small">{{ p.description }}</p>
+        <textarea rows="12" readonly class="prompt-content-area" data-key="{{ p.key }}" data-has-subject="{{ 'true' if p.has_subject_variant else 'false' }}">（点击展开后加载内容...）</textarea>
+      </div>
+    </details>
+    {% endfor %}
     </div>
   </details>
-  {% endfor %}
   {% endfor %}
 </div>
 {% endif %}
@@ -180,6 +195,60 @@
     });
     dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
   });
+  
+  // 动态加载提示词内容
+  var subjectSelect = document.getElementById('prompt-subject-select');
+  var loadedPrompts = {};
+  
+  function loadPromptContent(textarea) {
+    var key = textarea.dataset.key;
+    var hasSubject = textarea.dataset.hasSubject === 'true';
+    var subject = hasSubject && subjectSelect ? subjectSelect.value : '';
+    var cacheKey = key + ':' + subject;
+    
+    if (loadedPrompts[cacheKey]) {
+      textarea.value = loadedPrompts[cacheKey];
+      return;
+    }
+    
+    textarea.value = '加载中...';
+    var url = '/prompts/catalog/' + encodeURIComponent(key);
+    if (subject) url += '?subject=' + encodeURIComponent(subject);
+    
+    fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+      if (data.error) {
+        textarea.value = '加载失败: ' + data.error;
+      } else {
+        textarea.value = data.content || '（空）';
+        loadedPrompts[cacheKey] = data.content || '（空）';
+      }
+    }).catch(function (e) {
+      textarea.value = '加载失败: ' + e.message;
+    });
+  }
+  
+  // 展开时加载内容
+  document.querySelectorAll('.prompt-item[data-prompt-key]').forEach(function (details) {
+    details.addEventListener('toggle', function () {
+      if (details.open) {
+        var textarea = details.querySelector('.prompt-content-area');
+        if (textarea) loadPromptContent(textarea);
+      }
+    });
+  });
+  
+  // 切换学科时重新加载已展开的内容
+  if (subjectSelect) {
+    subjectSelect.addEventListener('change', function () {
+      loadedPrompts = {};  // 清空缓存
+      document.querySelectorAll('.prompt-item[data-prompt-key][open]').forEach(function (details) {
+        var textarea = details.querySelector('.prompt-content-area');
+        if (textarea && textarea.dataset.hasSubject === 'true') {
+          loadPromptContent(textarea);
+        }
+      });
+    });
+  }
 })();
 </script>
 {% endblock %}

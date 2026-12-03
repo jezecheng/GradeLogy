@@ -82,6 +82,10 @@ from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 analyze_answer_pdf, analyze_question_tags,
                                 grade_pdf_submission, pdf_page_count,
                                 render_page_jpeg)
+from utilities import exam_analysis as exam_analysis_prompts
+from utilities import exam_grading as exam_grading_prompts
+from utilities import exam_images as exam_images_prompts
+from utilities import exam_scope as exam_scope_prompts
 
 BASE_DIR = cfg.BASE_DIR
 UPLOAD_DIR = cfg.get("STORAGE_DIR")
@@ -3734,32 +3738,31 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         if not unvisited:
             break
         
-        # 按母题分组并处理
+        # 按母题分组并处理，每组处理完立即写入数据库
         groups = group_by_parent(unvisited)
         log.info("开始处理 %d 个题目组（%d 个小题）", len(groups), len(unvisited))
         
-        all_results = []
         for parent_key, group_data in groups.items():
-            all_results.extend(process_group(parent_key, group_data))
-        
-        # Apply all results
-        for key, signature, result, error, reference in all_results:
-            visited.add((key, signature))
-            summary["attempted"] += 1
+            group_results = process_group(parent_key, group_data)
             
-            def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
-                status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
-                return current, status
-            
-            saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
-            if not saved:
-                return None
-            summary[status] += 1
-            if tracked:
-                q_no = key.split(".")[-1] if "." in key else key
-                labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
-                          "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
-                tracker.progress(f"题目 {q_no}：{labels[status]}")
+            # 每组处理完立即写入数据库，前端可以实时看到进度
+            for key, signature, result, error, reference in group_results:
+                visited.add((key, signature))
+                summary["attempted"] += 1
+                
+                def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
+                    status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
+                    return current, status
+                
+                saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
+                if not saved:
+                    return None
+                summary[status] += 1
+                if tracked:
+                    q_no = key.split(".")[-1] if "." in key else key
+                    labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
+                              "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
+                    tracker.progress(f"题目 {q_no}：{labels[status]}")
     
     if tracked:
         tracker.finish("analysis", "done" if summary["attempted"] else "skipped", record=bool(summary["attempted"]))
@@ -5808,6 +5811,9 @@ def plan_delete(pid):
 @_routes.route("/prompts")
 @role_required("teacher")
 def prompts_page():
+    from utilities import prompts_catalog
+    from utilities.prompts_subjects import supported_subjects, DEFAULT_SUBJECT
+    
     db = get_db()
     defaults = db.execute("SELECT * FROM prompts WHERE is_default=1 ORDER BY kind").fetchall()
     mine = db.execute("SELECT * FROM prompts WHERE teacher_id=? ORDER BY kind, id DESC",
@@ -5822,17 +5828,26 @@ def prompts_page():
         for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
             if course[column]:
                 usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
+    
+    # 从 prompts_catalog 获取所有提示词，按分类分组
+    all_prompts = prompts_catalog.get_all_prompts()
+    categories = prompts_catalog.get_categories()
     browse_groups = []
-    for category in SYSTEM_PROMPT_CATEGORIES:
-        items = [entry for entry in SYSTEM_PROMPT_CATALOG
-                 if not entry["replaceable"] and entry["category"] == category]
+    for category in categories:
+        items = prompts_catalog.get_prompts_by_category(category)
         if items:
             browse_groups.append({"category": category, "items": items})
+    
+    # 获取支持的学科列表
+    subjects = supported_subjects()
+    
     return render_template("prompts.html", defaults=defaults, mine=mine,
                            usage=usage,
                            kind_label=PROMPT_KIND_LABEL,
                            browse_groups=browse_groups,
-                           placeholder_hints=PROMPT_PLACEHOLDER_HINTS)
+                           placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
+                           subjects=subjects,
+                           default_subject=DEFAULT_SUBJECT)
 
 
 @_routes.route("/prompts/create", methods=["POST"])
@@ -5924,6 +5939,29 @@ def prompt_delete(pid):
     db.commit()
     flash(f"提示词「{row['name']}」已删除")
     return redirect(url_for("prompts_page"))
+
+
+@_routes.route("/prompts/catalog/<key>")
+@role_required("teacher")
+def prompt_catalog_content(key):
+    """获取提示词目录中指定提示词的内容。"""
+    from utilities import prompts_catalog
+    subject = request.args.get("subject", "")
+    
+    item = prompts_catalog.get_prompt_by_key(key)
+    if not item:
+        return jsonify({"error": "提示词不存在"}), 404
+    
+    content = prompts_catalog.get_prompt_content(key, subject or None)
+    return jsonify({
+        "key": key,
+        "name": item["name"],
+        "description": item["description"],
+        "category": item["category"],
+        "has_subject_variant": item["has_subject_variant"],
+        "subject": subject,
+        "content": content
+    })
 
 
 @_routes.route("/course/<oid:cid>/prompts", methods=["POST"])

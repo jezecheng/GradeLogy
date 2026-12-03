@@ -25,7 +25,7 @@ def _static(value):
 
 def _get_exam_prompt(name):
     """从 exam_parse.py 或 exam_analysis.py 获取提示词。"""
-    if name == "ANALYSIS_PROMPT":
+    if name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
         from . import exam_analysis
         return getattr(exam_analysis, name, f"[{name} 未找到]")
     if name == "IMAGE_MATCH_PROMPT":
@@ -71,6 +71,12 @@ def _get_pdfgrade_prompt(name):
     """从 pdfgrade.py 获取提示词。"""
     from . import pdfgrade
     return getattr(pdfgrade, name, f"[{name} 未找到]")
+
+
+def _get_grading_prompt(name):
+    """从 exam_grading.py 获取提示词。"""
+    from . import exam_grading
+    return getattr(exam_grading, name, f"[{name} 未找到]")
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +272,48 @@ PROMPT_CATALOG = [
         "category": "批改",
         "has_subject_variant": False,
         "builder": lambda subject=None: _get_pdfgrade_prompt("TAG_VERTICAL_PROMPT"),
+    },
+    # 考试批改相关（从 exam_grading.py 导入）
+    {
+        "key": "exam_grading_detect_marks",
+        "name": "批改痕迹检测提示词",
+        "description": "检测答卷上已有的批改痕迹（勾、叉、分数标注等）",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_grading_prompt("REMOVE_MARKS_PROMPT"),
+    },
+    {
+        "key": "exam_grading_identify_regions",
+        "name": "答卷区域识别提示词",
+        "description": "识别学生答卷中各题的作答区域和内容",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_grading_prompt("IDENTIFY_REGIONS_PROMPT"),
+    },
+    {
+        "key": "exam_grading_grade_question",
+        "name": "单题批改提示词",
+        "description": "对照标准答案批改单道题目并生成详细点评",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_grading_prompt("GRADE_QUESTION_PROMPT"),
+    },
+    {
+        "key": "exam_grading_batch_grade",
+        "name": "批量批改提示词",
+        "description": "一次批改多道题目，生成评分和整体评价",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_grading_prompt("BATCH_GRADE_PROMPT"),
+    },
+    # 考试分析（批量版本）
+    {
+        "key": "exam_batch_analysis_prompt",
+        "name": "批量分析提示词",
+        "description": "一次分析母题下所有小题的难度、解题步骤和知识点",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("BATCH_ANALYSIS_PROMPT"),
     },
 ]
 
