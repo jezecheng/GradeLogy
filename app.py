@@ -3677,6 +3677,53 @@ def exam_scores_save(eid):
     return redirect(url_for("exam_detail", eid=eid))
 
 
+@_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
+@role_required("teacher")
+def exam_scope_edit(eid):
+    """AJAX 编辑题干或考查点。"""
+    import json as _json
+    db = get_db()
+    exam = own_exam(eid)
+
+    data = request.get_json(silent=True) or {}
+    question_key = str(data.get("question_key") or "").strip()
+    field = data.get("field")
+    value = str(data.get("value") or "").strip()
+
+    if not question_key or field not in ("stem", "hint"):
+        return jsonify({"error": "参数错误"}), 400
+
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+
+    # 在 candidates 中找到对应题目并更新
+    found = False
+    for parent in candidates:
+        parent_key = str(parent.get("key") or parent.get("no") or "")
+        if parent_key == question_key:
+            parent[field] = value
+            found = True
+            break
+        for i, part in enumerate(parent.get("subquestions") or []):
+            part_key = str(part.get("key") or f"{parent_key}.{i+1}")
+            if part_key == question_key:
+                part[field] = value
+                found = True
+                break
+        if found:
+            break
+
+    if not found:
+        return jsonify({"error": "未找到题目"}), 404
+
+    db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+               (_json.dumps(candidates, ensure_ascii=False), eid))
+    db.commit()
+    return jsonify({"ok": True})
+
+
 @_routes.route("/exam/<int:eid>/delete", methods=["POST"])
 @role_required("teacher")
 def exam_delete(eid):
