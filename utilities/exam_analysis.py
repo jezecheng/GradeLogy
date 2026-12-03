@@ -237,7 +237,7 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     except (OSError, ValueError, Image.DecompressionBombError):
         return None, "附图无法读取，请重新上传或截图"
     reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=16384,
-                                  usage_hook=usage_hook, stage="exam_analysis.question")
+                                  usage_hook=usage_hook, stage=f"exam_analysis.question:{key}")
     if error:
         return None, f"题目分析失败：{error}"
     if finish == "length":

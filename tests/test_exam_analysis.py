@@ -137,7 +137,7 @@ class ExamAnalysisTest(unittest.TestCase):
         self.assertEqual(len([part for part in content if part["type"] == "image_url"]), 3)
         self.assertIn("难度 4-5", content[0]["text"])
         self.assertNotIn("thinking", chat.call_args.kwargs)
-        self.assertEqual(chat.call_args.kwargs["stage"], "exam_analysis.question")
+        self.assertTrue(chat.call_args.kwargs["stage"].startswith("exam_analysis.question:"))
 
     def test_truncated_invalid_or_wrong_question_output_is_rejected(self):
         for change, finish in (({}, "length"), ({"key": "other"}, "stop"), ({"difficulty": True}, "stop"),

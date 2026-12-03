@@ -356,8 +356,9 @@ def locate_question_images(path, questions, api_url, api_key, model, *, side="st
     result["request_count"] = 1
     _progress(progress_hook, f"{label}：正在匹配 {len(prepared['candidates'])} 个图片候选，并排除公式碎片",
               {"input_pages": len(picked), "candidate_count": len(prepared["candidates"])})
+    page_info = f"p{','.join(str(p['page']) for p in picked[:5])}{'...' if len(picked) > 5 else ''}"
     reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=max_tokens,
-                                    usage_hook=usage_hook, stage=f"exam_images.{side}")
+                                    usage_hook=usage_hook, stage=f"exam_images.{side}:{page_info}")
     if error:
         return None, f"{label}配图匹配失败：{error}"
     data = llm.extract_json(reply)

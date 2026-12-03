@@ -218,9 +218,10 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
                 content += [{"type": "text", "text": f"【教师版答案原 PDF 第 {page_no} 页】"}, part]
 
     # 4. 调 AI
+    page_count = len(parts)
     reply, finish, err = llm.chat(api_url, api_key, model, content,
                                   max_tokens=max_tokens, timeout=120, retries=1,
-                                  usage_hook=usage_hook, stage="exam_scope_text")
+                                  usage_hook=usage_hook, stage=f"exam_scope_text:{page_count}p")
     if err:
         return None, f"AI 分析失败：{err}"
     if finish == "length":
@@ -383,9 +384,10 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
     content.append({"type": "text", "text": f"\n已识别的题目结构（请按 key 匹配）：\n{questions_json}"})
 
     # 3. 调 AI
+    page_count = len(parts)
     reply, finish, err = llm.chat(api_url, api_key, model, content,
                                   max_tokens=max_tokens, timeout=120, retries=1,
-                                  usage_hook=usage_hook, stage="exam_answer_extract")
+                                  usage_hook=usage_hook, stage=f"exam_answer_extract:{page_count}p")
     if err:
         return None, f"AI 分析失败：{err}"
     if finish == "length":

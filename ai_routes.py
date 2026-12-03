@@ -231,7 +231,7 @@ def register(registry, deps):
         page = request.args.get("page", 1, type=int) or 1
         page = max(1, min(page, pages))
         requests = db.execute("""
-            SELECT e.id,e.operation_id,e.chunk_id,e.attempt,e.provider_request_id,
+            SELECT e.id,e.operation_id,e.chunk_id,e.attempt,e.provider_request_id,e.stage,
               COALESCE(NULLIF(e.model,''),NULLIF(o.model,''),'未指定模型') AS model,
               e.prompt_tokens,e.completion_tokens,e.total_tokens,e.cached_tokens,
               e.reasoning_tokens,e.latency_ms,e.estimated_cost,e.finish_reason,
@@ -252,7 +252,36 @@ def register(registry, deps):
         filters = {
             "period": period, "scene": scene, "course_id": course_id,
             "start_date": start_value, "end_date": end_value,
+            "view": request.args.get("view", "grouped"),  # 新增：分组或平铺
         }
+        
+        # 按操作分组聚合数据
+        grouped_operations = []
+        if filters["view"] == "grouped":
+            grouped_operations = db.execute("""
+                SELECT o.id AS operation_id, o.operation_type, o.status AS operation_status,
+                  o.started_at, o.finished_at, o.error AS operation_error,
+                  c.name AS course_name, l.title AS lecture_title, u.display_name AS student_name,
+                  COUNT(e.id) AS request_count,
+                  SUM(e.prompt_tokens) AS prompt_tokens,
+                  SUM(e.completion_tokens) AS completion_tokens,
+                  SUM(e.total_tokens) AS total_tokens,
+                  SUM(e.cached_tokens) AS cached_tokens,
+                  SUM(e.latency_ms) AS total_latency_ms,
+                  SUM(e.estimated_cost) AS estimated_cost,
+                  GROUP_CONCAT(DISTINCT e.model) AS models
+                FROM ai_operations o
+                LEFT JOIN ai_usage_events e ON e.operation_id=o.id
+                LEFT JOIN courses c ON c.id=o.course_id
+                LEFT JOIN submissions s ON s.id=o.submission_id
+                LEFT JOIN lectures l ON l.id=COALESCE(o.lecture_id,s.lecture_id)
+                LEFT JOIN users u ON u.id=s.student_id
+                WHERE """ + where_sql + """
+                GROUP BY o.id
+                ORDER BY o.id DESC
+                LIMIT ? OFFSET ?
+            """, (*params, page_size, (page - 1) * page_size)).fetchall()
+        
         page_links = {
             "previous": (url_for("teacher_ai_usage", **filters, page=page - 1)
                          if page > 1 else ""),
@@ -262,6 +291,7 @@ def register(registry, deps):
         return render_template("teacher_ai_usage.html", summary=summary,
                                operations=operations,
                                requests=requests,
+                               grouped_operations=grouped_operations,
                                page=page, pages=pages, page_size=page_size,
                                filters=filters, period_labels=period_labels,
                                scenes=scenes, courses=courses,
@@ -289,6 +319,33 @@ def register(registry, deps):
         return get_db().execute(
             "SELECT * FROM ai_usage_events WHERE operation_id=? "
             "ORDER BY COALESCE(call_index,id),attempt,id", (operation_id,)).fetchall()
+
+    @registry.route("/ai-usage/operations/<oid:operation_id>/events")
+    @role_required("teacher")
+    def teacher_ai_operation_events(operation_id):
+        """AJAX 获取单个操作的所有子请求详情。"""
+        db = get_db()
+        # 验证归属
+        operation = db.execute(
+            "SELECT id FROM ai_operations WHERE id=? AND teacher_id=?",
+            (operation_id, g.user["id"])).fetchone()
+        if not operation:
+            return jsonify({"error": "操作不存在或无权访问"}), 404
+        
+        events = db.execute("""
+            SELECT e.id, e.stage, e.attempt, e.provider_request_id, e.model,
+              e.prompt_tokens, e.completion_tokens, e.total_tokens, e.cached_tokens,
+              e.reasoning_tokens, e.latency_ms, e.estimated_cost, e.finish_reason,
+              e.status AS event_status, e.error AS event_error, e.created_at
+            FROM ai_usage_events e
+            WHERE e.operation_id=?
+            ORDER BY e.id
+        """, (operation_id,)).fetchall()
+        
+        return jsonify({
+            "operation_id": operation_id,
+            "events": [dict(row) for row in events]
+        })
 
     @registry.route("/ai-usage/operations/<oid:operation_id>/debug")
     @role_required("teacher")
