@@ -278,8 +278,10 @@ def _render_question_stem(question, number, fmt, base_url):
     if subs:
         lines.append("")
         for sub_idx, sub in enumerate(subs, 1):
-            sub_no = sub.get("source_no") or sub.get("no") or f"({sub_idx})"
-            if not sub_no.startswith("("):
+            sub_no = sub.get("source_no") or sub.get("no") or str(sub_idx)
+            # 只有纯数字才加括号，已有括号的保持原样
+            sub_no = str(sub_no).strip()
+            if sub_no.isdigit():
                 sub_no = f"({sub_no})"
             sub_stem = sub.get("stem", "")
             tags_str = _format_tags(sub.get("tags"), fmt["tags_label"])
@@ -306,8 +308,9 @@ def _render_question_answer(question, number, fmt, base_url, include_solutions, 
     if subs:
         # 有小问的题目
         for sub_idx, sub in enumerate(subs, 1):
-            sub_no = sub.get("source_no") or sub.get("no") or f"({sub_idx})"
-            if not sub_no.startswith("("):
+            sub_no = sub.get("source_no") or sub.get("no") or str(sub_idx)
+            sub_no = str(sub_no).strip()
+            if sub_no.isdigit():
                 sub_no = f"({sub_no})"
             lines.extend(_render_single_answer(sub, sub_no, fmt, base_url, 
                                                 include_solutions, include_scoring, indent="　　"))
@@ -382,6 +385,19 @@ def generate_exam_html(exam, questions, subject="", base_url="", include_answers
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- KaTeX for LaTeX rendering -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+    onload="renderMathInElement(document.body, {
+        delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '$', right: '$', display: false},
+            {left: '\\\\[', right: '\\\\]', display: true},
+            {left: '\\\\(', right: '\\\\)', display: false}
+        ],
+        throwOnError: false
+    });"></script>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { 
@@ -488,13 +504,17 @@ hr { border: none; border-top: 2px solid #333; margin: 30px 0; }
 
 
 def _escape_html(text):
-    """转义 HTML 特殊字符。"""
+    """转义 HTML 特殊字符，保留 LaTeX 公式。"""
     if not text:
         return ""
-    return (text.replace("&", "&amp;")
+    # 先转义基本 HTML 字符
+    text = (text.replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace('"', "&quot;"))
+    # 保留换行（转为 <br>）
+    text = text.replace("\n", "<br>\n")
+    return text
 
 
 def _render_question_stem_html(question, number, fmt, base_url):
@@ -519,8 +539,9 @@ def _render_question_stem_html(question, number, fmt, base_url):
     # 小问
     if subs:
         for sub_idx, sub in enumerate(subs, 1):
-            sub_no = sub.get("source_no") or sub.get("no") or f"({sub_idx})"
-            if not sub_no.startswith("("):
+            sub_no = sub.get("source_no") or sub.get("no") or str(sub_idx)
+            sub_no = str(sub_no).strip()
+            if sub_no.isdigit():
                 sub_no = f"({sub_no})"
             sub_stem = _escape_html(sub.get("stem", ""))
             tags_html = _render_tags_html(sub.get("tags"), fmt["tags_label"])
@@ -580,8 +601,9 @@ def _render_question_answer_html(question, number, fmt, base_url, include_soluti
     
     if subs:
         for sub_idx, sub in enumerate(subs, 1):
-            sub_no = sub.get("source_no") or sub.get("no") or f"({sub_idx})"
-            if not sub_no.startswith("("):
+            sub_no = sub.get("source_no") or sub.get("no") or str(sub_idx)
+            sub_no = str(sub_no).strip()
+            if sub_no.isdigit():
                 sub_no = f"({sub_no})"
             html += _render_single_answer_html(sub, sub_no, fmt, base_url,
                                                 include_solutions, include_scoring)
