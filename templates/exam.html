@@ -134,14 +134,14 @@
         {% if parts %}
         <td colspan="4" class="muted small">按小问分别展示</td>
         {% else %}
-        <td><span class="exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</span></td>
+        <td><span class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</span></td>
         <td>
           <div class="exam-tags">
             {% for tag in (q.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
             {% if not q.tags %}<span class="muted small">—</span>{% endif %}
           </div>
         </td>
-        <td><span class="exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="method">{{ q.method or '—' }}</span></td>
+        <td><span class="question-stem exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="method">{{ q.method or '—' }}</span></td>
         <td>
           {% set diff = q.difficulty|default(0)|int %}
           <span class="exam-difficulty" data-difficulty="{{ diff }}">
@@ -159,14 +159,14 @@
         <td class="mono muted">{{ parent_index }}.{{ loop.index }}</td>
         <td class="muted">{{ part.no or '' }}</td>
         <td><div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div></td>
-        <td><span class="exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</span></td>
+        <td><span class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</span></td>
         <td>
           <div class="exam-tags">
             {% for tag in (part.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
             {% if not part.tags %}<span class="muted small">—</span>{% endif %}
           </div>
         </td>
-        <td><span class="exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="method">{{ part.method or '—' }}</span></td>
+        <td><span class="question-stem exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="method">{{ part.method or '—' }}</span></td>
         <td>
           {% set diff = part.difficulty|default(0)|int %}
           <span class="exam-difficulty" data-difficulty="{{ diff }}">
