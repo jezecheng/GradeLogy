@@ -3702,14 +3702,38 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
             return None
         row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
         questions = json.loads(row["scope_candidates"] or "[]")
+        
+        # 详细打印所有题目状态
+        log.info("=" * 60)
+        log.info("考试分析状态检查 exam=%s force_keys=%s", eid, force_keys)
+        log.info("=" * 60)
+        for key, (item, parent) in question_index(questions).items():
+            if item.get("subquestions"):
+                continue  # 跳过母题本身
+            stem_ok = bool(str(item.get("stem") or "").strip())
+            answer_ok = bool(str(item.get("answer") or "").strip())
+            stem_conf = item.get("stem_confidence")
+            answer_conf = item.get("answer_confidence")
+            status = item.get("analysis_status", "none")
+            sig = item.get("analysis_input_signature", "")[:8] if item.get("analysis_input_signature") else "none"
+            stem_img = bool(item.get("stem_image") or item.get("stem_images"))
+            answer_img = bool(item.get("answer_image") or item.get("answer_images"))
+            parent_stem_conf = parent.get("stem_confidence") if parent else None
+            log.info("题目 %s: stem=%s answer=%s stem_conf=%s answer_conf=%s status=%s sig=%s stem_img=%s answer_img=%s parent_conf=%s",
+                     key, stem_ok, answer_ok, stem_conf, answer_conf, status, sig, stem_img, answer_img, parent_stem_conf)
+        log.info("-" * 60)
+        
         ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys)
         summary["waiting"] = len(waiting)
         
         # 调试日志
-        log.info("考试分析检查 exam=%s ready=%d waiting=%d force_keys=%s", 
-                 eid, len(ready), len(waiting), force_keys)
+        log.info("pending_questions 结果: ready=%d waiting=%d", len(ready), len(waiting))
         if waiting:
-            log.info("等待原因: %s", dict(list(waiting.items())[:3]))
+            log.info("等待原因详情:")
+            for wkey, reason in waiting.items():
+                log.info("  %s: %s", wkey, reason)
+        if ready:
+            log.info("就绪题目: %s", [item[0] for item in ready])
         
         # Filter out already visited items
         unvisited = [item for item in ready if (item[0], item[3]) not in visited]
