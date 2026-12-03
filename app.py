@@ -6043,6 +6043,14 @@ def plan_delete(pid):
     return redirect(url_for("course_detail", cid=plan["course_id"]))
 
 
+# ---------- 老师：我的提示词 (调试测试路由) ----------
+@_routes.route("/prompts-test")
+@role_required("teacher")
+def prompts_page_test():
+    """简化测试路由，不依赖 prompts_catalog"""
+    return "<h1>prompts_page_test OK</h1><p>如果看到这个页面，说明路由和装饰器正常工作</p>"
+
+
 # ---------- 老师：我的提示词 ----------
 @_routes.route("/prompts")
 @role_required("teacher")
