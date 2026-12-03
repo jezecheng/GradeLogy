@@ -1,0 +1,472 @@
+"""AI 批改功能模块。
+
+提供答卷批改的核心功能：
+1. 移除原有批改痕迹（预处理）
+2. 识别答卷中各题作答区域
+3. 与标准答案对比评分
+4. 生成每道题的详细点评
+5. 生成完整批改报告
+"""
+
+import io
+import json
+import os
+import hashlib
+from PIL import Image
+
+from utilities import llm
+
+# 移除批改痕迹的 prompt
+REMOVE_MARKS_PROMPT = """你是一个图像处理助手。请分析这张答卷/答题卡图像，识别其中的批改痕迹。
+
+批改痕迹通常包括：
+- 红色或其他颜色的勾(√)、叉(×)、圈、下划线
+- 分数标注（如 "-2"、"+3"、"5/10"）
+- 老师的批注或评语
+- 评分符号或等级标记
+
+请返回 JSON 格式：
+{
+  "has_marks": true/false,  // 是否发现批改痕迹
+  "marks": [
+    {
+      "type": "勾/叉/分数/评语/其他",
+      "location": "大致位置描述",
+      "description": "痕迹描述"
+    }
+  ],
+  "student_writing_analysis": "对学生书写的简要分析（字迹清晰度、答题区域使用情况）"
+}
+"""
+
+# 题目区域识别 prompt
+IDENTIFY_REGIONS_PROMPT = """你是考试答卷分析助手。请分析这份答卷图像，识别学生对各道题目的作答区域和内容。
+
+已知本次考试的题目结构：
+{questions}
+
+请对照题目结构，识别答卷中每道题的：
+1. 作答区域位置
+2. 学生的具体作答内容（尽量完整识别文字、公式、图形）
+3. 作答的完整性
+
+返回 JSON 格式：
+{{
+  "regions": [
+    {{
+      "question_key": "题目key，如 q0.1",
+      "question_no": "题号，如 1(1)",
+      "found": true/false,  // 是否找到该题的作答
+      "student_answer": "学生的作答内容（尽量完整）",
+      "answer_type": "文字/公式/图形/混合/空白",
+      "completeness": "完整/部分/空白",
+      "notes": "识别备注，如字迹模糊、答案在错误位置等"
+    }}
+  ],
+  "overall_notes": "整体识别备注"
+}}
+"""
+
+# 单题批改 prompt
+GRADE_QUESTION_PROMPT = """你是考试批改老师。请对照标准答案，批改学生的作答。
+
+题目信息：
+- 题号：{question_no}
+- 题干：{stem}
+- 标准答案：{standard_answer}
+- 满分：{full_score}
+{scoring_points}
+
+学生作答：
+{student_answer}
+
+请进行批改并返回 JSON：
+{{
+  "score": 得分（数字，0 到满分之间），
+  "max_score": 满分,
+  "is_correct": true/false（是否完全正确）,
+  "is_partial": true/false（是否部分正确）,
+  "scoring_details": [
+    {{
+      "point": "得分点描述",
+      "max_score": 该点满分,
+      "earned": 该点得分,
+      "reason": "给分/扣分原因"
+    }}
+  ],
+  "comment": "详细点评（包含：正确的地方、错误分析、改进建议，2-4句话）",
+  "error_type": "错误类型（如：计算错误/概念错误/步骤遗漏/表达不清/完全正确/空白）",
+  "key_feedback": "一句话核心反馈（给学生看的）"
+}}
+
+批改原则：
+1. 客观公正，按评分点逐项评分
+2. 对部分正确的答案合理给分
+3. 点评要具体，指出错在哪里、为什么错
+4. 鼓励学生，指出值得肯定的地方
+5. 空白或无关作答给 0 分
+"""
+
+# 批量批改 prompt（一次处理多题）
+BATCH_GRADE_PROMPT = """你是考试批改老师。请对照标准答案，批改学生的多道题目作答。
+
+考试题目和学生作答：
+{questions_and_answers}
+
+请对每道题进行批改并返回 JSON：
+{{
+  "results": [
+    {{
+      "question_key": "题目key",
+      "score": 得分,
+      "max_score": 满分,
+      "is_correct": true/false,
+      "is_partial": true/false,
+      "scoring_details": [
+        {{"point": "得分点", "max_score": 分值, "earned": 得分, "reason": "原因"}}
+      ],
+      "comment": "详细点评（2-4句话）",
+      "error_type": "错误类型",
+      "key_feedback": "一句话核心反馈"
+    }}
+  ],
+  "total_score": 总得分,
+  "total_max": 总满分,
+  "overall_comment": "整体评价（3-5句话，包含优点、主要问题、改进方向）"
+}}
+
+批改原则：
+1. 客观公正，按评分点逐项评分
+2. 对部分正确的答案合理给分
+3. 点评要具体，指出错在哪里、为什么错
+4. 鼓励学生，指出值得肯定的地方
+5. 空白或无关作答给 0 分
+"""
+
+
+def _image_part(mime, data):
+    """Create image content part for VLM."""
+    import base64
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}
+
+
+def load_answer_sheet(path):
+    """加载答卷图像，返回 PIL Image 列表（PDF 转为多页图像）。"""
+    images = []
+    if path.lower().endswith('.pdf'):
+        try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(path)
+            for page in doc:
+                pix = page.get_pixmap(dpi=150)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                images.append(img)
+            doc.close()
+        except ImportError:
+            # 没有 PyMuPDF，尝试 pdf2image
+            try:
+                from pdf2image import convert_from_path
+                images = convert_from_path(path, dpi=150)
+            except ImportError:
+                raise ValueError("需要安装 PyMuPDF 或 pdf2image 来处理 PDF")
+    else:
+        img = Image.open(path)
+        img.load()
+        images.append(img)
+    return images
+
+
+def detect_grading_marks(images, api_url, api_key, model, usage_hook=None):
+    """检测答卷上的批改痕迹。
+    
+    Returns:
+        dict: {"has_marks": bool, "marks": [...], "student_writing_analysis": str}
+    """
+    content = [{"type": "text", "text": REMOVE_MARKS_PROMPT}]
+    
+    for i, img in enumerate(images[:3]):  # 最多检查前3页
+        output = io.BytesIO()
+        img.convert("RGB").save(output, format="JPEG", quality=85)
+        content.append({"type": "text", "text": f"答卷第 {i+1} 页："})
+        content.append(_image_part("image/jpeg", output.getvalue()))
+    
+    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=4096,
+                                    usage_hook=usage_hook, stage="grading.detect_marks")
+    
+    if error:
+        return {"has_marks": False, "marks": [], "error": error}
+    
+    result = llm.extract_json(reply)
+    if not isinstance(result, dict):
+        return {"has_marks": False, "marks": [], "error": "解析失败"}
+    
+    return result
+
+
+def identify_answer_regions(images, questions, api_url, api_key, model, usage_hook=None):
+    """识别答卷中各题的作答区域和内容。
+    
+    Args:
+        images: PIL Image 列表
+        questions: 题目结构列表（从 scope_candidates 解析）
+        
+    Returns:
+        dict: {"regions": [...], "overall_notes": str}
+    """
+    # 构建题目结构描述
+    question_list = []
+    for q in questions:
+        q_key = q.get("key") or q.get("no")
+        q_no = q.get("source_no") or q.get("no")
+        parts = q.get("subquestions") or []
+        if parts:
+            for i, p in enumerate(parts):
+                p_key = p.get("key") or f"{q_key}.{i+1}"
+                p_no = p.get("source_no") or p.get("no") or f"{q_no}({i+1})"
+                question_list.append({
+                    "key": p_key,
+                    "no": p_no,
+                    "stem_preview": (p.get("stem") or "")[:100],
+                    "full_score": p.get("full_score") or 0
+                })
+        else:
+            question_list.append({
+                "key": q_key,
+                "no": q_no,
+                "stem_preview": (q.get("stem") or "")[:100],
+                "full_score": q.get("full_score") or 0
+            })
+    
+    prompt = IDENTIFY_REGIONS_PROMPT.format(questions=json.dumps(question_list, ensure_ascii=False, indent=2))
+    content = [{"type": "text", "text": prompt}]
+    
+    for i, img in enumerate(images):
+        output = io.BytesIO()
+        img.convert("RGB").save(output, format="JPEG", quality=85)
+        content.append({"type": "text", "text": f"答卷第 {i+1} 页："})
+        content.append(_image_part("image/jpeg", output.getvalue()))
+    
+    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=16384,
+                                    usage_hook=usage_hook, stage="grading.identify_regions")
+    
+    if error:
+        return {"regions": [], "error": error}
+    
+    result = llm.extract_json(reply)
+    if not isinstance(result, dict):
+        return {"regions": [], "error": "解析失败"}
+    
+    return result
+
+
+def grade_questions_batch(questions, student_answers, api_url, api_key, model, usage_hook=None):
+    """批量批改多道题目。
+    
+    Args:
+        questions: [{key, no, stem, answer, full_score, scoring_points}, ...]
+        student_answers: {question_key: student_answer_text, ...}
+        
+    Returns:
+        dict: {"results": [...], "total_score": N, "total_max": N, "overall_comment": str}
+    """
+    # 构建批改输入
+    qa_list = []
+    for q in questions:
+        key = q.get("key")
+        qa_list.append({
+            "question_key": key,
+            "question_no": q.get("no") or q.get("source_no"),
+            "stem": q.get("stem", ""),
+            "standard_answer": q.get("answer", ""),
+            "full_score": q.get("full_score") or 0,
+            "scoring_points": q.get("scoring_points") or [],
+            "student_answer": student_answers.get(key, "（未作答）")
+        })
+    
+    prompt = BATCH_GRADE_PROMPT.format(
+        questions_and_answers=json.dumps(qa_list, ensure_ascii=False, indent=2)
+    )
+    
+    content = [{"type": "text", "text": prompt}]
+    
+    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=32768,
+                                    usage_hook=usage_hook, stage="grading.batch_grade")
+    
+    if error:
+        return {"results": [], "error": error}
+    
+    result = llm.extract_json(reply)
+    if not isinstance(result, dict):
+        return {"results": [], "error": "解析失败"}
+    
+    return result
+
+
+def generate_grading_report(exam, student, questions, grading_result, regions_result):
+    """生成完整的批改报告。
+    
+    Returns:
+        dict: 批改报告数据
+    """
+    results = grading_result.get("results") or []
+    regions = regions_result.get("regions") or []
+    
+    # 构建题目批改详情
+    question_details = []
+    result_map = {r.get("question_key"): r for r in results}
+    region_map = {r.get("question_key"): r for r in regions}
+    
+    for q in questions:
+        q_key = q.get("key")
+        parts = q.get("subquestions") or []
+        
+        if parts:
+            # 母题
+            parent_detail = {
+                "key": q_key,
+                "no": q.get("source_no") or q.get("no"),
+                "stem": q.get("stem"),
+                "is_parent": True,
+                "subquestions": []
+            }
+            for i, p in enumerate(parts):
+                p_key = p.get("key") or f"{q_key}.{i+1}"
+                result = result_map.get(p_key, {})
+                region = region_map.get(p_key, {})
+                parent_detail["subquestions"].append({
+                    "key": p_key,
+                    "no": p.get("source_no") or p.get("no") or f"({i+1})",
+                    "stem": p.get("stem"),
+                    "standard_answer": p.get("answer"),
+                    "full_score": p.get("full_score") or 0,
+                    "student_answer": region.get("student_answer", ""),
+                    "score": result.get("score", 0),
+                    "is_correct": result.get("is_correct", False),
+                    "is_partial": result.get("is_partial", False),
+                    "comment": result.get("comment", ""),
+                    "key_feedback": result.get("key_feedback", ""),
+                    "error_type": result.get("error_type", ""),
+                    "scoring_details": result.get("scoring_details", [])
+                })
+            question_details.append(parent_detail)
+        else:
+            # 独立题目
+            result = result_map.get(q_key, {})
+            region = region_map.get(q_key, {})
+            question_details.append({
+                "key": q_key,
+                "no": q.get("source_no") or q.get("no"),
+                "stem": q.get("stem"),
+                "standard_answer": q.get("answer"),
+                "full_score": q.get("full_score") or 0,
+                "student_answer": region.get("student_answer", ""),
+                "score": result.get("score", 0),
+                "is_correct": result.get("is_correct", False),
+                "is_partial": result.get("is_partial", False),
+                "comment": result.get("comment", ""),
+                "key_feedback": result.get("key_feedback", ""),
+                "error_type": result.get("error_type", ""),
+                "scoring_details": result.get("scoring_details", []),
+                "is_parent": False
+            })
+    
+    # 统计信息
+    total_score = grading_result.get("total_score", 0)
+    total_max = grading_result.get("total_max", 0)
+    correct_count = sum(1 for r in results if r.get("is_correct"))
+    partial_count = sum(1 for r in results if r.get("is_partial") and not r.get("is_correct"))
+    wrong_count = len(results) - correct_count - partial_count
+    
+    return {
+        "exam_id": exam["id"],
+        "exam_name": exam.get("name", ""),
+        "student_id": student["id"],
+        "student_name": student.get("display_name", ""),
+        "total_score": total_score,
+        "total_max": total_max,
+        "score_percentage": round(total_score / total_max * 100, 1) if total_max > 0 else 0,
+        "correct_count": correct_count,
+        "partial_count": partial_count,
+        "wrong_count": wrong_count,
+        "total_questions": len(results),
+        "overall_comment": grading_result.get("overall_comment", ""),
+        "question_details": question_details,
+        "regions_notes": regions_result.get("overall_notes", ""),
+        "created_at": None  # 由调用方设置
+    }
+
+
+def run_grading_pipeline(exam, student, questions, answer_sheet_path, api_url, api_key, model, usage_hook=None):
+    """执行完整的批改流程。
+    
+    Args:
+        exam: 考试记录
+        student: 学生记录
+        questions: 题目结构列表
+        answer_sheet_path: 答卷文件路径
+        
+    Returns:
+        tuple: (report_dict, error_message)
+    """
+    # 1. 加载答卷
+    try:
+        images = load_answer_sheet(answer_sheet_path)
+    except Exception as e:
+        return None, f"加载答卷失败：{e}"
+    
+    if not images:
+        return None, "答卷文件为空"
+    
+    # 2. 检测批改痕迹（可选，用于提示）
+    marks_result = detect_grading_marks(images, api_url, api_key, model, usage_hook=usage_hook)
+    
+    # 3. 识别作答区域
+    regions_result = identify_answer_regions(images, questions, api_url, api_key, model, usage_hook=usage_hook)
+    if regions_result.get("error"):
+        return None, f"识别作答区域失败：{regions_result['error']}"
+    
+    # 4. 构建题目列表和学生作答映射
+    flat_questions = []
+    student_answers = {}
+    
+    for q in questions:
+        q_key = q.get("key") or q.get("no")
+        parts = q.get("subquestions") or []
+        if parts:
+            for i, p in enumerate(parts):
+                p_key = p.get("key") or f"{q_key}.{i+1}"
+                flat_questions.append({
+                    "key": p_key,
+                    "no": p.get("source_no") or p.get("no") or f"{q.get('source_no', q_key)}({i+1})",
+                    "stem": f"{q.get('stem', '')}\n\n{p.get('stem', '')}".strip(),
+                    "answer": p.get("answer", ""),
+                    "full_score": p.get("full_score") or 0,
+                    "scoring_points": p.get("scoring_points") or []
+                })
+        else:
+            flat_questions.append({
+                "key": q_key,
+                "no": q.get("source_no") or q.get("no"),
+                "stem": q.get("stem", ""),
+                "answer": q.get("answer", ""),
+                "full_score": q.get("full_score") or 0,
+                "scoring_points": q.get("scoring_points") or []
+            })
+    
+    # 从识别结果中提取学生作答
+    for region in regions_result.get("regions", []):
+        key = region.get("question_key")
+        if key and region.get("found"):
+            student_answers[key] = region.get("student_answer", "")
+    
+    # 5. 批量批改
+    grading_result = grade_questions_batch(flat_questions, student_answers, api_url, api_key, model, usage_hook=usage_hook)
+    if grading_result.get("error"):
+        return None, f"批改失败：{grading_result['error']}"
+    
+    # 6. 生成报告
+    report = generate_grading_report(exam, student, questions, grading_result, regions_result)
+    report["marks_detected"] = marks_result.get("has_marks", False)
+    report["marks_info"] = marks_result.get("marks", [])
+    
+    return report, None

@@ -603,6 +603,13 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
             "UPDATE exam_scores SET status=CASE "
             "WHEN TRIM(COALESCE(score,''))<>'' OR TRIM(COALESCE(comment,''))<>'' "
             "THEN 'recorded' ELSE 'pending' END")
+    # 轻量迁移：学生答卷上传与 AI 批改
+    if "answer_sheet" not in exam_score_cols:
+        con.execute("ALTER TABLE exam_scores ADD COLUMN answer_sheet TEXT DEFAULT ''")
+    if "grading_report" not in exam_score_cols:
+        con.execute("ALTER TABLE exam_scores ADD COLUMN grading_report TEXT DEFAULT ''")
+    if "grading_status" not in exam_score_cols:
+        con.execute("ALTER TABLE exam_scores ADD COLUMN grading_status TEXT DEFAULT ''")
     # 轻量迁移：早期版本没有 page_no 列
     qcols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
     if "page_no" not in qcols:

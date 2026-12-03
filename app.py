@@ -3635,12 +3635,7 @@ def _exam_update_scope(database, operation, eid, exam_name, answer_name, updater
 
 def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoint, subject="", tracker=None,
                         force_keys=(), max_parallel=4):
-    """Drain eligible independent questions with parent-level parallelism.
-    
-    Questions under the same parent are processed sequentially (context dependency),
-    but different parent groups run in parallel to speed up processing.
-    """
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    """批量分析题目：同一母题下的小题一次 API 调用，独立题目单独调用。"""
     from utilities import exam_analysis as analysis
     from utilities.exam_images import question_index
 
@@ -3651,50 +3646,75 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
     if tracked:
         tracker.start("analysis")
     
-    # Group ready questions by parent for parallel processing
+    # 按母题分组
     def group_by_parent(ready_items):
-        """Group questions by their parent key for parallel execution."""
-        groups = {}  # parent_key -> [(key, question, parent, signature), ...]
+        groups = {}  # parent_key -> {"parent": parent, "children": [(key, question, signature), ...]}
         for item in ready_items:
             key, question, parent, signature = item
-            # Determine parent key: if parent exists use parent's key, else use question's key
             if parent:
                 parent_key = str(parent.get("key") or parent.get("no") or "")
             else:
-                parent_key = key  # Independent question is its own group
+                parent_key = key  # 独立题目作为自己的组
             if parent_key not in groups:
-                groups[parent_key] = []
-            groups[parent_key].append(item)
+                groups[parent_key] = {"parent": parent, "children": []}
+            groups[parent_key]["children"].append((key, question, signature))
         return groups
     
-    def analyze_single(key, question, parent, signature, reference):
-        """Analyze a single question, returning (key, signature, result, error)."""
-        try:
-            result, error = analysis.analyze_question(key, question, parent, api_url, api_key, model,
-                                                     _upload_dir(), subject=subject,
-                                                     usage_hook=operation.get("usage_hook"))
-        except Exception:
-            log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
-            result, error = None, "题目分析异常，请稍后重试"
-        error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
-        return key, signature, result, error, reference
-    
-    def process_parent_group(parent_key, items):
-        """Process all questions under one parent sequentially, return results."""
+    def process_group(parent_key, group_data):
+        """处理一个题目组（批量或单独）"""
+        parent = group_data["parent"]
+        children = group_data["children"]
         results = []
-        for item in items:
-            key, question, parent, signature = item
-            if (key, signature) in visited:
-                continue
+        
+        # 如果只有一个题目（独立题目或只有一个小题），使用单题分析
+        if len(children) == 1 and not parent:
+            key, question, signature = children[0]
             reference = json.loads(json.dumps(question))
             if tracked:
-                tracker.progress(f"正在分析题目 {question.get('no', key)}：结合题干、标准答案及全部附图")
-            result = analyze_single(key, question, parent, signature, reference)
-            results.append(result)
+                tracker.progress(f"正在分析题目 {question.get('no', key)}...")
+            try:
+                result, error = analysis.analyze_question(key, question, None, api_url, api_key, model,
+                                                         _upload_dir(), subject=subject,
+                                                         usage_hook=operation.get("usage_hook"))
+            except Exception:
+                log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
+                result, error = None, "题目分析异常"
+            error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
+            results.append((key, signature, result, error, reference))
             if tracked:
-                _, _, res, err, _ = result
-                status_label = "已生成" if res else ("失败" if err else "待处理")
-                tracker.progress(f"题目 {question.get('no', key)}：{status_label}")
+                tracker.progress(f"题目 {question.get('no', key)}：{'已生成' if result else '失败'}")
+            return results
+        
+        # 多个小题：使用批量分析
+        if tracked:
+            child_nos = [q.get('no', k) for k, q, _ in children]
+            tracker.progress(f"正在批量分析母题 {parent_key} 的 {len(children)} 个小题：{', '.join(str(n) for n in child_nos)}...")
+        
+        try:
+            batch_results = analysis.analyze_question_batch(
+                parent, [(k, q) for k, q, _ in children],
+                api_url, api_key, model, _upload_dir(),
+                subject=subject, usage_hook=operation.get("usage_hook")
+            )
+        except Exception:
+            log.exception("考试批量分析异常 exam=%s parent=%s", eid, parent_key)
+            batch_results = {k: (None, "批量分析异常") for k, _, _ in children}
+        
+        # 转换结果格式
+        done_count, fail_count = 0, 0
+        for key, question, signature in children:
+            reference = json.loads(json.dumps(question))
+            result, error = batch_results.get(key, (None, "未返回结果"))
+            error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
+            results.append((key, signature, result, error, reference))
+            if result:
+                done_count += 1
+            else:
+                fail_count += 1
+        
+        if tracked:
+            tracker.progress(f"母题 {parent_key} 批量分析完成：{done_count} 个成功，{fail_count} 个失败")
+        
         return results
     
     while True:
@@ -3703,65 +3723,24 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
         questions = json.loads(row["scope_candidates"] or "[]")
         
-        # 详细打印所有题目状态
-        log.info("=" * 60)
-        log.info("考试分析状态检查 exam=%s force_keys=%s", eid, force_keys)
-        log.info("=" * 60)
-        for key, (item, parent) in question_index(questions).items():
-            if item.get("subquestions"):
-                continue  # 跳过母题本身
-            stem_ok = bool(str(item.get("stem") or "").strip())
-            answer_ok = bool(str(item.get("answer") or "").strip())
-            stem_conf = item.get("stem_confidence")
-            answer_conf = item.get("answer_confidence")
-            status = item.get("analysis_status", "none")
-            sig = item.get("analysis_input_signature", "")[:8] if item.get("analysis_input_signature") else "none"
-            stem_img = bool(item.get("stem_image") or item.get("stem_images"))
-            answer_img = bool(item.get("answer_image") or item.get("answer_images"))
-            parent_stem_conf = parent.get("stem_confidence") if parent else None
-            log.info("题目 %s: stem=%s answer=%s stem_conf=%s answer_conf=%s status=%s sig=%s stem_img=%s answer_img=%s parent_conf=%s",
-                     key, stem_ok, answer_ok, stem_conf, answer_conf, status, sig, stem_img, answer_img, parent_stem_conf)
-        log.info("-" * 60)
-        
         ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys)
         summary["waiting"] = len(waiting)
         
-        # 调试日志
-        log.info("pending_questions 结果: ready=%d waiting=%d", len(ready), len(waiting))
-        if waiting:
-            log.info("等待原因详情:")
-            for wkey, reason in waiting.items():
-                log.info("  %s: %s", wkey, reason)
-        if ready:
-            log.info("就绪题目: %s", [item[0] for item in ready])
+        log.info("考试分析检查 exam=%s ready=%d waiting=%d", eid, len(ready), len(waiting))
         
         # Filter out already visited items
         unvisited = [item for item in ready if (item[0], item[3]) not in visited]
-        log.info("未访问题目数: %d (已访问: %d)", len(unvisited), len(visited))
         
         if not unvisited:
-            def mark_waiting(current):
-                for key, (item, parent) in question_index(current).items():
-                    if item.get("subquestions"):
-                        continue
-                    ok, reason = analysis.readiness(item, parent, _upload_dir())
-                    if not ok:
-                        item.update(analysis_status="waiting", analysis_reason=reason)
-                return current, None
-            saved, _, _ = _exam_update_scope(database, operation, eid, exam_name, answer_name, mark_waiting)
-            if not saved:
-                return None
             break
         
-        # Group by parent and process in parallel
+        # 按母题分组并处理
         groups = group_by_parent(unvisited)
-        all_results = []
+        log.info("开始处理 %d 个题目组（%d 个小题）", len(groups), len(unvisited))
         
-        # 暂时禁用并发，全部串行处理以排查问题
-        log.info("开始串行处理 %d 个题目组", len(groups))
-        for parent_key, items in groups.items():
-            log.info("处理组 %s: %d 个题目", parent_key, len(items))
-            all_results.extend(process_parent_group(parent_key, items))
+        all_results = []
+        for parent_key, group_data in groups.items():
+            all_results.extend(process_group(parent_key, group_data))
         
         # Apply all results
         for key, signature, result, error, reference in all_results:
@@ -4160,7 +4139,8 @@ def exam_detail(eid):
     course = own_course(exam["course_id"])
     rows = db.execute("""
         SELECT u.id, u.username, u.display_name, u.student_no,
-           s.score, s.comment, COALESCE(s.status,'pending') AS score_status
+           s.score, s.comment, COALESCE(s.status,'pending') AS score_status,
+           s.answer_sheet, s.grading_report, s.grading_status
         FROM enrollments e
         JOIN users u ON u.id=e.student_id
         LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
@@ -4229,6 +4209,172 @@ def exam_scores_save(eid):
     return redirect(url_for("exam_detail", eid=eid))
 
 
+@_routes.route("/exam/<int:eid>/student/<int:student_id>/upload-answer", methods=["POST"])
+@role_required("teacher")
+def exam_upload_student_answer(eid, student_id):
+    """上传学生答卷/答题卡。"""
+    db = get_db()
+    exam = own_exam(eid)
+    
+    # 验证学生是否在课程中
+    enrolled = db.execute(
+        "SELECT 1 FROM enrollments e JOIN users u ON u.id=e.student_id "
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        (exam["course_id"], student_id)
+    ).fetchone()
+    if not enrolled:
+        return jsonify({"error": "学生不在该课程中"}), 404
+    
+    file = request.files.get("answer_sheet")
+    if not file or not file.filename:
+        return jsonify({"error": "请选择文件"}), 400
+    
+    # 验证文件类型
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in (".pdf", ".png", ".jpg", ".jpeg"):
+        return jsonify({"error": "只支持 PDF 或图片格式"}), 400
+    
+    # 保存文件
+    import uuid
+    filename = f"answer_{eid}_{student_id}_{uuid.uuid4().hex[:8]}{ext}"
+    filepath = os.path.join(_upload_dir(), filename)
+    file.save(filepath)
+    
+    # 更新数据库
+    db.execute(
+        "INSERT INTO exam_scores(exam_id,student_id,answer_sheet,updated_at) "
+        "VALUES(?,?,?,CURRENT_TIMESTAMP) "
+        "ON CONFLICT(exam_id,student_id) DO UPDATE SET answer_sheet=excluded.answer_sheet,updated_at=CURRENT_TIMESTAMP",
+        (eid, student_id, filename)
+    )
+    db.commit()
+    
+    return jsonify({"ok": True, "filename": filename})
+
+
+@_routes.route("/exam/<int:eid>/student/<int:student_id>/grade", methods=["POST"])
+@role_required("teacher")
+def exam_grade_student(eid, student_id):
+    """启动 AI 批改学生答卷。"""
+    import json as _json
+    db = get_db()
+    exam = own_exam(eid)
+    
+    # 获取学生信息和答卷
+    row = db.execute(
+        "SELECT u.id, u.display_name, s.answer_sheet, s.grading_status "
+        "FROM enrollments e "
+        "JOIN users u ON u.id=e.student_id "
+        "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        (eid, exam["course_id"], student_id)
+    ).fetchone()
+    
+    if not row:
+        return jsonify({"error": "学生不在该课程中"}), 404
+    
+    if not row["answer_sheet"]:
+        return jsonify({"error": "请先上传学生答卷"}), 400
+    
+    answer_sheet_path = os.path.join(_upload_dir(), row["answer_sheet"])
+    if not os.path.exists(answer_sheet_path):
+        return jsonify({"error": "答卷文件不存在，请重新上传"}), 400
+    
+    # 获取题目结构
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "考试题目未解析"}), 400
+    
+    if not candidates:
+        return jsonify({"error": "考试题目为空，请先上传试卷"}), 400
+    
+    # 获取 AI API 配置
+    key = db.execute("SELECT base_url,api_key,model FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone()
+    if not key or not key["api_key"]:
+        return jsonify({"error": "未配置 AI API Key"}), 400
+    
+    # 标记为批改中
+    db.execute(
+        "UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
+        (eid, student_id)
+    )
+    db.commit()
+    
+    # 执行批改（同步，后续可改为异步）
+    from utilities import exam_grading
+    student = {"id": student_id, "display_name": row["display_name"]}
+    
+    report, error = exam_grading.run_grading_pipeline(
+        dict(exam), student, candidates, answer_sheet_path,
+        key["base_url"], key["api_key"], key["model"]
+    )
+    
+    if error:
+        db.execute(
+            "UPDATE exam_scores SET grading_status='failed' WHERE exam_id=? AND student_id=?",
+            (eid, student_id)
+        )
+        db.commit()
+        return jsonify({"error": error}), 500
+    
+    # 保存批改报告
+    import datetime
+    report["created_at"] = datetime.datetime.now().isoformat()
+    
+    db.execute(
+        "UPDATE exam_scores SET grading_report=?, grading_status='done', "
+        "score=?, status='recorded', updated_at=CURRENT_TIMESTAMP "
+        "WHERE exam_id=? AND student_id=?",
+        (_json.dumps(report, ensure_ascii=False), str(report.get("total_score", "")), eid, student_id)
+    )
+    db.commit()
+    
+    return jsonify({
+        "ok": True,
+        "total_score": report.get("total_score"),
+        "total_max": report.get("total_max"),
+        "report_url": url_for("exam_grading_report", eid=eid, student_id=student_id)
+    })
+
+
+@_routes.route("/exam/<int:eid>/student/<int:student_id>/grading-report")
+@role_required("teacher")
+def exam_grading_report(eid, student_id):
+    """查看学生批改报告。"""
+    import json as _json
+    db = get_db()
+    exam = own_exam(eid)
+    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
+    
+    # 获取批改报告
+    row = db.execute(
+        "SELECT u.id, u.display_name, u.student_no, s.grading_report, s.score, s.answer_sheet "
+        "FROM enrollments e "
+        "JOIN users u ON u.id=e.student_id "
+        "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        (eid, exam["course_id"], student_id)
+    ).fetchone()
+    
+    if not row:
+        flash("学生不在该课程中")
+        return redirect(url_for("exam_detail", eid=eid))
+    
+    if not row["grading_report"]:
+        flash("该学生还没有批改报告")
+        return redirect(url_for("exam_detail", eid=eid))
+    
+    try:
+        report = _json.loads(row["grading_report"])
+    except (TypeError, ValueError):
+        flash("批改报告数据异常")
+        return redirect(url_for("exam_detail", eid=eid))
+    
+    return render_template("exam_grading_report.html",
+                           exam=exam, course=course, student=row, report=report)
+
+
 @_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
 @role_required("teacher")
 def exam_scope_edit(eid):
@@ -4242,9 +4388,9 @@ def exam_scope_edit(eid):
     field = data.get("field")
     value = data.get("value")
 
-    # 支持的可编辑字段（文本、数值、布尔、数组）
+    # 支持的可编辑字段（文本、数值、数组）
     editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty", "difficulty_reason",
-                       "confirmed", "tags", "method_tags")
+                       "tags", "method_tags")
     if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
 
@@ -4253,9 +4399,6 @@ def exam_scope_edit(eid):
         value = int(value) if isinstance(value, (int, float, str)) and str(value).isdigit() else 3
         if not 1 <= value <= 5:
             return jsonify({"error": "难度应为 1–5 星"}), 400
-    elif field == "confirmed":
-        if not isinstance(value, bool):
-            return jsonify({"error": "确认状态应为布尔值"}), 400
     elif field in ("tags", "method_tags"):
         # tags 应该是数组
         if isinstance(value, str):
@@ -4273,7 +4416,6 @@ def exam_scope_edit(eid):
 
     # 在 candidates 中找到对应题目并更新
     found = False
-    is_parent_confirm = False
     parent_obj = None
     from utilities.exam_analysis import mark_edited
     
@@ -4284,14 +4426,10 @@ def exam_scope_edit(eid):
                 mark_edited(parent, field, value)
                 if field == "stem":
                     for part in parent.get("subquestions") or []:
-                        part.update(confirmed=False, inputs_confirmed=False, analysis_status="waiting",
-                                    analysis_reason="母题条件已修改，请重新核对")
+                        part.update(analysis_status="waiting", analysis_reason="母题条件已修改，请重新核对")
             parent[field] = value
-            if field == "confirmed" and value:
-                parent["inputs_confirmed"] = True
             found = True
             parent_obj = parent
-            is_parent_confirm = field == "confirmed" and bool(parent.get("subquestions"))
             break
         for i, part in enumerate(parent.get("subquestions") or []):
             part_key = str(part.get("key") or f"{parent_key}.{i+1}")
@@ -4299,8 +4437,6 @@ def exam_scope_edit(eid):
                 if part.get(field) != value:
                     mark_edited(part, field, value)
                 part[field] = value
-                if field == "confirmed" and value:
-                    part["inputs_confirmed"] = True
                 found = True
                 parent_obj = parent
                 break
@@ -4310,48 +4446,12 @@ def exam_scope_edit(eid):
     if not found:
         return jsonify({"error": "未找到题目"}), 404
 
-    # 如果是母题确认，同时确认所有小问
-    if is_parent_confirm and parent_obj:
-        for part in parent_obj.get("subquestions") or []:
-            part["confirmed"] = value
-            if value:
-                part["inputs_confirmed"] = True
-
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
     db.commit()
-    queued = _queue_exam_analysis(eid) if field in ("stem", "answer") or (field == "confirmed" and value) else {}
-    return jsonify({"ok": True, "is_parent_confirm": is_parent_confirm,
-                    "analysis_queued": bool(queued.get("queued")), "analysis_note": queued.get("error") or queued.get("reason", "")})
-
-
-@_routes.route("/exam/<int:eid>/scope/confirm-status")
-@role_required("teacher")
-def exam_scope_confirm_status(eid):
-    """获取所有题目的确认状态（用于更新母题状态）。"""
-    import json as _json
-    exam = own_exam(eid)
-    try:
-        candidates = _json.loads(exam["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        return jsonify({"error": "题目数据异常"}), 500
-    
-    # 构建状态映射
-    status = {}
-    for parent in candidates:
-        parent_key = str(parent.get("key") or parent.get("no") or "")
-        parts = parent.get("subquestions") or []
-        if parts:
-            # 母题状态由小问决定
-            all_confirmed = all(p.get("confirmed") for p in parts)
-            status[parent_key] = {"confirmed": all_confirmed, "has_children": True}
-            for i, part in enumerate(parts):
-                part_key = str(part.get("key") or f"{parent_key}.{i+1}")
-                status[part_key] = {"confirmed": bool(part.get("confirmed")), "has_children": False}
-        else:
-            status[parent_key] = {"confirmed": bool(parent.get("confirmed")), "has_children": False}
-    
-    return jsonify(status)
+    queued = _queue_exam_analysis(eid) if field in ("stem", "answer") else {}
+    return jsonify({"ok": True, "analysis_queued": bool(queued.get("queued")), 
+                    "analysis_note": queued.get("error") or queued.get("reason", "")})
 
 
 @_routes.route("/exam/<int:eid>/scope/regenerate", methods=["POST"])

@@ -1674,3 +1674,10 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
     margin-top: 4px;
   }
 }
+
+/* 学生成绩表格 */
+.student-scores-table { width: 100%; }
+.student-scores-table th, .student-scores-table td { padding: 8px 10px; text-align: left; }
+.student-scores-table .action-cell { white-space: nowrap; }
+.student-scores-table .action-cell .btn { padding: 4px 8px; margin-right: 4px; }
+.answer-sheet-cell .btn { padding: 2px 8px; font-size: 12px; }

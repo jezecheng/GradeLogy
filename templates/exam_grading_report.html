@@ -1,0 +1,247 @@
+{% extends "_layout.html" %}
+{% block title %}{{ exam.name }} - {{ student.display_name }} 批改报告{% endblock %}
+
+{% block content %}
+<div class="back-navigation">
+  <a href="{{ url_for('exam_detail', eid=exam.id) }}" class="btn secondary small">← 返回考试</a>
+  <span class="breadcrumb-sep">/</span>
+  <span>{{ student.display_name }} 的批改报告</span>
+</div>
+
+<div class="grading-report">
+  <header class="report-header">
+    <h1>{{ exam.name }}</h1>
+    <div class="report-meta">
+      <span class="student-name">学生：{{ student.display_name }}</span>
+      {% if student.student_no %}<span class="student-no">学号：{{ student.student_no }}</span>{% endif %}
+      <span class="report-date">批改时间：{{ report.created_at[:10] if report.created_at else '—' }}</span>
+    </div>
+  </header>
+
+  {# 成绩概览 #}
+  <section class="score-overview card">
+    <div class="score-main">
+      <div class="total-score">
+        <span class="score-value">{{ report.total_score }}</span>
+        <span class="score-sep">/</span>
+        <span class="score-max">{{ report.total_max }}</span>
+      </div>
+      <div class="score-percentage {% if report.score_percentage >= 60 %}pass{% else %}fail{% endif %}">
+        {{ report.score_percentage }}%
+      </div>
+    </div>
+    <div class="score-breakdown">
+      <div class="stat correct">
+        <span class="stat-value">{{ report.correct_count }}</span>
+        <span class="stat-label">正确</span>
+      </div>
+      <div class="stat partial">
+        <span class="stat-value">{{ report.partial_count }}</span>
+        <span class="stat-label">部分正确</span>
+      </div>
+      <div class="stat wrong">
+        <span class="stat-value">{{ report.wrong_count }}</span>
+        <span class="stat-label">错误/未答</span>
+      </div>
+    </div>
+    {% if report.overall_comment %}
+    <div class="overall-comment">
+      <strong>整体评价：</strong>{{ report.overall_comment }}
+    </div>
+    {% endif %}
+    {% if report.marks_detected %}
+    <div class="marks-notice muted small">
+      ⚠️ 检测到答卷上有原有批改痕迹，已尝试忽略
+    </div>
+    {% endif %}
+  </section>
+
+  {# 逐题详情 #}
+  <section class="question-details">
+    <h2>逐题批改详情</h2>
+    {% for q in report.question_details %}
+    <div class="question-card card {% if q.is_parent %}parent-question{% endif %}">
+      {% if q.is_parent %}
+      {# 母题 #}
+      <div class="question-header">
+        <span class="question-no">第 {{ q.no }} 题</span>
+        <span class="question-type parent">（母题，含 {{ q.subquestions|length }} 小问）</span>
+      </div>
+      {% if q.stem %}
+      <div class="question-stem muted small">{{ q.stem[:200] }}{% if q.stem|length > 200 %}...{% endif %}</div>
+      {% endif %}
+      
+      {# 小问 #}
+      {% for sub in q.subquestions %}
+      <div class="subquestion {% if sub.is_correct %}correct{% elif sub.is_partial %}partial{% else %}wrong{% endif %}">
+        <div class="sub-header">
+          <span class="sub-no">{{ sub.no }}</span>
+          <span class="sub-score">
+            <span class="earned">{{ sub.score }}</span>/<span class="max">{{ sub.full_score }}</span> 分
+          </span>
+          <span class="sub-status">
+            {% if sub.is_correct %}✓ 正确{% elif sub.is_partial %}△ 部分正确{% else %}✗ 错误{% endif %}
+          </span>
+        </div>
+        
+        <div class="sub-content">
+          <div class="answer-compare">
+            <div class="student-answer">
+              <label>学生作答：</label>
+              <div class="answer-text">{{ sub.student_answer or '（未作答）' }}</div>
+            </div>
+            <div class="standard-answer">
+              <label>标准答案：</label>
+              <div class="answer-text">{{ sub.standard_answer or '—' }}</div>
+            </div>
+          </div>
+          
+          {% if sub.comment %}
+          <div class="grading-comment">
+            <strong>点评：</strong>{{ sub.comment }}
+          </div>
+          {% endif %}
+          
+          {% if sub.key_feedback %}
+          <div class="key-feedback">
+            💡 {{ sub.key_feedback }}
+          </div>
+          {% endif %}
+          
+          {% if sub.error_type and sub.error_type != '完全正确' %}
+          <div class="error-type muted small">错误类型：{{ sub.error_type }}</div>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+      
+      {% else %}
+      {# 独立题目 #}
+      <div class="question-header">
+        <span class="question-no">第 {{ q.no }} 题</span>
+        <span class="question-score">
+          <span class="earned">{{ q.score }}</span>/<span class="max">{{ q.full_score }}</span> 分
+        </span>
+        <span class="question-status {% if q.is_correct %}correct{% elif q.is_partial %}partial{% else %}wrong{% endif %}">
+          {% if q.is_correct %}✓ 正确{% elif q.is_partial %}△ 部分正确{% else %}✗ 错误{% endif %}
+        </span>
+      </div>
+      
+      <div class="question-content">
+        {% if q.stem %}
+        <div class="question-stem-preview muted small">{{ q.stem[:150] }}{% if q.stem|length > 150 %}...{% endif %}</div>
+        {% endif %}
+        
+        <div class="answer-compare">
+          <div class="student-answer">
+            <label>学生作答：</label>
+            <div class="answer-text">{{ q.student_answer or '（未作答）' }}</div>
+          </div>
+          <div class="standard-answer">
+            <label>标准答案：</label>
+            <div class="answer-text">{{ q.standard_answer or '—' }}</div>
+          </div>
+        </div>
+        
+        {% if q.comment %}
+        <div class="grading-comment">
+          <strong>点评：</strong>{{ q.comment }}
+        </div>
+        {% endif %}
+        
+        {% if q.key_feedback %}
+        <div class="key-feedback">
+          💡 {{ q.key_feedback }}
+        </div>
+        {% endif %}
+        
+        {% if q.error_type and q.error_type != '完全正确' %}
+        <div class="error-type muted small">错误类型：{{ q.error_type }}</div>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </section>
+
+  {# 操作按钮 #}
+  <div class="report-actions">
+    <a href="{{ url_for('exam_detail', eid=exam.id) }}" class="btn secondary">返回考试</a>
+    <button type="button" class="btn" onclick="window.print()">🖨️ 打印报告</button>
+  </div>
+</div>
+
+<style>
+.grading-report { max-width: 900px; margin: 0 auto; }
+.report-header { text-align: center; margin-bottom: 24px; }
+.report-header h1 { margin-bottom: 8px; }
+.report-meta { display: flex; justify-content: center; gap: 20px; color: #6b7280; font-size: 14px; }
+
+.score-overview { text-align: center; padding: 24px; }
+.score-main { display: flex; justify-content: center; align-items: baseline; gap: 16px; margin-bottom: 20px; }
+.total-score { font-size: 48px; font-weight: 700; }
+.score-value { color: #2563eb; }
+.score-sep { color: #9ca3af; margin: 0 4px; }
+.score-max { color: #6b7280; }
+.score-percentage { font-size: 24px; font-weight: 600; padding: 4px 12px; border-radius: 8px; }
+.score-percentage.pass { background: #dcfce7; color: #16a34a; }
+.score-percentage.fail { background: #fee2e2; color: #dc2626; }
+
+.score-breakdown { display: flex; justify-content: center; gap: 32px; margin-bottom: 16px; }
+.stat { text-align: center; }
+.stat-value { display: block; font-size: 28px; font-weight: 600; }
+.stat-label { font-size: 13px; color: #6b7280; }
+.stat.correct .stat-value { color: #16a34a; }
+.stat.partial .stat-value { color: #ca8a04; }
+.stat.wrong .stat-value { color: #dc2626; }
+
+.overall-comment { text-align: left; padding: 12px 16px; background: #f8fafc; border-radius: 8px; margin-top: 16px; line-height: 1.6; }
+.marks-notice { margin-top: 12px; padding: 8px; background: #fef3c7; border-radius: 4px; }
+
+.question-details h2 { margin-bottom: 16px; }
+.question-card { margin-bottom: 16px; padding: 16px; }
+.question-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.question-no { font-weight: 600; font-size: 16px; }
+.question-type.parent { color: #6b7280; font-size: 13px; }
+.question-score, .sub-score { font-weight: 500; }
+.question-score .earned, .sub-score .earned { color: #2563eb; }
+.question-status, .sub-status { padding: 2px 8px; border-radius: 4px; font-size: 13px; }
+.question-status.correct, .sub-status { background: #dcfce7; color: #16a34a; }
+.question-status.partial { background: #fef3c7; color: #ca8a04; }
+.question-status.wrong { background: #fee2e2; color: #dc2626; }
+
+.subquestion { padding: 12px; margin: 8px 0; border-radius: 8px; border-left: 4px solid #e5e7eb; }
+.subquestion.correct { border-left-color: #16a34a; background: #f0fdf4; }
+.subquestion.partial { border-left-color: #ca8a04; background: #fefce8; }
+.subquestion.wrong { border-left-color: #dc2626; background: #fef2f2; }
+
+.sub-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.sub-no { font-weight: 500; }
+
+.answer-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 12px 0; }
+.student-answer, .standard-answer { padding: 10px; border-radius: 6px; }
+.student-answer { background: #f1f5f9; }
+.standard-answer { background: #ecfdf5; }
+.answer-compare label { display: block; font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+.answer-text { font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+
+.grading-comment { margin: 12px 0; padding: 10px 12px; background: #f8fafc; border-radius: 6px; line-height: 1.6; }
+.key-feedback { margin: 8px 0; padding: 8px 12px; background: #eff6ff; border-radius: 6px; color: #1d4ed8; font-size: 14px; }
+.error-type { margin-top: 8px; }
+
+.question-stem, .question-stem-preview { margin-bottom: 12px; }
+
+.report-actions { display: flex; justify-content: center; gap: 12px; margin-top: 32px; padding-top: 24px; border-top: 1px solid #e5e7eb; }
+
+@media (max-width: 640px) {
+  .answer-compare { grid-template-columns: 1fr; }
+  .score-breakdown { gap: 16px; }
+  .stat-value { font-size: 22px; }
+}
+
+@media print {
+  .back-navigation, .report-actions { display: none; }
+  .question-card { break-inside: avoid; }
+}
+</style>
+{% endblock %}

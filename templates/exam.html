@@ -337,7 +337,7 @@
     <thead>
       <tr>
         <th>题号</th>
-        <th>状态</th>
+        <th>操作</th>
         <th>题干</th>
         <th>标准答案 / 解题步骤</th>
         <th>知识点 / 核心方法论</th>
@@ -349,14 +349,6 @@
       {% set qkey = q.key or q.no %}
       {% set parts = q.subquestions or [] %}
       {% set parent_index = loop.index %}
-      {# 计算母题确认状态：有小问时看小问是否全部确认 #}
-      {% if parts %}
-        {% set ns = namespace(all_confirmed=true) %}
-        {% for p in parts %}{% if not p.confirmed %}{% set ns.all_confirmed = false %}{% endif %}{% endfor %}
-        {% set parent_confirmed = ns.all_confirmed %}
-      {% else %}
-        {% set parent_confirmed = q.confirmed|default(false) %}
-      {% endif %}
       {# 母题行 #}
       <tr id="scope-{{ qkey }}" class="scope-parent-row" data-question-key="{{ qkey }}" data-has-children="{{ 'true' if parts else 'false' }}">
         <td class="mono">
@@ -368,13 +360,8 @@
           {% if not parts %}{{ question_analysis(q) }}{% endif %}
         </td>
         <td>
-          <button type="button" class="confirm-btn {% if parent_confirmed %}confirmed{% endif %}" 
-                  data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" 
-                  data-is-parent="{{ 'true' if parts else 'false' }}"
-                  title="{{ '点击取消确认' if parent_confirmed else ('确认后所有小问也会被确认' if parts else '点击确认') }}">
-            {% if parent_confirmed %}✓ 已确认{% else %}待确认{% endif %}
-          </button>
-          {% if not parent_confirmed and not parts %}
+          {# 重新生成按钮 #}
+          {% if not parts %}
           <button type="button" class="regen-btn small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" 
                   title="AI 重新生成难度、知识点、解题步骤">🔄</button>
           {% endif %}
@@ -434,16 +421,9 @@
           {{ question_analysis(part) }}
         </td>
         <td>
-          <button type="button" class="confirm-btn {% if part.confirmed %}confirmed{% endif %}" 
-                  data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" 
-                  data-parent-key="{{ qkey }}" data-is-parent="false"
-                  title="{{ '点击取消确认' if part.confirmed else '点击确认' }}">
-            {% if part.confirmed %}✓ 已确认{% else %}待确认{% endif %}
-          </button>
-          {% if not part.confirmed %}
+          {# 重新生成按钮 #}
           <button type="button" class="regen-btn small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" 
                   title="AI 重新生成难度、知识点、解题步骤">🔄</button>
-          {% endif %}
         </td>
         <td>
           <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
@@ -492,14 +472,23 @@
   {% if rows %}
   <form method="post" action="{{ url_for('exam_scores_save', eid=exam.id) }}" data-exam-score-form>
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <table>
-      <tr><th>姓名</th><th>学籍号</th><th>状态</th><th>得分</th><th>评语</th></tr>
+    <table class="student-scores-table">
+      <thead>
+        <tr><th>姓名</th><th>学籍号</th><th>答卷</th><th>状态</th><th>得分</th><th>评语</th><th>操作</th></tr>
+      </thead>
+      <tbody>
       {% for r in rows %}
-      <tr>
+      <tr data-student-id="{{ r.id }}">
         <td>{{ r.display_name }}</td>
         <td class="muted">{{ r.student_no or '—' }}</td>
+        <td class="answer-sheet-cell">
+          {% if r.answer_sheet %}
+          <a href="{{ url_for('static', filename='uploads/' ~ r.answer_sheet) }}" target="_blank" class="btn small secondary">📄 查看</a>
+          {% else %}
+          <span class="muted small">未上传</span>
+          {% endif %}
+        </td>
         <td>
-          <label class="exam-status-label" for="status-{{ r.id }}">成绩状态</label>
           <select name="status_{{ r.id }}" id="status-{{ r.id }}" data-exam-status
                   data-score-input="score-{{ r.id }}" data-comment-input="comment-{{ r.id }}">
             <option value="pending" {% if r.score_status == 'pending' %}selected{% endif %}>待录入</option>
@@ -510,8 +499,18 @@
         <td><input id="score-{{ r.id }}" name="score_{{ r.id }}" value="{{ r.score or '' }}" class="score-input"
                    placeholder="0 - {{ '%g'|format(exam.full_score|float) }}"></td>
         <td><input id="comment-{{ r.id }}" name="comment_{{ r.id }}" value="{{ r.comment or '' }}" placeholder="可选"></td>
+        <td class="action-cell">
+          <button type="button" class="btn small upload-answer-btn" data-student-id="{{ r.id }}" title="上传答卷">📤</button>
+          {% if r.answer_sheet and candidates %}
+          <button type="button" class="btn small grade-btn" data-student-id="{{ r.id }}" title="AI 批改">✏️</button>
+          {% endif %}
+          {% if r.grading_report %}
+          <a href="{{ url_for('exam_grading_report', eid=exam.id, student_id=r.id) }}" class="btn small secondary" title="查看批改报告">📊</a>
+          {% endif %}
+        </td>
       </tr>
       {% endfor %}
+      </tbody>
     </table>
     <div class="save-bar">
       <button type="submit">保存状态与成绩</button>
@@ -522,6 +521,42 @@
   <p class="muted">课程里还没有学生，先到课程页添加学生。</p>
   {% endif %}
 </div>
+
+{# 上传答卷弹窗 #}
+<dialog id="upload-answer-dialog" class="modal">
+  <h2>上传学生答卷</h2>
+  <p class="muted small">上传 PDF 或图片格式的答卷/答题卡，用于 AI 批改。</p>
+  <form id="upload-answer-form" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" id="upload-answer-student-id" name="student_id" value="">
+    <div class="form-group">
+      <label>选择文件</label>
+      <input type="file" id="upload-answer-file" name="answer_sheet" accept=".pdf,.png,.jpg,.jpeg" required>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="ghost" onclick="document.getElementById('upload-answer-dialog').close()">取消</button>
+      <button type="submit">上传</button>
+    </div>
+  </form>
+</dialog>
+
+{# 批改确认弹窗 #}
+<dialog id="grade-confirm-dialog" class="modal">
+  <h2>AI 批改确认</h2>
+  <p>即将对该学生的答卷进行 AI 批改，包括：</p>
+  <ul class="small">
+    <li>识别答卷中每道题的作答区域</li>
+    <li>与标准答案对比，判断对错</li>
+    <li>生成每道题的详细点评</li>
+    <li>计算总分并生成批改报告</li>
+  </ul>
+  <p class="muted small">如答卷上有原有批改痕迹，系统会尝试忽略这些痕迹。</p>
+  <input type="hidden" id="grade-student-id" value="">
+  <div class="modal-actions">
+    <button type="button" class="ghost" onclick="document.getElementById('grade-confirm-dialog').close()">取消</button>
+    <button type="button" id="grade-confirm-btn">开始批改</button>
+  </div>
+</dialog>
 
 {% include "_exam_preview.html" %}
 <script src="{{ url_for('static', filename='exam_workspace.js') }}" defer></script>
@@ -924,82 +959,6 @@
     });
   });
 
-  // ============ 确认状态按钮 ============
-  document.querySelectorAll('.confirm-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var examId = btn.dataset.examId;
-      var questionKey = btn.dataset.questionKey;
-      var isParent = btn.dataset.isParent === 'true';
-      var isConfirmed = btn.classList.contains('confirmed');
-      var newValue = !isConfirmed;
-
-      // 母题确认时提示
-      if (isParent && newValue && !confirm('确认后，该题的所有小问也会被标记为已确认。继续吗？')) {
-        return;
-      }
-
-      btn.disabled = true;
-      fetch('/exam/' + examId + '/scope/edit', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
-        body: JSON.stringify({question_key: questionKey, field: 'confirmed', value: newValue})
-      }).then(function (r) {
-        if (!r.ok) throw new Error('保存失败');
-        return r.json();
-      }).then(function (data) {
-        btn.disabled = false;
-        if (data.error) {
-          alert('操作失败：' + data.error);
-          return;
-        }
-        if (data.analysis_queued && window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
-
-        // 更新当前按钮
-        btn.classList.toggle('confirmed', newValue);
-        btn.textContent = newValue ? '✓ 已确认' : '待确认';
-        btn.title = newValue ? '点击取消确认' : '点击确认';
-
-        // 更新重新生成按钮显示
-        var row = btn.closest('tr');
-        var regenBtn = row.querySelector('.regen-btn');
-        if (regenBtn) {
-          regenBtn.style.display = newValue ? 'none' : '';
-        }
-
-        // 如果是母题确认，更新所有小问
-        if (data.is_parent_confirm) {
-          var parentKey = questionKey;
-          document.querySelectorAll('tr[data-parent-row="' + parentKey + '"] .confirm-btn').forEach(function (childBtn) {
-            childBtn.classList.toggle('confirmed', newValue);
-            childBtn.textContent = newValue ? '✓ 已确认' : '待确认';
-            var childRegen = childBtn.closest('tr').querySelector('.regen-btn');
-            if (childRegen) childRegen.style.display = newValue ? 'none' : '';
-          });
-        }
-
-        // 检查小问确认后是否需要更新母题状态
-        var parentKey = btn.dataset.parentKey;
-        if (parentKey) {
-          var parentRow = document.querySelector('tr[data-question-key="' + parentKey + '"]');
-          if (parentRow) {
-            var allChildrenConfirmed = true;
-            document.querySelectorAll('tr[data-parent-row="' + parentKey + '"] .confirm-btn').forEach(function (cb) {
-              if (!cb.classList.contains('confirmed')) allChildrenConfirmed = false;
-            });
-            var parentBtn = parentRow.querySelector('.confirm-btn');
-            if (parentBtn) {
-              parentBtn.classList.toggle('confirmed', allChildrenConfirmed);
-              parentBtn.textContent = allChildrenConfirmed ? '✓ 已确认' : '待确认';
-            }
-          }
-        }
-      }).catch(function (e) {
-        btn.disabled = false;
-        alert('操作失败：' + e.message);
-      });
-    });
-  });
-
   // ============ AI 重新生成 ============
   document.querySelectorAll('.regen-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -1225,6 +1184,94 @@
   // 初始化所有标签区域
   document.querySelectorAll('.exam-tags[data-exam-id]').forEach(bindTagEvents);
   document.addEventListener('exam:tags-updated', function (event) { bindTagEvents(event.detail); });
+
+  // ============ 学生答卷上传 ============
+  (function () {
+    var dialog = document.getElementById('upload-answer-dialog');
+    var form = document.getElementById('upload-answer-form');
+    var studentIdInput = document.getElementById('upload-answer-student-id');
+    var fileInput = document.getElementById('upload-answer-file');
+    if (!dialog || !form) return;
+
+    // 打开上传弹窗
+    document.querySelectorAll('.upload-answer-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        studentIdInput.value = btn.dataset.studentId;
+        fileInput.value = '';
+        dialog.showModal();
+      });
+    });
+
+    // 提交上传
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var submitBtn = form.querySelector('button[type="submit"]');
+      submitBtn.disabled = true;
+      submitBtn.textContent = '上传中...';
+
+      var formData = new FormData(form);
+      fetch('/exam/{{ exam.id }}/student/' + studentIdInput.value + '/upload-answer', {
+        method: 'POST',
+        body: formData
+      }).then(function (r) {
+        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '上传失败'); return data; });
+      }).then(function (data) {
+        dialog.close();
+        submitBtn.disabled = false;
+        submitBtn.textContent = '上传';
+        // 刷新页面以显示新上传的答卷
+        location.reload();
+      }).catch(function (e) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '上传';
+        alert('上传失败：' + e.message);
+      });
+    });
+  })();
+
+  // ============ AI 批改 ============
+  (function () {
+    var dialog = document.getElementById('grade-confirm-dialog');
+    var studentIdInput = document.getElementById('grade-student-id');
+    var confirmBtn = document.getElementById('grade-confirm-btn');
+    if (!dialog || !confirmBtn) return;
+
+    // 打开批改确认弹窗
+    document.querySelectorAll('.grade-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        studentIdInput.value = btn.dataset.studentId;
+        dialog.showModal();
+      });
+    });
+
+    // 确认批改
+    confirmBtn.addEventListener('click', function () {
+      var studentId = studentIdInput.value;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = '正在启动批改...';
+
+      fetch('/exam/{{ exam.id }}/student/' + studentId + '/grade', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('input[name="_csrf"]').value}
+      }).then(function (r) {
+        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '启动批改失败'); return data; });
+      }).then(function (data) {
+        dialog.close();
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '开始批改';
+        if (data.queued) {
+          alert('批改任务已启动，完成后会显示在批改报告中。');
+          // 可以启动轮询检查状态
+        } else if (data.report_url) {
+          window.location.href = data.report_url;
+        }
+      }).catch(function (e) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '开始批改';
+        alert('启动批改失败：' + e.message);
+      });
+    });
+  })();
 })();
 </script>
 {% endblock %}
