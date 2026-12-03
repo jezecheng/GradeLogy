@@ -13,7 +13,6 @@ import io
 import json
 import os
 import hashlib
-import numpy as np
 from PIL import Image, ImageFilter, ImageEnhance
 
 from utilities import llm
@@ -31,6 +30,8 @@ def remove_colored_marks_pil(images):
     - 饱和度 S < 25 → 灰阶（黑/灰/白），保留
     - 饱和度 S ≥ 25 → 彩色，覆盖为白色
     
+    纯 PIL 实现，不依赖 numpy。
+    
     Args:
         images: PIL Image 列表（RGB）
     
@@ -39,21 +40,15 @@ def remove_colored_marks_pil(images):
     """
     result = []
     for img in images:
-        arr = np.array(img.convert("RGB"))
-        hsv = np.array(img.convert("HSV"))
-        
-        # 饱和度 S ≥ 25 的像素视为彩色，覆盖为白色
-        s = hsv[:, :, 1].astype(int)
-        colored_mask = s >= 25
-        
-        # 轻微膨胀（覆盖抗锯齿边缘）
-        mask = Image.fromarray((colored_mask * 255).astype(np.uint8), mode="L")
-        mask = mask.filter(ImageFilter.MaxFilter(3))
-        
-        mask_arr = np.array(mask) > 128
-        arr[mask_arr] = [255, 255, 255]
-        
-        result.append(Image.fromarray(arr))
+        hsv = img.convert("HSV")
+        _h, s, _v = hsv.split()
+        # 饱和度 S ≥ 25 视为彩色像素
+        colored_mask = s.point(lambda x: 255 if x >= 25 else 0)
+        # 轻微膨胀，覆盖抗锯齿边缘
+        colored_mask = colored_mask.filter(ImageFilter.MaxFilter(3))
+        # 用白色覆盖彩色区域
+        white = Image.new("RGB", img.size, (255, 255, 255))
+        result.append(Image.composite(white, img, colored_mask))
     
     return result
 
