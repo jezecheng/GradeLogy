@@ -81,6 +81,8 @@ AI_MODEL = _env("AI_MODEL", "")
 # 配图关联信心与答案正确率分开；未达阈值不自动保存附图，保留人工截图入口。
 EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE = max(1, min(100, int(_env("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE", "90"))))
 EXAM_ANALYSIS_AUTO_CONFIDENCE = max(1, min(100, int(_env("EXAM_ANALYSIS_AUTO_CONFIDENCE", "90"))))
+# 题目分析并行度：不同大题可并行分析，同一大题的小问仍串行（上下文依赖）
+EXAM_ANALYSIS_PARALLEL = max(1, min(8, int(_env("EXAM_ANALYSIS_PARALLEL", "4"))))
 
 # 备份：恢复前快照与每日自动备份都放这里
 BACKUP_DIR = os.path.abspath(_env("BACKUP_DIR", os.path.join(DATA_DIR, "backups")))

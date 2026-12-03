@@ -3585,8 +3585,13 @@ def _exam_update_scope(database, operation, eid, exam_name, answer_name, updater
 
 
 def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoint, subject="", tracker=None,
-                        force_keys=()):
-    """Drain eligible independent questions, always re-reading after each slow call."""
+                        force_keys=(), max_parallel=4):
+    """Drain eligible independent questions with parent-level parallelism.
+    
+    Questions under the same parent are processed sequentially (context dependency),
+    but different parent groups run in parallel to speed up processing.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from utilities import exam_analysis as analysis
     from utilities.exam_images import question_index
 
@@ -3596,6 +3601,53 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
     tracked = tracker and any(stage["key"] == "analysis" for stage in tracker.stages)
     if tracked:
         tracker.start("analysis")
+    
+    # Group ready questions by parent for parallel processing
+    def group_by_parent(ready_items):
+        """Group questions by their parent key for parallel execution."""
+        groups = {}  # parent_key -> [(key, question, parent, signature), ...]
+        for item in ready_items:
+            key, question, parent, signature = item
+            # Determine parent key: if parent exists use parent's key, else use question's key
+            if parent:
+                parent_key = str(parent.get("key") or parent.get("no") or "")
+            else:
+                parent_key = key  # Independent question is its own group
+            if parent_key not in groups:
+                groups[parent_key] = []
+            groups[parent_key].append(item)
+        return groups
+    
+    def analyze_single(key, question, parent, signature, reference):
+        """Analyze a single question, returning (key, signature, result, error)."""
+        try:
+            result, error = analysis.analyze_question(key, question, parent, api_url, api_key, model,
+                                                     _upload_dir(), subject=subject,
+                                                     usage_hook=operation.get("usage_hook"))
+        except Exception:
+            log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
+            result, error = None, "题目分析异常，请稍后重试"
+        error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
+        return key, signature, result, error, reference
+    
+    def process_parent_group(parent_key, items):
+        """Process all questions under one parent sequentially, return results."""
+        results = []
+        for item in items:
+            key, question, parent, signature = item
+            if (key, signature) in visited:
+                continue
+            reference = json.loads(json.dumps(question))
+            if tracked:
+                tracker.progress(f"正在分析题目 {question.get('no', key)}：结合题干、标准答案及全部附图")
+            result = analyze_single(key, question, parent, signature, reference)
+            results.append(result)
+            if tracked:
+                _, _, res, err, _ = result
+                status_label = "已生成" if res else ("失败" if err else "待处理")
+                tracker.progress(f"题目 {question.get('no', key)}：{status_label}")
+        return results
+    
     while True:
         if not _exam_source_current(database, operation, eid, exam_name, answer_name):
             return None
@@ -3603,8 +3655,10 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         questions = json.loads(row["scope_candidates"] or "[]")
         ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys)
         summary["waiting"] = len(waiting)
-        next_item = next((item for item in ready if (item[0], item[3]) not in visited), None)
-        if not next_item:
+        
+        # Filter out already visited items
+        unvisited = [item for item in ready if (item[0], item[3]) not in visited]
+        if not unvisited:
             def mark_waiting(current):
                 for key, (item, parent) in question_index(current).items():
                     if item.get("subquestions"):
@@ -3617,31 +3671,46 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
             if not saved:
                 return None
             break
-        key, question, parent, signature = next_item
-        visited.add((key, signature))
-        reference = json.loads(json.dumps(question))
-        if tracked:
-            tracker.progress(f"正在分析题目 {question.get('no', key)}：结合题干、标准答案及全部附图")
-        try:
-            result, error = analysis.analyze_question(key, question, parent, api_url, api_key, model,
-                                                     _upload_dir(), subject=subject,
-                                                     usage_hook=operation.get("usage_hook"))
-        except Exception:
-            log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
-            result, error = None, "题目分析异常，请稍后重试"
-        error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
-        summary["attempted"] += 1
-        def merge_analysis(current):
-            status = analysis.apply_analysis(current, key, reference, signature, result, error, _upload_dir())
-            return current, status
-        saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
-        if not saved:
-            return None
-        summary[status] += 1
-        if tracked:
-            labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
-                      "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
-            tracker.progress(f"题目 {question.get('no', key)}：{labels[status]}")
+        
+        # Group by parent and process in parallel
+        groups = group_by_parent(unvisited)
+        all_results = []
+        
+        if len(groups) == 1:
+            # Single group, process sequentially (avoid thread overhead)
+            for parent_key, items in groups.items():
+                all_results.extend(process_parent_group(parent_key, items))
+        else:
+            # Multiple groups, process in parallel
+            with ThreadPoolExecutor(max_workers=min(max_parallel, len(groups))) as executor:
+                futures = {executor.submit(process_parent_group, pk, items): pk
+                           for pk, items in groups.items()}
+                for future in as_completed(futures):
+                    try:
+                        results = future.result()
+                        all_results.extend(results)
+                    except Exception:
+                        log.exception("并行分析组异常 exam=%s", eid)
+        
+        # Apply all results
+        for key, signature, result, error, reference in all_results:
+            visited.add((key, signature))
+            summary["attempted"] += 1
+            
+            def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
+                status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
+                return current, status
+            
+            saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
+            if not saved:
+                return None
+            summary[status] += 1
+            if tracked:
+                q_no = key.split(".")[-1] if "." in key else key
+                labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
+                          "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
+                tracker.progress(f"题目 {q_no}：{labels[status]}")
+    
     if tracked:
         tracker.finish("analysis", "done" if summary["attempted"] else "skipped", record=bool(summary["attempted"]))
         tracker.progress(f"题目分析：完成 {summary['done']} 题，待复核 {summary['needs_review']} 题，"
@@ -3683,7 +3752,8 @@ def _queue_exam_analysis(eid, force_keys=()):
                    "pages": len(ready), "status": "pending"}]
         tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
         summary = _exam_analyze_ready(database, operation, eid, exam_name, answer_name,
-                                      (api_url, api_key, model), subject, tracker, force_keys)
+                                      (api_url, api_key, model), subject, tracker, force_keys,
+                                      max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4))
         if summary is None:
             _finish_ai_operation(operation, "failed", "资料已更新，未写回旧分析")
             return
@@ -3847,7 +3917,8 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         _log_ai_progress(operation, "配图阶段结果已保存", {"image_summary": image_summary})
 
     analysis_summary = _exam_analyze_ready(database, operation, eid, exam_pdf_name, answer_pdf_name,
-                                          (api_url, api_key, model), subject, tracker)
+                                          (api_url, api_key, model), subject, tracker,
+                                          max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4))
     if analysis_summary is None or not _exam_source_current(database, operation, eid, exam_pdf_name, answer_pdf_name):
         _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
         return
