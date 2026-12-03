@@ -6074,7 +6074,7 @@ def prompts_page():
     import traceback
     errors = []
     
-    log.info("prompts_page: 开始处理请求 user=%s", g.user.get("username") if g.user else "unknown")
+    log.info("prompts_page: 开始处理请求 user=%s", g.user["username"] if g.user else "unknown")
     
     # Step 1: 导入模块
     try:
