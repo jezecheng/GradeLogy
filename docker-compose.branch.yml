@@ -1,5 +1,5 @@
 # 分支构建 compose —— 独立于生产环境
-# 端口 6000（生产用 5000），数据目录 ./data-branch（避免和主库共享 SQLite）
+# 端口 7000（生产用 5000），数据目录 ./data-branch（避免和主库共享 SQLite）
 # 使用：docker compose -f docker-compose.branch.yml up -d
 services:
   gradelogy:
@@ -13,7 +13,7 @@ services:
     container_name: gradelogy-branch
     restart: unless-stopped
     ports:
-      - "6000:5000"
+      - "7000:5000"
     environment:
       TZ: Asia/Shanghai
       DATA_DIR: /data

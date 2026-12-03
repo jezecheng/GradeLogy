@@ -1,4 +1,4 @@
-# GitHub Actions：功能分支自动部署（与 main 同机，端口 6000，数据目录隔离）
+# GitHub Actions：功能分支自动部署（与 main 同机，端口 7000，数据目录隔离）
 #
 # 与 deploy.yml 用完全相同的 SERVER_HOST / SERVER_USER / SERVER_SSH_KEY secrets。
 # 服务器上需要提前 clone 好分支仓库：
@@ -7,7 +7,7 @@
 #             /srv/gradelogy-branch
 #   cd /srv/gradelogy-branch && git remote set-url origin git@github.com:jezecheng/GradeLogy.git
 #
-# push 到 feat/multi-subject-phase1 分支 → 自动拉取 + 重建 + 健康检查 → http://SERVER_HOST:6000/
+# push 到 feat/multi-subject-phase1 分支 → 自动拉取 + 重建 + 健康检查 → http://SERVER_HOST:7000/
 
 name: Deploy branch
 
@@ -80,14 +80,14 @@ jobs:
             docker compose -f docker-compose.branch.yml build
             docker compose -f docker-compose.branch.yml up -d --remove-orphans
 
-            echo "=== health check port 6000 ==="
+            echo "=== health check port 7000 ==="
             sleep 10
-            curl -sf http://127.0.0.1:6000/healthz || {
-              echo "health check FAILED on port 6000"
+            curl -sf http://127.0.0.1:7000/healthz || {
+              echo "health check FAILED on port 7000"
               docker compose -f docker-compose.branch.yml logs --tail=80
               exit 1
             }
 
             echo "=== deploy ok ==="
-            echo "Branch $BRANCH deployed to port 6000, commit $GIT_COMMIT"
+            echo "Branch $BRANCH deployed to port 7000, commit $GIT_COMMIT"
             docker compose -f docker-compose.branch.yml ps
