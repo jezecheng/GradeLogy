@@ -12,6 +12,11 @@
     <h1>AI 用量</h1>
     <p class="muted">查看与你的操作关联的模型请求、Token 用量、费用估算和请求详情。</p>
   </div>
+  <form method="post" action="{{ url_for('teacher_clear_stuck_tasks') }}" style="display:inline"
+        onsubmit="return confirm('确定要清空所有卡住的任务吗？这会将你的 queued/running 状态的任务标记为失败。')">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-secondary btn-sm">🗑️ 清空卡住的任务</button>
+  </form>
 </header>
 
 <section class="card ai-usage-filter-card" aria-label="AI 用量聚合筛选">

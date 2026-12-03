@@ -137,6 +137,47 @@ def register(registry, deps):
                                dimension_links=dimension_links,
                                **ai_dashboard_data(filters))
 
+    @registry.route("/admin/ai-usage/clear-stuck", methods=["POST"])
+    @role_required("admin")
+    def admin_clear_stuck_tasks():
+        """清空卡住的 AI 任务队列（将 queued/running 状态的任务标记为失败）。"""
+        db = get_db()
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        result = db.execute(
+            "UPDATE ai_operations SET status='failed', finished_at=?, "
+            "error='管理员手动取消：任务卡住或超时' "
+            "WHERE status IN ('queued', 'running')", (now,))
+        count = result.rowcount
+        # 同时重置关联考试的解析状态
+        db.execute(
+            "UPDATE exams SET parse_status='failed', parse_error='任务被管理员取消' "
+            "WHERE parse_status IN ('queued', 'running')")
+        db.commit()
+        flash(f"已清空 {count} 个卡住的任务", "success" if count else "info")
+        return redirect(url_for("admin_ai_usage"))
+
+    @registry.route("/ai-usage/clear-my-stuck", methods=["POST"])
+    @role_required("teacher")
+    def teacher_clear_stuck_tasks():
+        """教师清空自己卡住的 AI 任务队列。"""
+        db = get_db()
+        teacher_id = g.user["id"]
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        result = db.execute(
+            "UPDATE ai_operations SET status='failed', finished_at=?, "
+            "error='用户手动取消：任务卡住或超时' "
+            "WHERE teacher_id=? AND status IN ('queued', 'running')", (now, teacher_id))
+        count = result.rowcount
+        # 同时重置关联考试的解析状态
+        db.execute("""
+            UPDATE exams SET parse_status='failed', parse_error='任务被用户取消' 
+            WHERE parse_status IN ('queued', 'running')
+            AND course_id IN (SELECT course_id FROM course_teachers WHERE teacher_id=?)
+        """, (teacher_id,))
+        db.commit()
+        flash(f"已清空 {count} 个卡住的任务", "success" if count else "info")
+        return redirect(url_for("teacher_ai_usage"))
+
     @registry.route("/ai-usage")
     @role_required("teacher")
     def teacher_ai_usage():

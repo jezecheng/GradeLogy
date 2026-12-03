@@ -49,7 +49,14 @@
     <h1>AI 用量监控</h1>
     <p class="muted">从业务操作到每一次模型请求，追踪 Token 消耗、成本与调用质量。</p>
   </div>
-  <a class="monitor-refresh" href="{{ url_for('admin_ai_usage', **filters) }}">刷新数据</a>
+  <div class="monitor-actions">
+    <form method="post" action="{{ url_for('admin_clear_stuck_tasks') }}" style="display:inline"
+          onsubmit="return confirm('确定要清空所有卡住的任务吗？这会将 queued/running 状态的任务标记为失败。')">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-secondary btn-sm">🗑️ 清空卡住的任务</button>
+    </form>
+    <a class="monitor-refresh" href="{{ url_for('admin_ai_usage', **filters) }}">刷新数据</a>
+  </div>
 </header>
 
 <section class="card monitor-filter-card" aria-label="用量筛选">
