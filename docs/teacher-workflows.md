@@ -80,6 +80,32 @@
 - 自动附图写回会检查文件版本和最新题目内容，只更新图片字段，不覆盖已添加的手动图片或并发文字编辑。手动替换保留旧文件、移除旧自动配图标记；替换母题共用图后相关小问需重新核对，但不会清除子题独立图片或已保存成绩。
 - 整页扫描图、旋转页或无法提取独立候选的矢量图暂不强行自动附图，使用「动态截图」手动框选。打开页面只读取结果，不会重新调用配图模型；手动截图本身不调用配图模型，确认完整资料后可另行触发教学分析。
 
+### 考试题目分析前置条件
+
+考试题目分析（生成难度、解题步骤、知识点和方法论标签）需满足以下条件：
+
+| 条件类型 | 具体要求 |
+|----------|----------|
+| 文字完整 | 题干文字非空、标准答案文字非空 |
+| 识别信心 | 题干识别信心 ≥ 90%（或老师已确认）、答案识别信心 ≥ 90%（或老师已确认） |
+| 附图完整 | 需要附图时：配图信心 ≥ 90%（或老师已确认）；不需要附图时：无此要求 |
+| AI 配置 | 完整可用的 AI 连接、支持图片输入的多模态模型 |
+
+**触发方式：**
+
+- 自动触发：老师确认题目后，条件齐全会自动入队分析
+- 手动触发：点击题目旁的「重新分析」按钮
+
+**分析结果处理：**
+
+| 结果类型 | 处理方式 |
+|----------|----------|
+| 高信心且答案一致 | 直接保存到题目，状态标为「已分析」 |
+| 低信心或答案矛盾 | 保存为待复核建议，不覆盖正式内容 |
+| 分析失败 | 保留原有内容，记录失败原因 |
+
+**老师编辑保护：**老师手工编辑的难度、解题步骤、知识点或方法论标签不会被自动分析覆盖。
+
 ## 图谱与分析的依赖边界
 
 - 知识图谱关联是可选项，不影响建课、提交、手动/自动批阅、复核或报告生成。
@@ -112,5 +138,11 @@
 | 图谱下游消费 | `app.py: _kg_diagnosis`（报告矩阵）、`_kg_weakness_chains`（横向）、`_student_kg_longitudinal_context`（纵向）、`_update_student_weak_points`（薄弱点状态机）、`_weak_point_groups`、`/student/weak-points/galaxy.json`；匹配 `_resolve_tag_node/_kg_match_node`；提示词 `utilities/pdfgrade.py` |
 | 标签手工绑定 | `app.py: course_tag_links`（`/course/<cid>/tag-links`）、`_sync_tag_link_to_weak_points` |
 | 助手文档检索 | `utilities/assistant.py: HELP_DOCS_BY_ROLE`、`ask_help`；MCP 入口 `mcp_server.py` |
+| 考试创建与成绩录入 | `app.py: exam_create`、`exam_detail`、`exam_scores_save`、`exam_delete`；`exams`、`exam_scores` |
+| 考试上传与识别 | `app.py: exam_upload`、`exam_scope_status`；`utilities/exam_parse.py: exam_scope_parse`、`exam_answer_extract` |
+| 考试配图匹配 | `app.py: _exam_scope_runner`；`utilities/exam_images.py: locate_images`、`apply_image_matches` |
+| 考试题目分析 | `app.py: _exam_analyze_ready`、`_queue_exam_analysis`；`utilities/exam_analysis.py: readiness`、`analyze_question`、`apply_analysis` |
+| 考试题目编辑 | `app.py: exam_scope_edit`、`exam_scope_confirm_status`、`exam_scope_regenerate`、`exam_scope_upload_image` |
+| 考试 ETA 预估 | `utilities/exam_eta.py: ExamETA`、`stage_start`、`stage_end`、`estimate` |
 
 若页面、助手回答与数据库状态不一致，以当前代码的服务端校验和持久状态为准；修正文档与回归测试，不能让模型推测缺失步骤。
