@@ -211,6 +211,13 @@ def can_read_file(db, user, filename):
                     values = question.get(field)
                     if isinstance(values, list):
                         paths.update(p for p in values if isinstance(p, str) and p)
+    # 考试学生答卷：exam_scores.answer_sheet
+    for row in db.execute(
+            f"SELECT s.answer_sheet FROM exam_scores s "
+            f"JOIN exams e ON e.id=s.exam_id WHERE e.course_id IN ({scope})",
+            scope_params):
+        if row["answer_sheet"]:
+            paths.add(row["answer_sheet"])
     for row in db.execute(
             "SELECT m.stored_name FROM kg_materials m JOIN knowledge_graphs k ON k.id=m.graph_id "
             f"WHERE k.id IN ({graph_scope})", graph_params):
