@@ -21,35 +21,41 @@ from utilities import llm
 # —— 图像预处理：消除批改痕迹 ——
 
 def remove_colored_marks_pil(images):
-    """消除所有彩色像素，只保留黑色/灰色（印刷体 + 黑笔手写）。
-    
+    """消除批改痕迹（彩色像素 → 浅黄覆盖），同时增强手写对比度。
+
     学生答卷的手写**默认只可能是黑笔**；其他任何颜色（红、粉、蓝、绿、紫）
-    都是批改痕迹（勾叉、分数、圈画、评语）或干扰色，一律用白色覆盖。
-    
-    判定标准（HSV 色彩空间）：
-    - 饱和度 S < 25 → 灰阶（黑/灰/白），保留
-    - 饱和度 S ≥ 25 → 彩色，覆盖为白色
-    
-    纯 PIL 实现，不依赖 numpy。
-    
+    都是批改痕迹（勾叉、分数、圈画、评语）或干扰色。
+
+    新方案对比原白色覆盖：
+    - 原方案：直接用白色覆盖 → 红笔消除了，但覆盖区域边缘可能丢失部分字迹
+    - 新方案：彩色区域 → 浅黄混合覆盖（保留底层纹理）+ 全图对比度增强 + 锐化
+    - 效果：红笔变浅黄（VLM 不容易被吸引），黑笔字迹更清晰
+
     Args:
         images: PIL Image 列表（RGB）
-    
+
     Returns:
-        list: 消除彩色后的 PIL Image 列表
+        list: 处理后的 PIL Image 列表（彩色痕迹弱化成浅黄，对比度提升）
     """
     result = []
     for img in images:
+        # 1. 识别彩色像素（HSV 饱和度 S >= 25）
         hsv = img.convert("HSV")
         _h, s, _v = hsv.split()
-        # 饱和度 S ≥ 25 视为彩色像素
         colored_mask = s.point(lambda x: 255 if x >= 25 else 0)
-        # 轻微膨胀，覆盖抗锯齿边缘
         colored_mask = colored_mask.filter(ImageFilter.MaxFilter(3))
-        # 用白色覆盖彩色区域
-        white = Image.new("RGB", img.size, (255, 255, 255))
-        result.append(Image.composite(white, img, colored_mask))
-    
+
+        # 2. 彩色区域 → 浅黄混合覆盖（保留底层纹理 70% + 浅黄 30%）
+        light_yellow = Image.new("RGB", img.size, (255, 248, 200))
+        dimmed = Image.blend(img, light_yellow, 0.3)
+        out = Image.composite(dimmed, img, colored_mask)
+
+        # 3. 全图对比度增强 + 锐化（让铅笔/黑笔字迹更清晰）
+        out = ImageEnhance.Contrast(out).enhance(1.5)
+        out = out.filter(ImageFilter.SHARPEN)
+
+        result.append(out)
+
     return result
 
 
