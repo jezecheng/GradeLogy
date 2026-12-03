@@ -990,6 +990,22 @@ def not_found(_):
     return render_template("error.html", code=404, msg="页面或资源不存在。"), 404
 
 
+@_routes.errorhandler(500)
+def internal_error(e):
+    import traceback
+    log.exception("500 Internal Server Error")
+    # 在调试期间显示详细错误
+    error_detail = traceback.format_exc()
+    return f"""<h1>500 Internal Server Error</h1>
+<p>服务器遇到内部错误。</p>
+<details>
+<summary>详细错误信息（调试用）</summary>
+<pre>{error_detail}</pre>
+<p>原始异常: {e}</p>
+</details>
+""", 500
+
+
 def _safe_next(target):
     """只接受站内绝对路径，挡掉 //evil.com 这类协议相对跳转。"""
     return target if target and target.startswith("/") and not target.startswith("//") else ""
