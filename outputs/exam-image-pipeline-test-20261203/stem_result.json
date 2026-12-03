@@ -1,0 +1,368 @@
+{
+  "elapsed_seconds": 71.08,
+  "summary": {
+    "attached": 13,
+    "pending": 0,
+    "manual_preserved": 0,
+    "stale_skipped": 0,
+    "failed": 0
+  },
+  "result": {
+    "side": "stem",
+    "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+    "matches": [
+      {
+        "key": "q0.1",
+        "status": "matched",
+        "confidence": 96,
+        "kind": "diagram",
+        "candidate_ids": [
+          "p1_f1"
+        ],
+        "regions": [
+          {
+            "page": 1,
+            "box": [
+              0.25827,
+              0.227969,
+              0.483375,
+              0.067399
+            ]
+          }
+        ],
+        "evidence": "第1(1)题文字下方的 p1_f1 为羽毛扫纸垫吸金箔实验的图甲、图乙。",
+        "context_signature": "93391fd527c2bbe2b9537748ab757e62f763d1f9ede94c71d47915a5f974aea7"
+      },
+      {
+        "key": "q0.2",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "diagram",
+        "candidate_ids": [
+          "p1_f2"
+        ],
+        "regions": [
+          {
+            "page": 1,
+            "box": [
+              0.687406,
+              0.31538,
+              0.242401,
+              0.091746
+            ]
+          }
+        ],
+        "evidence": "第1(2)题右侧的 p1_f2 为吸管支架与玻璃棒靠近吸管的实验图。",
+        "context_signature": "58fc50e6f187a3a3ae4d76a499ecda4651eb97666325781c03a8bff6843566a9"
+      },
+      {
+        "key": "q0.3",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "photo",
+        "candidate_ids": [
+          "p1_f3",
+          "p1_f4",
+          "p1_f5",
+          "p1_f6"
+        ],
+        "regions": [
+          {
+            "page": 1,
+            "box": [
+              0.069773,
+              0.48747,
+              0.774727,
+              0.124169
+            ]
+          }
+        ],
+        "evidence": "第1(3)题选项 A-D 对应 p1_f3 至 p1_f6 四幅照片，框外有对应选项名称。",
+        "context_signature": "328542d2a5a9aa8b97e5755e1c751d7552693fa2c7b64e873824c281b16105e6"
+      },
+      {
+        "key": "q1.4",
+        "status": "matched",
+        "confidence": 92,
+        "kind": "diagram",
+        "candidate_ids": [
+          "p2_f1"
+        ],
+        "regions": [
+          {
+            "page": 2,
+            "box": [
+              0.745424,
+              0.076663,
+              0.184719,
+              0.106591
+            ]
+          }
+        ],
+        "evidence": "第2(4)题文字右侧的 p2_f1 为电位器内部构造及 A、B、C 接线柱示意图。",
+        "context_signature": "97fa899b431d47c2e436df8e2104a8cd06e464a035af85ee5684831a8e01e0b2"
+      },
+      {
+        "key": "q2.2",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "plot",
+        "candidate_ids": [
+          "p2_f2"
+        ],
+        "regions": [
+          {
+            "page": 2,
+            "box": [
+              0.715197,
+              0.199406,
+              0.213686,
+              0.12981
+            ]
+          }
+        ],
+        "evidence": "第3(2)题“请在右图中画出”对应右侧 p2_f2 的温度-时间坐标图。",
+        "context_signature": "a4cad3985e27d1aa7fa583d24848f4b58f8bbffde4b5efbc162542c38bffe6e1"
+      },
+      {
+        "key": "q4",
+        "status": "matched",
+        "confidence": 96,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p2_f3"
+        ],
+        "regions": [
+          {
+            "page": 2,
+            "box": [
+              0.604282,
+              0.611461,
+              0.324601,
+              0.143112
+            ]
+          }
+        ],
+        "evidence": "第5题题干下方的 p2_f3 含电路图甲和电流表乙，为多个子问共用的母题图。",
+        "context_signature": "0d0feec98a5290efc6937662ed493765781531645d9fe7809118bc2a7a006365"
+      },
+      {
+        "key": "q5",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p2_f4"
+        ],
+        "regions": [
+          {
+            "page": 2,
+            "box": [
+              0.675987,
+              0.79899,
+              0.172208,
+              0.095012
+            ]
+          }
+        ],
+        "evidence": "第6题题干右侧的 p2_f4 为该选择题的电路图。",
+        "context_signature": "ec55b36180c4a7537c2f50b3d4552379bf1e1f26285081edb9b9c3bfb5221068"
+      },
+      {
+        "key": "q6",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p3_f1"
+        ],
+        "regions": [
+          {
+            "page": 3,
+            "box": [
+              0.069773,
+              0.102732,
+              0.36272,
+              0.128622
+            ]
+          }
+        ],
+        "evidence": "第7题下方的 p3_f1 含等效电阻实验电路图(a)(b)，供该题子问共用。",
+        "context_signature": "9f882d59aec88face4b9ef957fddafa559aebec995e119b62c9634d7827954ae"
+      },
+      {
+        "key": "q7",
+        "status": "matched",
+        "confidence": 96,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p3_f2"
+        ],
+        "regions": [
+          {
+            "page": 3,
+            "box": [
+              0.069773,
+              0.514667,
+              0.446599,
+              0.156829
+            ]
+          }
+        ],
+        "evidence": "第8题图(a)实验电路及图(b)电流表在 p3_f2 中，属母题公共实验图。",
+        "context_signature": "cdeab1316baddfc8958fae524d6b0f7f5ffba5c9fc5c89c15befb72adade3d79"
+      },
+      {
+        "key": "q7.1",
+        "status": "matched",
+        "confidence": 90,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p3_f2"
+        ],
+        "regions": [
+          {
+            "page": 3,
+            "box": [
+              0.069773,
+              0.514667,
+              0.446599,
+              0.156829
+            ]
+          }
+        ],
+        "evidence": "第8(1)题明确要求读图(b)电流表示数，与母题共用含该表盘的 p3_f2。",
+        "context_signature": "bea867c9e509657f3f8beaa6ac068127c4cf8a146eefecb14f64481743be7de0"
+      },
+      {
+        "key": "q8",
+        "status": "matched",
+        "confidence": 96,
+        "kind": "figure",
+        "candidate_ids": [
+          "p4_f1"
+        ],
+        "regions": [
+          {
+            "page": 4,
+            "box": [
+              0.069773,
+              0.406413,
+              0.482032,
+              0.16728
+            ]
+          }
+        ],
+        "evidence": "第9题题干下方的 p4_f1 含压力检测电路图甲和 R力-F 关系图乙，供各子问共用。",
+        "context_signature": "d22b1a401d95dfe5cb4d1e5684d95a20dd87ad51876bf9d6d8f5d3e4935c2921"
+      },
+      {
+        "key": "q9",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "apparatus",
+        "candidate_ids": [
+          "p5_f1"
+        ],
+        "regions": [
+          {
+            "page": 5,
+            "box": [
+              0.069773,
+              0.129216,
+              0.496558,
+              0.205582
+            ]
+          }
+        ],
+        "evidence": "第10题题干下方的 p5_f1 含图1实物连接图和图2电表表盘，为实验公共图。",
+        "context_signature": "42279305c9ffe1a8790f0becf2178c450005ca27d813e0c41c3df9de255fce62"
+      },
+      {
+        "key": "q9.3",
+        "status": "matched",
+        "confidence": 90,
+        "kind": "apparatus",
+        "candidate_ids": [
+          "p5_f1"
+        ],
+        "regions": [
+          {
+            "page": 5,
+            "box": [
+              0.069773,
+              0.129216,
+              0.496558,
+              0.205582
+            ]
+          }
+        ],
+        "evidence": "第10(3)题需读取图2中电压表、电流表示数，与 p5_f1 中的表盘对应。",
+        "context_signature": "49e57acd209fce29e91bc25c88358916c5bcd20c5cb0d4591650a23f64b21c9f"
+      }
+    ],
+    "not_needed_keys": [
+      "q0",
+      "q1",
+      "q1.1",
+      "q1.2",
+      "q1.3",
+      "q2",
+      "q2.1",
+      "q2.3",
+      "q3",
+      "q3.1",
+      "q3.2",
+      "q3.3"
+    ],
+    "candidate_count": 14,
+    "native_image_count": 15,
+    "input_pages": 5,
+    "request_count": 1,
+    "ignored_formula_count": 0,
+    "warnings": [],
+    "rejected_count": 0
+  },
+  "events": [
+    {
+      "status": "running",
+      "http_status": null,
+      "model": "deepseek-v4.1-flash-1017",
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "latency_ms": null,
+      "finish_reason": ""
+    },
+    {
+      "status": "success",
+      "http_status": 200,
+      "model": "deepseek-v4.1-flash-1017",
+      "prompt_tokens": 17876,
+      "completion_tokens": 13020,
+      "latency_ms": 70650,
+      "finish_reason": "stop"
+    }
+  ],
+  "progress": [
+    "试卷：已读取第 1/5 页，发现 6 个图片候选",
+    "试卷：已读取第 2/5 页，发现 4 个图片候选",
+    "试卷：已读取第 3/5 页，发现 2 个图片候选",
+    "试卷：已读取第 4/5 页，发现 1 个图片候选",
+    "试卷：已读取第 5/5 页，发现 1 个图片候选",
+    "试卷：正在匹配 14 个图片候选，并排除公式碎片",
+    "试卷：匹配到 13 处附图，排除 0 个公式图片碎片",
+    "题目 1.1：96% 配图信心，已自动附加题干图片",
+    "题目 1.2：95% 配图信心，已自动附加题干图片",
+    "题目 1.3：95% 配图信心，已自动附加题干图片",
+    "题目 2.4：92% 配图信心，已自动附加题干图片",
+    "题目 3.2：95% 配图信心，已自动附加题干图片",
+    "题目 5：96% 配图信心，已自动附加题干图片",
+    "题目 6：95% 配图信心，已自动附加题干图片",
+    "题目 7：95% 配图信心，已自动附加题干图片",
+    "题目 8：96% 配图信心，已自动附加题干图片",
+    "题目 8.1：90% 配图信心，已自动附加题干图片",
+    "题目 9：96% 配图信心，已自动附加题干图片",
+    "题目 10：95% 配图信心，已自动附加题干图片",
+    "题目 10.3：90% 配图信心，已自动附加题干图片"
+  ]
+}

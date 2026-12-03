@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import config
 from utilities import llm
@@ -1511,8 +1512,28 @@ def _openai_tools(role="teacher"):
             for t in tools_for_role(role)]
 
 
+def _assistant_thinking_options(cfg):
+    """只对已确认支持关闭思考的腾讯 DeepSeek 助手请求加参数。"""
+    try:
+        host = urlsplit(cfg.get("api_url") or "").hostname or ""
+    except ValueError:
+        return {}
+    if host not in {"tokenhub.tencentmaas.com", "tokenhub-intl.tencentmaas.com",
+                    "tokenhub.tencentmaas.cn", "tokenhub-intl.tencentmaas.cn"}:
+        return {}
+    model = (cfg.get("model") or "").strip().lower()
+    if (model.startswith(("deepseek-v4", "deepseek/deepseek-v4")) or
+            model == "deepseek/deepseek-flash"):
+        return {"thinking": {"type": "disabled"}}
+    # GLM 等模型可能不允许关闭思考，不向其他模型盲目传入扩展参数。
+    return {}
+
+
 def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
-    """跑工具调用循环，返回 (回答文本, 调用轨迹, 错误)。cfg 来自 llm.resolve_config。"""
+    """跑工具调用循环，返回 (回答文本, 调用轨迹, 错误)。cfg 来自 llm.resolve_config。
+
+    腾讯 DeepSeek 助手关闭思考；不改变配置或其他 AI 场景的请求参数。
+    """
     messages = scoped_messages(messages)
     if not is_in_scope(messages):
         return "", [], ASSISTANT_SCOPE_MESSAGE
@@ -1528,7 +1549,7 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
                 cfg["api_url"], cfg["api_key"],
                 {"model": cfg["model"], "messages": msgs,
                  "max_tokens": 1200, "tools": _openai_tools(role),
-                 "tool_choice": "auto"},
+                 "tool_choice": "auto", **_assistant_thinking_options(cfg)},
                 timeout=timeout, retries=1, stage=f"assistant.round.{round_no}",
                 log_events=False)
             if err:

@@ -207,6 +207,10 @@ def can_read_file(db, user, filename):
                     continue
                 paths.update(question[field] for field in ("stem_image", "answer_image")
                              if isinstance(question.get(field), str) and question[field])
+                for field in ("stem_images", "answer_images"):
+                    values = question.get(field)
+                    if isinstance(values, list):
+                        paths.update(p for p in values if isinstance(p, str) and p)
     for row in db.execute(
             "SELECT m.stored_name FROM kg_materials m JOIN knowledge_graphs k ON k.id=m.graph_id "
             f"WHERE k.id IN ({graph_scope})", graph_params):

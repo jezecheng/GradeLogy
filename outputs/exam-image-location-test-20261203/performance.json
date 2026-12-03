@@ -1,0 +1,17 @@
+{
+  "scope_ocr_seconds_previous_sample": 79.52,
+  "image_matching_model_seconds": 26.83,
+  "local_pdf_preparation_seconds": 0.213,
+  "local_crop_seconds": 0.092,
+  "unique_crop_files": 11,
+  "crop_bytes": 463795,
+  "cached_original_page_png_bytes": 1757385,
+  "annotated_model_input_jpeg_bytes": 1405418,
+  "matching_prompt_tokens": 10974,
+  "matching_completion_tokens": 4020,
+  "matching_estimated_cny_at_catalog_prices": 0.027054,
+  "price_assumption": "catalog: input CNY 1 / million tokens, output CNY 4 / million tokens; not actual billing",
+  "serial_total_estimate_seconds": 106.66,
+  "serial_model_time_increase_pct": 33.7,
+  "notes": "Single local run, warm filesystem, excludes answer extraction and other AI tasks; no network call during this benchmark."
+}

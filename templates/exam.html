@@ -3,19 +3,62 @@
 {% block body_class %}exam-workspace{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='exam_workspace.css') }}">{% endblock %}
 {% block content %}
-{% macro question_image(q, key, field, question_label) %}
-  {% set is_stem = field == 'stem_image' %}
-  {% set image = q.get(field) %}
-  {% set image_label = '题干' if is_stem else '答案' %}
-  {% if image %}
-  <details class="exam-image-details" open data-image-field="{{ field }}">
-    <summary class="small muted">🖼️ {{ image_label }}图片</summary>
-    <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=image) }}" alt="{{ image_label }}图片"></div>
+{% set image_stats = image_stats|default({'automatic':0,'manual':0,'pending':0}) %}
+{% macro question_confidence(q) %}
+  <div class="small muted exam-ocr-confidence" data-ocr-confidence>
+    题干 {{ (q.stem_confidence|string ~ '%') if q.get('stem_confidence') is not none else '未知' }}<br>
+    答案 {{ (q.answer_confidence|string ~ '%') if q.get('answer_confidence') is not none else '未知' }}
+  </div>
+{% endmacro %}
+{% macro question_analysis(q) %}
+  {% set state = q.get('analysis_status','waiting') %}
+  <div class="small exam-analysis-state" data-analysis-state="{{ state }}" title="{{ q.analysis_reason or '' }}">
+    {{ {'done':'✓ 已自动分析','needs_review':'⚠ 建议待复核','failed':'分析失败','waiting':'等待资料完整'}.get(state,'正在分析') }}
+    {% if q.get('analysis_confidence') is not none %} · {{ q.analysis_confidence }}%{% endif %}
+  </div>
+  <div class="small muted exam-analysis-reason" data-analysis-reason>{{ q.analysis_reason or '' }}</div>
+{% endmacro %}
+{% macro question_tags(q, key) %}
+  {% for field, label in [('tags','考察知识点'),('method_tags','核心方法论')] %}
+  <div class="small muted">{{ label }}</div>
+  <div class="exam-tags" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}">
+    {% for tag in (q.get(field) or []) %}<span class="tag {{ 'tag-method' if field == 'method_tags' else 'tag-knowledge' }} tag-editable" data-tag="{{ tag }}">{{ tag }}<span class="tag-remove" title="删除">×</span></span>{% endfor %}
+    <span class="tag-add" title="添加{{ label }}">+</span>
+  </div>
+  {% endfor %}
+  <div class="small question-stem exam-method-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="method">{{ q.method or '—' }}</div>
+{% endmacro %}
+{% macro analysis_draft(q) %}
+  {% if q.get('analysis_suggestion') is mapping %}
+  <details class="exam-analysis-draft"><summary class="small muted">AI 待复核建议（未覆盖正式内容）</summary>
+    <div class="question-stem">{{ q.analysis_suggestion.solution }}</div>
   </details>
   {% endif %}
+{% endmacro %}
+{% macro question_image(q, key, field, question_label, parent=none) %}
+  {% set is_stem = field == 'stem_image' %}
+  {% set image = q.get(field) %}
+  {% set images = q.get(field ~ 's') %}
+  {% if not images or images is string %}{% set images = [image] if image else [] %}{% endif %}
+  {% set meta = q.get(field ~ '_meta') or {} %}
+  {% if meta is not mapping %}{% set meta = {} %}{% endif %}
+  {% set inherited = parent and not images and (parent.get(field) or parent.get(field ~ 's')) %}
+  {% set image_label = '题干' if is_stem else '答案' %}
+  {% if images %}
+  <details class="exam-image-details" open data-image-field="{{ field }}">
+    <summary class="small muted">🖼️ {{ image_label }}图片{% if q.get(field ~ '_source') == 'auto' and meta.status == 'attached' %}<span data-auto-image-badge> · 自动匹配 {{ meta.confidence }}%</span>{% endif %}</summary>
+    <div class="exam-image-preview">{% for path in images %}<img src="{{ url_for('uploaded_file', filename=path) }}" alt="{{ image_label }}图片">{% endfor %}</div>
+  </details>
+  {% elif inherited %}
+  <p class="small muted" data-image-inherited="{{ field }}"><a href="#scope-{{ parent.key or parent.no }}">使用母题{{ image_label }}图片</a></p>
+  {% endif %}
+  {% if meta.status in ['low_confidence','uncertain','save_failed'] %}
+  <p class="small muted" data-image-match-notice>{{ '配图保存未完成' if meta.status == 'save_failed' else '配图关联待确认（' ~ (meta.confidence or 0) ~ '%）' }}，可手动截图补充。</p>
+  {% endif %}
   <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}"
-       data-field="{{ field }}" data-question-label="{{ question_label }}" data-has-image="{{ '1' if image else '0' }}">
-    <label class="small muted upload-link">📷 {% if is_stem and q.needs_image and not image %}<strong style="color:#ef4444">需要</strong>{% elif image %}替换{% else %}上传{% endif %}{{ image_label }}图片</label>
+       data-field="{{ field }}" data-question-label="{{ question_label }}" data-has-image="{{ '1' if images else '0' }}"
+       data-image-page="{{ meta.page or ((parent.get(field ~ '_meta') or {}).get('page',0) if inherited else 0) }}">
+    <label class="small muted upload-link">📷 {% if is_stem and q.needs_image and not images and not inherited %}<strong style="color:#ef4444">需要</strong>{% elif images %}替换{% elif inherited %}单独上传{% else %}上传{% endif %}{{ image_label }}图片</label>
     <button type="button" class="exam-capture-btn ghost small" data-exam-capture
             {% if not (exam.exam_pdf or exam.answer_pdf) %}disabled title="请先上传试卷或答案 PDF"{% else %}title="在附件预览中框选区域，直接附加到{{ image_label }}"{% endif %}>✂ 动态截图</button>
     <button type="button" class="paste-btn small" title="粘贴截图（Ctrl+V / ⌘V）">📋 粘贴</button>
@@ -65,20 +108,25 @@
   {% endif %}
 
   {% if exam.parse_status == 'queued' or exam.parse_status == 'running' %}
-  <div class="exam-parse-status running" data-exam-status="{{ exam.id }}">
+  <div class="exam-parse-status running" data-exam-status="{{ exam.id }}" data-scope-count="{{ candidates|length }}">
     <div class="status-header">
       <span class="loading-spinner"></span>
-      <span class="status-text">正在识别题目结构...</span>
+      <span class="status-text">{{ '题目文字已可查看，继续提取答案与自动配图…' if candidates else '正在识别题目结构…' }}</span>
       <span class="status-eta muted small"></span>
     </div>
     <details class="progress-log-details" open>
       <summary class="small muted">📋 处理日志</summary>
-      <div class="progress-log-content"></div>
+      <div class="progress-log-content">{{ parse_operation.progress_log if parse_operation else '' }}</div>
     </details>
   </div>
   {% elif exam.parse_status == 'done' %}
   <div class="exam-parse-status success">
     ✅ 题目识别完成：{{ scope_items|length }} 个独立批改项（全选）
+    {% if image_stats.automatic %} · 自动附图 {{ image_stats.automatic }} 处{% endif %}
+    {% if image_stats.pending %} · {{ image_stats.pending }} 处配图待人工确认{% endif %}
+    {% if parse_operation and parse_operation.progress_log %}
+    <details class="progress-log-details"><summary class="small muted">📋 处理日志</summary><div class="progress-log-content">{{ parse_operation.progress_log }}</div></details>
+    {% endif %}
   </div>
   {% elif exam.parse_status == 'failed' %}
   <div class="exam-parse-status error">
@@ -183,7 +231,7 @@
         <th>状态</th>
         <th>题干</th>
         <th>标准答案 / 解题步骤</th>
-        <th>知识点</th>
+        <th>知识点 / 核心方法论</th>
         <th>难度</th>
       </tr>
     </thead>
@@ -201,27 +249,14 @@
         {% set parent_confirmed = q.confirmed|default(false) %}
       {% endif %}
       {# 母题行 #}
-      <tr class="scope-parent-row" data-question-key="{{ qkey }}" data-has-children="{{ 'true' if parts else 'false' }}">
+      <tr id="scope-{{ qkey }}" class="scope-parent-row" data-question-key="{{ qkey }}" data-has-children="{{ 'true' if parts else 'false' }}">
         <td class="mono">
           <div class="question-no">{{ q.source_no or q.no or parent_index }}</div>
           {# 只在无小问的母题上显示信心指数 #}
           {% if not parts %}
-          {% set conf = q.confidence|default(0)|int %}
-          {% set has_stem_img = q.stem_image %}
-          {% set has_answer_img = q.answer_image %}
-          {% set needs_img = q.needs_image %}
-          {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
-          {% if q.ai_generated %}
-          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" data-base-confidence="{{ conf }}"
-               title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ q.image_type or '图片' }}）{% endif %}">
-            <span class="conf-icon">🤖</span>
-            <span class="conf-value">{{ actual_conf }}%</span>
-            {% if needs_img and not has_stem_img %}
-            <span class="conf-warning" title="需要上传{{ q.image_type or '图片' }}">⚠️</span>
-            {% endif %}
-          </div>
+          {{ question_confidence(q) }}
           {% endif %}
-          {% endif %}
+          {% if not parts %}{{ question_analysis(q) }}{% endif %}
         </td>
         <td>
           <button type="button" class="confirm-btn {% if parent_confirmed %}confirmed{% endif %}" 
@@ -261,12 +296,10 @@
           {% else %}
           <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}">+ 添加解题步骤</div>
           {% endif %}
+          {{ analysis_draft(q) }}
         </td>
         <td>
-          <div class="exam-tags" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}">
-            {% for tag in (q.tags or []) %}<span class="tag tag-knowledge tag-editable" data-tag="{{ tag }}">{{ tag }}<span class="tag-remove" title="删除">×</span></span>{% endfor %}
-            <span class="tag-add" title="添加知识点">+</span>
-          </div>
+          {{ question_tags(q, qkey) }}
         </td>
         <td>
           {% set diff = q.difficulty|default(0)|int %}
@@ -275,6 +308,7 @@
             <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
+          <div class="small muted" data-difficulty-reason>{{ q.difficulty_reason or '' }}</div>
         </td>
         {% endif %}
       </tr>
@@ -285,21 +319,8 @@
         <td class="mono muted">
           <div class="question-no">{{ part.source_no or part.no or loop.index }}</div>
           {# 小问的信心指数 #}
-          {% set conf = part.confidence|default(0)|int %}
-          {% set has_stem_img = part.stem_image %}
-          {% set has_answer_img = part.answer_image %}
-          {% set needs_img = part.needs_image %}
-          {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
-          {% if part.ai_generated %}
-          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" data-base-confidence="{{ conf }}"
-               title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ part.image_type or '图片' }}）{% endif %}">
-            <span class="conf-icon">🤖</span>
-            <span class="conf-value">{{ actual_conf }}%</span>
-            {% if needs_img and not has_stem_img %}
-            <span class="conf-warning" title="需要上传{{ part.image_type or '图片' }}">⚠️</span>
-            {% endif %}
-          </div>
-          {% endif %}
+          {{ question_confidence(part) }}
+          {{ question_analysis(part) }}
         </td>
         <td>
           <button type="button" class="confirm-btn {% if part.confirmed %}confirmed{% endif %}" 
@@ -315,11 +336,11 @@
         </td>
         <td>
           <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
-          {{ question_image(part, part_key, 'stem_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index)) }}
+          {{ question_image(part, part_key, 'stem_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index), q) }}
         </td>
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</div>
-          {{ question_image(part, part_key, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index)) }}
+          {{ question_image(part, part_key, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index), q) }}
           {% if part.solution %}
           <details class="solution-details">
             <summary class="small muted">📝 解题步骤</summary>
@@ -328,12 +349,10 @@
           {% else %}
           <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}">+ 添加解题步骤</div>
           {% endif %}
+          {{ analysis_draft(part) }}
         </td>
         <td>
-          <div class="exam-tags" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}">
-            {% for tag in (part.tags or []) %}<span class="tag tag-knowledge tag-editable" data-tag="{{ tag }}">{{ tag }}<span class="tag-remove" title="删除">×</span></span>{% endfor %}
-            <span class="tag-add" title="添加知识点">+</span>
-          </div>
+          {{ question_tags(part, part_key) }}
         </td>
         <td>
           {% set diff = part.difficulty|default(0)|int %}
@@ -342,13 +361,15 @@
             <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
+          <div class="small muted" data-difficulty-reason>{{ part.difficulty_reason or '' }}</div>
         </td>
       </tr>
       {% endfor %}
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted small" style="margin-top:8px">点击题干、答案、解题步骤可编辑；点击星星修改难度；图片支持上传、粘贴或「动态截图」附加。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
+  <p class="muted small" style="margin-top:8px">配图关联信心达到 {{ image_threshold|default(90) }}% 时自动附图，低信心留待人工确认；可上传、粘贴或「动态截图」替换。点击题干、答案、步骤可编辑；公式使用 LaTeX，如 <code>$F=ma$</code>。</p>
+  <p class="muted small">文字与配图均可信后自动分析难度、解题步骤、考察知识点和核心方法论；4–5 星题目生成详细讲解。未知信心、缺图或低信心题需先补齐并确认；AI 建议仍需老师核验，不影响成绩。</p>
 </div>
 {% endif %}
 
@@ -356,7 +377,7 @@
 <div class="card">
   <h2>成绩录入（{{ rows|length }} 名学生）</h2>
   {% if rows %}
-  <form method="post" action="{{ url_for('exam_scores_save', eid=exam.id) }}">
+  <form method="post" action="{{ url_for('exam_scores_save', eid=exam.id) }}" data-exam-score-form>
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <table>
       <tr><th>姓名</th><th>学籍号</th><th>状态</th><th>得分</th><th>评语</th></tr>
@@ -391,6 +412,7 @@
 
 {% include "_exam_preview.html" %}
 <script src="{{ url_for('static', filename='exam_workspace.js') }}" defer></script>
+<script src="{{ url_for('static', filename='exam_analysis.js') }}" defer></script>
 
 <script>
 // ============ 上传模式 tab 切换 ============
@@ -520,6 +542,34 @@
   var statusText = statusEl.querySelector('.status-text');
   var statusEta = statusEl.querySelector('.status-eta');
   var logContent = statusEl.querySelector('.progress-log-content');
+  var scopeCount = Number(statusEl.dataset.scopeCount || 0);
+  var scoreForm = document.querySelector('[data-exam-score-form]');
+  if (scoreForm) ['input', 'change'].forEach(function (eventName) {
+    scoreForm.addEventListener(eventName, function () { scoreForm.dataset.dirty = '1'; });
+  });
+
+  function canRefresh() {
+    return !document.querySelector('.exam-edit-textarea, [data-saving="1"], [data-uploading="1"], #exam-preview[open]') &&
+      !(scoreForm && scoreForm.dataset.dirty === '1');
+  }
+  function refreshWhenSafe() {
+    if (canRefresh()) {
+      setTimeout(function () { if (canRefresh()) location.reload(); else offerRefresh(); }, 500);
+    } else offerRefresh();
+  }
+  function offerRefresh() {
+    if (statusEl.querySelector('[data-scope-refresh]')) return;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ghost small';
+    button.dataset.scopeRefresh = '1';
+    button.textContent = '保存当前编辑后，刷新查看最新答案与配图';
+    button.addEventListener('click', function () {
+      if (!canRefresh() && !confirm('刷新可能丢失尚未保存的编辑或截图，建议先保存。仍要刷新吗？')) return;
+      location.reload();
+    });
+    statusEl.appendChild(button);
+  }
 
   function formatTime(seconds) {
     if (seconds < 60) return Math.round(seconds) + ' 秒';
@@ -530,17 +580,30 @@
 
   function poll() {
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+      if (logContent && data.progress_log) {
+        logContent.textContent = data.progress_log;
+        logContent.scrollTop = logContent.scrollHeight;
+      }
+      if (data.image_updates) document.dispatchEvent(new CustomEvent('exam:image-updates', {detail:data.image_updates}));
+      if (data.analysis_updates) document.dispatchEvent(new CustomEvent('exam:analysis-updates', {detail:data.analysis_updates}));
       if (data.parse_status === 'done') {
-        statusEl.innerHTML = '✅ 题目识别完成：' + data.questions_count + ' 道大题';
+        if (statusText) statusText.textContent = '✅ 题目与配图处理完成：' + data.questions_count + ' 道大题';
         statusEl.classList.remove('running');
         statusEl.classList.add('success');
-        // 刷新页面显示 scope 结果
-        setTimeout(function () { location.reload(); }, 500);
+        var spinner = statusEl.querySelector('.loading-spinner');
+        if (spinner) spinner.remove();
+        if (statusEta) statusEta.textContent = '已用 ' + formatTime(data.elapsed_seconds || 0);
+        // Images update in place; a reload must not discard grades or a capture.
+        refreshWhenSafe();
       } else if (data.parse_status === 'failed') {
-        statusEl.innerHTML = '❌ 识别失败：' + (data.parse_error || '未知错误');
+        if (statusText) statusText.textContent = '❌ 识别失败：' + (data.parse_error || '未知错误');
         statusEl.classList.remove('running');
         statusEl.classList.add('error');
       } else {
+        if (!scopeCount && data.questions_count > 0) {
+          if (canRefresh()) { location.reload(); return; }
+          offerRefresh();
+        }
         // 更新进度日志
         if (logContent && data.progress_log) {
           logContent.textContent = data.progress_log;
@@ -566,8 +629,11 @@
           if (data.eta_seconds !== null && data.eta_seconds > 0) {
             var confLabel = data.eta_confidence === 'high' ? '' : 
                            (data.eta_confidence === 'medium' ? '（预估）' : '（粗估）');
-            etaText += '，预计还需 ' + formatTime(data.eta_seconds) + confLabel;
+            etaText += (data.parse_status === 'queued' ? '，预计执行约 ' : '，预计还需 ') + formatTime(data.eta_seconds) + confLabel;
+            if (data.parse_status === 'queued') etaText += '（不含排队）';
           }
+          if (data.eta_overdue) etaText += '，当前阶段超过预估，仍在处理';
+          if (data.current_stage) etaText += ' · ' + data.current_stage;
           statusEta.textContent = etaText;
         }
         
@@ -634,6 +700,7 @@
       el.textContent = newValue || '—';
 
       if (newValue !== original) {
+        el.dataset.saving = '1';
         fetch('/exam/' + examId + '/scope/edit', {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
@@ -645,10 +712,15 @@
           if (data.error) {
             alert('保存失败：' + data.error);
             el.textContent = original || '—';
+          } else if (field === 'stem' || field === 'answer') {
+            document.dispatchEvent(new CustomEvent('exam:input-edited', {detail:{key:questionKey, field:field}}));
+            if (data.analysis_queued && window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
           }
         }).catch(function (e) {
           alert('保存失败：' + e.message);
           el.textContent = original || '—';
+        }).finally(function () {
+          delete el.dataset.saving;
         });
       }
     }
@@ -661,13 +733,17 @@
   }
 
   // 文本字段编辑
-  document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-solution-editable').forEach(function (el) {
+  document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-solution-editable, .exam-method-editable').forEach(function (el) {
     el.style.cursor = 'pointer';
     el.title = '点击编辑';
     el.addEventListener('click', function (e) {
       e.stopPropagation();
       makeEditable(el);
     });
+  });
+  document.addEventListener('click', function (event) {
+    var el = event.target.closest('.exam-solution-editable, .exam-method-editable');
+    if (el && !el.querySelector('textarea')) makeEditable(el);
   });
 
   // 添加解题步骤
@@ -754,6 +830,7 @@
           alert('操作失败：' + data.error);
           return;
         }
+        if (data.analysis_queued && window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
 
         // 更新当前按钮
         btn.classList.toggle('confirmed', newValue);
@@ -817,9 +894,8 @@
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
         body: JSON.stringify({question_key: questionKey})
-      }).then(function (r) {
-        if (!r.ok) throw new Error('请求失败');
-        return r.json();
+        }).then(function (r) {
+        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '请求失败'); return data; });
       }).then(function (data) {
         btn.disabled = false;
         btn.classList.remove('loading');
@@ -827,6 +903,10 @@
 
         if (data.error) {
           alert('生成失败：' + data.error);
+          return;
+        }
+        if (data.queued) {
+          if (window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
           return;
         }
 
@@ -912,9 +992,12 @@
   function bindTagEvents(tagsEl) {
     var examId = tagsEl.dataset.examId;
     var questionKey = tagsEl.dataset.questionKey;
+    var tagField = tagsEl.dataset.field || 'tags';
 
     // 删除标签
     tagsEl.querySelectorAll('.tag-remove').forEach(function (removeBtn) {
+      if (removeBtn.dataset.bound) return;
+      removeBtn.dataset.bound = '1';
       removeBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         var tagSpan = removeBtn.closest('.tag-editable');
@@ -930,7 +1013,7 @@
         fetch('/exam/' + examId + '/scope/edit', {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
-          body: JSON.stringify({question_key: questionKey, field: 'tags', value: currentTags})
+          body: JSON.stringify({question_key: questionKey, field: tagField, value: currentTags})
         }).then(function (r) {
           if (!r.ok) throw new Error('保存失败');
           return r.json();
@@ -955,7 +1038,7 @@
         var input = document.createElement('input');
         input.type = 'text';
         input.className = 'tag-input';
-        input.placeholder = '知识点';
+        input.placeholder = tagField === 'method_tags' ? '核心方法论' : '知识点';
         addBtn.style.display = 'none';
         tagsEl.insertBefore(input, addBtn);
         input.focus();
@@ -985,7 +1068,7 @@
           fetch('/exam/' + examId + '/scope/edit', {
             method: 'POST',
             headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
-            body: JSON.stringify({question_key: questionKey, field: 'tags', value: currentTags})
+            body: JSON.stringify({question_key: questionKey, field: tagField, value: currentTags})
           }).then(function (r) {
             if (!r.ok) throw new Error('保存失败');
             return r.json();
@@ -995,9 +1078,11 @@
             } else {
               // 添加新标签到页面
               var span = document.createElement('span');
-              span.className = 'tag tag-knowledge tag-editable';
+              span.className = 'tag ' + (tagField === 'method_tags' ? 'tag-method' : 'tag-knowledge') + ' tag-editable';
               span.dataset.tag = newTag;
-              span.innerHTML = newTag + '<span class="tag-remove" title="删除">×</span>';
+              span.textContent = newTag;
+              var remove = document.createElement('span'); remove.className = 'tag-remove'; remove.title = '删除'; remove.textContent = '×';
+              span.appendChild(remove);
               tagsEl.insertBefore(span, addBtn);
               bindTagEvents(tagsEl); // 重新绑定事件
             }
@@ -1017,6 +1102,7 @@
 
   // 初始化所有标签区域
   document.querySelectorAll('.exam-tags[data-exam-id]').forEach(bindTagEvents);
+  document.addEventListener('exam:tags-updated', function (event) { bindTagEvents(event.detail); });
 })();
 </script>
 {% endblock %}

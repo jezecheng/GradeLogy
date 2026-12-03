@@ -1,0 +1,394 @@
+"""Post-attachment exam analysis: confidence gates, full images and safe writes."""
+import copy
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+try:
+    import _env_bootstrap  # noqa: F401
+except ImportError:
+    from tests import _env_bootstrap  # noqa: F401
+
+from PIL import Image
+
+import app as a
+from utilities import exam_analysis as analysis, exam_images, exam_parse
+from utilities.sessions import session_epoch
+
+
+def result():
+    return {"difficulty": 4, "difficulty_reason": "需要电路等效与多步推导", "solution": "1. 识别电路。\n2. 等效变换。\n3. 计算并检查单位。",
+            "tags": ["欧姆定律"], "method": "通过等效变换建立电路模型", "method_tags": ["等效变换", "守恒建模"],
+            "confidence": 96, "answer_consistent": True, "issues": []}
+
+
+def ready_question():
+    return {"key": "q0", "no": "1", "stem": "求电流", "answer": "2A", "stem_confidence": 96,
+            "answer_confidence": 97, "needs_image": False, "answer_needs_image": False,
+            "stem_image_meta": {"status": "not_needed"}, "answer_image_meta": {"status": "not_needed"}}
+
+
+class ExamAnalysisTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gradelogy-exam-analysis-unit-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for name, color in (("stem.png", "blue"), ("answer.png", "green"), ("shared.png", "red")):
+            with Image.new("RGB", (60, 60), color) as image:
+                image.save(self.root / name)
+        self.question = ready_question()
+
+    def test_invalid_confidence_is_unknown_and_not_a_default_high_score(self):
+        for value in (None, True, "unknown", -1, 101, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.assertIsNone(analysis.confidence(value))
+        self.assertEqual(analysis.confidence("95"), 95)
+        self.assertEqual(analysis.confidence(.95), 95)
+
+    def test_complete_text_question_passes_without_requiring_unnecessary_images(self):
+        self.assertEqual(analysis.readiness(self.question, storage_dir=self.root), (True, ""))
+
+    def test_each_text_confidence_is_required_not_the_old_combined_confidence(self):
+        for field in ("stem_confidence", "answer_confidence"):
+            for value in (None, 89, True, "invalid"):
+                with self.subTest(field=field, value=value):
+                    q = dict(self.question, confidence=100, **{field: value})
+                    self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+
+    def test_missing_answer_or_unfinished_figure_stage_blocks_analysis(self):
+        for changes in ({"answer": ""}, {"stem": ""}, {"stem_image_meta": {}},
+                        {"stem_image_meta": "invalid"}, {"stem_image_meta": {"status": "attached", "confidence": 99}},
+                        {"answer_image_meta": {"status": "uncertain"}}, {"needs_image": True}):
+            with self.subTest(changes=changes):
+                self.assertFalse(analysis.readiness(dict(self.question, **changes), storage_dir=self.root)[0])
+
+    def with_images(self):
+        q = copy.deepcopy(self.question)
+        for side, name in (("stem", "stem.png"), ("answer", "answer.png")):
+            q[side + "_image"] = name
+            q[side + "_image_source"] = "auto"
+            q[side + "_image_meta"] = {"status": "attached", "confidence": 95}
+        return q
+
+    def test_both_image_sides_require_high_confidence_and_existing_files(self):
+        q = self.with_images()
+        self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
+        for side in ("stem", "answer"):
+            low = copy.deepcopy(q)
+            low[side + "_image_meta"]["confidence"] = 89
+            self.assertFalse(analysis.readiness(low, storage_dir=self.root)[0])
+            missing = dict(q, **{side + "_image": "missing.png"})
+            self.assertFalse(analysis.readiness(missing, storage_dir=self.root)[0])
+
+    def test_manual_confirmation_can_complete_unknown_confidence_but_not_missing_images(self):
+        q = self.with_images()
+        q.update(stem_confidence=None, answer_confidence=None, inputs_confirmed=True)
+        q["stem_image_meta"] = {"status": "manual"}
+        self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
+        q["stem_image"] = "missing.png"
+        self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+
+    def test_child_inherits_common_stem_and_images_not_sibling_answers(self):
+        parent = {"key": "p", "stem": "公共条件", "stem_confidence": 95, "stem_image": "shared.png",
+                  "stem_image_meta": {"status": "attached", "confidence": 96},
+                  "subquestions": [self.question, {"key": "sibling", "answer_image": "other.png"}]}
+        q = dict(self.question, needs_image=True)
+        self.assertTrue(analysis.readiness(q, parent, self.root)[0])
+        self.assertEqual(analysis.attachments(q, parent), {"stem": ["shared.png"], "answer": []})
+        parent["stem_confidence"] = 85
+        self.assertFalse(analysis.readiness(q, parent, self.root)[0])
+
+    def test_attached_paths_cannot_read_outside_storage_or_follow_external_symlinks(self):
+        q = self.with_images()
+        for path in ("../outside.png", "/etc/passwd"):
+            q["stem_image"] = path
+            self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+        with tempfile.TemporaryDirectory(prefix="gradelogy-exam-external-") as outside:
+            external = Path(outside) / "outside.png"
+            external.write_bytes((self.root / "stem.png").read_bytes())
+            (self.root / "link.png").symlink_to(external)
+            q["stem_image"] = "link.png"
+            self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+
+    def test_changed_image_bytes_invalidate_previously_generated_metadata(self):
+        q = self.with_images()
+        first = analysis.input_signature(q, storage_dir=self.root)
+        with Image.new("RGB", (60, 60), "yellow") as image:
+            image.save(self.root / "stem.png")
+        self.assertNotEqual(first, analysis.input_signature(q, storage_dir=self.root))
+
+    def test_model_receives_parent_conditions_and_all_stem_and_answer_images(self):
+        q = self.with_images()
+        parent = {"stem": "母题公共条件", "stem_confidence": 99, "stem_image": "shared.png",
+                  "stem_image_meta": {"status": "attached", "confidence": 98}}
+        wire = {"key": "q0", **result()}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question("q0", q, parent, "https://api.test/v1", "test-key", "model-test", self.root)
+        self.assertEqual(error, "")
+        self.assertEqual(data["method_tags"], ["等效变换", "守恒建模"])
+        content = chat.call_args.args[3]
+        self.assertEqual(json.loads(content[1]["text"])["parent_stem"], "母题公共条件")
+        self.assertEqual(len([part for part in content if part["type"] == "image_url"]), 3)
+        self.assertIn("难度 4-5", content[0]["text"])
+        self.assertNotIn("thinking", chat.call_args.kwargs)
+        self.assertEqual(chat.call_args.kwargs["stage"], "exam_analysis.question")
+
+    def test_truncated_invalid_or_wrong_question_output_is_rejected(self):
+        for change, finish in (({}, "length"), ({"key": "other"}, "stop"), ({"difficulty": True}, "stop"),
+                               ({"method_tags": []}, "stop"), ({"confidence": None}, "stop"), ({"solution": ""}, "stop")):
+            with self.subTest(change=change, finish=finish):
+                wire = {"key": "q0", **result(), **change}
+                with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), finish, "")):
+                    data, error = analysis.analyze_question("q0", self.question, None, "url", "key", "model", self.root)
+                self.assertIsNone(data)
+                self.assertTrue(error)
+
+    def test_low_output_confidence_or_answer_conflict_is_a_draft_not_an_overwrite(self):
+        for changes in ({"confidence": 89}, {"answer_consistent": False, "issues": ["答案与图中条件矛盾"]}):
+            q = dict(self.question, solution="老师已有步骤", difficulty=2)
+            signature = analysis.input_signature(q, storage_dir=self.root)
+            status = analysis.apply_analysis([q], "q0", dict(q), signature, {**result(), **changes}, "", self.root)
+            self.assertEqual(status, "needs_review")
+            self.assertEqual((q["solution"], q["difficulty"]), ("老师已有步骤", 2))
+            self.assertIn("analysis_suggestion", q)
+            self.assertFalse(q["confirmed"])
+
+    def test_concurrent_input_and_teacher_metadata_changes_are_preserved(self):
+        q = copy.deepcopy(self.question)
+        reference = copy.deepcopy(q)
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        q["stem"] = "老师改了题干"
+        self.assertEqual(analysis.apply_analysis([q], "q0", reference, signature, result(), "", self.root), "stale")
+        self.assertNotIn("solution", q)
+        q = copy.deepcopy(reference)
+        q["solution"] = "手工步骤"
+        analysis.mark_edited(q, "solution")
+        self.assertEqual(analysis.apply_analysis([q], "q0", reference, signature, result(), "", self.root), "done")
+        self.assertEqual(q["solution"], "手工步骤")
+
+    def test_generated_fields_or_confirmation_do_not_retrigger_same_inputs(self):
+        q = copy.deepcopy(self.question)
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        analysis.apply_analysis([q], "q0", dict(q), signature, result(), "", self.root)
+        q.update(confirmed=True, inputs_confirmed=True)
+        self.assertEqual(analysis.input_signature(q, storage_dir=self.root), signature)
+        self.assertEqual(analysis.pending_questions([q], self.root), ([], {}))
+        self.assertEqual(len(analysis.pending_questions([q], self.root, force_keys=("q0",))[0]), 1)
+
+    def test_legacy_confirmation_is_preserved_as_input_confirmation_not_output_confirmation(self):
+        q = dict(self.question, confirmed=True, stem_confidence=None, answer_confidence=None)
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        analysis.apply_analysis([q], "q0", dict(q), signature, result(), "", self.root)
+        self.assertTrue(q["inputs_confirmed"])
+        self.assertFalse(q["confirmed"])
+        self.assertEqual(analysis.pending_questions([q], self.root), ([], {}))
+
+    def test_editing_text_to_require_a_diagram_cannot_pass_without_adding_it(self):
+        q = dict(self.question, confirmed=True)
+        analysis.mark_edited(q, "stem", "如图求电流")
+        q.update(stem="如图求电流", inputs_confirmed=True)
+        self.assertTrue(q["needs_image"])
+        self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+
+    def test_scope_and_answer_ocr_keep_separate_confidence_and_do_not_generate_metadata_early(self):
+        with mock.patch.object(exam_parse, "_file_parts", return_value=([], "")), mock.patch.object(
+                exam_parse.llm, "chat", return_value=(json.dumps({"questions": [{"no": "1", "stem": "求电流", "stem_confidence": 96}]}), "stop", "")):
+            questions, error = exam_parse.exam_scope_parse("paper.pdf", "url", "key", "model")
+        self.assertEqual(error, "")
+        self.assertEqual(questions[0]["stem_confidence"], 96)
+        wire = {"answers": [{"key": "q0", "answer": "2A", "answer_confidence": 97, "answer_needs_image": False}]}
+        with mock.patch.object(exam_parse, "_file_parts", return_value=([], "")), mock.patch.object(
+                exam_parse.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            answers, error = exam_parse.exam_answer_extract("answer.pdf", questions, "url", "key", "model")
+        self.assertEqual(error, "")
+        self.assertEqual(answers["q0"]["answer_confidence"], 97)
+        self.assertNotIn("difficulty", answers["q0"])
+        self.assertNotIn("solution", answers["q0"])
+
+
+class ExamAnalysisWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gradelogy-exam-analysis-workflow-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.app = a.create_app({"DATA_DIR": str(self.root), "SECRET_KEY": "analysis-test", "TESTING": True,
+                                 "AUTO_BACKUP": False, "AUTO_GRADE": False, "AUTO_MODEL_SYNC": False,
+                                 "TEMPORARY_GLOBAL_TEACHER_ACCESS": False})
+        a.initialize_app(self.app, start_workers=False)
+        self.question = ready_question()
+        for side in ("stem", "answer"):
+            with Image.new("RGB", (80, 80), "white") as image:
+                image.save(self.root / "uploads" / (side + ".png"))
+        for name in ("paper.pdf", "answers.pdf"):
+            (self.root / "uploads" / name).write_bytes(b"%PDF-1.4\nsynthetic source\n%%EOF")
+        with self.app.app_context():
+            db = a.get_db()
+            db.executemany("INSERT INTO users(id,username,password_hash,display_name,role,active,must_change_password) "
+                           "VALUES(?,?,'x',?,?,1,0)", [(2, "teacher", "老师", "teacher"), (3, "student", "学生", "student")])
+            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'物理课程',2)")
+            db.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,2)")
+            db.execute("INSERT INTO exams(id,course_id,title,exam_pdf,answer_pdf,scope_candidates,parse_status) "
+                       "VALUES(20,10,'考试','paper.pdf','answers.pdf',?,'done')", (json.dumps([self.question]),))
+            db.execute("INSERT INTO exam_scores(exam_id,student_id,score,comment,status) VALUES(20,3,'88','保留成绩','recorded')")
+            db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) "
+                       "VALUES(2,'https://api.test/v1','test-key','model-test',1)")
+            db.commit()
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as sess:
+            sess.update(uid=2, auth_epoch=session_epoch(str(self.root)), _csrf="analysis-token")
+
+    def saved(self):
+        with self.app.app_context():
+            return json.loads(a.get_db().execute("SELECT scope_candidates FROM exams WHERE id=20").fetchone()[0])
+
+    def save(self, questions):
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("UPDATE exams SET scope_candidates=? WHERE id=20", (json.dumps(questions),))
+            db.commit()
+
+    def edit(self, field, value):
+        return self.client.post("/exam/20/scope/edit", json={"question_key": "q0", "field": field, "value": value},
+                                headers={"X-CSRF-Token": "analysis-token"})
+
+    def test_pipeline_runs_analysis_only_after_both_image_stages(self):
+        order = []
+        initial = {"key": "q0", "no": "1", "stem": "如图求电流", "stem_confidence": 96, "needs_image": True}
+        def scope(*args, **kwargs):
+            order.append("scope")
+            return [copy.deepcopy(initial)], ""
+        def answers(*args, **kwargs):
+            order.append("answers")
+            return {"q0": {"answer": "2A", "answer_confidence": 97, "answer_needs_image": True}}, ""
+        def locate(path, questions, *args, side, **kwargs):
+            order.append(side + "_images")
+            q = questions[0]
+            digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            return {"side": side, "source_sha256": digest, "candidate_count": 1, "native_image_count": 1,
+                    "ignored_formula_count": 0, "rejected_count": 0, "warnings": [], "request_count": 1,
+                    "matches": [{"key": "q0", "status": "matched", "confidence": 95, "kind": "diagram", "evidence": "合成图",
+                                 "candidate_ids": ["p1_f1"],
+                                 "regions": [{"page": 1, "box": [0, 0, 1, 1]}],
+                                 "context_signature": exam_images.context_signature(q, None, side)}]}, ""
+        def analyze(key, q, parent, *args, **kwargs):
+            order.append("analysis")
+            self.assertEqual((q["stem_image"], q["answer_image"]), ("stem.png", "answer.png"))
+            return result(), ""
+        with self.app.app_context(), mock.patch.object(exam_parse, "exam_scope_parse", side_effect=scope), \
+                mock.patch.object(exam_parse, "exam_answer_extract", side_effect=answers), \
+                mock.patch.object(exam_images, "locate_question_images", side_effect=locate), \
+                mock.patch.object(exam_images, "_save_crop", side_effect=["stem.png", "answer.png"]), \
+                mock.patch.object(analysis, "analyze_question", side_effect=analyze), \
+                mock.patch("utilities.pdfgrade.pdf_page_count", return_value=1):
+            db = a.get_db()
+            op = a._start_ai_operation(2, "exam_scope", "model-test", resource_key="exam:20")
+            a._exam_scope_runner(db, op, 20, "split", "paper.pdf", "answers.pdf", ("url", "test-key", "model-test"))
+            self.assertEqual(db.execute("SELECT status FROM ai_operations WHERE id=?", (op["id"],)).fetchone()[0], "success")
+            self.assertEqual(tuple(db.execute("SELECT score,comment,status FROM exam_scores WHERE exam_id=20").fetchone()),
+                             ("88", "保留成绩", "recorded"))
+        self.assertEqual(order, ["scope", "answers", "stem_images", "answer_images", "analysis"])
+        q = self.saved()[0]
+        self.assertEqual((q["analysis_status"], q["difficulty"]), ("done", 4))
+        self.assertEqual(q["method_tags"], ["等效变换", "守恒建模"])
+
+    def test_incomplete_question_does_not_call_model(self):
+        self.question["stem_confidence"] = None
+        self.save([self.question])
+        with self.app.app_context(), mock.patch.object(analysis, "analyze_question") as model:
+            db = a.get_db()
+            op = a._start_ai_operation(2, "exam_analysis", "model-test", resource_key="exam:20")
+            db.execute("UPDATE ai_operations SET exam_id=20 WHERE id=?", (op["id"],))
+            db.commit()
+            summary = a._exam_analyze_ready(db, op, 20, "paper.pdf", "answers.pdf", ("url", "test-key", "model-test"))
+        model.assert_not_called()
+        self.assertEqual(summary["waiting"], 1)
+        self.assertEqual(self.saved()[0]["analysis_status"], "waiting")
+
+    def test_manual_confirmation_auto_queues_and_does_not_repeat_or_confirm_generated_output(self):
+        from tests import patch_sync_queue
+        patch_sync_queue(self)
+        self.question.update(stem_confidence=None, answer_confidence=None)
+        self.save([self.question])
+        with mock.patch.object(analysis, "analyze_question", return_value=(result(), "")) as model:
+            response = self.edit("confirmed", True)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json["analysis_queued"])
+            self.assertEqual(model.call_count, 1)
+            q = self.saved()[0]
+            self.assertTrue(q["inputs_confirmed"])
+            self.assertFalse(q["confirmed"])
+            self.assertEqual(q["analysis_status"], "done")
+            self.edit("confirmed", True)
+            self.assertEqual(model.call_count, 1)
+
+    def test_text_edits_invalidate_confidence_and_manual_metadata_is_protected(self):
+        self.question.update(confirmed=True, inputs_confirmed=True, analysis_status="done")
+        self.save([self.question])
+        with mock.patch.object(a, "_ai_task_queue") as queue:
+            self.assertEqual(self.edit("stem", "老师修正题干").status_code, 200)
+        q = self.saved()[0]
+        self.assertNotIn("stem_confidence", q)
+        self.assertFalse(q["confirmed"])
+        self.assertFalse(q["inputs_confirmed"])
+        queue.submit.assert_not_called()
+        self.assertEqual(self.edit("method_tags", ["分类讨论", "分类讨论"]).status_code, 200)
+        q = self.saved()[0]
+        self.assertEqual(q["method_tags"], ["分类讨论"])
+        self.assertIn("method_tags", q["manual_metadata_fields"])
+
+    def test_regeneration_cannot_bypass_missing_confidence(self):
+        self.question.pop("answer_confidence")
+        self.save([self.question])
+        with mock.patch.object(a, "_ai_task_queue") as queue:
+            response = self.client.post("/exam/20/scope/regenerate", json={"question_key": "q0"},
+                                        headers={"X-CSRF-Token": "analysis-token"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("补齐", response.json["error"])
+        queue.submit.assert_not_called()
+
+    def test_a_string_confirmation_cannot_accidentally_certify_inputs(self):
+        with mock.patch.object(a, "_ai_task_queue") as queue:
+            response = self.edit("confirmed", "false")
+        self.assertEqual(response.status_code, 400)
+        queue.submit.assert_not_called()
+        self.assertNotIn("inputs_confirmed", self.saved()[0])
+
+    def test_slow_analysis_does_not_overwrite_a_concurrent_answer_edit(self):
+        def changing_answer(*args, **kwargs):
+            q = self.saved()[0]
+            q["answer"] = "老师修正后的答案"
+            analysis.mark_edited(q, "answer")
+            self.save([q])
+            return result(), ""
+        with self.app.app_context(), mock.patch.object(analysis, "analyze_question", side_effect=changing_answer):
+            db = a.get_db()
+            op = a._start_ai_operation(2, "exam_analysis", "model-test", resource_key="exam:20")
+            db.execute("UPDATE ai_operations SET exam_id=20 WHERE id=?", (op["id"],))
+            db.commit()
+            summary = a._exam_analyze_ready(db, op, 20, "paper.pdf", "answers.pdf", ("url", "test-key", "model-test"))
+        self.assertEqual(summary["stale"], 1)
+        q = self.saved()[0]
+        self.assertEqual(q["answer"], "老师修正后的答案")
+        self.assertNotIn("solution", q)
+        self.assertNotIn("answer_confidence", q)
+
+    def test_live_status_and_template_show_both_tag_categories_and_separate_confidence(self):
+        self.question.update(**result(), analysis_status="done", analysis_confidence=96)
+        self.save([self.question])
+        status = self.client.get("/exam/20/scope/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json["analysis_updates"][0]["method_tags"], ["等效变换", "守恒建模"])
+        html = self.client.get("/exam/20").text
+        self.assertIn('data-field="method_tags"', html)
+        self.assertIn("核心方法论", html)
+        self.assertIn("exam_analysis.js", html)
+        self.assertIn("题干 96%", html)
+        self.assertIn("答案 97%", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

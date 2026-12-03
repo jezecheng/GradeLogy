@@ -2,6 +2,12 @@
 .exam-workspace { --exam-preview-top: 72px; --exam-preview-width: clamp(440px, 34vw, 760px); }
 .exam-workspace .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .exam-workspace .card-head h2 { margin-bottom: 0; }
+.exam-analysis-state { margin-top: 8px; color: #8b4b00; }
+.exam-analysis-state[data-analysis-state="done"] { color: #18794e; }
+.exam-analysis-reason { margin-top: 4px; overflow-wrap: anywhere; }
+.exam-ocr-confidence { margin-top: 6px; line-height: 1.7; }
+.exam-workspace .tag-method { background: #f0eaff; color: #5f35a0; }
+.exam-workspace .exam-tags { margin-bottom: 8px; }
 .exam-workspace .card-head { margin-bottom: 12px; }
 .exam-attachment-hint { margin-top: 10px; }
 .exam-workspace .attachment-link[aria-expanded="true"] { background: #edf3ff; border-color: #1456f0; }

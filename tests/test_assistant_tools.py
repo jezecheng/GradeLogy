@@ -366,5 +366,131 @@ class AssistantToolsTest(unittest.TestCase):
         self.assertEqual(json.loads(text)["counts"]["not_graded"], 1)
 
 
+class AssistantReplyTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {
+            "api_url": "https://tokenhub.tencentmaas.com/v1",
+            "api_key": "test-key",
+            "model": "deepseek-v4.1-flash",
+        }
+        self.messages = [{"role": "user", "content": "怎么查看平台成绩？"}]
+
+    def test_deepseek_disables_thinking_for_all_roles(self):
+        original_cfg = dict(self.cfg)
+        for role in ("teacher", "student", "admin"):
+            with self.subTest(role=role), mock.patch.object(
+                    assistant.llm, "chat_completion",
+                    return_value=({"content": "请打开成绩页面。"}, "stop", "")) as chat:
+                result = assistant.reply(self.messages, self.cfg, 1, role=role)
+                self.assertEqual(result, ("请打开成绩页面。", [], ""))
+                payload = chat.call_args.args[2]
+                self.assertEqual(payload["thinking"], {"type": "disabled"})
+                self.assertEqual(payload["messages"][0]["content"],
+                                 assistant.SYSTEM_PROMPTS[role])
+                self.assertEqual(payload["tools"], assistant._openai_tools(role))
+                self.assertEqual(payload["max_tokens"], 1200)
+                self.assertEqual(payload["tool_choice"], "auto")
+                self.assertNotIn("reasoning_effort", payload)
+                self.assertEqual(chat.call_args.kwargs["stage"], "assistant.round.1")
+                self.assertEqual(chat.call_args.kwargs["retries"], 1)
+                self.assertEqual(chat.call_args.kwargs["timeout"], 90)
+                self.assertFalse(chat.call_args.kwargs["log_events"])
+        self.assertEqual(self.cfg, original_cfg)
+
+    def test_thinking_stays_disabled_after_tool_calls(self):
+        tool_call = {"id": "call-help", "type": "function", "function": {
+            "name": "ask_help", "arguments": '{"question":"怎么查看成绩"}'}}
+        with mock.patch.object(assistant.llm, "chat_completion", side_effect=[
+                ({"content": "", "tool_calls": [tool_call]}, "tool_calls", ""),
+                ({"content": "请打开成绩页面。"}, "stop", ""),
+        ]) as chat, mock.patch.object(
+                assistant, "call_tool", return_value='{"found":true}') as tool:
+            reply, trace, error = assistant.reply(self.messages, self.cfg, 1)
+        self.assertEqual(reply, "请打开成绩页面。")
+        self.assertEqual(error, "")
+        self.assertEqual(len(trace), 1)
+        tool.assert_called_once_with("ask_help", {"question": "怎么查看成绩"},
+                                     1, "teacher")
+        self.assertEqual(chat.call_count, 2)
+        for round_no, call in enumerate(chat.call_args_list, 1):
+            self.assertEqual(call.args[2]["thinking"], {"type": "disabled"})
+            self.assertEqual(call.kwargs["stage"], f"assistant.round.{round_no}")
+        self.assertEqual(chat.call_args.args[2]["messages"][-1], {
+            "role": "tool", "tool_call_id": "call-help", "content": '{"found":true}'})
+
+    def test_disabled_thinking_is_sent_to_provider(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.headers = {}
+        response.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "正常"}, "finish_reason": "stop"}],
+        }).encode()
+        with mock.patch.object(assistant.llm.urllib.request, "urlopen",
+                               return_value=response) as urlopen:
+            result = assistant.reply(self.messages, self.cfg, 1)
+        self.assertEqual(result, ("正常", [], ""))
+        urlopen.assert_called_once()
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, self.cfg["api_url"] + "/chat/completions")
+        self.assertEqual(json.loads(request.data)["thinking"], {"type": "disabled"})
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 90)
+
+    def test_provider_error_does_not_fall_back_to_slow_thinking(self):
+        with mock.patch.object(assistant.llm.urllib.request, "urlopen", side_effect=
+                               assistant.llm.urllib.error.URLError("connection down")) as urlopen:
+            reply, trace, error = assistant.reply(self.messages, self.cfg, 1)
+        self.assertEqual(reply, "")
+        self.assertEqual(trace, [])
+        self.assertIn("connection down", error)
+        urlopen.assert_called_once()
+        self.assertEqual(json.loads(urlopen.call_args.args[0].data)["thinking"],
+                         {"type": "disabled"})
+
+    def test_tokenhub_deepseek_versions_and_sites_disable_thinking(self):
+        cases = (
+            ("https://tokenhub.tencentmaas.com/v1", "deepseek-v4.1-flash-1017"),
+            ("https://tokenhub-intl.tencentmaas.com/v1", "deepseek/deepseek-flash"),
+            ("https://tokenhub.tencentmaas.cn/v1", "deepseek-v4-pro-0813"),
+            ("https://tokenhub-intl.tencentmaas.cn/v1", "deepseek/deepseek-v4-flash"),
+        )
+        for api_url, model in cases:
+            with self.subTest(api_url=api_url, model=model), mock.patch.object(
+                    assistant.llm, "chat_completion",
+                    return_value=({"content": "正常"}, "stop", "")) as chat:
+                cfg = dict(self.cfg, api_url=api_url, model=model)
+                assistant.reply(self.messages, cfg, 1)
+                self.assertEqual(chat.call_args.args[2]["thinking"], {"type": "disabled"})
+
+    def test_other_models_and_providers_keep_existing_parameters(self):
+        cases = (
+            (self.cfg["api_url"], "glm-5.3-flash"),
+            (self.cfg["api_url"], "minimax-m3.1-flash"),
+            ("https://api.openai.com/v1", "gpt-4o"),
+            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "deepseek-v4.1-flash"),
+            ("http://localhost:11434/v1", "deepseek-v4.1-flash"),
+            ("https://tokenhub.tencentmaas.com.example/v1", "deepseek-v4.1-flash"),
+        )
+        for api_url, model in cases:
+            with self.subTest(api_url=api_url, model=model), mock.patch.object(
+                    assistant.llm, "chat_completion",
+                    return_value=({"content": "正常"}, "stop", "")) as chat:
+                cfg = dict(self.cfg, api_url=api_url, model=model)
+                assistant.reply(self.messages, cfg, 1)
+                self.assertEqual(set(chat.call_args.args[2]), {
+                    "model", "messages", "max_tokens", "tools", "tool_choice"})
+
+    def test_non_assistant_chat_keeps_provider_thinking_defaults(self):
+        for stage in ("grading", "report", "kg_build"):
+            with self.subTest(stage=stage), mock.patch.object(
+                    assistant.llm, "chat_completion",
+                    return_value=({"content": "{}"}, "stop", "")) as chat:
+                assistant.llm.chat(
+                    self.cfg["api_url"], self.cfg["api_key"], self.cfg["model"],
+                    [{"type": "text", "text": "测试任务"}], stage=stage)
+                self.assertEqual(set(chat.call_args.args[2]), {
+                    "model", "messages", "max_tokens"})
+
+
 if __name__ == "__main__":
     unittest.main()

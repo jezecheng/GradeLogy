@@ -1,0 +1,1020 @@
+{
+  "pages": [
+    {
+      "page": 1,
+      "width": 1191,
+      "height": 1684
+    },
+    {
+      "page": 2,
+      "width": 1191,
+      "height": 1684
+    },
+    {
+      "page": 3,
+      "width": 1191,
+      "height": 1684
+    }
+  ],
+  "candidates": [
+    {
+      "id": "p1_f1",
+      "page": 1,
+      "bbox_px": [
+        232.6,
+        713.8,
+        433.6,
+        884.8
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p1_f2",
+      "page": 1,
+      "bbox_px": [
+        272.7,
+        908.3,
+        373.3,
+        939.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p1_f3",
+      "page": 1,
+      "bbox_px": [
+        606.4,
+        910.2,
+        636.4,
+        937.8
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p1_f4",
+      "page": 1,
+      "bbox_px": [
+        180.1,
+        1106.5,
+        882.3,
+        1147.1
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p1_f5",
+      "page": 1,
+      "bbox_px": [
+        484.7,
+        1168.9,
+        966.3,
+        1209.5
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p1_f6",
+      "page": 1,
+      "bbox_px": [
+        400.7,
+        1230.6,
+        822.2,
+        1304.0
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f1",
+      "page": 2,
+      "bbox_px": [
+        434.7,
+        297.6,
+        535.4,
+        333.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f2",
+      "page": 2,
+      "bbox_px": [
+        818.6,
+        297.6,
+        940.1,
+        333.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f3",
+      "page": 2,
+      "bbox_px": [
+        411.2,
+        347.3,
+        477.2,
+        408.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f4",
+      "page": 2,
+      "bbox_px": [
+        310.7,
+        422.2,
+        387.2,
+        489.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f5",
+      "page": 2,
+      "bbox_px": [
+        543.3,
+        422.2,
+        625.9,
+        489.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f6",
+      "page": 2,
+      "bbox_px": [
+        222.1,
+        438.0,
+        247.5,
+        474.0
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f7",
+      "page": 2,
+      "bbox_px": [
+        450.1,
+        438.0,
+        480.1,
+        474.0
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f8",
+      "page": 2,
+      "bbox_px": [
+        600.4,
+        515.8,
+        733.9,
+        583.3
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f9",
+      "page": 2,
+      "bbox_px": [
+        396.1,
+        609.5,
+        522.2,
+        676.9
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f10",
+      "page": 2,
+      "bbox_px": [
+        222.1,
+        625.3,
+        343.5,
+        661.3
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f11",
+      "page": 2,
+      "bbox_px": [
+        511.2,
+        889.3,
+        546.9,
+        927.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f12",
+      "page": 2,
+      "bbox_px": [
+        567.8,
+        890.5,
+        598.3,
+        926.5
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f13",
+      "page": 2,
+      "bbox_px": [
+        745.4,
+        890.5,
+        775.9,
+        926.5
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f14",
+      "page": 2,
+      "bbox_px": [
+        180.1,
+        957.0,
+        242.5,
+        984.8
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f15",
+      "page": 2,
+      "bbox_px": [
+        284.5,
+        952.2,
+        386.5,
+        989.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f16",
+      "page": 2,
+      "bbox_px": [
+        575.7,
+        952.2,
+        857.8,
+        989.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f17",
+      "page": 2,
+      "bbox_px": [
+        327.2,
+        1012.9,
+        544.8,
+        1084.9
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f18",
+      "page": 2,
+      "bbox_px": [
+        316.7,
+        1108.9,
+        347.1,
+        1144.9
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f19",
+      "page": 2,
+      "bbox_px": [
+        431.1,
+        1096.2,
+        654.7,
+        1157.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f20",
+      "page": 2,
+      "bbox_px": [
+        540.9,
+        1168.9,
+        644.4,
+        1209.5
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f21",
+      "page": 2,
+      "bbox_px": [
+        180.1,
+        1231.3,
+        514.8,
+        1271.9
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f22",
+      "page": 2,
+      "bbox_px": [
+        264.1,
+        1294.4,
+        504.2,
+        1365.0
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f23",
+      "page": 2,
+      "bbox_px": [
+        180.1,
+        1389.7,
+        210.6,
+        1425.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f24",
+      "page": 2,
+      "bbox_px": [
+        315.7,
+        1389.0,
+        627.8,
+        1426.4
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f25",
+      "page": 2,
+      "bbox_px": [
+        369.2,
+        1448.0,
+        441.2,
+        1476.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f26",
+      "page": 2,
+      "bbox_px": [
+        462.1,
+        1448.0,
+        570.2,
+        1476.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p2_f27",
+      "page": 2,
+      "bbox_px": [
+        885.7,
+        1448.0,
+        947.1,
+        1476.6
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f1",
+      "page": 3,
+      "bbox_px": [
+        369.2,
+        155.5,
+        628.8,
+        226.1
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f2",
+      "page": 3,
+      "bbox_px": [
+        327.2,
+        249.1,
+        601.9,
+        319.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f3",
+      "page": 3,
+      "bbox_px": [
+        369.2,
+        343.7,
+        754.8,
+        381.1
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f4",
+      "page": 3,
+      "bbox_px": [
+        264.1,
+        406.1,
+        367.5,
+        443.5
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f5",
+      "page": 3,
+      "bbox_px": [
+        472.7,
+        410.6,
+        576.7,
+        438.7
+      ],
+      "source_object_count": 1
+    },
+    {
+      "id": "p3_f6",
+      "page": 3,
+      "bbox_px": [
+        332.4,
+        468.2,
+        752.5,
+        724.7
+      ],
+      "source_object_count": 1
+    }
+  ],
+  "caption_anchors": [],
+  "targets": [
+    {
+      "target_id": "q0.1",
+      "source_no": "1(1)",
+      "stem": "(1)“金陵金箔”柔软轻薄，堪称“中华一绝”。拿取金箔的方法是：如图甲，用羽毛轻轻扫过纸垫，由于羽毛与纸垫的摩擦，使羽毛和纸垫带上______（选填“A.同种”或“B.异种”）电荷；再将羽毛靠近金箔，由于带电体能够______，羽毛即可将金箔吸住（如图乙）。",
+      "parent_stem": "静电现象在我们生活中很常见。",
+      "hint": "摩擦起电与带电体性质",
+      "figure_reference_hints": [
+        "如图乙",
+        "如图甲"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q0.1"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            182.6,
+            160.0,
+            194.4,
+            174.8
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            514.9,
+            799.8,
+            526.8,
+            814.5
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q0.2",
+      "source_no": "1(2)",
+      "stem": "(2)用餐巾纸摩擦一根吸管，使其带上电后放置于支架上，吸管可以绕铁支架自由转动。取一根玻璃棒，与丝绸摩擦后玻璃棒带______电荷（选填“A.正”或“B.负”）。将玻璃棒靠近带电吸管的一端时，吸管的运动情况如图所示。验电器的工作原理与这一现象的原理______（选填“A.相同”或“B.不相同”）。",
+      "parent_stem": "静电现象在我们生活中很常见。",
+      "hint": "电荷间作用与验电器原理",
+      "figure_reference_hints": [
+        "如图"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q0.2"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            182.6,
+            160.0,
+            194.4,
+            174.8
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            514.9,
+            799.8,
+            526.8,
+            814.5
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q0.3",
+      "source_no": "1(3)",
+      "stem": "(3)（多选）静电在工业和生活中具有很多重要的应用，但有时也会带来很多麻烦，下列属于防止静电危害的是（ ）\nA.静电释放器\nB.静电复印\nC.汽车车尾铁链\nD.静电喷漆",
+      "parent_stem": "静电现象在我们生活中很常见。",
+      "hint": "防止静电危害",
+      "figure_reference_hints": [
+        "汽车车尾铁链",
+        "静电喷漆",
+        "静电复印",
+        "静电释放器"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q0.3"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            182.6,
+            160.0,
+            194.4,
+            174.8
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "1.",
+          "bbox_px": [
+            514.9,
+            799.8,
+            526.8,
+            814.5
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q1.4",
+      "source_no": "2(4)",
+      "stem": "(4)在收音机中有一种叫电位器的变阻器，电位器的外形及其内部构造如图所示，图中A、B、C三个焊接点相当于变阻器的三个接线柱，使用电位器时，将______两点接入电路，当滑片顺时针旋动时，电位器接入电路电阻变小。",
+      "parent_stem": "电是科技运转的脉搏，也是生活舒适便捷的基石，无可替代。",
+      "hint": "电位器结构与变阻原理",
+      "figure_reference_hints": [
+        "如图"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q1.4"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            180.5,
+            331.7,
+            194.4,
+            346.4
+          ]
+        },
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            447.9,
+            1517.5,
+            461.8,
+            1532.3
+          ]
+        },
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            275.8,
+            160.0,
+            289.7,
+            174.8
+          ]
+        },
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            433.9,
+            846.6,
+            447.8,
+            861.3
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            310.9,
+            799.8,
+            324.8,
+            814.5
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q2.2",
+      "source_no": "3(2)",
+      "stem": "(2)请在右图中画出：放出相同热量时，煤油的温度随时间变化的大致图像。",
+      "parent_stem": "我国北方地区主要依赖水循环系统实现供暖。",
+      "hint": "温度-时间图像绘制",
+      "figure_reference_hints": [
+        "右图"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q2.2"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "3.",
+          "bbox_px": [
+            181.0,
+            628.2,
+            194.4,
+            642.9
+          ]
+        },
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "3.",
+          "bbox_px": [
+            345.2,
+            160.0,
+            358.7,
+            174.8
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "3.",
+          "bbox_px": [
+            609.1,
+            799.8,
+            622.5,
+            814.5
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q4",
+      "source_no": "5",
+      "stem": "如图甲所示的电路，电源电压恒定不变，$R_1=30Ω$，滑动变阻器 $R_2$ 标有“20Ω 2A”字样。当闭合开关S，并将滑动变阻器 $R_2$ 的滑片P移动到某一位置时，测得通过 $R_1$ 的电流为0.2A，电流表 $A_2$ 的示数如图乙所示。求：",
+      "parent_stem": "",
+      "hint": "电路分析与电功率计算",
+      "figure_reference_hints": [
+        "如图乙",
+        "如图甲"
+      ],
+      "subquestion_context": [
+        {
+          "no": "(1)",
+          "stem": "(1)电源电压 $U$；"
+        },
+        {
+          "no": "(2)",
+          "stem": "(2)通过电阻 $R_2$ 的电流 $I_2$；"
+        },
+        {
+          "no": "(3)",
+          "stem": "(3)在确保电路安全的情况下，电路消耗的最大总功率 $P_{max}$。"
+        }
+      ],
+      "applies_to": [
+        "q4.1",
+        "q4.2",
+        "q4.3"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "5.",
+          "bbox_px": [
+            181.1,
+            1330.6,
+            194.4,
+            1345.1
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q5",
+      "source_no": "6",
+      "stem": "（多选）如图所示的电路中，电源电压保持不变，当开关S由断开到闭合时，下列判断正确的是（ ）\nA.电压表的示数变大\nB.电流表的示数变大\nC.电压表与电流表示数的比值不变\nD.电压表与电流表示数的比值变小",
+      "parent_stem": "",
+      "hint": "动态电路分析",
+      "figure_reference_hints": [
+        "如图"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q5"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "6.",
+          "bbox_px": [
+            181.0,
+            206.9,
+            194.4,
+            221.6
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q6",
+      "source_no": "7",
+      "stem": "恰当运用科学方法可深刻理解物理概念。",
+      "parent_stem": "",
+      "hint": "等效电阻与科学方法",
+      "figure_reference_hints": [
+        "图（a）",
+        "图（b）"
+      ],
+      "subquestion_context": [
+        {
+          "no": "(1)",
+          "stem": "(1)在电源电压相等时，若观察到图（b）中电流表的示数与图（a）中电流表的示数______时，就说明R为$R_1$、$R_2$的等效电阻，用到的科学方法是______法。"
+        },
+        {
+          "no": "(2)",
+          "stem": "(2)根据欧姆定律和并联电路中电流、电压的特点，推导图中R与$R_1$、$R_2$之间的关系：______"
+        }
+      ],
+      "applies_to": [
+        "q6.1",
+        "q6.2"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "7.",
+          "bbox_px": [
+            180.9,
+            254.0,
+            194.4,
+            268.4
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q7.1",
+      "source_no": "8(1)",
+      "stem": "(1)他们先接入10Ω的电阻探究“电流与电压的关系”。当电压表的示数为2.8V时，电流表示数如图（b）所示为______A；实验小组记录的数据见下表，小黄分析了数据后，指出有一组数据不符合滑动变阻器接入阻值范围的实际，这组数据对应的实验次序是______。分析正确的数据，可得出结论：______\n实验次序 1 2 3 4 5 6\n电压U/V 1.0 1.4 2.0 2.4 2.8 3.0\n电流I/A 0.10 0.14 0.20 0.24 ______ 0.30",
+      "parent_stem": "欧姆定律得出是19世纪电学研究的重要突破，核心是德国物理学家欧姆通过系统实验推导得出。\n某小组同学重温了欧姆的探究之路，他们在“探究电流与电压、电阻的关系”的实验中，选用5Ω、10Ω、15Ω、20Ω、25Ω五个定值电阻，电压恒为6V的电源，“40Ω，1A”的滑动变阻器等器材，设计了如图（a）所示的实验电路。",
+      "hint": "电流与电压关系及数据分析",
+      "figure_reference_hints": [
+        "如图（a）",
+        "如图（b）"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q7.1"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "8.",
+          "bbox_px": [
+            181.4,
+            753.0,
+            194.4,
+            767.7
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q7.2",
+      "source_no": "8(2)",
+      "stem": "(2)接着小陈用同一个电路来探究“电流与电阻的关系”，她将5Ω、10Ω、15Ω、20Ω、25Ω这五个定值电阻$R_0$分别接入电路。\n①实验中控制电阻两端的电压为2.0V不变。她用5Ω的电阻完成实验后，断开开关，换上10Ω的电阻，再将滑动变阻器滑片移至连入阻值______处，闭合开关后，再调节滑动变阻器使电阻两端的电压为______V。本次实验滑动变阻器连入电路的电阻与上次相比______（选填“A.变大”“B.变小”或“C.不变”）。\n②小陈发现当接入25Ω的电阻时，无论怎样调节滑片，电压表的示数都无法达到2.0V，为了完成实验，她可以适当地______（选填“A.增大”或“B.减小”）电源电压。",
+      "parent_stem": "欧姆定律得出是19世纪电学研究的重要突破，核心是德国物理学家欧姆通过系统实验推导得出。\n某小组同学重温了欧姆的探究之路，他们在“探究电流与电压、电阻的关系”的实验中，选用5Ω、10Ω、15Ω、20Ω、25Ω五个定值电阻，电压恒为6V的电源，“40Ω，1A”的滑动变阻器等器材，设计了如图（a）所示的实验电路。",
+      "hint": "电流与电阻关系及控制变量",
+      "figure_reference_hints": [
+        "如图（a）"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q7.2"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "8.",
+          "bbox_px": [
+            181.4,
+            753.0,
+            194.4,
+            767.7
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q8",
+      "source_no": "9",
+      "stem": "学校物理实践小组设计了一种工程上的压力测量装置来检测重力。其原理如图甲所示，电路中电源电压恒为9V，电压表的量程为0~3V，轻质绝缘的压力检测板M与力敏电阻$R_力$相连，$R_力$的阻值与压力F的关系如图乙所示。（已知：检测板不受压力时，电压表示数为1V），求：",
+      "parent_stem": "",
+      "hint": "力敏电阻与电表改装",
+      "figure_reference_hints": [
+        "如图乙",
+        "如图甲"
+      ],
+      "subquestion_context": [
+        {
+          "no": "(1)",
+          "stem": "(1)检测板不受压力时，电路中的电流为多少？"
+        },
+        {
+          "no": "(2)",
+          "stem": "(2)定值电阻$R_0$的阻值为多少？"
+        },
+        {
+          "no": "(3)",
+          "stem": "(3)在不改变电源电压和电压表量程的情况下，小怡认为该装置无法测量700N重的小韩，请通过计算说明原因，并计算出该装置能测量的最大重力。"
+        }
+      ],
+      "applies_to": [
+        "q8.1",
+        "q8.2",
+        "q8.3"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "9.",
+          "bbox_px": [
+            180.9,
+            901.1,
+            194.4,
+            915.9
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q9.1",
+      "source_no": "10(1)",
+      "stem": "(1)连接的电路如图1所示，图中有一根导线未连接，请用笔线代替导线在图中连接。连接后要求：滑片P向左移动，电压表示数变大。（用铅笔在答题纸的相应位置连线）",
+      "parent_stem": "小华做“用电流表、电压表测电阻”实验，现有两节新干电池、待测电阻Rx、电流表、电压表、滑动变阻器、开关以及导线若干。",
+      "hint": "实物电路连接",
+      "figure_reference_hints": [
+        "如图1"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q9.1"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "10.",
+          "bbox_px": [
+            182.6,
+            589.0,
+            205.0,
+            603.8
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q9.3",
+      "source_no": "10(3)",
+      "stem": "(3)排除故障后，小华按照正确操作步骤重新实验，闭合开关，发现电压表、电流表指针偏离零刻度线角度相同；移动滑片到某一位置，电压表、电流表示数如图2所示；滑片从一端移动到另一端，电流表示数变化范围为0.20~0.58A。\n序号 电压/V 电流/A 电阻/Ω 电阻平均值/Ω\n1 ③ 0.20 …… \n2 ① ② …… ……\n3 ④ 0.58 ……\n（I）根据以上信息，上表序号2中①处电压为______V，②处电流为______A；\n（II）请根据以上信息，通过计算推导序号③和序号④处的电压______，______。",
+      "parent_stem": "小华做“用电流表、电压表测电阻”实验，现有两节新干电池、待测电阻Rx、电流表、电压表、滑动变阻器、开关以及导线若干。",
+      "hint": "实验数据与数据处理",
+      "figure_reference_hints": [
+        "如图2"
+      ],
+      "subquestion_context": [],
+      "applies_to": [
+        "q9.3"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "10.",
+          "bbox_px": [
+            182.6,
+            589.0,
+            205.0,
+            603.8
+          ]
+        }
+      ]
+    },
+    {
+      "target_id": "q1.1",
+      "source_no": "2(1)",
+      "stem": "(1)家庭照明电路电压为______V，家用空调与电视机之间是______联连接的；若关掉正在工作的空调，家庭电路中的等效电阻将______（选填“变大”、“变小”或“不变”）；风扇工作时将电能主要转化为______能，家庭电路中测量消耗电能的仪器是______。",
+      "parent_stem": "电是科技运转的脉搏，也是生活舒适便捷的基石，无可替代。",
+      "hint": "家庭电路连接与能量转化",
+      "figure_reference_hints": [],
+      "subquestion_context": [],
+      "applies_to": [
+        "q1.1"
+      ],
+      "pdf_text_anchors": [
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            180.5,
+            331.7,
+            194.4,
+            346.4
+          ]
+        },
+        {
+          "page": 1,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            447.9,
+            1517.5,
+            461.8,
+            1532.3
+          ]
+        },
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            275.8,
+            160.0,
+            289.7,
+            174.8
+          ]
+        },
+        {
+          "page": 2,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            433.9,
+            846.6,
+            447.8,
+            861.3
+          ]
+        },
+        {
+          "page": 3,
+          "kind": "answer_question_heading",
+          "text": "2.",
+          "bbox_px": [
+            310.9,
+            799.8,
+            324.8,
+            814.5
+          ]
+        }
+      ]
+    }
+  ]
+}

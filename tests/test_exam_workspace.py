@@ -178,6 +178,12 @@ class ExamWorkspaceTest(unittest.TestCase):
         candidates = json.loads(after.pop("scope_candidates"))
         original_candidates = json.loads(before.pop("scope_candidates"))
         self.assertEqual(candidates[0].pop("stem_image"), filename)
+        self.assertEqual(candidates[0].pop("stem_image_source"), "manual")
+        self.assertEqual(candidates[0].pop("stem_image_meta"), {"status": "manual"})
+        self.assertFalse(candidates[0].pop("confirmed"))
+        self.assertFalse(candidates[0].pop("inputs_confirmed"))
+        self.assertEqual(candidates[0].pop("analysis_status"), "waiting")
+        self.assertIn("确认", candidates[0].pop("analysis_reason"))
         self.assertEqual(candidates, original_candidates)
         self.assertEqual(after, before)
         with self.app.app_context():

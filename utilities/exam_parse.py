@@ -15,6 +15,7 @@
 import logging
 
 from . import llm
+from .exam_analysis import confidence
 from .pdfgrade import _file_parts, MAX_STEM_CHARS
 
 log = logging.getLogger("gradelogy.exam_parse")
@@ -30,9 +31,9 @@ EXAM_SCOPE_SPLIT_PROMPT = (
     "请只依据试卷页面识别题目，不要依赖答案页面的推断。\n"
     "请只输出 JSON，不要输出解释或代码块标记：\n"
     '{"questions":[{"no":"原卷大题号","hint":"这题考查什么（不超过 20 字）",'
-    '"stem":"母题题干（不含各小问正文）","subquestions":['
+    '"stem":"母题题干（不含各小问正文）","stem_confidence":95,"needs_image":false,"subquestions":['
     '{"no":"原卷小问题号","hint":"小问考查什么（不超过 20 字）",'
-    '"stem":"该小问题干"}]}]}\n'
+    '"stem":"该小问题干","stem_confidence":95,"needs_image":false}]}]}\n'
     "规则：\n"
     "1. 按试卷的大题顺序列出题目；模型须区分母题公共题干和每个独立小问。\n"
     "2. 没有小问的大题留空 subquestions，整道题作为一个独立批改项。\n"
@@ -43,7 +44,12 @@ EXAM_SCOPE_SPLIT_PROMPT = (
     "6. 如果试卷 PDF 同时包含题干和答案区，只提取题干文字，答案/解答/解析一律跳过。\n"
     "7. 化学式、离子式、数学式用轻量 LaTeX，用一对 $ 包裹，"
     "例如 $F=ma$、$P=UI$、$\\rho=\\frac{m}{V}$、$\\mathrm{CO_3^{2-}}$；纯文字不要加 $。\n"
-    "8. 每个 stem 控制在 600 字以内；超长时压缩重复描述，但条件、数据及各小问正文不得省略。"
+    "8. 每个 stem 控制在 600 字以内；超长时压缩重复描述，但条件、数据及各小问正文不得省略。\n"
+    "9. 每个母题和小问都返回 stem_confidence（0-100 整数），只评估文字、公式、题号及条件提取的完整准确程度，"
+    "不是解题能力或配图关联信心。看不清或遗漏条件时降低信心，不要默认给高分。"
+    "needs_image 表示该母题/小问是否依赖真实的图形、照片或图表；母题共用图也须标记，不把公式碎片当图。\n"
+    "10. 必须逐页核对跨页续题：下一页页首只有（4）等小问号时，归入上一页尚未结束的母题，"
+    "不要漏掉，也不要归入其下方的新大题；以实际题号和题干内容共同确认。"
 )
 
 EXAM_SCOPE_COMBINED_PROMPT = (
@@ -52,9 +58,9 @@ EXAM_SCOPE_COMBINED_PROMPT = (
     "忽略答案区的任何文字（包括「答案：」「解答：」「解析：」「参考答案」等标识后的内容）。\n"
     "请只输出 JSON，不要输出解释或代码块标记：\n"
     '{"questions":[{"no":"原卷大题号","hint":"这题考查什么（不超过 20 字）",'
-    '"stem":"母题题干（不含各小问正文）","subquestions":['
+    '"stem":"母题题干（不含各小问正文）","stem_confidence":95,"needs_image":false,"subquestions":['
     '{"no":"原卷小问题号","hint":"小问考查什么（不超过 20 字）",'
-    '"stem":"该小问题干"}]}]}\n'
+    '"stem":"该小问题干","stem_confidence":95,"needs_image":false}]}]}\n'
     "规则：\n"
     "1. 按试卷的大题顺序列出题目；模型须区分母题公共题干和每个独立小问。\n"
     "2. 没有小问的大题留空 subquestions，整道题作为一个独立批改项。\n"
@@ -67,7 +73,12 @@ EXAM_SCOPE_COMBINED_PROMPT = (
     "但如果 A/B/C/D 后面跟着的是标准答案（如「答案：C」或「A. 正确答案是……」），这是答案区，跳过。\n"
     "7. 化学式、离子式、数学式用轻量 LaTeX，用一对 $ 包裹，"
     "例如 $F=ma$、$P=UI$、$\\rho=\\frac{m}{V}$、$\\mathrm{CO_3^{2-}}$；纯文字不要加 $。\n"
-    "8. 每个 stem 控制在 600 字以内；超长时压缩重复描述，但条件、数据及各小问正文不得省略。"
+    "8. 每个 stem 控制在 600 字以内；超长时压缩重复描述，但条件、数据及各小问正文不得省略。\n"
+    "9. 每个母题和小问都返回 stem_confidence（0-100 整数），只评估文字、公式、题号及条件提取的完整准确程度，"
+    "不是解题能力或配图关联信心。看不清或遗漏条件时降低信心，不要默认给高分。"
+    "needs_image 表示该母题/小问是否依赖真实的图形、照片或图表；母题共用图也须标记，不把公式碎片当图。\n"
+    "10. 必须逐页核对跨页续题：页首只有小问号时，归入上一页尚未结束的母题，不得漏问；"
+    "同时继续区分题干区和答案区。"
 )
 
 
@@ -194,20 +205,25 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
     #    分开模式：如果传了 answer_pdf，也附上答案页让 AI 知道题号位置（不依赖答案内容）
     content = [{"type": "text", "text": prompt},
                {"type": "text", "text": f"考试试卷，共 {len(parts)} 页："}]
-    content += parts
+    page_numbers = sorted(set(pages)) if pages and len(set(pages)) == len(parts) else list(range(1, len(parts) + 1))
+    for page_no, part in zip(page_numbers, parts):
+        content += [{"type": "text", "text": f"【考试试卷原 PDF 第 {page_no} 页】"}, part]
 
     if mode == "split" and answer_pdf:
         answer_parts, aerr = _file_parts(answer_pdf, "教师版答案")
         if not aerr:
             content.append({"type": "text", "text": f"\n教师版答案（仅用于辅助定位题号，不要把答案文字塞进题干），共 {len(answer_parts)} 页："})
-            content += answer_parts
+            for page_no, part in enumerate(answer_parts, 1):
+                content += [{"type": "text", "text": f"【教师版答案原 PDF 第 {page_no} 页】"}, part]
 
     # 4. 调 AI
     reply, finish, err = llm.chat(api_url, api_key, model, content,
                                   max_tokens=max_tokens, timeout=120, retries=1,
-                                  usage_hook=usage_hook)
+                                  usage_hook=usage_hook, stage="exam_scope_text")
     if err:
         return None, f"AI 分析失败：{err}"
+    if finish == "length":
+        return None, "AI 题目识别输出被截断，请减少范围后重试。"
 
     # 5. 解析 JSON
     data = llm.extract_json(reply)
@@ -242,7 +258,9 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
                     "parent_no": str(parent_index),
                     "hint": str(part.get("hint", "")).strip(),
                     "stem": part_stem,
-                    "needs_image": needs_img,
+                    "stem_confidence": confidence(part.get("stem_confidence")) if
+                                       len(str(part.get("stem") or "")) <= MAX_STEM_CHARS else None,
+                    "needs_image": needs_img or part.get("needs_image") is True,
                     "image_type": img_type,
                 })
         # 对于无小问的母题也检测图片需求
@@ -254,9 +272,11 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
             "max": _as_num(q.get("max"), 0.0),
             "hint": str(q.get("hint", "")).strip(),
             "stem": parent_stem,
+            "stem_confidence": confidence(q.get("stem_confidence")) if
+                               len(str(q.get("stem") or "")) <= MAX_STEM_CHARS else None,
             "subquestions": subs,
-            "needs_image": needs_img if not subs else False,  # 有小问时母题不单独标记
-            "image_type": img_type if not subs else "",
+            "needs_image": needs_img or q.get("needs_image") is True,
+            "image_type": img_type,
         })
 
     if not out:
@@ -266,32 +286,23 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
 
 
 # ---------------------------------------------------------------------------
-# 答案提取与标签生成 prompt
+# 答案文字提取；完整教学分析在附图完成后单独进行
 # ---------------------------------------------------------------------------
 
 EXAM_ANSWER_EXTRACT_PROMPT = (
     "你是阅卷助理。附件 1 是教师版标准答案的整页扫描图；附件 2 是已识别的题目结构（JSON）。\n"
-    "请根据答案 PDF，为每道题目提取标准答案、解题思路、方法、知识点和难度。\n"
+    "请根据答案 PDF，为每道题目提取标准答案文字并评估文字识别信心。不要在本阶段生成难度、解题步骤或标签。\n"
     "请只输出 JSON，不要输出解释或代码块标记：\n"
     '{"answers":[{"key":"题目key","answer":"标准答案文字",'
-    '"solution":"解题思路/步骤（简洁描述关键步骤）",'
-    '"method":"解题方法（如：公式法、图解法、排除法等）",'
-    '"tags":["知识点1","知识点2"],'
-    '"difficulty":3,'
-    '"confidence":85,'
-    '"needs_image":false,'
-    '"image_type":""}]}\n'
+    '"answer_confidence":95,"answer_needs_image":false,"answer_image_type":""}]}\n'
     "规则：\n"
     "1. key 必须与输入的题目结构中的 key 完全一致，确保答案能正确匹配到题目。\n"
     "2. answer：逐字提取标准答案，选择题只填字母（如 C），填空题填完整答案，计算题写出最终结果。\n"
-    "3. solution：用 1-3 句话概括解题的关键步骤或思路，不要写完整解答过程。\n"
-    "4. method：用简短词语描述解题方法，如「代入法」「公式 P=UI」「受力分析」「排除法」等。\n"
-    "5. tags：提取 1-3 个核心知识点，如「欧姆定律」「摩擦起电」「能量守恒」，不要太泛也不要太细。\n"
-    "6. difficulty：1-5 的整数评估难度，1=基础 2=较易 3=中等 4=较难 5=困难。\n"
-    "7. confidence：0-100 的整数，表示你对提取结果的信心。如果题目或答案严重依赖图片（如电路图、实验装置图、几何图形）而图片信息不完整，信心应该很低（<50）。\n"
-    "8. needs_image：布尔值，如果题目或答案严重依赖图片才能理解（如「如图所示」「根据图中」「观察下图」），设为 true。\n"
-    "9. image_type：如果 needs_image 为 true，描述需要的图片类型，如「电路图」「实验装置图」「几何图形」「化学仪器图」「函数图像」等。\n"
-    "10. 如果答案 PDF 中找不到某题的答案，该题的 answer 填空字符串，confidence 设为 0。\n"
+    "3. answer_confidence：0-100 整数，只评价标准答案文字、公式及题目匹配的完整准确程度，不是解题建议或配图信心。\n"
+    "4. answer_needs_image：只有标准答案本身含必要图形（如画图答案、作图解析）时设为 true；"
+    "不能因为题干提到如图就认为答案必须附图。answer_image_type 描述该答案图类型。\n"
+    "5. 纯文字、数值、公式或选项答案的 answer_needs_image=false；不要把公式碎片当附图。\n"
+    "10. 如果答案 PDF 中找不到某题的答案，该题的 answer 填空字符串，answer_confidence 设为 0。\n"
     "11. 有小问的大题，只为每个小问（subquestions）生成答案，母题本身不需要单独的答案条目。\n"
     "12. 化学式、数学式用 LaTeX，用 $ 包裹，如 $F=ma$、$\\rho=\\frac{m}{V}$。"
 )
@@ -307,8 +318,8 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
         其他参数同 exam_scope_parse
 
     返回 answers_dict 结构：
-        {"q0.1": {"answer": "...", "solution": "...", "method": "...",
-                  "tags": [...], "difficulty": 3}, ...}
+        {"q0.1": {"answer": "...", "answer_confidence": 95,
+                   "answer_needs_image": False, "answer_image_type": ""}, ...}
     """
     import json as _json
 
@@ -330,13 +341,17 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
                 keys_to_extract.append({
                     "key": sub["key"],
                     "no": sub.get("no", ""),
-                    "stem": sub.get("stem", "")[:200]  # 截断避免太长
+                    "source_no": sub.get("source_no", ""),
+                    "parent_source_no": q.get("source_no", q.get("no", "")),
+                    "parent_stem": q.get("stem", "")[:MAX_STEM_CHARS],
+                    "stem": sub.get("stem", "")[:MAX_STEM_CHARS]
                 })
         else:
             keys_to_extract.append({
                 "key": q["key"],
                 "no": q.get("no", ""),
-                "stem": q.get("stem", "")[:200]
+                "source_no": q.get("source_no", ""),
+                "stem": q.get("stem", "")[:MAX_STEM_CHARS]
             })
 
     questions_json = _json.dumps(keys_to_extract, ensure_ascii=False, indent=2)
@@ -345,15 +360,18 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
         {"type": "text", "text": EXAM_ANSWER_EXTRACT_PROMPT},
         {"type": "text", "text": f"教师版答案，共 {len(parts)} 页："}
     ]
-    content += parts
+    for page_no, part in enumerate(parts, 1):
+        content += [{"type": "text", "text": f"【教师版答案本次输入第 {page_no} 页】"}, part]
     content.append({"type": "text", "text": f"\n已识别的题目结构（请按 key 匹配）：\n{questions_json}"})
 
     # 3. 调 AI
     reply, finish, err = llm.chat(api_url, api_key, model, content,
                                   max_tokens=max_tokens, timeout=120, retries=1,
-                                  usage_hook=usage_hook)
+                                  usage_hook=usage_hook, stage="exam_answer_extract")
     if err:
         return None, f"AI 分析失败：{err}"
+    if finish == "length":
+        return None, "AI 答案文字输出被截断，请减少题目数量后重试。"
 
     # 4. 解析 JSON
     data = llm.extract_json(reply)
@@ -373,25 +391,18 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
             continue
         
         # 提取信心指数
-        confidence = item.get("confidence", 80)
-        if isinstance(confidence, (int, float)):
-            confidence = max(0, min(100, int(confidence)))
-        else:
-            confidence = 80
+        answer_confidence = confidence(item.get("answer_confidence"))
         
         # 提取图片需求
-        needs_image = bool(item.get("needs_image", False))
-        image_type = str(item.get("image_type", "")).strip() if needs_image else ""
+        needs_image = item.get("answer_needs_image") is True
+        image_type = str(item.get("answer_image_type", "")).strip() if needs_image else ""
         
         answers_dict[key] = {
             "answer": str(item.get("answer", "")).strip(),
-            "solution": str(item.get("solution", "")).strip(),
-            "method": str(item.get("method", "")).strip(),
-            "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
-            "difficulty": int(item.get("difficulty", 3)) if isinstance(item.get("difficulty"), (int, float)) else 3,
-            "confidence": confidence,
-            "needs_image": needs_image,
-            "image_type": image_type,
+            "answer_confidence": answer_confidence,
+            "confidence": answer_confidence,
+            "answer_needs_image": needs_image,
+            "answer_image_type": image_type,
             "ai_generated": True,  # 标记为 AI 生成
         }
 

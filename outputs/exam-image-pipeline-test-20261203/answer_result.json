@@ -1,0 +1,123 @@
+{
+  "elapsed_seconds": 31.24,
+  "summary": {
+    "attached": 2,
+    "pending": 0,
+    "manual_preserved": 0,
+    "stale_skipped": 0,
+    "failed": 0
+  },
+  "result": {
+    "side": "answer",
+    "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc",
+    "matches": [
+      {
+        "key": "q2.2",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "plot",
+        "candidate_ids": [
+          "p1_f1"
+        ],
+        "regions": [
+          {
+            "page": 1,
+            "box": [
+              0.193619,
+              0.422684,
+              0.172124,
+              0.103919
+            ]
+          }
+        ],
+        "evidence": "第3题(2)画图答案，红框位于(2)处，为温度-时间坐标曲线（标水、煤油）。",
+        "context_signature": "0d88639509b1c4c4c8e530ec1cd85cbe9fcddeb03e8926e2f70a392be08acfef"
+      },
+      {
+        "key": "q9.1",
+        "status": "matched",
+        "confidence": 95,
+        "kind": "circuit",
+        "candidate_ids": [
+          "p3_f6"
+        ],
+        "regions": [
+          {
+            "page": 3,
+            "box": [
+              0.277414,
+              0.276841,
+              0.356087,
+              0.154691
+            ]
+          }
+        ],
+        "evidence": "第10题(1)实物电路连接图，红框位于“10.共8分（1）”答案处，含Rx、电表及滑动变阻器。",
+        "context_signature": "2e738c6bfe4f1b9898f95613749b121773f5a8726fc5c3ff04fa3a777500ebb1"
+      }
+    ],
+    "not_needed_keys": [
+      "q0.1",
+      "q0.2",
+      "q0.3",
+      "q1.1",
+      "q1.2",
+      "q1.3",
+      "q1.4",
+      "q2.1",
+      "q2.3",
+      "q3.1",
+      "q3.2",
+      "q3.3",
+      "q4.1",
+      "q4.2",
+      "q4.3",
+      "q5",
+      "q6.1",
+      "q6.2",
+      "q7.1",
+      "q7.2",
+      "q8.1",
+      "q8.2",
+      "q8.3",
+      "q9.2",
+      "q9.3"
+    ],
+    "candidate_count": 39,
+    "native_image_count": 39,
+    "input_pages": 3,
+    "request_count": 1,
+    "ignored_formula_count": 36,
+    "warnings": [],
+    "rejected_count": 0
+  },
+  "events": [
+    {
+      "status": "running",
+      "http_status": null,
+      "model": "deepseek-v4.1-flash-1017",
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "latency_ms": null,
+      "finish_reason": ""
+    },
+    {
+      "status": "success",
+      "http_status": 200,
+      "model": "deepseek-v4.1-flash-1017",
+      "prompt_tokens": 12202,
+      "completion_tokens": 6291,
+      "latency_ms": 31075,
+      "finish_reason": "stop"
+    }
+  ],
+  "progress": [
+    "答案：已读取第 1/3 页，发现 6 个图片候选",
+    "答案：已读取第 2/3 页，发现 27 个图片候选",
+    "答案：已读取第 3/3 页，发现 6 个图片候选",
+    "答案：正在匹配 39 个图片候选，并排除公式碎片",
+    "答案：匹配到 2 处附图，排除 36 个公式图片碎片",
+    "题目 3.2：95% 配图信心，已自动附加答案图片",
+    "题目 10.1：95% 配图信心，已自动附加答案图片"
+  ]
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "status": "running",
+    "attempt": 1,
+    "model": "deepseek-v4.1-flash-1017",
+    "http_status": null,
+    "finish_reason": "",
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "reasoning_tokens": null,
+    "latency_ms": null,
+    "error": ""
+  },
+  {
+    "status": "success",
+    "attempt": 1,
+    "model": "deepseek-v4.1-flash-1017",
+    "http_status": 200,
+    "finish_reason": "stop",
+    "prompt_tokens": 10974,
+    "completion_tokens": 4020,
+    "reasoning_tokens": 3060,
+    "latency_ms": 26823,
+    "error": ""
+  }
+]

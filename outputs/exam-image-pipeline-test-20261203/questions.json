@@ -1,0 +1,918 @@
+[
+  {
+    "key": "q0",
+    "no": "1",
+    "source_no": "1",
+    "max": 0.0,
+    "hint": "静电现象",
+    "stem": "静电现象在我们生活中很常见。",
+    "subquestions": [
+      {
+        "key": "q0.1",
+        "no": "1.1",
+        "source_no": "(1)",
+        "parent_key": "q0",
+        "parent_no": "1",
+        "hint": "摩擦起电与带电体性质",
+        "stem": "(1)“金陵金箔”柔软轻薄，堪称“中华一绝”。拿取金箔的方法是：如图甲，用羽毛轻轻扫过纸垫，由于羽毛与纸垫的摩擦，使羽毛和纸垫带上______（选填“A.同种”或“B.异种”）电荷；再将羽毛靠近金箔，由于带电体能够______，羽毛即可将金箔吸住（如图乙）。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_fc99cf4725c0092ae77d4bce.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 96,
+          "evidence": "第1(1)题文字下方的 p1_f1 为羽毛扫纸垫吸金箔实验的图甲、图乙。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 1,
+          "regions": [
+            {
+              "page": 1,
+              "box": [
+                0.25827,
+                0.227969,
+                0.483375,
+                0.067399
+              ]
+            }
+          ],
+          "kind": "diagram",
+          "candidate_ids": [
+            "p1_f1"
+          ],
+          "status": "attached"
+        }
+      },
+      {
+        "key": "q0.2",
+        "no": "1.2",
+        "source_no": "(2)",
+        "parent_key": "q0",
+        "parent_no": "1",
+        "hint": "电荷间作用与验电器原理",
+        "stem": "(2)用餐巾纸摩擦一根吸管，使其带上电后放置于支架上，吸管可以绕铁支架自由转动。取一根玻璃棒，与丝绸摩擦后玻璃棒带______电荷（选填“A.正”或“B.负”）。将玻璃棒靠近带电吸管的一端时，吸管的运动情况如图所示。验电器的工作原理与这一现象的原理______（选填“A.相同”或“B.不相同”）。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_74560506050f626476962237.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 95,
+          "evidence": "第1(2)题右侧的 p1_f2 为吸管支架与玻璃棒靠近吸管的实验图。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 1,
+          "regions": [
+            {
+              "page": 1,
+              "box": [
+                0.687406,
+                0.31538,
+                0.242401,
+                0.091746
+              ]
+            }
+          ],
+          "kind": "diagram",
+          "candidate_ids": [
+            "p1_f2"
+          ],
+          "status": "attached"
+        }
+      },
+      {
+        "key": "q0.3",
+        "no": "1.3",
+        "source_no": "(3)",
+        "parent_key": "q0",
+        "parent_no": "1",
+        "hint": "防止静电危害",
+        "stem": "(3)（多选）静电在工业和生活中具有很多重要的应用，但有时也会带来很多麻烦，下列属于防止静电危害的是（ ）\nA.静电释放器\nB.静电复印\nC.汽车车尾铁链\nD.静电喷漆",
+        "needs_image": true,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_4cc7eb127a92d05cb81a9c12.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 95,
+          "evidence": "第1(3)题选项 A-D 对应 p1_f3 至 p1_f6 四幅照片，框外有对应选项名称。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 1,
+          "regions": [
+            {
+              "page": 1,
+              "box": [
+                0.069773,
+                0.48747,
+                0.774727,
+                0.124169
+              ]
+            }
+          ],
+          "kind": "photo",
+          "candidate_ids": [
+            "p1_f3",
+            "p1_f4",
+            "p1_f5",
+            "p1_f6"
+          ],
+          "status": "attached"
+        }
+      }
+    ],
+    "needs_image": false,
+    "image_type": "",
+    "stem_image_meta": {
+      "status": "not_needed",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+    }
+  },
+  {
+    "key": "q1",
+    "no": "2",
+    "source_no": "2",
+    "max": 0.0,
+    "hint": "家庭电路与欧姆定律",
+    "stem": "电是科技运转的脉搏，也是生活舒适便捷的基石，无可替代。",
+    "subquestions": [
+      {
+        "key": "q1.1",
+        "no": "2.1",
+        "source_no": "(1)",
+        "parent_key": "q1",
+        "parent_no": "2",
+        "hint": "家庭电路连接与能量转化",
+        "stem": "(1)家庭照明电路电压为______V，家用空调与电视机之间是______联连接的；若关掉正在工作的空调，家庭电路中的等效电阻将______（选填“变大”、“变小”或“不变”）；风扇工作时将电能主要转化为______能，家庭电路中测量消耗电能的仪器是______。",
+        "needs_image": false,
+        "image_type": "电路图",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q1.2",
+        "no": "2.2",
+        "source_no": "(2)",
+        "parent_key": "q1",
+        "parent_no": "2",
+        "hint": "欧姆定律与电阻特性",
+        "stem": "(2)某导体两端的电压为6V，通过该导体的电流为0.6A，该导体电阻为______Ω。若将该导体两端电压调整为12V，该导体的电阻为______Ω。",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q1.3",
+        "no": "2.3",
+        "source_no": "(3)",
+        "parent_key": "q1",
+        "parent_no": "2",
+        "hint": "节约用电的原理",
+        "stem": "(3)一同学认为，节约用电应该从点滴做起，以下措施切实可行。\n①随手关灯：根据公式 $W=Pt$ 可知，这样可以节约用电的理由是______。\n②不让用电器处于待机状态。\n③尽量使用节能灯。根据公式 $W=Pt$ 可知，这样可以节约用电的理由是______。",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q1.4",
+        "no": "2.4",
+        "source_no": "(4)",
+        "parent_key": "q1",
+        "parent_no": "2",
+        "hint": "电位器结构与变阻原理",
+        "stem": "(4)在收音机中有一种叫电位器的变阻器，电位器的外形及其内部构造如图所示，图中A、B、C三个焊接点相当于变阻器的三个接线柱，使用电位器时，将______两点接入电路，当滑片顺时针旋动时，电位器接入电路电阻变小。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_db8258467e55069df7f9ac28.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 92,
+          "evidence": "第2(4)题文字右侧的 p2_f1 为电位器内部构造及 A、B、C 接线柱示意图。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 2,
+          "regions": [
+            {
+              "page": 2,
+              "box": [
+                0.745424,
+                0.076663,
+                0.184719,
+                0.106591
+              ]
+            }
+          ],
+          "kind": "diagram",
+          "candidate_ids": [
+            "p2_f1"
+          ],
+          "status": "attached"
+        }
+      }
+    ],
+    "needs_image": false,
+    "image_type": "",
+    "stem_image_meta": {
+      "status": "not_needed",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+    }
+  },
+  {
+    "key": "q2",
+    "no": "3",
+    "source_no": "3",
+    "max": 0.0,
+    "hint": "比热容与热传递",
+    "stem": "我国北方地区主要依赖水循环系统实现供暖。",
+    "subquestions": [
+      {
+        "key": "q2.1",
+        "no": "3.1",
+        "source_no": "(1)",
+        "parent_key": "q2",
+        "parent_no": "3",
+        "hint": "比热容与吸放热比较",
+        "stem": "(1)质量和初温都相同的水和煤油（$c_水>c_煤油$），若使它们升高相同的温度，则______吸收的热量较多；若使它们放出相同的热量，则______的温度降低较多。",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q2.2",
+        "no": "3.2",
+        "source_no": "(2)",
+        "parent_key": "q2",
+        "parent_no": "3",
+        "hint": "温度-时间图像绘制",
+        "stem": "(2)请在右图中画出：放出相同热量时，煤油的温度随时间变化的大致图像。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image": "generated/auto_397cfbc4b214f9bbc243d610.jpg",
+        "answer_image_source": "auto",
+        "answer_image_meta": {
+          "confidence": 95,
+          "evidence": "第3题(2)画图答案，红框位于(2)处，为温度-时间坐标曲线（标水、煤油）。",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc",
+          "page": 1,
+          "regions": [
+            {
+              "page": 1,
+              "box": [
+                0.193619,
+                0.422684,
+                0.172124,
+                0.103919
+              ]
+            }
+          ],
+          "kind": "plot",
+          "candidate_ids": [
+            "p1_f1"
+          ],
+          "status": "attached"
+        },
+        "stem_image": "generated/auto_83edf4c620ee21075f590299.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 95,
+          "evidence": "第3(2)题“请在右图中画出”对应右侧 p2_f2 的温度-时间坐标图。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 2,
+          "regions": [
+            {
+              "page": 2,
+              "box": [
+                0.715197,
+                0.199406,
+                0.213686,
+                0.12981
+              ]
+            }
+          ],
+          "kind": "plot",
+          "candidate_ids": [
+            "p2_f2"
+          ],
+          "status": "attached"
+        }
+      },
+      {
+        "key": "q2.3",
+        "no": "3.3",
+        "source_no": "(3)",
+        "parent_key": "q2",
+        "parent_no": "3",
+        "hint": "水的比热容大与供暖",
+        "stem": "(3)结合已学知识，用必要的公式和文字说明：为何北方供暖的暖气片里装水而不是煤油。______",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      }
+    ],
+    "needs_image": false,
+    "image_type": "",
+    "stem_image_meta": {
+      "status": "not_needed",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+    }
+  },
+  {
+    "key": "q3",
+    "no": "4",
+    "source_no": "4",
+    "max": 0.0,
+    "hint": "热效率计算",
+    "stem": "学习了热效率的知识后，小明尝试估测家里天然气热水器的热效率。他把“进水量”设置为40kg，当水温达到40℃时，自动停止加热。已知自来水的温度是20℃，加热过程共消耗0.1m³天然气。计算：（天然气的热值 $q_天然气=4.2×10^7J/m³$，水的比热容 $c_水=4.2×10^3J/（kg·℃）$）",
+    "subquestions": [
+      {
+        "key": "q3.1",
+        "no": "4.1",
+        "source_no": "(1)",
+        "parent_key": "q3",
+        "parent_no": "4",
+        "hint": "水吸收热量计算",
+        "stem": "(1)水箱中自来水吸收的热量 $Q_吸$；",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q3.2",
+        "no": "4.2",
+        "source_no": "(2)",
+        "parent_key": "q3",
+        "parent_no": "4",
+        "hint": "燃料完全燃烧放热计算",
+        "stem": "(2)天然气完全燃烧放出的热量 $Q_放$；",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      },
+      {
+        "key": "q3.3",
+        "no": "4.3",
+        "source_no": "(3)",
+        "parent_key": "q3",
+        "parent_no": "4",
+        "hint": "热水器热效率计算",
+        "stem": "(3)该热水器的热效率 η。",
+        "needs_image": false,
+        "image_type": "",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+        }
+      }
+    ],
+    "needs_image": false,
+    "image_type": "",
+    "stem_image_meta": {
+      "status": "not_needed",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f"
+    }
+  },
+  {
+    "key": "q4",
+    "no": "5",
+    "source_no": "5",
+    "max": 0.0,
+    "hint": "电路分析与电功率计算",
+    "stem": "如图甲所示的电路，电源电压恒定不变，$R_1=30Ω$，滑动变阻器 $R_2$ 标有“20Ω 2A”字样。当闭合开关S，并将滑动变阻器 $R_2$ 的滑片P移动到某一位置时，测得通过 $R_1$ 的电流为0.2A，电流表 $A_2$ 的示数如图乙所示。求：",
+    "subquestions": [
+      {
+        "key": "q4.1",
+        "no": "5.1",
+        "source_no": "(1)",
+        "parent_key": "q4",
+        "parent_no": "5",
+        "hint": "电源电压求解",
+        "stem": "(1)电源电压 $U$；",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q4.2",
+        "no": "5.2",
+        "source_no": "(2)",
+        "parent_key": "q4",
+        "parent_no": "5",
+        "hint": "并联电路电流计算",
+        "stem": "(2)通过电阻 $R_2$ 的电流 $I_2$；",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q4.3",
+        "no": "5.3",
+        "source_no": "(3)",
+        "parent_key": "q4",
+        "parent_no": "5",
+        "hint": "电路最大总功率",
+        "stem": "(3)在确保电路安全的情况下，电路消耗的最大总功率 $P_{max}$。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      }
+    ],
+    "needs_image": true,
+    "image_type": "",
+    "stem_image": "generated/auto_56b6524cb6574d65c3c41130.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 96,
+      "evidence": "第5题题干下方的 p2_f3 含电路图甲和电流表乙，为多个子问共用的母题图。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 2,
+      "regions": [
+        {
+          "page": 2,
+          "box": [
+            0.604282,
+            0.611461,
+            0.324601,
+            0.143112
+          ]
+        }
+      ],
+      "kind": "circuit",
+      "candidate_ids": [
+        "p2_f3"
+      ],
+      "status": "attached"
+    }
+  },
+  {
+    "key": "q5",
+    "no": "6",
+    "source_no": "6",
+    "max": 0.0,
+    "hint": "动态电路分析",
+    "stem": "（多选）如图所示的电路中，电源电压保持不变，当开关S由断开到闭合时，下列判断正确的是（ ）\nA.电压表的示数变大\nB.电流表的示数变大\nC.电压表与电流表示数的比值不变\nD.电压表与电流表示数的比值变小",
+    "subquestions": [],
+    "needs_image": true,
+    "image_type": "图片",
+    "answer_image_meta": {
+      "status": "not_needed",
+      "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+    },
+    "stem_image": "generated/auto_f46153de8fe56f277a085b85.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 95,
+      "evidence": "第6题题干右侧的 p2_f4 为该选择题的电路图。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 2,
+      "regions": [
+        {
+          "page": 2,
+          "box": [
+            0.675987,
+            0.79899,
+            0.172208,
+            0.095012
+          ]
+        }
+      ],
+      "kind": "circuit",
+      "candidate_ids": [
+        "p2_f4"
+      ],
+      "status": "attached"
+    }
+  },
+  {
+    "key": "q6",
+    "no": "7",
+    "source_no": "7",
+    "max": 0.0,
+    "hint": "等效电阻与科学方法",
+    "stem": "恰当运用科学方法可深刻理解物理概念。",
+    "subquestions": [
+      {
+        "key": "q6.1",
+        "no": "7.1",
+        "source_no": "(1)",
+        "parent_key": "q6",
+        "parent_no": "7",
+        "hint": "等效替代法",
+        "stem": "(1)在电源电压相等时，若观察到图（b）中电流表的示数与图（a）中电流表的示数______时，就说明R为$R_1$、$R_2$的等效电阻，用到的科学方法是______法。",
+        "needs_image": true,
+        "image_type": "电路图",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q6.2",
+        "no": "7.2",
+        "source_no": "(2)",
+        "parent_key": "q6",
+        "parent_no": "7",
+        "hint": "并联电阻关系推导",
+        "stem": "(2)根据欧姆定律和并联电路中电流、电压的特点，推导图中R与$R_1$、$R_2$之间的关系：______",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      }
+    ],
+    "needs_image": true,
+    "image_type": "",
+    "stem_image": "generated/auto_4fc2ed90df1a450b35aa59a0.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 95,
+      "evidence": "第7题下方的 p3_f1 含等效电阻实验电路图(a)(b)，供该题子问共用。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 3,
+      "regions": [
+        {
+          "page": 3,
+          "box": [
+            0.069773,
+            0.102732,
+            0.36272,
+            0.128622
+          ]
+        }
+      ],
+      "kind": "circuit",
+      "candidate_ids": [
+        "p3_f1"
+      ],
+      "status": "attached"
+    }
+  },
+  {
+    "key": "q7",
+    "no": "8",
+    "source_no": "8",
+    "max": 0.0,
+    "hint": "探究电流与电压、电阻关系",
+    "stem": "欧姆定律得出是19世纪电学研究的重要突破，核心是德国物理学家欧姆通过系统实验推导得出。\n某小组同学重温了欧姆的探究之路，他们在“探究电流与电压、电阻的关系”的实验中，选用5Ω、10Ω、15Ω、20Ω、25Ω五个定值电阻，电压恒为6V的电源，“40Ω，1A”的滑动变阻器等器材，设计了如图（a）所示的实验电路。",
+    "subquestions": [
+      {
+        "key": "q7.1",
+        "no": "8.1",
+        "source_no": "(1)",
+        "parent_key": "q7",
+        "parent_no": "8",
+        "hint": "电流与电压关系及数据分析",
+        "stem": "(1)他们先接入10Ω的电阻探究“电流与电压的关系”。当电压表的示数为2.8V时，电流表示数如图（b）所示为______A；实验小组记录的数据见下表，小黄分析了数据后，指出有一组数据不符合滑动变阻器接入阻值范围的实际，这组数据对应的实验次序是______。分析正确的数据，可得出结论：______\n实验次序 1 2 3 4 5 6\n电压U/V 1.0 1.4 2.0 2.4 2.8 3.0\n电流I/A 0.10 0.14 0.20 0.24 ______ 0.30",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_b839a16d25acede7e6d9b172.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 90,
+          "evidence": "第8(1)题明确要求读图(b)电流表示数，与母题共用含该表盘的 p3_f2。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 3,
+          "regions": [
+            {
+              "page": 3,
+              "box": [
+                0.069773,
+                0.514667,
+                0.446599,
+                0.156829
+              ]
+            }
+          ],
+          "kind": "circuit",
+          "candidate_ids": [
+            "p3_f2"
+          ],
+          "status": "attached"
+        }
+      },
+      {
+        "key": "q7.2",
+        "no": "8.2",
+        "source_no": "(2)",
+        "parent_key": "q7",
+        "parent_no": "8",
+        "hint": "电流与电阻关系及控制变量",
+        "stem": "(2)接着小陈用同一个电路来探究“电流与电阻的关系”，她将5Ω、10Ω、15Ω、20Ω、25Ω这五个定值电阻$R_0$分别接入电路。\n①实验中控制电阻两端的电压为2.0V不变。她用5Ω的电阻完成实验后，断开开关，换上10Ω的电阻，再将滑动变阻器滑片移至连入阻值______处，闭合开关后，再调节滑动变阻器使电阻两端的电压为______V。本次实验滑动变阻器连入电路的电阻与上次相比______（选填“A.变大”“B.变小”或“C.不变”）。\n②小陈发现当接入25Ω的电阻时，无论怎样调节滑片，电压表的示数都无法达到2.0V，为了完成实验，她可以适当地______（选填“A.增大”或“B.减小”）电源电压。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      }
+    ],
+    "needs_image": true,
+    "image_type": "",
+    "stem_image": "generated/auto_b839a16d25acede7e6d9b172.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 96,
+      "evidence": "第8题图(a)实验电路及图(b)电流表在 p3_f2 中，属母题公共实验图。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 3,
+      "regions": [
+        {
+          "page": 3,
+          "box": [
+            0.069773,
+            0.514667,
+            0.446599,
+            0.156829
+          ]
+        }
+      ],
+      "kind": "circuit",
+      "candidate_ids": [
+        "p3_f2"
+      ],
+      "status": "attached"
+    }
+  },
+  {
+    "key": "q8",
+    "no": "9",
+    "source_no": "9",
+    "max": 0.0,
+    "hint": "力敏电阻与电表改装",
+    "stem": "学校物理实践小组设计了一种工程上的压力测量装置来检测重力。其原理如图甲所示，电路中电源电压恒为9V，电压表的量程为0~3V，轻质绝缘的压力检测板M与力敏电阻$R_力$相连，$R_力$的阻值与压力F的关系如图乙所示。（已知：检测板不受压力时，电压表示数为1V），求：",
+    "subquestions": [
+      {
+        "key": "q8.1",
+        "no": "9.1",
+        "source_no": "(1)",
+        "parent_key": "q8",
+        "parent_no": "9",
+        "hint": "无压力时电路电流",
+        "stem": "(1)检测板不受压力时，电路中的电流为多少？",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q8.2",
+        "no": "9.2",
+        "source_no": "(2)",
+        "parent_key": "q8",
+        "parent_no": "9",
+        "hint": "定值电阻阻值",
+        "stem": "(2)定值电阻$R_0$的阻值为多少？",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q8.3",
+        "no": "9.3",
+        "source_no": "(3)",
+        "parent_key": "q8",
+        "parent_no": "9",
+        "hint": "装置测量范围计算",
+        "stem": "(3)在不改变电源电压和电压表量程的情况下，小怡认为该装置无法测量700N重的小韩，请通过计算说明原因，并计算出该装置能测量的最大重力。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      }
+    ],
+    "needs_image": true,
+    "image_type": "",
+    "stem_image": "generated/auto_f987d46025283d8f6bcde860.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 96,
+      "evidence": "第9题题干下方的 p4_f1 含压力检测电路图甲和 R力-F 关系图乙，供各子问共用。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 4,
+      "regions": [
+        {
+          "page": 4,
+          "box": [
+            0.069773,
+            0.406413,
+            0.482032,
+            0.16728
+          ]
+        }
+      ],
+      "kind": "figure",
+      "candidate_ids": [
+        "p4_f1"
+      ],
+      "status": "attached"
+    }
+  },
+  {
+    "key": "q9",
+    "no": "10",
+    "source_no": "10",
+    "max": 0.0,
+    "hint": "伏安法测电阻实验",
+    "stem": "小华做“用电流表、电压表测电阻”实验，现有两节新干电池、待测电阻Rx、电流表、电压表、滑动变阻器、开关以及导线若干。",
+    "subquestions": [
+      {
+        "key": "q9.1",
+        "no": "10.1",
+        "source_no": "(1)",
+        "parent_key": "q9",
+        "parent_no": "10",
+        "hint": "实物电路连接",
+        "stem": "(1)连接的电路如图1所示，图中有一根导线未连接，请用笔线代替导线在图中连接。连接后要求：滑片P向左移动，电压表示数变大。（用铅笔在答题纸的相应位置连线）",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image": "generated/auto_b8f5d8f88cd55a8020db8ce2.jpg",
+        "answer_image_source": "auto",
+        "answer_image_meta": {
+          "confidence": 95,
+          "evidence": "第10题(1)实物电路连接图，红框位于“10.共8分（1）”答案处，含Rx、电表及滑动变阻器。",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc",
+          "page": 3,
+          "regions": [
+            {
+              "page": 3,
+              "box": [
+                0.277414,
+                0.276841,
+                0.356087,
+                0.154691
+              ]
+            }
+          ],
+          "kind": "circuit",
+          "candidate_ids": [
+            "p3_f6"
+          ],
+          "status": "attached"
+        }
+      },
+      {
+        "key": "q9.2",
+        "no": "10.2",
+        "source_no": "(2)",
+        "parent_key": "q9",
+        "parent_no": "10",
+        "hint": "电路故障判断",
+        "stem": "(2)完成电路连接后，闭合开关发现电压表、电流表示数均为0，为排除故障，小华打算用电压表进行检测。将电压表接在不同元件两端，闭合开关后电压表示数如表所示，由此可以判断故障为______\n连接位置 电压表示数\n滑动变阻器两端 3.0V\n待测电阻两端 0\n开关两端 0",
+        "needs_image": true,
+        "image_type": "电路图",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        }
+      },
+      {
+        "key": "q9.3",
+        "no": "10.3",
+        "source_no": "(3)",
+        "parent_key": "q9",
+        "parent_no": "10",
+        "hint": "实验数据与数据处理",
+        "stem": "(3)排除故障后，小华按照正确操作步骤重新实验，闭合开关，发现电压表、电流表指针偏离零刻度线角度相同；移动滑片到某一位置，电压表、电流表示数如图2所示；滑片从一端移动到另一端，电流表示数变化范围为0.20~0.58A。\n序号 电压/V 电流/A 电阻/Ω 电阻平均值/Ω\n1 ③ 0.20 …… \n2 ① ② …… ……\n3 ④ 0.58 ……\n（I）根据以上信息，上表序号2中①处电压为______V，②处电流为______A；\n（II）请根据以上信息，通过计算推导序号③和序号④处的电压______，______。",
+        "needs_image": true,
+        "image_type": "图片",
+        "answer_image_meta": {
+          "status": "not_needed",
+          "source_sha256": "4d5faf55d1048e5fbf0e3b5653acf3301b34e504c9016c48120553f1cf08fbbc"
+        },
+        "stem_image": "generated/auto_f9b4079e4539d6686ee92c9a.jpg",
+        "stem_image_source": "auto",
+        "stem_image_meta": {
+          "confidence": 90,
+          "evidence": "第10(3)题需读取图2中电压表、电流表示数，与 p5_f1 中的表盘对应。",
+          "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+          "page": 5,
+          "regions": [
+            {
+              "page": 5,
+              "box": [
+                0.069773,
+                0.129216,
+                0.496558,
+                0.205582
+              ]
+            }
+          ],
+          "kind": "apparatus",
+          "candidate_ids": [
+            "p5_f1"
+          ],
+          "status": "attached"
+        }
+      }
+    ],
+    "needs_image": true,
+    "image_type": "",
+    "stem_image": "generated/auto_f9b4079e4539d6686ee92c9a.jpg",
+    "stem_image_source": "auto",
+    "stem_image_meta": {
+      "confidence": 95,
+      "evidence": "第10题题干下方的 p5_f1 含图1实物连接图和图2电表表盘，为实验公共图。",
+      "source_sha256": "f3605f11c78b906f0649bc6538341a465b0ea3de2c2660d020798d59bfe8793f",
+      "page": 5,
+      "regions": [
+        {
+          "page": 5,
+          "box": [
+            0.069773,
+            0.129216,
+            0.496558,
+            0.205582
+          ]
+        }
+      ],
+      "kind": "apparatus",
+      "candidate_ids": [
+        "p5_f1"
+      ],
+      "status": "attached"
+    }
+  }
+]

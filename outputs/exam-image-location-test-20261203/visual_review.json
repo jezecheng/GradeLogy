@@ -1,0 +1,16 @@
+{
+  "reviewed_unique_crop_assets": 11,
+  "question_image_associations_correct": 13,
+  "negative_control_correct": true,
+  "all_selected_figures_complete": true,
+  "option_photos_and_captions_complete": true,
+  "observed_crop_issues": [
+    {
+      "question": "6",
+      "issue": "截图上缘混入少量邻近题干文字；电路图本体完整，需优化裁剪边缘。"
+    }
+  ],
+  "combined_panels_not_split": true,
+  "important_test_scope": "题干输入来自完整历史识别结果，包含第2（4）问。本测试验证图片关联，不代表已实现漏题自动恢复。",
+  "production_data_modified": false
+}

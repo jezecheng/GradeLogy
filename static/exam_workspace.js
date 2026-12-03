@@ -251,7 +251,7 @@
         document.body.classList.add('exam-preview-open');
         if (wide.matches) panel.show(); else panel.showModal();
       }
-      loadSource(key || sourceSelect.value);
+      return loadSource(key || sourceSelect.value);
     }
     function startCapture(slot, keepSource) {
       if (state.saving) return;
@@ -269,7 +269,11 @@
       // 触屏先定位，再显式开启框选，避免拖动翻页被截图手势抢走。
       setSelecting(!navigator.maxTouchPoints);
       var preferred = slot.dataset.field === 'answer_image' && sourceOption('answer') ? 'answer' : 'exam';
-      openPreview(keepSource ? sourceSelect.value : sourceOption(preferred) ? preferred : sourceSelect.value);
+      var chosenSource = keepSource ? sourceSelect.value : sourceOption(preferred) ? preferred : sourceSelect.value;
+      var figurePage = Number(slot.dataset.imagePage || 0);
+      openPreview(chosenSource).then(function () {
+        if (chosenSource === preferred && figurePage > 0 && figurePage <= state.pages) goToPage(figurePage);
+      });
       message('定位后拖动框选，可重新框选；确认附加前不会保存截图。');
       scrollBox.focus({ preventScroll: true });
     }
@@ -293,6 +297,9 @@
         slot.before(details);
       }
       details.querySelector('img').src = url;
+      details.querySelectorAll('[data-auto-image-badge]').forEach(function (badge) { badge.remove(); });
+      details.querySelectorAll('img').forEach(function (image, index) { if (index) image.remove(); });
+      slot.parentElement.querySelectorAll('[data-image-match-notice], [data-image-inherited="' + field + '"]').forEach(function (notice) { notice.remove(); });
       details.open = true;
       slot.dataset.hasImage = '1';
       slot.querySelector('.upload-link').textContent = '📷 替换' + fieldLabel(slot) + '图片';
@@ -314,6 +321,52 @@
       label.textContent = text;
       label.classList.toggle('is-error', !!error);
     }
+    document.addEventListener('exam:image-updates', function (event) {
+      (event.detail || []).forEach(function (update) {
+        var slot = slots.find(function (item) { return item.dataset.questionKey === update.key && item.dataset.field === update.field; });
+        if (!slot || slot.dataset.uploading === '1' || slot.dataset.localOverride === '1') return;
+        if (['low_confidence', 'uncertain', 'save_failed'].includes(update.status)) {
+          imageMessage(slot, '配图待人工确认，现有图片保留，可使用动态截图补充', false);
+          return;
+        }
+        if (!update.urls.length) {
+          return;
+        }
+        if (update.source !== 'auto') return;
+        var signature = JSON.stringify([update.urls, update.confidence]);
+        if (slot.dataset.autoImageSignature === signature) return;
+        showUploadedImage(slot, update.urls[0]);
+        var details = slot.parentElement.querySelector('[data-image-field="' + update.field + '"]');
+        var preview = details.querySelector('.exam-image-preview');
+        update.urls.slice(1).forEach(function (url) {
+          var image = document.createElement('img'); image.src = url; image.alt = fieldLabel(slot) + '图片'; preview.appendChild(image);
+        });
+        var badge = document.createElement('span');
+        badge.dataset.autoImageBadge = '1';
+        badge.textContent = ' · 自动匹配 ' + update.confidence + '%';
+        details.querySelector('summary').appendChild(badge);
+        slot.dataset.autoImageSignature = signature;
+        slot.dataset.imagePage = update.page || 0;
+        imageMessage(slot, '✓ 已自动附加，可手动替换或重新截图', false);
+        if (update.field === 'stem_image') {
+          slots.filter(function (child) {
+            return child.dataset.field === 'stem_image' && child.closest('tr').dataset.parentRow === update.key && child.dataset.hasImage !== '1';
+          }).forEach(function (child) {
+            child.dataset.imagePage = update.page || 0;
+            var confidence = child.closest('tr').querySelector('[data-base-confidence]');
+            if (confidence) {
+              var value = Number(confidence.dataset.baseConfidence);
+              confidence.querySelector('.conf-value').textContent = value + '%';
+              confidence.classList.remove('conf-high', 'conf-medium', 'conf-low');
+              confidence.classList.add(value >= 70 ? 'conf-high' : value >= 40 ? 'conf-medium' : 'conf-low');
+              var warning = confidence.querySelector('.conf-warning'); if (warning) warning.remove();
+            }
+            child.querySelector('.upload-link').textContent = '📷 单独上传题干图片';
+            imageMessage(child, '使用母题配图；也可单独重新截图', false);
+          });
+        }
+      });
+    });
     async function uploadImage(slot, file) {
       if (slot.dataset.uploading === '1') throw new Error('图片正在上传，请稍候');
       if (!file || !/\.(png|jpe?g|gif|webp)$/i.test(file.name)) throw new Error('请使用 PNG / JPG / GIF / WebP 图片');
@@ -338,6 +391,9 @@
         if (response.status === 413) throw new Error('图片过大，请压缩后重试');
         if (!response.ok || !data.ok || !data.url) throw new Error(data.error || '上传失败，请检查登录状态或网络后重试');
         showUploadedImage(slot, data.url);
+        document.dispatchEvent(new CustomEvent('exam:input-edited', {detail:{key:slot.dataset.questionKey, field:slot.dataset.field}}));
+        slot.dataset.localOverride = '1';
+        delete slot.dataset.autoImageSignature;
         imageMessage(slot, '✓ ' + fieldLabel(slot) + '图片已附加');
         if (state.target === slot && !state.saving) cancelCapture();
         return data;
