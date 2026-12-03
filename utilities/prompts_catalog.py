@@ -25,46 +25,64 @@ def _static(value):
 
 def _get_exam_prompt(name):
     """从 exam_parse.py 或 exam_analysis.py 获取提示词。"""
-    if name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
-        from . import exam_analysis
-        return getattr(exam_analysis, name, f"[{name} 未找到]")
-    if name == "IMAGE_MATCH_PROMPT":
-        from . import exam_images
-        return getattr(exam_images, name, f"[{name} 未找到]")
-    from . import exam_parse
-    return getattr(exam_parse, name, f"[{name} 未找到]")
+    try:
+        if name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
+            from . import exam_analysis
+            return getattr(exam_analysis, name, f"[{name} 未找到]")
+        if name == "IMAGE_MATCH_PROMPT":
+            from . import exam_images
+            return getattr(exam_images, name, f"[{name} 未找到]")
+        from . import exam_parse
+        return getattr(exam_parse, name, f"[{name} 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_kg_prompt(name):
     """从 knowledge_graph.py 获取提示词。"""
-    from . import knowledge_graph
-    return getattr(knowledge_graph, name, f"[{name} 未找到]")
+    try:
+        from . import knowledge_graph
+        return getattr(knowledge_graph, name, f"[{name} 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_dedup_prompt():
     """从 kg_dedup.py 获取提示词。"""
-    from . import kg_dedup
-    return getattr(kg_dedup, "DEDUP_PROMPT", "[DEDUP_PROMPT 未找到]")
+    try:
+        from . import kg_dedup
+        return getattr(kg_dedup, "DEDUP_PROMPT", "[DEDUP_PROMPT 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_relevance_prompt(subject=None):
     """从 kg_relevance.py 获取提示词（包含学科占位符）。"""
-    from . import kg_relevance
-    prompt = getattr(kg_relevance, "RELEVANCE_PROMPT", "[RELEVANCE_PROMPT 未找到]")
-    return prompt.format(subject=subject or "未指定")
+    try:
+        from . import kg_relevance
+        prompt = getattr(kg_relevance, "RELEVANCE_PROMPT", "[RELEVANCE_PROMPT 未找到]")
+        return prompt.format(subject=subject or "未指定")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_assistant_prompt(role):
     """从 assistant.py 获取系统提示词。"""
-    from . import assistant
-    prompts = getattr(assistant, "SYSTEM_PROMPTS", {})
-    return prompts.get(role, f"[{role} 提示词未找到]")
+    try:
+        from . import assistant
+        prompts = getattr(assistant, "SYSTEM_PROMPTS", {})
+        return prompts.get(role, f"[{role} 提示词未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_tag_prompt():
     """从 pdfgrade.py 获取标签提示词。"""
-    from . import pdfgrade
-    return getattr(pdfgrade, "TAG_PROMPT", "[TAG_PROMPT 未找到]")
+    try:
+        from . import pdfgrade
+        return getattr(pdfgrade, "TAG_PROMPT", "[TAG_PROMPT 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 def _get_pdfgrade_prompt(name):
@@ -75,8 +93,11 @@ def _get_pdfgrade_prompt(name):
 
 def _get_grading_prompt(name):
     """从 exam_grading.py 获取提示词。"""
-    from . import exam_grading
-    return getattr(exam_grading, name, f"[{name} 未找到]")
+    try:
+        from . import exam_grading
+        return getattr(exam_grading, name, f"[{name} 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
 
 
 # ---------------------------------------------------------------------------
