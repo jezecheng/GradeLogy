@@ -17,9 +17,16 @@
   <h2>试卷与答案</h2>
 
   {% if exam.parse_status == 'queued' or exam.parse_status == 'running' %}
-  <div class="exam-parse-status" data-exam-status="{{ exam.id }}">
-    <span class="muted">⏳ 正在后台识别题目范围…</span>
-    <small class="muted">进度会自动刷新</small>
+  <div class="exam-parse-status running" data-exam-status="{{ exam.id }}">
+    <div class="status-header">
+      <span class="loading-spinner"></span>
+      <span class="status-text">正在识别题目结构...</span>
+      <span class="status-eta muted small"></span>
+    </div>
+    <details class="progress-log-details" open>
+      <summary class="small muted">📋 处理日志</summary>
+      <div class="progress-log-content"></div>
+    </details>
   </div>
   {% elif exam.parse_status == 'done' %}
   <div class="exam-parse-status success">
@@ -124,7 +131,7 @@
       {# 母题行 #}
       <tr class="scope-parent-row">
         <td class="mono">
-          <div class="question-no">{{ q.no or parent_index }}</div>
+          <div class="question-no">{{ q.source_no or q.no or parent_index }}</div>
           {# 只在无小问的母题上显示信心指数 #}
           {% if not parts %}
           {% set conf = q.confidence|default(0)|int %}
@@ -206,7 +213,7 @@
       {% set part_key = part.key or (qkey ~ '.' ~ loop.index) %}
       <tr class="scope-child-row" data-parent-row="{{ qkey }}">
         <td class="mono muted">
-          <div class="question-no">{{ q.no or parent_index }}.{{ part.no or loop.index }}</div>
+          <div class="question-no">{{ part.source_no or part.no or loop.index }}</div>
           {# 小问的信心指数 #}
           {% set conf = part.confidence|default(0)|int %}
           {% set has_stem_img = part.stem_image %}
@@ -423,23 +430,19 @@
   if (!statusEl) return;
   var eid = statusEl.dataset.examStatus;
   var url = '/exam/' + eid + '/scope/status';
-  var pollCount = 0;
   
-  // AI 处理阶段提示
-  var stages = [
-    '正在读取 PDF 文件...',
-    '正在识别题目结构...',
-    '正在提取标准答案...',
-    '正在分析知识点和难度...',
-    '正在生成解题步骤...'
-  ];
+  var statusText = statusEl.querySelector('.status-text');
+  var statusEta = statusEl.querySelector('.status-eta');
+  var logContent = statusEl.querySelector('.progress-log-content');
+
+  function formatTime(seconds) {
+    if (seconds < 60) return Math.round(seconds) + ' 秒';
+    var mins = Math.floor(seconds / 60);
+    var secs = Math.round(seconds % 60);
+    return mins + ' 分 ' + secs + ' 秒';
+  }
 
   function poll() {
-    pollCount++;
-    // 根据轮询次数显示不同阶段（每 3 秒一次，约 9-15 秒完成）
-    var stageIndex = Math.min(Math.floor(pollCount / 2), stages.length - 1);
-    var stageText = stages[stageIndex];
-    
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
       if (data.parse_status === 'done') {
         statusEl.innerHTML = '✅ 题目识别完成：' + data.questions_count + ' 道大题';
@@ -452,15 +455,42 @@
         statusEl.classList.remove('running');
         statusEl.classList.add('error');
       } else {
-        // 显示当前阶段
-        statusEl.innerHTML = '<span class="loading-spinner"></span> ' + stageText;
-        statusEl.classList.add('running');
+        // 更新进度日志
+        if (logContent && data.progress_log) {
+          logContent.textContent = data.progress_log;
+          // 自动滚动到底部
+          logContent.scrollTop = logContent.scrollHeight;
+        }
+        
+        // 更新状态文字（从日志最后一行提取）
+        if (statusText && data.progress_log) {
+          var lines = data.progress_log.trim().split('\n');
+          var lastLine = lines[lines.length - 1] || '';
+          // 去掉时间前缀 [HH:MM:SS]
+          var text = lastLine.replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, '');
+          if (text) statusText.textContent = text;
+        }
+        
+        // 更新 ETA
+        if (statusEta) {
+          var etaText = '';
+          if (data.elapsed_seconds > 0) {
+            etaText = '已用 ' + formatTime(data.elapsed_seconds);
+          }
+          if (data.eta_seconds !== null && data.eta_seconds > 0) {
+            var confLabel = data.eta_confidence === 'high' ? '' : 
+                           (data.eta_confidence === 'medium' ? '（预估）' : '（粗估）');
+            etaText += '，预计还需 ' + formatTime(data.eta_seconds) + confLabel;
+          }
+          statusEta.textContent = etaText;
+        }
+        
         // 继续轮询
-        setTimeout(poll, 3000);
+        setTimeout(poll, 2000);
       }
     }).catch(function () { setTimeout(poll, 5000); });
   }
-  setTimeout(poll, 2000);
+  setTimeout(poll, 1000);
 })();
 
 // ============ 成绩状态切换清除确认 ============

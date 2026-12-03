@@ -437,6 +437,19 @@ details summary { cursor: pointer; color: #1456f0; }
 .conf-medium { background: #fef9c3; color: #854d0e; }
 .conf-low { background: #fee2e2; color: #991b1b; }
 
+/* 进度日志区域 */
+.exam-parse-status.running { padding: 12px 16px; background: #f0f7ff; border-radius: 8px; }
+.exam-parse-status .status-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.exam-parse-status .status-text { font-weight: 500; color: #1e40af; }
+.exam-parse-status .status-eta { margin-left: auto; }
+
+.progress-log-details { margin-top: 8px; }
+.progress-log-details summary { cursor: pointer; user-select: none; }
+.progress-log-details[open] summary { margin-bottom: 8px; }
+.progress-log-content { background: #1e293b; color: #94a3b8; font-family: 'SF Mono', Monaco, Consolas, monospace;
+                        font-size: 12px; line-height: 1.6; padding: 12px; border-radius: 6px;
+                        max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+
 /* 讲次页每份提交的批阅/审核状态 */
 .review-state { display: inline-block; padding: 2px 10px; border-radius: 999px;
                 font-size: 12px; white-space: nowrap; }

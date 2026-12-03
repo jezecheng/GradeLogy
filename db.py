@@ -775,6 +775,29 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 "ON ai_operations(material_id, id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_chunk "
                 "ON ai_usage_events(chunk_id, id)")
+    # 轻量迁移：AI 任务进度日志和元数据
+    operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
+    for col, ddl in (("progress_log", "TEXT DEFAULT ''"),
+                     ("metadata_json", "TEXT DEFAULT ''"),
+                     ("exam_id", "INTEGER")):
+        if col not in operation_cols:
+            con.execute(f"ALTER TABLE ai_operations ADD COLUMN {col} {ddl}")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_operations_exam "
+                "ON ai_operations(exam_id)")
+    # ETA 预估历史表：记录成功完成的任务执行时间，用于预估类似任务
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS ai_task_eta(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          operation_type TEXT NOT NULL,
+          subject TEXT DEFAULT '',
+          model TEXT DEFAULT '',
+          pdf_pages INTEGER DEFAULT 0,
+          question_count INTEGER DEFAULT 0,
+          duration_seconds REAL NOT NULL,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP)
+    """)
+    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_task_eta_lookup "
+                "ON ai_task_eta(operation_type, subject, model)")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         con.execute("INSERT INTO users(username,password_hash,display_name,role,must_change_password) "
                     "VALUES(?,?,?,?,1)",
@@ -805,7 +828,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     ("服务重启，成环分析已中断，可重新点击「让 AI 分析成环并给建议」",))
         con.execute("UPDATE ai_operations SET status='failed', error=?, "
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
-                    "AND operation_type<>'kg_build'",
+                    "AND operation_type NOT IN ('kg_build','kg_dedup','kg_relevance','kg_cycle')",
                     ("服务重启，后台 AI 任务已中断，请重新提交",))
         # 去重逐组状态落库：重启后正在进行/排队中的运行标记为「已中断」，
         # 失败/进行中的候选组回到待处理，已完成组保留结果供断点续跑。

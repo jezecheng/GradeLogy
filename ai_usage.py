@@ -284,6 +284,120 @@ def _finish_ai_operation(operation, status, error="", result=None):
     operation["finished"] = True
 
 
+def _log_ai_progress(operation, message, metadata=None):
+    """记录 AI 任务进度日志（追加式）。
+    
+    operation: 由 _start_ai_operation 返回的字典
+    message: 要追加的日志消息
+    metadata: 可选的元数据更新（会合并到 metadata_json）
+    """
+    if not operation:
+        return
+    db = get_db()
+    now_str = beijing_wall_now().strftime("%H:%M:%S")
+    log_line = f"[{now_str}] {message}"
+    
+    # 获取当前日志并追加
+    row = db.execute("SELECT progress_log, metadata_json FROM ai_operations WHERE id=?",
+                     (operation["id"],)).fetchone()
+    if row:
+        current_log = row[0] or ""
+        current_metadata = json.loads(row[1] or "{}") if row[1] else {}
+    else:
+        current_log = ""
+        current_metadata = {}
+    
+    # 追加日志行
+    if current_log:
+        new_log = current_log + "\n" + log_line
+    else:
+        new_log = log_line
+    
+    # 合并元数据
+    if metadata:
+        current_metadata.update(metadata)
+    
+    db.execute("UPDATE ai_operations SET progress_log=?, metadata_json=? WHERE id=?",
+               (new_log, json.dumps(current_metadata, ensure_ascii=False), operation["id"]))
+    db.commit()
+    
+    # 同时记录到标准日志
+    _log.debug("AI 进度 operation=%s: %s", operation["id"], message)
+
+
+def _record_eta_history(operation_type, subject, model, pdf_pages, question_count, duration_seconds):
+    """记录成功完成任务的执行时间，用于后续 ETA 预估。"""
+    if duration_seconds <= 0:
+        return
+    db = get_db()
+    db.execute("""
+        INSERT INTO ai_task_eta(operation_type, subject, model, pdf_pages, question_count, duration_seconds)
+        VALUES(?, ?, ?, ?, ?, ?)
+    """, (operation_type, subject or "", model or "", pdf_pages or 0, question_count or 0, duration_seconds))
+    db.commit()
+
+
+def _estimate_eta(operation_type, subject=None, model=None, pdf_pages=None):
+    """根据历史数据预估任务执行时间（秒）。
+    
+    返回 (eta_seconds, confidence) 或 (None, None) 如果没有历史数据。
+    confidence: 'high'（>= 5 条历史）, 'medium'（3-4 条）, 'low'（1-2 条）
+    """
+    db = get_db()
+    
+    # 尝试精确匹配：操作类型 + 学科 + 模型
+    rows = db.execute("""
+        SELECT duration_seconds, pdf_pages FROM ai_task_eta
+        WHERE operation_type=? AND subject=? AND model=?
+        ORDER BY created_at DESC LIMIT 10
+    """, (operation_type, subject or "", model or "")).fetchall()
+    
+    if not rows:
+        # 退而求其次：只匹配操作类型 + 学科
+        rows = db.execute("""
+            SELECT duration_seconds, pdf_pages FROM ai_task_eta
+            WHERE operation_type=? AND subject=?
+            ORDER BY created_at DESC LIMIT 10
+        """, (operation_type, subject or "")).fetchall()
+    
+    if not rows:
+        # 最后：只匹配操作类型
+        rows = db.execute("""
+            SELECT duration_seconds, pdf_pages FROM ai_task_eta
+            WHERE operation_type=?
+            ORDER BY created_at DESC LIMIT 10
+        """, (operation_type,)).fetchall()
+    
+    if not rows:
+        return None, None
+    
+    # 计算平均执行时间
+    # 如果有 pdf_pages 信息，尝试按页数线性缩放
+    if pdf_pages and pdf_pages > 0:
+        scaled_durations = []
+        for duration, hist_pages in rows:
+            if hist_pages and hist_pages > 0:
+                # 按页数比例缩放
+                scaled = duration * (pdf_pages / hist_pages)
+                scaled_durations.append(scaled)
+            else:
+                scaled_durations.append(duration)
+        avg_duration = sum(scaled_durations) / len(scaled_durations)
+    else:
+        avg_duration = sum(r[0] for r in rows) / len(rows)
+    
+    # 判断置信度
+    count = len(rows)
+    if count >= 5:
+        confidence = "high"
+    elif count >= 3:
+        confidence = "medium"
+    else:
+        confidence = "low"
+    
+    return round(avg_duration), confidence
+
+
 def _ai_operation_history(teacher_id=None, lecture_id=None, submission_id=None,
                           operation_id=None, limit=5):
     """操作级聚合供页面与后续 report 复用；部分请求缺 usage 时显式保留未知次数。"""

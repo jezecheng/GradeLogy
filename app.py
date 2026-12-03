@@ -46,7 +46,8 @@ import db as database
 from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
 from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _ai_operation_history, _ai_usage_text, _compact_number,
-                      _finish_ai_operation, _now_in_peak, _start_ai_operation)
+                      _finish_ai_operation, _log_ai_progress, _record_eta_history,
+                      _estimate_eta, _now_in_peak, _start_ai_operation)
 from db import DB_PATH, close_db, get_db
 from grading_service import GradingQueue, latest_operation, tag_scope_signature
 from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
@@ -3533,11 +3534,28 @@ def exam_upload(eid):
 
 def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf_name):
     """考试 scope OCR 任务队列 runner —— 独立于讲次链路。"""
+    import time as _time
     from utilities.exam_parse import exam_scope_parse, exam_answer_extract, merge_answers_to_questions
+    from utilities.pdfgrade import pdf_page_count
 
-    if not database.execute("SELECT 1 FROM exams WHERE id=?", (eid,)).fetchone():
+    start_time = _time.time()
+    
+    # 获取考试和课程信息
+    exam_row = database.execute(
+        "SELECT e.*, c.name AS course_name FROM exams e JOIN courses c ON c.id=e.course_id WHERE e.id=?",
+        (eid,)).fetchone()
+    if not exam_row:
         _finish_ai_operation(operation, "failed", "考试不存在")
         return
+    
+    course_name = exam_row["course_name"] if exam_row else ""
+    # 推断学科（从课程名中提取）
+    subject = ""
+    for subj in ("物理", "化学", "数学", "生物", "英语", "语文"):
+        if subj in course_name:
+            subject = subj
+            break
+    
     key = database.execute(
         "SELECT base_url, api_key, model FROM ai_api_keys WHERE is_active=1 LIMIT 1"
     ).fetchone()
@@ -3551,13 +3569,34 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     exam_path = os.path.join(_upload_dir(), exam_pdf_name) if exam_pdf_name else ""
     answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
 
+    # 统计 PDF 页数
+    pdf_pages = 0
+    if exam_path and os.path.isfile(exam_path):
+        pdf_pages += pdf_page_count(exam_path) or 0
+    if answer_path and os.path.isfile(answer_path):
+        pdf_pages += pdf_page_count(answer_path) or 0
+
+    # 记录元数据
+    _log_ai_progress(operation, f"开始处理考试「{exam_row['title']}」", {
+        "exam_id": eid,
+        "subject": subject,
+        "pdf_pages": pdf_pages,
+        "mode": mode,
+        "model": key["model"],
+    })
+
     database.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
+    # 同时记录 exam_id 到 ai_operations
+    database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
     database.commit()
 
     # 获取 usage_hook 用于记录 AI 用量
     usage_hook = operation.get("usage_hook") if operation else None
 
     # 第一步：识别题目结构
+    _log_ai_progress(operation, f"正在读取 PDF 文件（共 {pdf_pages} 页）...")
+    _log_ai_progress(operation, "正在识别题目结构...")
+    
     questions, err = exam_scope_parse(
         exam_pdf=exam_path,
         api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
@@ -3566,14 +3605,20 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         usage_hook=usage_hook,
     )
     if err:
+        _log_ai_progress(operation, f"❌ 题目识别失败：{err[:100]}")
         database.execute("UPDATE exams SET parse_status='failed', "
                    "parse_error=? WHERE id=?", (err[:500], eid))
         database.commit()
         _finish_ai_operation(operation, "failed", err[:200])
         return
 
+    _log_ai_progress(operation, f"✓ 识别到 {len(questions)} 道大题")
+
     # 第二步：如果有答案 PDF，提取答案并匹配到题目
+    question_count = sum(1 + len(q.get("subquestions") or []) for q in questions)
+    
     if answer_path and mode == "split":
+        _log_ai_progress(operation, "正在提取标准答案...")
         answers_dict, ans_err = exam_answer_extract(
             answer_pdf=answer_path,
             questions=questions,
@@ -3582,10 +3627,14 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         )
         if answers_dict:
             questions = merge_answers_to_questions(questions, answers_dict)
+            _log_ai_progress(operation, f"✓ 提取到 {len(answers_dict)} 道题的答案")
             log.info("exam_answer_extract 完成 exam=%s answers=%d", eid, len(answers_dict))
         elif ans_err:
+            _log_ai_progress(operation, f"⚠ 答案提取失败：{ans_err[:50]}（继续处理）")
             log.warning("exam_answer_extract 失败 exam=%s: %s", eid, ans_err)
             # 答案提取失败不阻塞流程，只记录警告
+
+    _log_ai_progress(operation, "正在分析知识点和难度...")
 
     import json as _json
     # 考试默认全选所有 scope 项，不需要教师手动勾选
@@ -3598,30 +3647,83 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         else:
             all_keys.append(q.get("key") or "")
     all_keys = [k for k in all_keys if k]
+    
+    _log_ai_progress(operation, f"✓ 完成！共 {len(all_keys)} 个批改项")
+    
     database.execute("UPDATE exams SET parse_status='done', scope_candidates=?, scope_selected=?, "
                "parse_error='' WHERE id=?",
                (_json.dumps(questions, ensure_ascii=False),
                 _json.dumps(all_keys, ensure_ascii=False), eid))
     database.commit()
+    
+    # 记录执行时间用于 ETA 预估
+    duration = _time.time() - start_time
+    _record_eta_history("exam_scope", subject, key["model"], pdf_pages, question_count, duration)
+    
     _finish_ai_operation(operation, "success")
-    log.info("exam_scope 完成 exam=%s questions=%d selected=%d",
-             eid, len(questions), len(all_keys))
+    log.info("exam_scope 完成 exam=%s questions=%d selected=%d duration=%.1fs",
+             eid, len(questions), len(all_keys), duration)
 
 
 @_routes.route("/exam/<int:eid>/scope/status")
 @role_required("teacher")
 def exam_scope_status(eid):
-    """考试 scope OCR 状态查询（前端轮询）。"""
+    """考试 scope OCR 状态查询（前端轮询），包含进度日志和 ETA。"""
     db = get_db()
     exam = own_exam(eid)
     import json
     candidates = json.loads(exam["scope_candidates"] or "[]") if exam["scope_candidates"] else []
+    
+    # 获取关联的 AI 操作（最新的 exam_scope 操作）
+    op = db.execute("""
+        SELECT id, status, started_at, progress_log, metadata_json 
+        FROM ai_operations 
+        WHERE exam_id=? AND operation_type='exam_scope'
+        ORDER BY id DESC LIMIT 1
+    """, (eid,)).fetchone()
+    
+    progress_log = ""
+    eta_seconds = None
+    eta_confidence = None
+    elapsed_seconds = 0
+    
+    if op:
+        progress_log = op["progress_log"] or ""
+        
+        # 计算已用时间
+        if op["started_at"]:
+            try:
+                from utilities.time_utils import BEIJING_TZ
+                from datetime import datetime
+                started = datetime.fromisoformat(op["started_at"].replace(" ", "T"))
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=BEIJING_TZ)
+                elapsed_seconds = (datetime.now(BEIJING_TZ) - started).total_seconds()
+            except (ValueError, TypeError):
+                pass
+        
+        # 获取 ETA 预估
+        if op["status"] in ("queued", "running"):
+            metadata = json.loads(op["metadata_json"] or "{}") if op["metadata_json"] else {}
+            subject = metadata.get("subject", "")
+            model = metadata.get("model", "")
+            pdf_pages = metadata.get("pdf_pages", 0)
+            
+            eta, confidence = _estimate_eta("exam_scope", subject, model, pdf_pages)
+            if eta:
+                eta_seconds = max(0, eta - elapsed_seconds)  # 剩余时间
+                eta_confidence = confidence
+    
     return jsonify({
         "parse_status": exam["parse_status"] or "",
         "parse_error": exam["parse_error"] or "",
         "questions_count": len(candidates),
         "exam_pdf": bool(exam["exam_pdf"]),
         "answer_pdf": bool(exam["answer_pdf"]),
+        "progress_log": progress_log,
+        "elapsed_seconds": round(elapsed_seconds),
+        "eta_seconds": eta_seconds,
+        "eta_confidence": eta_confidence,
     })
 
 
