@@ -322,9 +322,20 @@ PROMPT_CATALOG = [
 # 公开 API
 # ---------------------------------------------------------------------------
 
+def _item_for_display(item):
+    """返回适合显示的提示词条目（排除 builder 函数）。"""
+    return {
+        "key": item["key"],
+        "name": item["name"],
+        "description": item["description"],
+        "category": item["category"],
+        "has_subject_variant": item["has_subject_variant"],
+    }
+
+
 def get_all_prompts():
-    """返回所有提示词的元数据列表。"""
-    return PROMPT_CATALOG
+    """返回所有提示词的元数据列表（排除 builder 函数）。"""
+    return [_item_for_display(item) for item in PROMPT_CATALOG]
 
 
 def get_prompt_by_key(key):
@@ -355,8 +366,8 @@ def get_categories():
 
 
 def get_prompts_by_category(category):
-    """返回指定分类的所有提示词。"""
-    return [item for item in PROMPT_CATALOG if item["category"] == category]
+    """返回指定分类的所有提示词（排除 builder 函数）。"""
+    return [_item_for_display(item) for item in PROMPT_CATALOG if item["category"] == category]
 
 
 def get_available_subjects():
