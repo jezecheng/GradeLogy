@@ -78,8 +78,25 @@
   <article class="monitor-kpi">
     <div class="monitor-kpi-label">预估费用</div>
     <span class="monitor-kpi-num">{{ cost_text(summary.estimated_cost) }}</span>
-    <div class="monitor-kpi-foot">实际费用以服务商账单为准</div>
+    <div class="monitor-kpi-foot">基于腾讯云模型价格估算</div>
   </article>
+</section>
+
+{# Token 消耗趋势图表 #}
+<section class="card usage-chart-card">
+  <div class="card-head">
+    <div><h2>用量趋势</h2><span class="muted small">Token 消耗量按日统计</span></div>
+  </div>
+  <div class="usage-charts-container">
+    <div class="usage-chart-main">
+      <canvas id="daily-tokens-chart" height="200"></canvas>
+      <p class="muted small chart-hint">点击柱子查看当日场景分布</p>
+    </div>
+    <div class="usage-chart-pie">
+      <canvas id="scene-pie-chart" height="200"></canvas>
+      <p class="muted small chart-hint" id="pie-chart-label">整体场景分布</p>
+    </div>
+  </div>
 </section>
 
 <section class="card request-log-card">
@@ -143,6 +160,211 @@
   </nav>
   {% endif %}
   {% else %}<p class="muted">暂时没有与你的账号关联的模型请求。</p>{% endif %}
-  <p class="muted small request-log-note">“—”表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
+  <p class="muted small request-log-note">"—"表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用基于腾讯云模型价格估算，仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
 </section>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+(function() {
+  var filters = {{ filters|tojson }};
+  var chartDataUrl = '{{ url_for("teacher_ai_usage_chart_data") }}';
+  var barChart = null;
+  var pieChart = null;
+  var chartData = null;
+  var selectedDay = null;
+  
+  // 颜色配置
+  var colors = {
+    prompt: 'rgba(59, 130, 246, 0.8)',      // 蓝色 - 输入
+    cached: 'rgba(16, 185, 129, 0.8)',      // 绿色 - 缓存
+    completion: 'rgba(245, 158, 11, 0.8)',  // 橙色 - 输出
+    reasoning: 'rgba(139, 92, 246, 0.8)',   // 紫色 - 推理
+  };
+  
+  var sceneColors = [
+    'rgba(59, 130, 246, 0.8)',
+    'rgba(16, 185, 129, 0.8)',
+    'rgba(245, 158, 11, 0.8)',
+    'rgba(139, 92, 246, 0.8)',
+    'rgba(236, 72, 153, 0.8)',
+    'rgba(20, 184, 166, 0.8)',
+    'rgba(249, 115, 22, 0.8)',
+    'rgba(99, 102, 241, 0.8)',
+  ];
+  
+  function formatNumber(num) {
+    if (num >= 1000000) return (num / 1000000).toFixed(2) + 'M';
+    if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+    return num.toString();
+  }
+  
+  function loadChartData() {
+    var params = new URLSearchParams();
+    if (filters.period) params.set('period', filters.period);
+    if (filters.scene) params.set('scene', filters.scene);
+    if (filters.course_id) params.set('course_id', filters.course_id);
+    if (filters.start_date) params.set('start_date', filters.start_date);
+    if (filters.end_date) params.set('end_date', filters.end_date);
+    if (selectedDay) params.set('selected_date', selectedDay);
+    
+    fetch(chartDataUrl + '?' + params.toString())
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        chartData = data;
+        renderBarChart(data.daily);
+        renderPieChart(selectedDay ? data.daily_scenes : data.scenes, selectedDay);
+      })
+      .catch(function(e) { console.error('加载图表数据失败:', e); });
+  }
+  
+  function renderBarChart(daily) {
+    var ctx = document.getElementById('daily-tokens-chart');
+    if (!ctx) return;
+    
+    var labels = daily.map(function(d) { return d.day; });
+    var datasets = [
+      {
+        label: '输入 Tokens',
+        data: daily.map(function(d) { return d.prompt_tokens - (d.cached_tokens || 0); }),
+        backgroundColor: colors.prompt,
+        stack: 'tokens',
+      },
+      {
+        label: '缓存 Tokens',
+        data: daily.map(function(d) { return d.cached_tokens || 0; }),
+        backgroundColor: colors.cached,
+        stack: 'tokens',
+      },
+      {
+        label: '输出 Tokens',
+        data: daily.map(function(d) { return d.completion_tokens - (d.reasoning_tokens || 0); }),
+        backgroundColor: colors.completion,
+        stack: 'tokens',
+      },
+      {
+        label: '推理 Tokens',
+        data: daily.map(function(d) { return d.reasoning_tokens || 0; }),
+        backgroundColor: colors.reasoning,
+        stack: 'tokens',
+      },
+    ];
+    
+    if (barChart) {
+      barChart.data.labels = labels;
+      barChart.data.datasets = datasets;
+      barChart.update();
+    } else {
+      barChart = new Chart(ctx, {
+        type: 'bar',
+        data: { labels: labels, datasets: datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'top', labels: { boxWidth: 12, padding: 8 } },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  return ctx.dataset.label + ': ' + formatNumber(ctx.raw);
+                }
+              }
+            }
+          },
+          scales: {
+            x: { stacked: true },
+            y: {
+              stacked: true,
+              ticks: { callback: function(v) { return formatNumber(v); } }
+            }
+          },
+          onClick: function(e, elements) {
+            if (elements.length > 0) {
+              var index = elements[0].index;
+              var day = daily[index].day;
+              if (selectedDay === day) {
+                selectedDay = null;
+                document.getElementById('pie-chart-label').textContent = '整体场景分布';
+              } else {
+                selectedDay = day;
+                document.getElementById('pie-chart-label').textContent = day + ' 场景分布';
+              }
+              loadChartData();
+            }
+          }
+        }
+      });
+    }
+  }
+  
+  function renderPieChart(scenes, forDay) {
+    var ctx = document.getElementById('scene-pie-chart');
+    if (!ctx) return;
+    
+    if (!scenes || scenes.length === 0) {
+      if (pieChart) {
+        pieChart.data.labels = ['无数据'];
+        pieChart.data.datasets[0].data = [1];
+        pieChart.data.datasets[0].backgroundColor = ['rgba(200,200,200,0.5)'];
+        pieChart.update();
+      }
+      return;
+    }
+    
+    var labels = scenes.map(function(s) { return s.label; });
+    var data = scenes.map(function(s) { return s.total_tokens; });
+    var bgColors = scenes.map(function(s, i) { return sceneColors[i % sceneColors.length]; });
+    
+    if (pieChart) {
+      pieChart.data.labels = labels;
+      pieChart.data.datasets[0].data = data;
+      pieChart.data.datasets[0].backgroundColor = bgColors;
+      pieChart.update();
+    } else {
+      pieChart = new Chart(ctx, {
+        type: 'doughnut',
+        data: {
+          labels: labels,
+          datasets: [{
+            data: data,
+            backgroundColor: bgColors,
+            borderWidth: 1,
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'right', labels: { boxWidth: 10, padding: 6, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: function(ctx) {
+                  var total = ctx.dataset.data.reduce(function(a, b) { return a + b; }, 0);
+                  var pct = total > 0 ? ((ctx.raw / total) * 100).toFixed(1) : 0;
+                  return ctx.label + ': ' + formatNumber(ctx.raw) + ' (' + pct + '%)';
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+  }
+  
+  // 初始加载
+  loadChartData();
+})();
+</script>
+
+<style>
+.usage-chart-card { margin-bottom: 16px; }
+.usage-charts-container { display: flex; gap: 24px; flex-wrap: wrap; }
+.usage-chart-main { flex: 2; min-width: 300px; min-height: 220px; }
+.usage-chart-pie { flex: 1; min-width: 250px; min-height: 220px; }
+.chart-hint { text-align: center; margin-top: 8px; }
+@media (max-width: 768px) {
+  .usage-charts-container { flex-direction: column; }
+  .usage-chart-main, .usage-chart-pie { min-width: 100%; }
+}
+</style>
 {% endblock %}

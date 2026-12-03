@@ -310,6 +310,161 @@ def register(registry, deps):
                                ai_operation_label=ai_operation_label,
                                ai_status_label=ai_status_label)
 
+    @registry.route("/ai-usage/chart-data")
+    @role_required("teacher")
+    def teacher_ai_usage_chart_data():
+        """返回 AI 用量图表数据：每日 Token 消耗和场景分布。"""
+        from flask import jsonify
+        db = get_db()
+        teacher_id = g.user["id"]
+        
+        period = request.args.get("period", "7")
+        scene = request.args.get("scene", "")
+        course_id = request.args.get("course_id", "")
+        start_value = request.args.get("start_date", "").strip()[:10]
+        end_value = request.args.get("end_date", "").strip()[:10]
+        
+        # 构建基础筛选条件
+        where = ["o.teacher_id=?"]
+        params = [teacher_id]
+        
+        if scene:
+            where.append("o.operation_type=?")
+            params.append(scene)
+        if course_id:
+            try:
+                where.append("o.course_id=?")
+                params.append(int(course_id))
+            except (TypeError, ValueError):
+                pass
+        
+        # 时间范围
+        if period in ("3", "7", "30"):
+            days = int(period)
+            since = beijing_wall_now().date() - timedelta(days=days - 1)
+            where.append("o.started_at>=?")
+            params.append(datetime.combine(since, datetime.min.time()).isoformat(sep=" ", timespec="seconds"))
+        elif period == "custom":
+            try:
+                if start_value:
+                    start_date = date.fromisoformat(start_value)
+                    where.append("o.started_at>=?")
+                    params.append(datetime.combine(start_date, datetime.min.time()).isoformat(sep=" ", timespec="seconds"))
+                if end_value:
+                    end_date = date.fromisoformat(end_value)
+                    after_end = end_date + timedelta(days=1)
+                    where.append("o.started_at<?")
+                    params.append(datetime.combine(after_end, datetime.min.time()).isoformat(sep=" ", timespec="seconds"))
+            except ValueError:
+                pass
+        
+        where_sql = " AND ".join(where)
+        
+        # 每日汇总
+        daily_data = db.execute("""
+            SELECT DATE(o.started_at) AS day,
+                   SUM(e.prompt_tokens) AS prompt_tokens,
+                   SUM(e.completion_tokens) AS completion_tokens,
+                   SUM(e.total_tokens) AS total_tokens,
+                   SUM(e.cached_tokens) AS cached_tokens,
+                   SUM(e.reasoning_tokens) AS reasoning_tokens,
+                   SUM(e.estimated_cost) AS estimated_cost,
+                   COUNT(e.id) AS request_count
+            FROM ai_operations o
+            LEFT JOIN ai_usage_events e ON e.operation_id=o.id
+            WHERE """ + where_sql + """
+            GROUP BY DATE(o.started_at)
+            ORDER BY day
+        """, params).fetchall()
+        
+        # 场景分布
+        scene_data = db.execute("""
+            SELECT o.operation_type,
+                   SUM(e.prompt_tokens) AS prompt_tokens,
+                   SUM(e.completion_tokens) AS completion_tokens,
+                   SUM(e.total_tokens) AS total_tokens,
+                   SUM(e.cached_tokens) AS cached_tokens,
+                   SUM(e.reasoning_tokens) AS reasoning_tokens,
+                   SUM(e.estimated_cost) AS estimated_cost,
+                   COUNT(e.id) AS request_count
+            FROM ai_operations o
+            LEFT JOIN ai_usage_events e ON e.operation_id=o.id
+            WHERE """ + where_sql + """
+            GROUP BY o.operation_type
+            ORDER BY total_tokens DESC
+        """, params).fetchall()
+        
+        # 单日场景分布（如果指定了日期）
+        selected_date = request.args.get("selected_date", "")
+        daily_scene_data = []
+        if selected_date:
+            daily_params = list(params)
+            daily_where = where.copy()
+            daily_where.append("DATE(o.started_at)=?")
+            daily_params.append(selected_date)
+            daily_where_sql = " AND ".join(daily_where)
+            
+            daily_scene_data = db.execute("""
+                SELECT o.operation_type,
+                       SUM(e.prompt_tokens) AS prompt_tokens,
+                       SUM(e.completion_tokens) AS completion_tokens,
+                       SUM(e.total_tokens) AS total_tokens,
+                       SUM(e.cached_tokens) AS cached_tokens,
+                       SUM(e.reasoning_tokens) AS reasoning_tokens,
+                       SUM(e.estimated_cost) AS estimated_cost,
+                       COUNT(e.id) AS request_count
+                FROM ai_operations o
+                LEFT JOIN ai_usage_events e ON e.operation_id=o.id
+                WHERE """ + daily_where_sql + """
+                GROUP BY o.operation_type
+                ORDER BY total_tokens DESC
+            """, daily_params).fetchall()
+        
+        return jsonify({
+            "daily": [
+                {
+                    "day": row["day"],
+                    "prompt_tokens": row["prompt_tokens"] or 0,
+                    "completion_tokens": row["completion_tokens"] or 0,
+                    "total_tokens": row["total_tokens"] or 0,
+                    "cached_tokens": row["cached_tokens"] or 0,
+                    "reasoning_tokens": row["reasoning_tokens"] or 0,
+                    "estimated_cost": row["estimated_cost"] or 0,
+                    "request_count": row["request_count"] or 0,
+                }
+                for row in daily_data
+            ],
+            "scenes": [
+                {
+                    "operation_type": row["operation_type"],
+                    "label": ai_operation_label.get(row["operation_type"], row["operation_type"]),
+                    "prompt_tokens": row["prompt_tokens"] or 0,
+                    "completion_tokens": row["completion_tokens"] or 0,
+                    "total_tokens": row["total_tokens"] or 0,
+                    "cached_tokens": row["cached_tokens"] or 0,
+                    "reasoning_tokens": row["reasoning_tokens"] or 0,
+                    "estimated_cost": row["estimated_cost"] or 0,
+                    "request_count": row["request_count"] or 0,
+                }
+                for row in scene_data
+            ],
+            "daily_scenes": [
+                {
+                    "operation_type": row["operation_type"],
+                    "label": ai_operation_label.get(row["operation_type"], row["operation_type"]),
+                    "prompt_tokens": row["prompt_tokens"] or 0,
+                    "completion_tokens": row["completion_tokens"] or 0,
+                    "total_tokens": row["total_tokens"] or 0,
+                    "cached_tokens": row["cached_tokens"] or 0,
+                    "reasoning_tokens": row["reasoning_tokens"] or 0,
+                    "estimated_cost": row["estimated_cost"] or 0,
+                    "request_count": row["request_count"] or 0,
+                }
+                for row in daily_scene_data
+            ] if selected_date else None,
+            "selected_date": selected_date or None,
+        })
+
     # ---------- 老师：AI 操作调试日志 ----------
     def owned_debug_operation(operation_id):
         row = get_db().execute("""
