@@ -81,8 +81,16 @@
     </div>
 
     <div class="upload-submit-bar">
-      <button type="submit">上传并识别题目</button>
+      <button type="submit" id="exam-upload-btn">上传并识别题目</button>
       <small class="muted">上传后自动在后台识别题目范围，所有识别到的题目默认全选</small>
+    </div>
+    
+    {# 上传进度提示 #}
+    <div id="upload-progress" class="upload-progress hidden">
+      <div class="upload-progress-bar">
+        <div class="upload-progress-fill"></div>
+      </div>
+      <div class="upload-progress-text">正在上传文件...</div>
     </div>
   </form>
 </div>
@@ -115,7 +123,27 @@
       {% set parent_index = loop.index %}
       {# 母题行 #}
       <tr class="scope-parent-row">
-        <td class="mono">{{ q.no or parent_index }}</td>
+        <td class="mono">
+          <div class="question-no">{{ q.no or parent_index }}</div>
+          {# 只在无小问的母题上显示信心指数 #}
+          {% if not parts %}
+          {% set conf = q.confidence|default(0)|int %}
+          {% set has_stem_img = q.stem_image %}
+          {% set has_answer_img = q.answer_image %}
+          {% set needs_img = q.needs_image %}
+          {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
+          {% if q.ai_generated %}
+          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" 
+               title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ q.image_type or '图片' }}）{% endif %}">
+            <span class="conf-icon">🤖</span>
+            <span class="conf-value">{{ actual_conf }}%</span>
+            {% if needs_img and not has_stem_img %}
+            <span class="conf-warning" title="需要上传{{ q.image_type or '图片' }}">⚠️</span>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% endif %}
+        </td>
         <td>
           {% if parts %}
           <details class="stem-details" open>
@@ -130,7 +158,7 @@
           <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.stem_image) }}" alt="题干图片"></div>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 上传题干图片</label>
+            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% else %}上传{% endif %}题干图片</label>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
@@ -177,14 +205,32 @@
       {% for part in parts %}
       {% set part_key = part.key or (qkey ~ '.' ~ loop.index) %}
       <tr class="scope-child-row" data-parent-row="{{ qkey }}">
-        <td class="mono muted">{{ q.no or parent_index }}.{{ part.no or loop.index }}</td>
+        <td class="mono muted">
+          <div class="question-no">{{ q.no or parent_index }}.{{ part.no or loop.index }}</div>
+          {# 小问的信心指数 #}
+          {% set conf = part.confidence|default(0)|int %}
+          {% set has_stem_img = part.stem_image %}
+          {% set has_answer_img = part.answer_image %}
+          {% set needs_img = part.needs_image %}
+          {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
+          {% if part.ai_generated %}
+          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" 
+               title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ part.image_type or '图片' }}）{% endif %}">
+            <span class="conf-icon">🤖</span>
+            <span class="conf-value">{{ actual_conf }}%</span>
+            {% if needs_img and not has_stem_img %}
+            <span class="conf-warning" title="需要上传{{ part.image_type or '图片' }}">⚠️</span>
+            {% endif %}
+          </div>
+          {% endif %}
+        </td>
         <td>
           <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
           {% if part.stem_image %}
           <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.stem_image) }}" alt="题干图片"></div>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 上传题干图片</label>
+            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% else %}上传{% endif %}题干图片</label>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
@@ -295,24 +341,120 @@
   if (checked) switchMode(checked.value);
 })();
 
+// ============ 上传进度动画 ============
+(function () {
+  var form = document.getElementById('exam-upload-form');
+  var btn = document.getElementById('exam-upload-btn');
+  var progress = document.getElementById('upload-progress');
+  if (!form || !btn || !progress) return;
+
+  var progressBar = progress.querySelector('.upload-progress-fill');
+  var progressText = progress.querySelector('.upload-progress-text');
+
+  form.addEventListener('submit', function (e) {
+    // 检查是否有文件
+    var mode = document.querySelector('input[name="mode"]:checked').value;
+    var examFile = mode === 'combined' 
+      ? document.querySelector('input[name="combined_pdf"]')
+      : document.querySelector('input[name="exam_pdf"]');
+    var answerFile = document.querySelector('input[name="answer_pdf"]');
+    
+    var hasNewFile = (examFile && examFile.files.length > 0) || 
+                     (answerFile && answerFile.files.length > 0);
+    
+    // 如果没有新文件但已有上传，也允许重新识别
+    if (!hasNewFile && !examFile.dataset.required === '0') {
+      return; // 让浏览器原生校验处理
+    }
+
+    e.preventDefault();
+    
+    // 显示进度条
+    btn.disabled = true;
+    btn.textContent = '上传中...';
+    progress.classList.remove('hidden');
+    progressBar.style.width = '0%';
+    progressText.textContent = '正在上传文件...';
+
+    // 使用 XMLHttpRequest 以获取上传进度
+    var xhr = new XMLHttpRequest();
+    var formData = new FormData(form);
+
+    xhr.upload.addEventListener('progress', function (e) {
+      if (e.lengthComputable) {
+        var percent = Math.round((e.loaded / e.total) * 100);
+        progressBar.style.width = percent + '%';
+        progressText.textContent = '正在上传文件... ' + percent + '%';
+      }
+    });
+
+    xhr.addEventListener('load', function () {
+      if (xhr.status >= 200 && xhr.status < 400) {
+        progressBar.style.width = '100%';
+        progressText.textContent = '上传完成，正在识别题目...';
+        // 重定向到考试页面（服务器返回的是重定向）
+        setTimeout(function () {
+          window.location.reload();
+        }, 500);
+      } else {
+        progressText.textContent = '上传失败，请重试';
+        progressBar.style.background = '#ef4444';
+        btn.disabled = false;
+        btn.textContent = '上传并识别题目';
+      }
+    });
+
+    xhr.addEventListener('error', function () {
+      progressText.textContent = '上传失败，请检查网络连接';
+      progressBar.style.background = '#ef4444';
+      btn.disabled = false;
+      btn.textContent = '上传并识别题目';
+    });
+
+    xhr.open('POST', form.action);
+    xhr.setRequestHeader('X-CSRF-Token', document.querySelector('input[name="_csrf"]').value);
+    xhr.send(formData);
+  });
+})();
+
 // ============ 上传后自动轮询 scope 状态 ============
 (function () {
   var statusEl = document.querySelector('[data-exam-status]');
   if (!statusEl) return;
   var eid = statusEl.dataset.examStatus;
   var url = '/exam/' + eid + '/scope/status';
+  var pollCount = 0;
+  
+  // AI 处理阶段提示
+  var stages = [
+    '正在读取 PDF 文件...',
+    '正在识别题目结构...',
+    '正在提取标准答案...',
+    '正在分析知识点和难度...',
+    '正在生成解题步骤...'
+  ];
 
   function poll() {
+    pollCount++;
+    // 根据轮询次数显示不同阶段（每 3 秒一次，约 9-15 秒完成）
+    var stageIndex = Math.min(Math.floor(pollCount / 2), stages.length - 1);
+    var stageText = stages[stageIndex];
+    
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
       if (data.parse_status === 'done') {
         statusEl.innerHTML = '✅ 题目识别完成：' + data.questions_count + ' 道大题';
+        statusEl.classList.remove('running');
         statusEl.classList.add('success');
         // 刷新页面显示 scope 结果
         setTimeout(function () { location.reload(); }, 500);
       } else if (data.parse_status === 'failed') {
         statusEl.innerHTML = '❌ 识别失败：' + (data.parse_error || '未知错误');
+        statusEl.classList.remove('running');
         statusEl.classList.add('error');
       } else {
+        // 显示当前阶段
+        statusEl.innerHTML = '<span class="loading-spinner"></span> ' + stageText;
+        statusEl.classList.add('running');
         // 继续轮询
         setTimeout(poll, 3000);
       }

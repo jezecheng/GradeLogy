@@ -79,6 +79,88 @@ def _as_num(val, default=0.0):
         return default
 
 
+# 图片需求检测关键词
+_IMAGE_KEYWORDS = {
+    # 通用
+    "如图": "图片",
+    "如下图": "图片",
+    "见图": "图片",
+    "图中": "图片",
+    "图所示": "图片",
+    "图示": "图片",
+    "下图": "图片",
+    "上图": "图片",
+    "右图": "图片",
+    "左图": "图片",
+    "图甲": "图片",
+    "图乙": "图片",
+    "图丙": "图片",
+    "图1": "图片",
+    "图2": "图片",
+    "图一": "图片",
+    "图二": "图片",
+    # 物理
+    "电路图": "电路图",
+    "电路如图": "电路图",
+    "电路": "电路图",
+    "滑动变阻器": "电路图",
+    "电流表": "电路图",
+    "电压表": "电路图",
+    "开关闭合": "电路图",
+    "串联": "电路图",
+    "并联": "电路图",
+    "光路图": "光路图",
+    "入射光": "光路图",
+    "折射": "光路图",
+    "反射": "光路图",
+    "力的示意图": "受力分析图",
+    "受力分析": "受力分析图",
+    "斜面": "力学图",
+    "滑轮": "力学图",
+    "杠杆": "力学图",
+    # 化学
+    "实验装置": "实验装置图",
+    "装置图": "实验装置图",
+    "仪器": "实验仪器图",
+    "试管": "实验仪器图",
+    "烧杯": "实验仪器图",
+    "酒精灯": "实验仪器图",
+    "集气瓶": "实验仪器图",
+    "锥形瓶": "实验仪器图",
+    "长颈漏斗": "实验仪器图",
+    # 数学
+    "几何图形": "几何图形",
+    "三角形ABC": "几何图形",
+    "四边形": "几何图形",
+    "圆O": "几何图形",
+    "直角三角形": "几何图形",
+    "平行四边形": "几何图形",
+    "梯形": "几何图形",
+    "坐标系": "函数图像",
+    "函数图像": "函数图像",
+    "图象": "函数图像",
+    "抛物线": "函数图像",
+    # 生物
+    "显微镜": "显微镜图",
+    "细胞结构": "细胞结构图",
+    "生态系统": "生态图",
+}
+
+
+def _detect_image_need(stem, parent_stem=""):
+    """检测题干是否可能需要图片。
+    
+    返回 (needs_image: bool, image_type: str)
+    """
+    combined = (stem + " " + parent_stem).lower()
+    
+    for keyword, img_type in _IMAGE_KEYWORDS.items():
+        if keyword.lower() in combined:
+            return True, img_type
+    
+    return False, ""
+
+
 def exam_scope_parse(exam_pdf, api_url, api_key, model,
                      answer_pdf=None, mode="split",
                      max_tokens=32768, pages=None, usage_hook=None):
@@ -143,12 +225,15 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
         parent_index = len(out) + 1
         parent_key = f"q{len(out)}"
         source_no = str(q.get("no", "")).strip()
+        parent_stem = str(q.get("stem", "")).strip()[:MAX_STEM_CHARS]
         raw_parts = q.get("subquestions") or []
         subs = []
         if isinstance(raw_parts, list):
             for part_index, part in enumerate(raw_parts, 1):
                 if not isinstance(part, dict):
                     continue
+                part_stem = str(part.get("stem", "")).strip()[:MAX_STEM_CHARS]
+                needs_img, img_type = _detect_image_need(part_stem, parent_stem)
                 subs.append({
                     "key": f"{parent_key}.{len(subs) + 1}",
                     "no": f"{parent_index}.{len(subs) + 1}",
@@ -156,16 +241,22 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
                     "parent_key": parent_key,
                     "parent_no": str(parent_index),
                     "hint": str(part.get("hint", "")).strip(),
-                    "stem": str(part.get("stem", "")).strip()[:MAX_STEM_CHARS],
+                    "stem": part_stem,
+                    "needs_image": needs_img,
+                    "image_type": img_type,
                 })
+        # 对于无小问的母题也检测图片需求
+        needs_img, img_type = _detect_image_need(parent_stem)
         out.append({
             "key": parent_key,
             "no": str(parent_index),
             "source_no": source_no,
             "max": _as_num(q.get("max"), 0.0),
             "hint": str(q.get("hint", "")).strip(),
-            "stem": str(q.get("stem", "")).strip()[:MAX_STEM_CHARS],
+            "stem": parent_stem,
             "subquestions": subs,
+            "needs_image": needs_img if not subs else False,  # 有小问时母题不单独标记
+            "image_type": img_type if not subs else "",
         })
 
     if not out:
@@ -186,7 +277,10 @@ EXAM_ANSWER_EXTRACT_PROMPT = (
     '"solution":"解题思路/步骤（简洁描述关键步骤）",'
     '"method":"解题方法（如：公式法、图解法、排除法等）",'
     '"tags":["知识点1","知识点2"],'
-    '"difficulty":3}]}\n'
+    '"difficulty":3,'
+    '"confidence":85,'
+    '"needs_image":false,'
+    '"image_type":""}]}\n'
     "规则：\n"
     "1. key 必须与输入的题目结构中的 key 完全一致，确保答案能正确匹配到题目。\n"
     "2. answer：逐字提取标准答案，选择题只填字母（如 C），填空题填完整答案，计算题写出最终结果。\n"
@@ -194,9 +288,12 @@ EXAM_ANSWER_EXTRACT_PROMPT = (
     "4. method：用简短词语描述解题方法，如「代入法」「公式 P=UI」「受力分析」「排除法」等。\n"
     "5. tags：提取 1-3 个核心知识点，如「欧姆定律」「摩擦起电」「能量守恒」，不要太泛也不要太细。\n"
     "6. difficulty：1-5 的整数评估难度，1=基础 2=较易 3=中等 4=较难 5=困难。\n"
-    "7. 如果答案 PDF 中找不到某题的答案，该题的 answer 填空字符串，其他字段尽量根据题目本身推断。\n"
-    "8. 有小问的大题，只为每个小问（subquestions）生成答案，母题本身不需要单独的答案条目。\n"
-    "9. 化学式、数学式用 LaTeX，用 $ 包裹，如 $F=ma$、$\\rho=\\frac{m}{V}$。"
+    "7. confidence：0-100 的整数，表示你对提取结果的信心。如果题目或答案严重依赖图片（如电路图、实验装置图、几何图形）而图片信息不完整，信心应该很低（<50）。\n"
+    "8. needs_image：布尔值，如果题目或答案严重依赖图片才能理解（如「如图所示」「根据图中」「观察下图」），设为 true。\n"
+    "9. image_type：如果 needs_image 为 true，描述需要的图片类型，如「电路图」「实验装置图」「几何图形」「化学仪器图」「函数图像」等。\n"
+    "10. 如果答案 PDF 中找不到某题的答案，该题的 answer 填空字符串，confidence 设为 0。\n"
+    "11. 有小问的大题，只为每个小问（subquestions）生成答案，母题本身不需要单独的答案条目。\n"
+    "12. 化学式、数学式用 LaTeX，用 $ 包裹，如 $F=ma$、$\\rho=\\frac{m}{V}$。"
 )
 
 
@@ -274,12 +371,28 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
         key = str(item.get("key", "")).strip()
         if not key:
             continue
+        
+        # 提取信心指数
+        confidence = item.get("confidence", 80)
+        if isinstance(confidence, (int, float)):
+            confidence = max(0, min(100, int(confidence)))
+        else:
+            confidence = 80
+        
+        # 提取图片需求
+        needs_image = bool(item.get("needs_image", False))
+        image_type = str(item.get("image_type", "")).strip() if needs_image else ""
+        
         answers_dict[key] = {
             "answer": str(item.get("answer", "")).strip(),
             "solution": str(item.get("solution", "")).strip(),
             "method": str(item.get("method", "")).strip(),
             "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
             "difficulty": int(item.get("difficulty", 3)) if isinstance(item.get("difficulty"), (int, float)) else 3,
+            "confidence": confidence,
+            "needs_image": needs_image,
+            "image_type": image_type,
+            "ai_generated": True,  # 标记为 AI 生成
         }
 
     return answers_dict, ""

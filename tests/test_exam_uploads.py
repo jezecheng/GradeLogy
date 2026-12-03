@@ -188,8 +188,11 @@ class ExamUploadTest(unittest.TestCase):
         html = self.client.get("/exam/20").text
         parser = Inputs()
         parser.feed(html)
-        script = next(script for script in re.findall(r"<script>(.*?)</script>", html, re.S)
-                      if "function switchMode(mode)" in script)
+        # 只提取模式切换脚本（避免执行上传进度脚本）
+        script_match = re.search(
+            r"// ============ 上传模式 tab 切换 ============.*?^\}\)\(\);",
+            html, re.S | re.M)
+        script = script_match.group(0) if script_match else ""
         runner = r"""
 const fs = require('fs');
 const vm = require('vm');
