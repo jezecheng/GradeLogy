@@ -715,11 +715,15 @@ def generate_grading_report(exam, student, questions, grading_result, regions_re
     partial_count = sum(1 for r in results if r.get("is_partial") and not r.get("is_correct"))
     wrong_count = len(results) - correct_count - partial_count
     
+    # 确保 exam 是 dict（可能是 sqlite3.Row）
+    exam_dict = dict(exam) if hasattr(exam, 'keys') else exam
+    student_dict = dict(student) if hasattr(student, 'keys') else student
+    
     return {
-        "exam_id": exam["id"],
-        "exam_name": exam.get("name", ""),
-        "student_id": student["id"],
-        "student_name": student.get("display_name", ""),
+        "exam_id": exam_dict.get("id"),
+        "exam_name": exam_dict.get("title", ""),
+        "student_id": student_dict.get("id"),
+        "student_name": student_dict.get("display_name", ""),
         "total_score": total_score,
         "total_max": total_max,
         "score_percentage": round(total_score / total_max * 100, 1) if total_max > 0 else 0,
