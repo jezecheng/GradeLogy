@@ -4071,13 +4071,32 @@ def exam_scope_status(eid):
 
 
 def _exam_analysis_updates(candidates):
-    from utilities.exam_analysis import ANALYSIS_FIELDS
+    from utilities.exam_analysis import ANALYSIS_FIELDS, needs_review, confidence, threshold
     from utilities.exam_images import question_index
-    return [{"key": key, **{field: item.get(field) for field in ANALYSIS_FIELDS},
-             "status": item.get("analysis_status", "waiting"), "reason": item.get("analysis_reason", ""),
-             "confidence": item.get("analysis_confidence"), "confirmed": bool(item.get("confirmed")),
-             "suggestion": item.get("analysis_suggestion")}
-            for key, (item, _) in question_index(candidates).items() if not item.get("subquestions")]
+    limit = threshold()
+    result = []
+    for key, (item, parent) in question_index(candidates).items():
+        if item.get("subquestions"):
+            continue
+        review_needed, review_reasons = needs_review(item, parent)
+        # 计算信心值摘要
+        stem_conf = confidence(item.get("stem_confidence")) or 0
+        answer_conf = confidence(item.get("answer_confidence")) or 0
+        result.append({
+            "key": key,
+            **{field: item.get(field) for field in ANALYSIS_FIELDS},
+            "status": item.get("analysis_status", "waiting"),
+            "reason": item.get("analysis_reason", ""),
+            "confidence": item.get("analysis_confidence"),
+            "confirmed": bool(item.get("confirmed")),
+            "suggestion": item.get("analysis_suggestion"),
+            "needs_review": review_needed,
+            "review_reasons": review_reasons,
+            "stem_confidence": stem_conf,
+            "answer_confidence": answer_conf,
+            "low_confidence": stem_conf < limit or answer_conf < limit,
+        })
+    return result
 
 
 def _exam_image_counts(candidates):
@@ -4314,10 +4333,9 @@ def exam_scope_confirm_status(eid):
 @_routes.route("/exam/<int:eid>/scope/regenerate", methods=["POST"])
 @role_required("teacher")
 def exam_scope_regenerate(eid):
-    """按完整资料的同一门槛，后台重新分析指定题目。"""
+    """全自动模式：只要题干和答案文字存在即可重新分析。"""
     import json as _json
     exam = own_exam(eid)
-    from utilities.exam_analysis import readiness
     from utilities.exam_images import question_index
     data = request.get_json(silent=True) or {}
     question_key = str(data.get("question_key") or "").strip()
@@ -4330,9 +4348,12 @@ def exam_scope_regenerate(eid):
     target = question_index(candidates).get(question_key)
     if not target or target[0].get("subquestions"):
         return jsonify({"error": "未找到题目"}), 404
-    ok, reason = readiness(*target, _upload_dir())
-    if not ok:
-        return jsonify({"error": "请先补齐或确认资料：" + reason}), 400
+    # 只检查题干和答案是否存在
+    question = target[0]
+    if not str(question.get("stem") or "").strip():
+        return jsonify({"error": "题干文字缺失"}), 400
+    if not str(question.get("answer") or "").strip():
+        return jsonify({"error": "标准答案文字缺失"}), 400
     queued = _queue_exam_analysis(eid, force_keys=(question_key,))
     if not queued.get("queued"):
         return jsonify({"error": queued.get("error") or queued.get("reason")}), 409

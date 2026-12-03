@@ -12,9 +12,15 @@
 {% endmacro %}
 {% macro question_analysis(q) %}
   {% set state = q.get('analysis_status','waiting') %}
-  <div class="small exam-analysis-state" data-analysis-state="{{ state }}" title="{{ q.analysis_reason or '' }}">
-    {{ {'done':'✓ 已自动分析','needs_review':'⚠ 建议待复核','failed':'分析失败','waiting':'等待资料完整'}.get(state,'正在分析') }}
+  {% set stem_conf = q.get('stem_confidence') %}
+  {% set answer_conf = q.get('answer_confidence') %}
+  {% set low_stem = stem_conf is not none and stem_conf < 90 %}
+  {% set low_answer = answer_conf is not none and answer_conf < 90 %}
+  {% set has_low_conf = low_stem or low_answer %}
+  <div class="small exam-analysis-state {{ 'low-confidence' if has_low_conf else '' }}" data-analysis-state="{{ state }}" title="{{ q.analysis_reason or '' }}">
+    {{ {'done':'✓ 已自动分析','needs_review':'⚠ 建议复核','failed':'分析失败','waiting':'待分析'}.get(state,'正在分析') }}
     {% if q.get('analysis_confidence') is not none %} · {{ q.analysis_confidence }}%{% endif %}
+    {% if has_low_conf %}<span class="review-hint" title="识别信心较低，建议复核">⚠️</span>{% endif %}
   </div>
   <div class="small muted exam-analysis-reason" data-analysis-reason>{{ q.analysis_reason or '' }}</div>
 {% endmacro %}

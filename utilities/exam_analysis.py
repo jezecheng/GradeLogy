@@ -129,49 +129,53 @@ def input_signature(question, parent=None, storage_dir=None):
 
 
 def readiness(question, parent=None, storage_dir=None):
-    """简化的准备状态检查：只要题干、答案文字存在且信心达到阈值即可。
+    """全自动模式：只检查题干和答案文字是否存在。
     
-    配图状态不再阻塞分析流程，分析可以在配图完成后立即开始。
+    信心值、配图等不再阻塞分析流程。低信心的结果会在前端高亮显示，
+    由用户事后手动复核和修正。
     """
-    limit = threshold()
-    confirmed = question.get("inputs_confirmed") is True or question.get("confirmed") is True
-    # 基本文字检查
+    # 只检查基本文字是否存在
     if not str(question.get("stem") or "").strip():
         return False, "题干文字缺失"
     if not str(question.get("answer") or "").strip():
         return False, "标准答案文字缺失"
-    # 信心检查（已确认的题目跳过）
-    if not confirmed:
-        if (confidence(question.get("stem_confidence")) or 0) < limit:
-            return False, f"题干识别信心未达到 {limit}%（或尚未提供）"
-        if (confidence(question.get("answer_confidence")) or 0) < limit:
-            return False, f"答案识别信心未达到 {limit}%（或尚未提供）"
-        # 母题公共条件信心检查
-        if parent and str(parent.get("stem") or "").strip() and not (
-                parent.get("confirmed") is True or parent.get("inputs_confirmed") is True):
-            if (confidence(parent.get("stem_confidence")) or 0) < limit:
-                return False, f"母题公共条件识别信心未达到 {limit}%"
-    # 配图文件存在性检查（如果有配图路径，确保文件存在）
-    if storage_dir:
-        for field in ("stem_image", "answer_image"):
-            paths = image_paths(question, field)
-            if paths:
-                try:
-                    for relative in paths:
-                        _image_path(relative, storage_dir)
-                except (OSError, ValueError, Image.DecompressionBombError):
-                    label = "题干" if field == "stem_image" else "答案"
-                    return False, f"{label}附图文件缺失或无效"
-            # 检查母题配图
-            if parent and field == "stem_image":
-                parent_paths = image_paths(parent, field)
-                if parent_paths:
-                    try:
-                        for relative in parent_paths:
-                            _image_path(relative, storage_dir)
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        return False, "母题题干附图文件缺失或无效"
     return True, ""
+
+
+def needs_review(question, parent=None):
+    """检查题目是否需要人工复核（低信心或缺少配图）。
+    
+    返回 (needs_review: bool, reasons: list[str])
+    """
+    limit = threshold()
+    reasons = []
+    
+    # 信心值检查
+    stem_conf = confidence(question.get("stem_confidence")) or 0
+    answer_conf = confidence(question.get("answer_confidence")) or 0
+    
+    if stem_conf < limit:
+        reasons.append(f"题干识别信心 {stem_conf}% < {limit}%")
+    if answer_conf < limit:
+        reasons.append(f"答案识别信心 {answer_conf}% < {limit}%")
+    
+    # 母题信心检查
+    if parent and str(parent.get("stem") or "").strip():
+        parent_conf = confidence(parent.get("stem_confidence")) or 0
+        if parent_conf < limit and parent_conf > 0:
+            reasons.append(f"母题信心 {parent_conf}% < {limit}%")
+    
+    # 配图需求检查（标记需要但未提供的配图）
+    if question.get("needs_image") and not image_paths(question, "stem_image"):
+        reasons.append("题干需要配图但未提供")
+    if question.get("answer_needs_image") and not image_paths(question, "answer_image"):
+        reasons.append("答案需要配图但未提供")
+    
+    # 母题配图检查
+    if parent and parent.get("needs_image") and not image_paths(parent, "stem_image"):
+        reasons.append("母题需要配图但未提供")
+    
+    return len(reasons) > 0, reasons
 
 
 def pending_questions(questions, storage_dir, force_keys=()):
@@ -214,10 +218,12 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
         data["grading_rules"] = question["grading_rules"]
     content = [{"type": "text", "text": ANALYSIS_PROMPT},
                {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
-    try:
-        for side, paths in attachments(question, parent).items():
-            label = "题干（含母题共用图）" if side == "stem" else "标准答案"
-            for number, relative in enumerate(paths, 1):
+    # 尝试加载配图，但配图缺失不阻塞分析
+    missing_images = []
+    for side, paths in attachments(question, parent).items():
+        label = "题干（含母题共用图）" if side == "stem" else "标准答案"
+        for number, relative in enumerate(paths, 1):
+            try:
                 path = _image_path(relative, storage_dir)
                 with Image.open(path) as image:
                     image.load()
@@ -225,8 +231,8 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
                     image.convert("RGB").save(output, format="JPEG", quality=90)
                 content += [{"type": "text", "text": f"{label}附图 {number}："},
                             _image_part("image/jpeg", output.getvalue())]
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return None, "附图无法读取，请重新上传或截图"
+            except (OSError, ValueError, Image.DecompressionBombError):
+                missing_images.append(f"{label}附图 {number}")
     reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=16384,
                                   usage_hook=usage_hook, stage=f"exam_analysis.question:{key}")
     if error:
@@ -247,6 +253,10 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     output = {**text, "difficulty": difficulty, "tags": tags, "method_tags": methods,
               "confidence": score, "answer_consistent": result["answer_consistent"],
               "issues": _tags(result.get("issues"), 6)}
+    # 记录缺失的配图
+    if missing_images:
+        output["missing_images"] = missing_images
+        output["issues"] = output["issues"] + [f"配图缺失：{', '.join(missing_images)}"]
     # 处理答案审视结果
     answer_review = _parse_answer_review(result.get("answer_review"))
     if answer_review:
