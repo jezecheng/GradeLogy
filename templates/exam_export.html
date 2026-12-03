@@ -58,7 +58,10 @@
     <div class="button-group">
       <button type="button" class="primary" id="btn-preview">👁️ 预览</button>
       <button type="button" class="secondary" id="btn-download-md">📄 下载 Markdown</button>
-      <button type="button" class="secondary" id="btn-download-png">🖼️ 导出 PNG 长图</button>
+      <button type="button" class="secondary" id="btn-download-png" data-filename="{{ exam.title }}.png">
+        <span id="png-btn-label">🖼️ 导出 PNG 长图</span>
+        <span id="png-btn-spinner" class="btn-spinner" hidden></span>
+      </button>
       <button type="submit" class="success" id="btn-publish">📢 发布</button>
     </div>
   </form>
@@ -67,11 +70,18 @@
 <div class="card" id="preview-card" style="display:none;">
   <div class="card-head">
     <h2>预览</h2>
-    <button type="button" class="ghost small" id="btn-close-preview">关闭预览</button>
+    <div>
+      <button type="button" class="ghost small" id="btn-close-preview">关闭预览</button>
+    </div>
   </div>
   <div id="preview-container" class="preview-container">
+    {# 用于 PNG 导出的内容区域 #}
+    <div id="export-content" class="export-content" style="display:none;"></div>
     <iframe id="preview-frame" class="preview-frame"></iframe>
   </div>
+  <p id="png-progress" class="muted small" hidden>
+    <span class="export-spinner"></span> 正在生成高清长图，请稍候…
+  </p>
 </div>
 
 {% if publications %}
@@ -124,19 +134,33 @@
 .missing-details { margin-top: 12px; }
 .missing-list { margin: 8px 0; padding-left: 20px; font-size: 13px; }
 .missing-list li { margin: 4px 0; }
-.preview-container { border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.preview-container { border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; position: relative; }
 .preview-frame { width: 100%; min-height: 600px; border: none; }
+.export-content { background: #fff; padding: 40px; max-width: 800px; margin: 0 auto; }
 .tag-students { background: #dbeafe; color: #1d4ed8; }
 .tag-teacher { background: #fef3c7; color: #b45309; }
 .tag-admin { background: #fee2e2; color: #b91c1c; }
+.btn-spinner, .export-spinner {
+  display: inline-block; width: 14px; height: 14px; border: 2px solid #ccc;
+  border-top-color: #333; border-radius: 50%; animation: spin 0.8s linear infinite;
+  vertical-align: middle; margin-right: 6px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#btn-download-png[disabled] { opacity: 0.7; cursor: not-allowed; }
 </style>
 
+<script src="{{ url_for('static', filename='vendor/html2canvas/html2canvas.min.js') }}"></script>
 <script>
 (function() {
   const examId = {{ exam.id }};
   const form = document.getElementById('export-form');
   const previewCard = document.getElementById('preview-card');
   const previewFrame = document.getElementById('preview-frame');
+  const exportContent = document.getElementById('export-content');
+  const pngBtn = document.getElementById('btn-download-png');
+  const pngBtnLabel = document.getElementById('png-btn-label');
+  const pngBtnSpinner = document.getElementById('png-btn-spinner');
+  const pngProgress = document.getElementById('png-progress');
   
   function getParams() {
     const params = new URLSearchParams();
@@ -150,6 +174,8 @@
     const params = getParams();
     params.set('format', 'html');
     previewFrame.src = `/exam/${examId}/export/preview?${params}`;
+    previewFrame.style.display = 'block';
+    exportContent.style.display = 'none';
     previewCard.style.display = 'block';
     previewCard.scrollIntoView({ behavior: 'smooth' });
   };
@@ -157,6 +183,8 @@
   document.getElementById('btn-close-preview').onclick = function() {
     previewCard.style.display = 'none';
     previewFrame.src = '';
+    exportContent.innerHTML = '';
+    exportContent.style.display = 'none';
   };
   
   document.getElementById('btn-download-md').onclick = function() {
@@ -164,18 +192,121 @@
     window.location.href = `/exam/${examId}/export/download?${params}`;
   };
   
-  document.getElementById('btn-download-png').onclick = function() {
-    const params = getParams();
-    params.set('format', 'html');
-    const previewUrl = `/exam/${examId}/export/preview?${params}`;
+  // PNG 导出功能（使用 html2canvas）
+  pngBtn.onclick = async function() {
+    if (pngBtn.disabled) return;
     
-    // 在新窗口打开预览，提示用户使用浏览器截图功能
-    const win = window.open(previewUrl, '_blank');
-    alert('已在新窗口打开预览。\n\n请使用以下方法保存为长图：\n' +
-          '• Chrome/Edge：右键 → 检查 → Ctrl+Shift+P → 输入 "screenshot" → 选择 "Capture full size screenshot"\n' +
-          '• Firefox：右键 → 截取整个页面\n' +
-          '• Safari：开发 → 显示网页检查器 → 文件 → 导出为 PDF\n\n' +
-          '或使用第三方截图工具（如 GoFullPage 扩展）');
+    if (typeof window.html2canvas !== 'function') {
+      alert('长图导出组件未能加载，请刷新页面后重试。');
+      return;
+    }
+    
+    pngBtn.disabled = true;
+    pngBtnLabel.textContent = '生成中…';
+    pngBtnSpinner.hidden = false;
+    
+    try {
+      // 1. 先获取 HTML 内容
+      const params = getParams();
+      params.set('format', 'html');
+      const response = await fetch(`/exam/${examId}/export/preview?${params}`);
+      if (!response.ok) throw new Error('获取预览内容失败');
+      const html = await response.text();
+      
+      // 2. 提取 body 内容并渲染到页面
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const bodyContent = doc.body.innerHTML;
+      
+      // 创建一个临时容器
+      exportContent.innerHTML = bodyContent;
+      exportContent.style.display = 'block';
+      previewFrame.style.display = 'none';
+      previewCard.style.display = 'block';
+      pngProgress.hidden = false;
+      
+      // 3. 等待图片加载和渲染
+      await new Promise(resolve => setTimeout(resolve, 500));
+      
+      // 等待图片加载完成
+      const images = exportContent.querySelectorAll('img');
+      await Promise.all(Array.from(images).map(img => {
+        if (img.complete) return Promise.resolve();
+        return new Promise((resolve) => {
+          img.onload = resolve;
+          img.onerror = resolve;
+        });
+      }));
+      
+      // 4. 使用 html2canvas 生成 PNG
+      const bounds = exportContent.getBoundingClientRect();
+      const cssWidth = Math.ceil(Math.max(exportContent.scrollWidth, bounds.width, 1));
+      const cssHeight = Math.ceil(Math.max(exportContent.scrollHeight, bounds.height, 1));
+      
+      // 高 DPI 屏幕优先按 2~3 倍渲染；对超长内容动态降倍率
+      const desiredScale = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
+      const scale = Math.max(1, Math.min(
+        desiredScale,
+        30000 / cssWidth,
+        30000 / cssHeight,
+        Math.sqrt(60000000 / (cssWidth * cssHeight))
+      ));
+      
+      const canvas = await window.html2canvas(exportContent, {
+        backgroundColor: '#ffffff',
+        scale: scale,
+        useCORS: true,
+        logging: false,
+        windowWidth: document.documentElement.clientWidth,
+      });
+      
+      if (!canvas.width || !canvas.height) {
+        throw new Error('生成的图片为空');
+      }
+      
+      // 5. 转换为 PNG 并下载
+      const blob = await new Promise((resolve, reject) => {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(blob => {
+            if (blob) resolve(blob);
+            else reject(new Error('PNG 编码失败'));
+          }, 'image/png');
+        } else {
+          try {
+            const dataUrl = canvas.toDataURL('image/png');
+            const binary = atob(dataUrl.split(',')[1]);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            resolve(new Blob([bytes], { type: 'image/png' }));
+          } catch (e) {
+            reject(e);
+          }
+        }
+      });
+      
+      const filename = (pngBtn.dataset.filename || '试卷.png')
+        .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/[ ._]+$/g, '') || '试卷.png';
+      
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      
+    } catch (error) {
+      console.error('PNG 长图导出失败', error);
+      alert('PNG 长图生成失败：' + error.message);
+    } finally {
+      pngBtn.disabled = false;
+      pngBtnLabel.textContent = '🖼️ 导出 PNG 长图';
+      pngBtnSpinner.hidden = true;
+      pngProgress.hidden = true;
+      exportContent.style.display = 'none';
+      previewFrame.style.display = 'block';
+    }
   };
   
   form.onsubmit = function(e) {

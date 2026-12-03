@@ -4490,7 +4490,7 @@ def exam_export_preview(eid):
     output_format = request.args.get("format", "html")
     
     from utilities.exam_export import generate_exam_markdown, generate_exam_html
-    subject = course.get("name", "") if course else ""
+    subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
     
     if output_format == "md":
@@ -4526,7 +4526,7 @@ def exam_export_download(eid):
     include_scoring = request.args.get("scoring", "0") == "1"
     
     from utilities.exam_export import generate_exam_markdown
-    subject = course.get("name", "") if course else ""
+    subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
     
     content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
@@ -4561,7 +4561,7 @@ def exam_export_publish(eid):
     include_scoring = request.form.get("scoring") == "1"
     
     from utilities.exam_export import generate_exam_markdown, generate_exam_html, save_exam_publication
-    subject = course.get("name", "") if course else ""
+    subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
     
     md_content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
