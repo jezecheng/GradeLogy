@@ -4781,16 +4781,17 @@ def exam_export_preview(eid):
     from utilities.exam_export import generate_exam_markdown, generate_exam_html
     subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
+    exam_dict = dict(exam)  # 转换为 dict 以支持 .get() 方法
     
     if output_format == "md":
-        content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+        content = generate_exam_markdown(exam_dict, candidates, subject=subject, base_url=base_url,
                                           include_answers=include_answers,
                                           include_solutions=include_solutions,
                                           include_scoring=include_scoring)
         return Response(content, mimetype="text/markdown; charset=utf-8",
                         headers={"Content-Disposition": f"inline; filename={exam['title']}.md"})
     else:
-        content = generate_exam_html(exam, candidates, subject=subject, base_url=base_url,
+        content = generate_exam_html(exam_dict, candidates, subject=subject, base_url=base_url,
                                       include_answers=include_answers,
                                       include_solutions=include_solutions,
                                       include_scoring=include_scoring)
@@ -4817,8 +4818,9 @@ def exam_export_download(eid):
     from utilities.exam_export import generate_exam_markdown
     subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
+    exam_dict = dict(exam)  # 转换为 dict 以支持 .get() 方法
     
-    content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+    content = generate_exam_markdown(exam_dict, candidates, subject=subject, base_url=base_url,
                                       include_answers=include_answers,
                                       include_solutions=include_solutions,
                                       include_scoring=include_scoring)
@@ -4852,12 +4854,13 @@ def exam_export_publish(eid):
     from utilities.exam_export import generate_exam_markdown, generate_exam_html, save_exam_publication
     subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
+    exam_dict = dict(exam)  # 转换为 dict 以支持 .get() 方法
     
-    md_content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+    md_content = generate_exam_markdown(exam_dict, candidates, subject=subject, base_url=base_url,
                                          include_answers=include_answers,
                                          include_solutions=include_solutions,
                                          include_scoring=include_scoring)
-    html_content = generate_exam_html(exam, candidates, subject=subject, base_url=base_url,
+    html_content = generate_exam_html(exam_dict, candidates, subject=subject, base_url=base_url,
                                        include_answers=include_answers,
                                        include_solutions=include_solutions,
                                        include_scoring=include_scoring)
