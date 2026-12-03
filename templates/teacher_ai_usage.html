@@ -130,7 +130,7 @@
       </thead>
       <tbody>
         {% for op in grouped_operations %}
-        <tr class="operation-row" data-operation-id="{{ op.operation_id }}">
+        <tr class="operation-row" data-operation-id="{{ op.operation_id }}" data-events-url="{{ url_for('teacher_ai_operation_events', operation_id=op.operation_id) }}">
           <td class="toggle-cell"><button type="button" class="toggle-btn" aria-expanded="false" title="展开/收起">▶</button></td>
           <td class="nowrap">{{ op.started_at|localtime }}</td>
           <td>
@@ -310,6 +310,7 @@
   
   document.querySelectorAll('.operation-row').forEach(function(row) {
     var opId = row.dataset.operationId;
+    var eventsUrl = row.dataset.eventsUrl;
     var eventsRow = document.querySelector('.events-row[data-operation-id="' + opId + '"]');
     var toggleBtn = row.querySelector('.toggle-btn');
     
@@ -321,7 +322,7 @@
       eventsRow.style.display = expanded ? 'none' : 'table-row';
       
       if (!expanded && !loaded[opId]) {
-        fetch('/ai-usage/operations/' + opId + '/events', {
+        fetch(eventsUrl, {
           headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
         })
           .then(function(r) {
