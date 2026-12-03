@@ -3475,6 +3475,11 @@ def exam_upload(eid):
     try:
         if mode not in {"split", "combined"}:
             raise ValueError("请选择分开上传或一体上传")
+
+        # 前置检查：确保有可用的 AI API Key
+        if not db.execute("SELECT 1 FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone():
+            raise ValueError("未配置 AI API Key，请先在管理后台设置")
+
         exam_file = request.files.get("combined_pdf" if mode == "combined" else "exam_pdf")
         answer_file = request.files.get("answer_pdf") if mode == "split" else None
 

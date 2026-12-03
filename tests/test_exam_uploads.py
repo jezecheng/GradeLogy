@@ -45,6 +45,9 @@ class ExamUploadTest(unittest.TestCase):
             db.execute("INSERT INTO exams(id,course_id,title) VALUES(20,10,'阶段考试')")
             db.execute("INSERT INTO lectures(id,course_id,title,answer_pdf) "
                        "VALUES(30,10,'独立讲次','lecture-answer.pdf')")
+            # 大多数测试需要 AI Key 才能触发后台任务
+            db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) "
+                       "VALUES(2,'https://api.test/v1','test-key','gpt-test',1)")
             db.commit()
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
@@ -262,6 +265,37 @@ process.stdout.write(JSON.stringify(result));
         self.assertFalse(states["split"]["exam_pdf"]["required"])
         self.assertFalse(states["split"]["answer_pdf"]["required"])
         self.assertFalse(states["combined"]["combined_pdf"]["required"])
+
+    def test_upload_without_ai_key_fails_before_saving_file(self):
+        """没有配置 AI Key 时，上传前就报错，不保存文件也不启动后台任务。"""
+        # 先删除 setUp 中创建的 AI Key
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("DELETE FROM ai_api_keys")
+            db.commit()
+        before = self.exam()
+        response = self.client.post(
+            "/exam/20/upload",
+            data={"_csrf": "exam-upload-token", "mode": "split",
+                  "exam_pdf": (io.BytesIO(PDF), "exam.pdf")},
+            content_type="multipart/form-data", follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("未配置 AI API Key", response.text)
+        self.assertEqual(self.exam(), before)
+        self.assertEqual(list((self.root / "uploads").rglob("*.pdf")), [])
+
+    def test_upload_with_ai_key_queues_background_task(self):
+        """配置了 AI Key 后，上传成功并启动后台任务。"""
+        # setUp 中已经插入了 AI Key，直接测试上传
+        with mock.patch.object(a.threading, "Thread") as worker:
+            response = self.client.post(
+                "/exam/20/upload",
+                data={"_csrf": "exam-upload-token", "mode": "split",
+                      "exam_pdf": (io.BytesIO(PDF), "exam.pdf")},
+                content_type="multipart/form-data", follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("文件已上传", response.text)
+        worker.return_value.start.assert_called_once()
 
 
 if __name__ == "__main__":
