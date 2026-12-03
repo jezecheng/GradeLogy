@@ -6047,13 +6047,22 @@ def plan_delete(pid):
 @_routes.route("/prompts")
 @role_required("teacher")
 def prompts_page():
-    from utilities import prompts_catalog
-    from utilities.prompts_subjects import supported_subjects, DEFAULT_SUBJECT
+    try:
+        from utilities import prompts_catalog
+        from utilities.prompts_subjects import supported_subjects, DEFAULT_SUBJECT
+    except ImportError as e:
+        log.exception("prompts_page: 导入 prompts_catalog 失败")
+        return f"<h1>导入失败</h1><pre>{e}</pre>", 500
     
     db = get_db()
-    defaults = db.execute("SELECT * FROM prompts WHERE is_default=1 ORDER BY kind").fetchall()
-    mine = db.execute("SELECT * FROM prompts WHERE teacher_id=? ORDER BY kind, id DESC",
-                      (g.user["id"],)).fetchall()
+    try:
+        defaults = db.execute("SELECT * FROM prompts WHERE is_default=1 ORDER BY kind").fetchall()
+        mine = db.execute("SELECT * FROM prompts WHERE teacher_id=? ORDER BY kind, id DESC",
+                          (g.user["id"],)).fetchall()
+    except Exception as e:
+        log.exception("prompts_page: 查询 prompts 表失败")
+        return f"<h1>数据库查询失败</h1><pre>{e}</pre>", 500
+    
     usage = {}
     course_sql = ("SELECT c.* FROM courses c" if cfg.get(
         "TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else
@@ -6066,16 +6075,27 @@ def prompts_page():
                 usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
     
     # 从 prompts_catalog 获取所有提示词，按分类分组
-    all_prompts = prompts_catalog.get_all_prompts()
-    categories = prompts_catalog.get_categories()
-    browse_groups = []
-    for category in categories:
-        items = prompts_catalog.get_prompts_by_category(category)
-        if items:
-            browse_groups.append({"category": category, "items": items})
+    try:
+        all_prompts = prompts_catalog.get_all_prompts()
+        categories = prompts_catalog.get_categories()
+        browse_groups = []
+        for category in categories:
+            items = prompts_catalog.get_prompts_by_category(category)
+            if items:
+                browse_groups.append({"category": category, "items": items})
+    except Exception as e:
+        log.exception("prompts_page: 获取 prompts_catalog 失败")
+        browse_groups = []
+        categories = []
     
     # 获取支持的学科列表
-    subjects = supported_subjects()
+    try:
+        subjects = supported_subjects()
+        default_subject = DEFAULT_SUBJECT
+    except Exception as e:
+        log.exception("prompts_page: 获取 subjects 失败")
+        subjects = []
+        default_subject = ""
     
     return render_template("prompts.html", defaults=defaults, mine=mine,
                            usage=usage,
@@ -6083,7 +6103,7 @@ def prompts_page():
                            browse_groups=browse_groups,
                            placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
                            subjects=subjects,
-                           default_subject=DEFAULT_SUBJECT)
+                           default_subject=default_subject)
 
 
 @_routes.route("/prompts/create", methods=["POST"])
