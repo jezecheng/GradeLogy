@@ -245,9 +245,27 @@
 <div class="card">
   <div class="card-head">
     <h2>考试（{{ exams|length }}）</h2>
-    <button type="button" class="small" data-dialog-open="exam-dialog">＋ 新建考试</button>
+    <div class="btn-group">
+      <button type="button" class="small" data-dialog-open="exam-import-dialog">📦 导入考试</button>
+      <button type="button" class="small" data-dialog-open="exam-dialog">＋ 新建考试</button>
+    </div>
   </div>
   <p class="muted small">考试可上传试卷与答案整理题目；成绩由老师录入，不做 AI 批阅。</p>
+
+  <dialog id="exam-import-dialog" class="modal">
+    <form method="post" action="{{ url_for('exam_package_import', cid=course.id) }}" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <h2>导入考试数据包</h2>
+      <p class="muted small">从其他课程或系统导出的 ZIP 数据包导入考试，包含试卷 PDF、题目数据和附图。</p>
+      <label>选择考试包（.zip）
+        <input name="package" type="file" accept=".zip" required>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="ghost" data-dialog-close>取消</button>
+        <button type="submit">导入</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="exam-dialog" class="modal">
     <form method="post" action="{{ url_for('exam_create', cid=course.id) }}" class="stack-form">

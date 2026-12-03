@@ -323,7 +323,10 @@
   <div class="card-head">
     <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
     {% if is_processing %}<span class="processing-hint">⏳ 分析进行中，编辑已暂时锁定</span>{% endif %}
-    <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
+    <div class="btn-group">
+      <a href="{{ url_for('exam_package_export', eid=exam.id) }}" class="btn secondary small" title="导出为 ZIP 数据包，包含 PDF、题目数据和附图">📦 导出数据包</a>
+      <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
+    </div>
   </div>
   <table class="scope-table exam-scope-table">
     <colgroup>

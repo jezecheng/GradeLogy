@@ -4725,6 +4725,67 @@ def exam_scope_upload_image(eid):
                     "analysis_queued": False, "analysis_note": "附图已保存，请核对文字与图片后确认题目，条件齐全会自动分析"})
 
 
+# -------------------- 考试数据包导入导出 --------------------
+
+@_routes.route("/exam/<int:eid>/package/export")
+@role_required("teacher")
+def exam_package_export(eid):
+    """导出考试数据包（ZIP）。"""
+    exam = own_exam(eid)
+    
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    
+    from utilities.exam_package import export_exam_package
+    zip_data = export_exam_package(exam, candidates, _upload_dir())
+    
+    filename = f"{exam['title']}_{datetime.now().strftime('%Y%m%d')}.zip"
+    return Response(zip_data, mimetype="application/zip",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"})
+
+
+@_routes.route("/course/<oid:cid>/exam/import", methods=["POST"])
+@role_required("teacher")
+def exam_package_import(cid):
+    """导入考试数据包（ZIP）。"""
+    own_course(cid)
+    
+    file = request.files.get("package")
+    if not file or not file.filename:
+        flash("请选择要导入的考试包")
+        return redirect(url_for("course_detail", cid=cid))
+    
+    if not file.filename.lower().endswith('.zip'):
+        flash("请上传 ZIP 格式的考试包")
+        return redirect(url_for("course_detail", cid=cid))
+    
+    from utilities.exam_package import import_exam_package, validate_exam_package
+    
+    # 读取文件内容
+    zip_data = file.read()
+    
+    # 验证包
+    is_valid, result = validate_exam_package(zip_data)
+    if not is_valid:
+        flash(f"无效的考试包：{result}")
+        return redirect(url_for("course_detail", cid=cid))
+    
+    # 导入
+    exam_id, error = import_exam_package(zip_data, _upload_dir(), cid, get_db())
+    if error:
+        flash(f"导入失败：{error}")
+        return redirect(url_for("course_detail", cid=cid))
+    
+    manifest = result
+    title = manifest.get("exam", {}).get("title", "考试")
+    q_count = len(manifest.get("questions", []))
+    flash(f"已导入考试「{title}」，包含 {q_count} 道题目")
+    return redirect(url_for("exam_detail", eid=exam_id))
+
+
 @_routes.route("/exam/<int:eid>/export")
 @role_required("teacher")
 def exam_export_page(eid):
