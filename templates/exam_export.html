@@ -312,6 +312,7 @@
   form.onsubmit = function(e) {
     e.preventDefault();
     const data = new FormData();
+    data.append('_csrf', '{{ csrf_token() }}');
     data.append('answers', form.answers.checked ? '1' : '0');
     data.append('solutions', form.solutions.checked ? '1' : '0');
     data.append('scoring', form.scoring.checked ? '1' : '0');
@@ -323,9 +324,13 @@
     }).then(r => {
       if (r.redirected) {
         window.location.href = r.url;
-      } else {
+      } else if (r.ok) {
         window.location.reload();
+      } else {
+        alert('发布失败，请重试');
       }
+    }).catch(err => {
+      alert('发布失败：' + err.message);
     });
   };
 })();

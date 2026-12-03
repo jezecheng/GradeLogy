@@ -106,7 +106,12 @@ def _format_tags(tags, label, as_bold=True):
     """格式化标签列表。"""
     if not tags:
         return ""
-    tag_str = "、".join(tags)
+    if isinstance(tags, str):
+        tags = [tags]  # 兼容字符串格式
+    try:
+        tag_str = "、".join(str(t) for t in tags)
+    except (TypeError, ValueError):
+        tag_str = str(tags)
     if as_bold:
         return f"**【{label}】{tag_str}**"
     return f"【{label}】{tag_str}"
@@ -503,7 +508,13 @@ def _render_tags_html(tags, label):
     """渲染标签的 HTML。"""
     if not tags:
         return ""
-    return f'<span class="tag">【{label}】{_escape_html("、".join(tags))}</span>'
+    if isinstance(tags, str):
+        tags = [tags]  # 兼容字符串格式
+    try:
+        tag_text = "、".join(str(t) for t in tags)
+    except (TypeError, ValueError):
+        tag_text = str(tags)
+    return f'<span class="tag">【{label}】{_escape_html(tag_text)}</span>'
 
 
 def _render_difficulty_html(difficulty, label):
