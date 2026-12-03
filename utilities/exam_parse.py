@@ -415,3 +415,81 @@ def merge_answers_to_questions(questions, answers_dict):
             if key in answers_dict:
                 q.update(answers_dict[key])
     return questions
+
+
+# ---------------------------------------------------------------------------
+# 单题重新生成元数据 prompt
+# ---------------------------------------------------------------------------
+
+REGENERATE_METADATA_PROMPT = (
+    "你是阅卷助理。请根据以下题目信息，重新生成难度、知识点标签和解题步骤。\n\n"
+    "题目信息：\n"
+    "- 题干：{stem}\n"
+    "- 标准答案：{answer}\n\n"
+    "请只输出 JSON，不要输出解释或代码块标记：\n"
+    '{{"difficulty":1-5的整数（1=简单，5=很难）,'
+    '"tags":["知识点1","知识点2"],'
+    '"solution":"解题思路和步骤（逐步说明）",'
+    '"confidence":0-100的整数（你对结果的信心）}}\n\n'
+    "规则：\n"
+    "1. difficulty 评估标准：1=直接套公式，2=单步变换，3=两三步推理，4=多步综合，5=竞赛/压轴难度\n"
+    "2. tags 是具体知识点，如「欧姆定律」「摩擦起电」「二次函数」，不要写「物理」「数学」这类大类\n"
+    "3. solution 要简洁但完整，包含关键公式和步骤，不要重复题干\n"
+    "4. confidence 表示你对生成结果的信心，考虑题干清晰度、答案完整度等因素"
+)
+
+
+def regenerate_question_metadata(question, api_url, api_key, model, usage_hook=None):
+    """单独重新生成一道题的难度、知识点、解题步骤。
+
+    Args:
+        question: 题目字典（含 stem、answer 等）
+        api_url, api_key, model: AI 配置
+        usage_hook: 可选的用量记录回调
+
+    Returns:
+        (result_dict, error_string)
+        result_dict 包含: difficulty, tags, solution, confidence
+    """
+    stem = question.get("stem", "").strip()
+    answer = question.get("answer", "").strip()
+    
+    if not stem:
+        return None, "题干为空"
+    
+    prompt = REGENERATE_METADATA_PROMPT.format(stem=stem, answer=answer or "（未提供答案）")
+    
+    content = [{"type": "text", "text": prompt}]
+    
+    reply, finish, err = llm.chat(api_url, api_key, model, content,
+                                  max_tokens=2000, timeout=60, retries=1,
+                                  usage_hook=usage_hook)
+    if err:
+        return None, f"AI 请求失败：{err}"
+    
+    data = llm.extract_json(reply)
+    if not isinstance(data, dict):
+        return None, "AI 返回格式错误"
+    
+    # 解析结果
+    difficulty = data.get("difficulty", 3)
+    if not isinstance(difficulty, int) or difficulty < 1 or difficulty > 5:
+        difficulty = 3
+    
+    tags = data.get("tags", [])
+    if not isinstance(tags, list):
+        tags = []
+    tags = [str(t).strip() for t in tags if t][:5]  # 最多 5 个标签
+    
+    solution = str(data.get("solution", "")).strip()
+    
+    confidence = data.get("confidence", 80)
+    if not isinstance(confidence, (int, float)) or confidence < 0 or confidence > 100:
+        confidence = 80
+    
+    return {
+        "difficulty": difficulty,
+        "tags": tags,
+        "solution": solution,
+        "confidence": int(confidence),
+    }, ""

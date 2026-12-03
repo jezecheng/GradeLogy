@@ -3802,7 +3802,7 @@ def exam_scores_save(eid):
 @_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
 @role_required("teacher")
 def exam_scope_edit(eid):
-    """AJAX 编辑题目字段（题干、答案、方法、难度等）。"""
+    """AJAX 编辑题目字段（题干、答案、方法、难度、确认状态、标签等）。"""
     import json as _json
     db = get_db()
     exam = own_exam(eid)
@@ -3812,14 +3812,22 @@ def exam_scope_edit(eid):
     field = data.get("field")
     value = data.get("value")
 
-    # 支持的可编辑字段（文本和数值）
-    editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty")
+    # 支持的可编辑字段（文本、数值、布尔、数组）
+    editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty", "confirmed", "tags")
     if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
 
-    # difficulty 是整数，其他是字符串
+    # 类型转换
     if field == "difficulty":
         value = int(value) if isinstance(value, (int, float, str)) and str(value).isdigit() else 3
+    elif field == "confirmed":
+        value = bool(value)
+    elif field == "tags":
+        # tags 应该是数组
+        if isinstance(value, str):
+            value = [t.strip() for t in value.split(",") if t.strip()]
+        elif not isinstance(value, list):
+            value = []
     else:
         value = str(value or "").strip()
 
@@ -3830,17 +3838,23 @@ def exam_scope_edit(eid):
 
     # 在 candidates 中找到对应题目并更新
     found = False
+    is_parent_confirm = False
+    parent_obj = None
+    
     for parent in candidates:
         parent_key = str(parent.get("key") or parent.get("no") or "")
         if parent_key == question_key:
             parent[field] = value
             found = True
+            parent_obj = parent
+            is_parent_confirm = field == "confirmed" and bool(parent.get("subquestions"))
             break
         for i, part in enumerate(parent.get("subquestions") or []):
             part_key = str(part.get("key") or f"{parent_key}.{i+1}")
             if part_key == question_key:
                 part[field] = value
                 found = True
+                parent_obj = parent
                 break
         if found:
             break
@@ -3848,10 +3862,121 @@ def exam_scope_edit(eid):
     if not found:
         return jsonify({"error": "未找到题目"}), 404
 
+    # 如果是母题确认，同时确认所有小问
+    if is_parent_confirm and parent_obj:
+        for part in parent_obj.get("subquestions") or []:
+            part["confirmed"] = value
+
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
     db.commit()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "is_parent_confirm": is_parent_confirm})
+
+
+@_routes.route("/exam/<int:eid>/scope/confirm-status")
+@role_required("teacher")
+def exam_scope_confirm_status(eid):
+    """获取所有题目的确认状态（用于更新母题状态）。"""
+    import json as _json
+    exam = own_exam(eid)
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+    
+    # 构建状态映射
+    status = {}
+    for parent in candidates:
+        parent_key = str(parent.get("key") or parent.get("no") or "")
+        parts = parent.get("subquestions") or []
+        if parts:
+            # 母题状态由小问决定
+            all_confirmed = all(p.get("confirmed") for p in parts)
+            status[parent_key] = {"confirmed": all_confirmed, "has_children": True}
+            for i, part in enumerate(parts):
+                part_key = str(part.get("key") or f"{parent_key}.{i+1}")
+                status[part_key] = {"confirmed": bool(part.get("confirmed")), "has_children": False}
+        else:
+            status[parent_key] = {"confirmed": bool(parent.get("confirmed")), "has_children": False}
+    
+    return jsonify(status)
+
+
+@_routes.route("/exam/<int:eid>/scope/regenerate", methods=["POST"])
+@role_required("teacher")
+def exam_scope_regenerate(eid):
+    """AI 重新生成指定题目的难度、知识点、解题步骤。"""
+    import json as _json
+    db = get_db()
+    exam = own_exam(eid)
+    
+    data = request.get_json(silent=True) or {}
+    question_key = str(data.get("question_key") or "").strip()
+    
+    if not question_key:
+        return jsonify({"error": "参数错误"}), 400
+    
+    # 检查 AI Key
+    key = db.execute(
+        "SELECT base_url, api_key, model FROM ai_api_keys WHERE is_active=1 LIMIT 1"
+    ).fetchone()
+    if not key:
+        return jsonify({"error": "未配置 AI API Key"}), 400
+    
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+    
+    # 找到题目
+    target_question = None
+    for parent in candidates:
+        parent_key = str(parent.get("key") or parent.get("no") or "")
+        if parent_key == question_key:
+            target_question = parent
+            break
+        for i, part in enumerate(parent.get("subquestions") or []):
+            part_key = str(part.get("key") or f"{parent_key}.{i+1}")
+            if part_key == question_key:
+                target_question = part
+                break
+        if target_question:
+            break
+    
+    if not target_question:
+        return jsonify({"error": "未找到题目"}), 404
+    
+    # 调用 AI 重新生成
+    from utilities.exam_parse import regenerate_question_metadata
+    
+    result, err = regenerate_question_metadata(
+        question=target_question,
+        api_url=key["base_url"],
+        api_key=key["api_key"],
+        model=key["model"],
+    )
+    
+    if err:
+        return jsonify({"error": err}), 500
+    
+    # 更新题目数据
+    target_question["difficulty"] = result.get("difficulty", target_question.get("difficulty", 3))
+    target_question["tags"] = result.get("tags", target_question.get("tags", []))
+    target_question["solution"] = result.get("solution", target_question.get("solution", ""))
+    target_question["ai_generated"] = True
+    target_question["confidence"] = result.get("confidence", 80)
+    
+    db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+               (_json.dumps(candidates, ensure_ascii=False), eid))
+    db.commit()
+    
+    return jsonify({
+        "ok": True,
+        "difficulty": target_question["difficulty"],
+        "tags": target_question["tags"],
+        "solution": target_question["solution"],
+        "confidence": target_question.get("confidence", 80),
+    })
 
 
 @_routes.route("/exam/<int:eid>/scope/upload-image", methods=["POST"])
