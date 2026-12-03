@@ -6097,13 +6097,18 @@ def prompts_page():
         subjects = []
         default_subject = ""
     
-    return render_template("prompts.html", defaults=defaults, mine=mine,
-                           usage=usage,
-                           kind_label=PROMPT_KIND_LABEL,
-                           browse_groups=browse_groups,
-                           placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
-                           subjects=subjects,
-                           default_subject=default_subject)
+    try:
+        return render_template("prompts.html", defaults=defaults, mine=mine,
+                               usage=usage,
+                               kind_label=PROMPT_KIND_LABEL,
+                               browse_groups=browse_groups,
+                               placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
+                               subjects=subjects,
+                               default_subject=default_subject)
+    except Exception as e:
+        import traceback
+        log.exception("prompts_page: 模板渲染失败")
+        return f"<h1>模板渲染失败</h1><pre>{traceback.format_exc()}</pre>", 500
 
 
 @_routes.route("/prompts/create", methods=["POST"])
