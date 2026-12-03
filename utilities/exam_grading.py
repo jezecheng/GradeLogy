@@ -1,71 +1,142 @@
 """AI 批改功能模块。
 
 提供答卷批改的核心功能：
-1. 移除原有批改痕迹（预处理）
-2. 识别答卷中各题作答区域
-3. 与标准答案对比评分
-4. 生成每道题的详细点评
-5. 生成完整批改报告
+1. 图像预处理（消除批改痕迹、增强手写对比度）
+2. 移除原有批改痕迹（检测 + 图像预处理）
+3. 识别答卷中各题作答区域
+4. 与标准答案对比评分
+5. 生成每道题的详细点评
+6. 生成完整批改报告
 """
 
 import io
 import json
 import os
 import hashlib
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageFilter, ImageEnhance
 
 from utilities import llm
 
-# 移除批改痕迹的 prompt
-REMOVE_MARKS_PROMPT = """你是一个图像处理助手。请分析这张答卷/答题卡图像，识别其中的批改痕迹。
 
-批改痕迹通常包括：
-- 红色或其他颜色的勾(√)、叉(×)、圈、下划线
+# —— 图像预处理：消除批改痕迹 ——
+
+def remove_red_marks_pil(images):
+    """用 HSV 色彩空间消除红色/粉色像素（批改痕迹通常是红笔）。
+    
+    把 HSV 色域中红色（H≈0-10 或 160-180）和粉色（低 H + 高 S + 中高 V）区域识别出来，
+    用白色覆盖，保留黑色/蓝色的学生手写和印刷体。
+    
+    处理后 VLM 看到的就是"干净"的学生答卷，不再被红笔勾叉干扰。
+    
+    Args:
+        images: PIL Image 列表（RGB）
+    
+    Returns:
+        list: 消除红色后的 PIL Image 列表
+    """
+    result = []
+    for img in images:
+        arr = np.array(img.convert("RGB"))
+        hsv = np.array(img.convert("HSV"))
+        
+        # 红色范围：H ∈ [0, 10] ∪ [160, 180]，S > 30，V > 40
+        h = hsv[:, :, 0].astype(int)
+        s = hsv[:, :, 1].astype(int)
+        v = hsv[:, :, 2].astype(int)
+        
+        red_mask = (
+            ((h <= 10) | (h >= 160)) & (s >= 30) & (v >= 40)
+        )
+        
+        # 粉色范围：H ∈ [140, 180]，S ∈ [15, 40]，V > 60（浅红/粉红批改）
+        pink_mask = (
+            (h >= 140) & (h <= 180) & (s >= 15) & (s <= 45) & (v >= 60)
+        )
+        
+        # 合并 + 轻微膨胀（覆盖抗锯齿边缘）
+        mask = red_mask | pink_mask
+        mask = Image.fromarray((mask * 255).astype(np.uint8), mode="L")
+        mask = mask.filter(ImageFilter.MaxFilter(3))  # 3x3 膨胀
+        
+        # 用白色覆盖红色/粉色区域
+        mask_arr = np.array(mask) > 128
+        arr[mask_arr] = [255, 255, 255]
+        
+        result.append(Image.fromarray(arr))
+    
+    return result
+
+
+def enhance_handwriting(images):
+    """增强手写对比度：灰度化 + 自适应对比度 + 轻模糊去噪。
+    
+    Args:
+        images: PIL Image 列表
+    
+    Returns:
+        list: 增强后的 PIL Image 列表
+    """
+    result = []
+    for img in images:
+        # 对比度增强
+        enhancer = ImageEnhance.Contrast(img)
+        img = enhancer.enhance(1.35)  # +35% 对比度
+        
+        # 轻度锐化让字迹更清晰
+        img = img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=2))
+        
+        result.append(img)
+    
+    return result
+
+
+# —— Prompt ——
+
+# 移除批改痕迹的 prompt（辅助确认）
+REMOVE_MARKS_PROMPT = """你是一个答卷分析助手。请快速扫描这张答卷，判断是否存在老师批改痕迹。
+
+批改痕迹包括（红色/粉色/绿色/紫色墨水）：
+- 勾(√)、叉(×)、圈画
 - 分数标注（如 "-2"、"+3"、"5/10"）
 - 老师的批注或评语
 - 评分符号或等级标记
 
-请返回 JSON 格式：
-{
-  "has_marks": true/false,  // 是否发现批改痕迹
-  "marks": [
-    {
-      "type": "勾/叉/分数/评语/其他",
-      "location": "大致位置描述",
-      "description": "痕迹描述"
-    }
-  ],
-  "student_writing_analysis": "对学生书写的简要分析（字迹清晰度、答题区域使用情况）"
-}
-"""
+请返回 JSON：
+{{
+  "has_marks": true/false,
+  "marks_summary": "一句话描述，如 '多处红笔勾叉和分数标注' 或 '未发现明显批改痕迹'",
+  "writing_legibility": "清晰/一般/较差 —— 学生字迹是否容易辨认"
+}}"""
 
-# 题目区域识别 prompt
-IDENTIFY_REGIONS_PROMPT = """你是考试答卷分析助手。请分析这份答卷图像，识别学生对各道题目的作答区域和内容。
+# 题目区域识别 prompt —— 红线强化：只提取学生书写、宁空不编
+IDENTIFY_REGIONS_PROMPT = """你是答卷手写文字识别专家。请对照题目清单，从答卷图像中提取学生的作答内容。
+
+【核心红线 —— 必须严格遵守】
+1. 答卷上可能有老师用红/粉/绿/紫笔做的批改痕迹（勾叉、分数、圈画、评语），**这些全部忽略，一律不要识别为学生答案**。
+2. 只提取黑色或蓝黑色的学生手写文字、公式、计算过程、作图。
+3. 如果某道题在答卷上**找不到明确的学生书写**，返回 student_answer: ""（空字符串），completeness: "空白"。**绝对不要根据题干或标准答案编造学生的作答**。
+4. 学生的作图题（电路图、光路图、受力图等），尽量描述关键元素（如"画出两个灯泡并联"、"标出 F₁ 和 F₂"），但不要编造图中没有的细节。
 
 已知本次考试的题目结构：
 {questions}
 
-请对照题目结构，识别答卷中每道题的：
-1. 作答区域位置
-2. 学生的具体作答内容（尽量完整识别文字、公式、图形）
-3. 作答的完整性
-
-返回 JSON 格式：
+请返回 JSON：
 {{
   "regions": [
     {{
       "question_key": "题目key，如 q0.1",
       "question_no": "题号，如 1(1)",
-      "found": true/false,  // 是否找到该题的作答
-      "student_answer": "学生的作答内容（尽量完整）",
+      "found": true/false,
+      "student_answer": "学生的实际作答（尽量完整转文字），找不到就留空",
       "answer_type": "文字/公式/图形/混合/空白",
       "completeness": "完整/部分/空白",
-      "notes": "识别备注，如字迹模糊、答案在错误位置等"
+      "notes": "识别备注，如 '字迹较模糊'、'答案在装订线旁'、'未作答'"
     }}
   ],
-  "overall_notes": "整体识别备注"
-}}
-"""
+  "marks_detected": true/false,  // 是否检测到批改痕迹
+  "overall_notes": "整体识别备注（20字以内）"
+}}"""
 
 # 单题批改 prompt
 GRADE_QUESTION_PROMPT = """你是考试批改老师。请对照标准答案，批改学生的作答。
@@ -421,11 +492,20 @@ def run_grading_pipeline(exam, student, questions, answer_sheet_path, api_url, a
     if not images:
         return None, "答卷文件为空"
     
-    # 2. 检测批改痕迹（可选，用于提示）
+    # 2. 检测批改痕迹（用原图检测，用于记录是否需要消除）
     marks_result = detect_grading_marks(images, api_url, api_key, model, usage_hook=usage_hook)
     
-    # 3. 识别作答区域
-    regions_result = identify_answer_regions(images, questions, api_url, api_key, model, usage_hook=usage_hook)
+    # 3. 图像预处理：消除红笔批改痕迹 + 增强手写对比度
+    #    detect_grading_marks 用原图检测（看有没有批改），
+    #    identify_answer_regions 用干净图识别（避免批改痕迹干扰）
+    has_marks = marks_result.get("has_marks", False) if isinstance(marks_result, dict) else False
+    processed_images = images
+    if has_marks:
+        processed_images = remove_red_marks_pil(images)
+    processed_images = enhance_handwriting(processed_images)
+    
+    # 4. 识别作答区域（用预处理后的干净图像）
+    regions_result = identify_answer_regions(processed_images, questions, api_url, api_key, model, usage_hook=usage_hook)
     if regions_result.get("error"):
         return None, f"识别作答区域失败：{regions_result['error']}"
     
