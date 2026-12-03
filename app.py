@@ -5543,6 +5543,37 @@ def grading_queue():
     })
 
 
+@_routes.route("/ai-queue/<int:op_id>", methods=["POST"])
+@role_required("teacher")
+def grading_queue_delete(op_id):
+    """删除/取消队列中的 AI 任务。
+
+    - running/queued → status 改为 'canceled'（worker 看到后会跳过）
+    - completed/failed/canceled → 直接从 ai_operations 表中删除
+    """
+    db = get_db()
+    row = db.execute(
+        "SELECT id,status,teacher_id FROM ai_operations WHERE id=?", (op_id,)
+    ).fetchone()
+    if not row:
+        return jsonify(ok=False, error="任务不存在"), 404
+    if row["teacher_id"] != g.user["id"]:
+        return jsonify(ok=False, error="无权操作"), 403
+
+    current = row["status"]
+    if current in ("queued", "running"):
+        db.execute(
+            "UPDATE ai_operations SET status='canceled', finished_at=CURRENT_TIMESTAMP,"
+            " error=COALESCE(error,'') || ' | 已由教师取消' WHERE id=?", (op_id,)
+        )
+        db.commit()
+        return jsonify(ok=True, canceled=True)
+    else:
+        db.execute("DELETE FROM ai_operations WHERE id=?", (op_id,))
+        db.commit()
+        return jsonify(ok=True, deleted=True)
+
+
 def _queue_job(r, finished=False):
     """把 ai_operations 行（含关联字段）转成队列项字典。"""
     op_type = r["operation_type"]

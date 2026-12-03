@@ -40,9 +40,16 @@ a:hover { text-decoration: underline; }
 .grading-queue-title { margin: 0 0 8px; font-size: 14px; font-weight: 700; }
 .grading-queue-list { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
 .grading-queue-item + .grading-queue-item { border-top: 1px solid #eef0f3; }
+.grading-queue-item { position: relative; padding-right: 28px; }
 .grading-queue-item a, .grading-queue-item > span { display: block; padding: 8px 0;
   color: #1f2329; font-size: 13px; line-height: 1.5; }
 .grading-queue-item a:hover { text-decoration: none; background: #f7f9fc; }
+.grading-queue-del { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; border: none; background: transparent; color: #98a2b3;
+  font-size: 14px; line-height: 1; border-radius: 4px; cursor: pointer; opacity: 0;
+  transition: opacity .15s, background .15s; }
+.grading-queue-item:hover .grading-queue-del { opacity: 1; }
+.grading-queue-del:hover { background: #fdecec; color: #c93338; }
 .grading-queue-state { display: inline-block; margin-right: 6px; padding: 0 6px;
   border-radius: 999px; font-size: 11px; font-weight: 700; }
 .grading-queue-state.running { background: #e8f1ff; color: #1456f0; }

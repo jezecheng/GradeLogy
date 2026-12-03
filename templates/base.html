@@ -244,6 +244,21 @@
       item.appendChild(label);
       item.appendChild(where);
       li.appendChild(item);
+      // 删除/取消按钮
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'grading-queue-del';
+      delBtn.title = job.status === 'running' ? '取消该任务' : '删除该任务';
+      delBtn.textContent = '×';
+      delBtn.dataset.opId = job.id;
+      delBtn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (!confirm(job.status === 'running' ? '确认取消该任务？' : '确认删除该任务？')) return;
+        fetch('/ai-queue/' + encodeURIComponent(job.id), {method: 'POST', headers: {'Accept': 'application/json'}})
+          .then(function () { poll(); })
+          .catch(function () {});
+      });
+      li.appendChild(delBtn);
       list.appendChild(li);
     });
 
@@ -265,6 +280,21 @@
       item.appendChild(label);
       item.appendChild(meta);
       li.appendChild(item);
+      // 完成/失败的也可以删除
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'grading-queue-del';
+      delBtn.title = '删除该记录';
+      delBtn.textContent = '×';
+      delBtn.dataset.opId = job.id;
+      delBtn.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (!confirm('确认删除该记录？')) return;
+        fetch('/ai-queue/' + encodeURIComponent(job.id), {method: 'POST', headers: {'Accept': 'application/json'}})
+          .then(function () { poll(); })
+          .catch(function () {});
+      });
+      li.appendChild(delBtn);
       list.appendChild(li);
     });
 
