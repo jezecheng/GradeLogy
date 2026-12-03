@@ -3512,83 +3512,80 @@ def exam_upload(eid):
             (exam_name or "", answer_name or "", eid))
         db.commit()
 
-        # 后台触发 scope 生成（异步，不阻塞响应）
-        threading.Thread(
-            target=_exam_scope_background,
-            args=(eid, mode, exam_name or "", answer_name or ""),
-            daemon=True).start()
+        # 后台触发 scope 生成（通过任务队列）
+        def runner(database, operation):
+            _exam_scope_runner(database, operation, eid, mode, exam_name or "", answer_name or "")
 
-        flash("文件已上传，正在后台识别题目范围，稍后自动刷新结果。")
+        _, queue_err = _ai_task_queue.submit(
+            g.user["id"], "exam_scope", model="(exam)",
+            runner=runner, course_id=exam["course_id"],
+            resource_key=f"exam:{eid}",
+            dedup_key=f"exam_scope|{eid}")
+
+        if queue_err:
+            flash(queue_err)
+        else:
+            flash("文件已上传，题目识别已加入后台队列。")
     except (ValueError, OSError) as e:
         flash(f"上传失败：{e}")
     return redirect(url_for("exam_detail", eid=eid))
 
 
-def _exam_scope_background(eid, mode, exam_pdf_name, answer_pdf_name):
-    """考试 scope OCR 后台任务 —— 独立于讲次链路。"""
-    import app as _app
+def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf_name):
+    """考试 scope OCR 任务队列 runner —— 独立于讲次链路。"""
     from utilities.exam_parse import exam_scope_parse
 
-    try:
-        with _app.app.app_context():
-            db = _app.get_db()
-            if not db.execute("SELECT 1 FROM exams WHERE id=?", (eid,)).fetchone():
-                return
-            key = db.execute(
-                "SELECT base_url, api_key, model FROM ai_api_keys WHERE is_active=1 LIMIT 1"
-            ).fetchone()
-            if not key:
-                db.execute("UPDATE exams SET parse_status='failed', "
-                           "parse_error='未配置 AI API Key' WHERE id=?", (eid,))
-                db.commit()
-                return
+    if not database.execute("SELECT 1 FROM exams WHERE id=?", (eid,)).fetchone():
+        _finish_ai_operation(operation, "failed", "考试不存在")
+        return
+    key = database.execute(
+        "SELECT base_url, api_key, model FROM ai_api_keys WHERE is_active=1 LIMIT 1"
+    ).fetchone()
+    if not key:
+        database.execute("UPDATE exams SET parse_status='failed', "
+                   "parse_error='未配置 AI API Key' WHERE id=?", (eid,))
+        database.commit()
+        _finish_ai_operation(operation, "failed", "未配置 AI API Key")
+        return
 
-            exam_path = os.path.join(_upload_dir(), exam_pdf_name) if exam_pdf_name else ""
-            answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
+    exam_path = os.path.join(_upload_dir(), exam_pdf_name) if exam_pdf_name else ""
+    answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
 
-            db.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
-            db.commit()
+    database.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
+    database.commit()
 
-            questions, err = exam_scope_parse(
-                exam_pdf=exam_path,
-                api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
-                answer_pdf=answer_path or None,
-                mode=mode,
-            )
-            if err:
-                db.execute("UPDATE exams SET parse_status='failed', "
-                           "parse_error=? WHERE id=?", (err[:500], eid))
-                db.commit()
-                return
+    questions, err = exam_scope_parse(
+        exam_pdf=exam_path,
+        api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
+        answer_pdf=answer_path or None,
+        mode=mode,
+    )
+    if err:
+        database.execute("UPDATE exams SET parse_status='failed', "
+                   "parse_error=? WHERE id=?", (err[:500], eid))
+        database.commit()
+        _finish_ai_operation(operation, "failed", err[:200])
+        return
 
-            import json as _json
-            # 考试默认全选所有 scope 项，不需要教师手动勾选
-            all_keys = []
-            for q in questions:
-                subs = q.get("subquestions") or []
-                if subs:
-                    for sq in subs:
-                        all_keys.append(sq.get("key") or "")
-                else:
-                    all_keys.append(q.get("key") or "")
-            all_keys = [k for k in all_keys if k]
-            db.execute("UPDATE exams SET parse_status='done', scope_candidates=?, scope_selected=?, "
-                       "parse_error='' WHERE id=?",
-                       (_json.dumps(questions, ensure_ascii=False),
-                        _json.dumps(all_keys, ensure_ascii=False), eid))
-            db.commit()
-            log.info("exam_scope_background 完成 exam=%s questions=%d selected=%d",
-                     eid, len(questions), len(all_keys))
-    except Exception:
-        log.exception("exam_scope_background 异常 exam=%s", eid)
-        try:
-            with _app.app.app_context():
-                db = _app.get_db()
-                db.execute("UPDATE exams SET parse_status='failed', "
-                           "parse_error='后台任务异常' WHERE id=?", (eid,))
-                db.commit()
-        except Exception:
-            pass
+    import json as _json
+    # 考试默认全选所有 scope 项，不需要教师手动勾选
+    all_keys = []
+    for q in questions:
+        subs = q.get("subquestions") or []
+        if subs:
+            for sq in subs:
+                all_keys.append(sq.get("key") or "")
+        else:
+            all_keys.append(q.get("key") or "")
+    all_keys = [k for k in all_keys if k]
+    database.execute("UPDATE exams SET parse_status='done', scope_candidates=?, scope_selected=?, "
+               "parse_error='' WHERE id=?",
+               (_json.dumps(questions, ensure_ascii=False),
+                _json.dumps(all_keys, ensure_ascii=False), eid))
+    database.commit()
+    _finish_ai_operation(operation, "success")
+    log.info("exam_scope 完成 exam=%s questions=%d selected=%d",
+             eid, len(questions), len(all_keys))
 
 
 @_routes.route("/exam/<int:eid>/scope/status")
@@ -4358,13 +4355,15 @@ def _queue_job(r, finished=False):
     op_type = r["operation_type"]
     label = AI_OPERATION_LABEL.get(op_type, op_type)
     title_parts = []
-    if r["lecture_title"]:
-        title_parts.append(r["lecture_title"])
+    # 有讲次时显示讲次，无讲次（如考试 scope）时显示课程名
+    lecture_title = r["lecture_title"] if r["lecture_title"] != "未知讲次" else ""
+    if lecture_title:
+        title_parts.append(lecture_title)
     if r["student_name"] and op_type in ("grade", "report_generate", "report_comment"):
         title_parts.append(r["student_name"])
     if r["graph_name"]:
         title_parts.append(r["graph_name"])
-    if r["course_name"] and not r["lecture_title"]:
+    if r["course_name"] and not lecture_title:
         title_parts.append(r["course_name"])
     title = " · ".join(title_parts) or label
 

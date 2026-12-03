@@ -60,13 +60,14 @@ class ExamUploadTest(unittest.TestCase):
             return dict(a.get_db().execute("SELECT * FROM exams WHERE id=20").fetchone())
 
     def upload(self, mode="split", **files):
-        with mock.patch.object(a.threading, "Thread") as worker:
+        with mock.patch.object(a, "_ai_task_queue") as queue:
+            queue.submit = mock.MagicMock(return_value=({"id": 1}, None))
             response = self.client.post(
                 "/exam/20/upload",
                 data={"_csrf": "exam-upload-token", "mode": mode, **files},
                 content_type="multipart/form-data", follow_redirects=True)
         self.assertEqual(response.status_code, 200)
-        return response, worker
+        return response, queue
 
     def existing_files(self):
         paths = {}
@@ -83,7 +84,7 @@ class ExamUploadTest(unittest.TestCase):
         return paths
 
     def test_split_upload_accepts_chinese_paper_without_optional_answer(self):
-        response, worker = self.upload(exam_pdf=(io.BytesIO(PDF), "试卷.pdf"),
+        response, queue = self.upload(exam_pdf=(io.BytesIO(PDF), "试卷.pdf"),
                                        answer_pdf=(io.BytesIO(), ""))
         self.assertIn("文件已上传", response.text)
         exam = self.exam()
@@ -91,38 +92,36 @@ class ExamUploadTest(unittest.TestCase):
         self.assertTrue(exam["exam_pdf"].endswith(".pdf"))
         self.assertEqual((exam["answer_pdf"], exam["parse_status"]), ("", "queued"))
         self.assertEqual((self.root / "uploads" / exam["exam_pdf"]).read_bytes(), PDF)
-        worker.assert_called_once_with(
-            target=a._exam_scope_background,
-            args=(20, "split", exam["exam_pdf"], ""), daemon=True)
-        worker.return_value.start.assert_called_once()
+        queue.submit.assert_called_once()
+        call_kwargs = queue.submit.call_args.kwargs
+        self.assertEqual(call_kwargs["dedup_key"], "exam_scope|20")
         with self.app.app_context():
             lecture = a.get_db().execute("SELECT answer_pdf FROM lectures WHERE id=30").fetchone()
         self.assertEqual(lecture["answer_pdf"], "lecture-answer.pdf")
 
     def test_split_upload_accepts_chinese_answer_filename(self):
-        response, worker = self.upload(exam_pdf=(io.BytesIO(PDF), "exam.pdf"),
+        response, queue = self.upload(exam_pdf=(io.BytesIO(PDF), "exam.pdf"),
                                        answer_pdf=(io.BytesIO(PDF), "答案.PDF"))
         self.assertIn("文件已上传", response.text)
         exam = self.exam()
         for field in ("exam_pdf", "answer_pdf"):
             self.assertTrue(exam[field].endswith(".pdf"))
             self.assertEqual((self.root / "uploads" / exam[field]).read_bytes(), PDF)
-        worker.return_value.start.assert_called_once()
+        queue.submit.assert_called_once()
 
     def test_combined_upload_accepts_chinese_pdf(self):
-        response, worker = self.upload("combined", combined_pdf=(io.BytesIO(PDF), "试卷与答案.pdf"))
+        response, queue = self.upload("combined", combined_pdf=(io.BytesIO(PDF), "试卷与答案.pdf"))
         self.assertIn("文件已上传", response.text)
         exam = self.exam()
         self.assertEqual(exam["answer_pdf"], "")
         self.assertEqual((self.root / "uploads" / exam["exam_pdf"]).read_bytes(), PDF)
-        worker.assert_called_once_with(
-            target=a._exam_scope_background,
-            args=(20, "combined", exam["exam_pdf"], ""), daemon=True)
+        queue.submit.assert_called_once()
+        self.assertEqual(queue.submit.call_args.kwargs["dedup_key"], "exam_scope|20")
 
     def test_combined_mode_ignores_hidden_split_files_and_old_answer(self):
         old = self.existing_files()
         combined = PDF + b"combined paper"
-        response, worker = self.upload(
+        response, queue = self.upload(
             "combined", combined_pdf=(io.BytesIO(combined), "combined.pdf"),
             exam_pdf=(io.BytesIO(PDF), "hidden.pdf"),
             answer_pdf=(io.BytesIO(b"not a PDF"), "hidden.txt"))
@@ -131,51 +130,49 @@ class ExamUploadTest(unittest.TestCase):
         self.assertEqual(exam["answer_pdf"], "")
         self.assertEqual((self.root / "uploads" / exam["exam_pdf"]).read_bytes(), combined)
         self.assertEqual((self.root / "uploads" / old["answer_pdf"]).read_bytes(), PDF)
-        worker.assert_called_once_with(
-            target=a._exam_scope_background,
-            args=(20, "combined", exam["exam_pdf"], ""), daemon=True)
+        queue.submit.assert_called_once()
 
     def test_split_mode_does_not_fall_back_to_hidden_combined_file(self):
         before = self.exam()
-        response, worker = self.upload(combined_pdf=(io.BytesIO(PDF), "combined.pdf"))
+        response, queue = self.upload(combined_pdf=(io.BytesIO(PDF), "combined.pdf"))
         self.assertIn("请先选择试卷 PDF", response.text)
         self.assertEqual(self.exam(), before)
-        worker.assert_not_called()
+        queue.submit.assert_not_called()
 
     def test_new_exam_requires_a_paper_before_queuing(self):
         before = self.exam()
         for mode in ("split", "combined"):
             with self.subTest(mode=mode):
-                response, worker = self.upload(mode)
+                response, queue = self.upload(mode)
                 self.assertIn("上传失败", response.text)
                 self.assertEqual(self.exam(), before)
-                worker.assert_not_called()
+                queue.submit.assert_not_called()
 
     def test_answer_only_update_preserves_existing_paper(self):
         old = self.existing_files()
-        response, worker = self.upload(answer_pdf=(io.BytesIO(PDF), "答案.pdf"))
+        response, queue = self.upload(answer_pdf=(io.BytesIO(PDF), "答案.pdf"))
         self.assertIn("文件已上传", response.text)
         exam = self.exam()
         self.assertEqual(exam["exam_pdf"], old["exam_pdf"])
         self.assertNotEqual(exam["answer_pdf"], old["answer_pdf"])
         self.assertEqual((self.root / "uploads" / exam["answer_pdf"]).read_bytes(), PDF)
-        worker.return_value.start.assert_called_once()
+        queue.submit.assert_called_once()
 
     def test_invalid_answer_does_not_write_paper_or_change_exam(self):
         before = self.exam()
-        response, worker = self.upload(exam_pdf=(io.BytesIO(PDF), "exam.pdf"),
+        response, queue = self.upload(exam_pdf=(io.BytesIO(PDF), "exam.pdf"),
                                        answer_pdf=(io.BytesIO(b"not a PDF"), "answer.pdf"))
         self.assertIn("文件内容与扩展名不符", response.text)
         self.assertEqual(self.exam(), before)
         self.assertEqual(list((self.root / "uploads").rglob("*.pdf")), [])
-        worker.assert_not_called()
+        queue.submit.assert_not_called()
 
     def test_invalid_mode_does_not_upload_or_queue(self):
         before = self.exam()
-        response, worker = self.upload("invalid", exam_pdf=(io.BytesIO(PDF), "exam.pdf"))
+        response, queue = self.upload("invalid", exam_pdf=(io.BytesIO(PDF), "exam.pdf"))
         self.assertIn("请选择分开上传或一体上传", response.text)
         self.assertEqual(self.exam(), before)
-        worker.assert_not_called()
+        queue.submit.assert_not_called()
 
     def upload_form_states(self):
         class Inputs(HTMLParser):
@@ -285,9 +282,10 @@ process.stdout.write(JSON.stringify(result));
         self.assertEqual(list((self.root / "uploads").rglob("*.pdf")), [])
 
     def test_upload_with_ai_key_queues_background_task(self):
-        """配置了 AI Key 后，上传成功并启动后台任务。"""
+        """配置了 AI Key 后，上传成功并加入任务队列。"""
         # setUp 中已经插入了 AI Key，直接测试上传
-        with mock.patch.object(a.threading, "Thread") as worker:
+        with mock.patch.object(a, "_ai_task_queue") as queue:
+            queue.submit = mock.MagicMock(return_value=({"id": 1}, None))
             response = self.client.post(
                 "/exam/20/upload",
                 data={"_csrf": "exam-upload-token", "mode": "split",
@@ -295,7 +293,9 @@ process.stdout.write(JSON.stringify(result));
                 content_type="multipart/form-data", follow_redirects=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn("文件已上传", response.text)
-        worker.return_value.start.assert_called_once()
+        queue.submit.assert_called_once()
+        call_kwargs = queue.submit.call_args.kwargs
+        self.assertEqual(call_kwargs["dedup_key"], "exam_scope|20")
 
 
 if __name__ == "__main__":
