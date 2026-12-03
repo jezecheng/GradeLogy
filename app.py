@@ -6047,35 +6047,57 @@ def plan_delete(pid):
 @_routes.route("/prompts")
 @role_required("teacher")
 def prompts_page():
+    import traceback
+    errors = []
+    
+    log.info("prompts_page: 开始处理请求 user=%s", g.user.get("username") if g.user else "unknown")
+    
+    # Step 1: 导入模块
     try:
+        log.info("prompts_page: Step 1 - 导入 prompts_catalog")
         from utilities import prompts_catalog
         from utilities.prompts_subjects import supported_subjects, DEFAULT_SUBJECT
-    except ImportError as e:
-        log.exception("prompts_page: 导入 prompts_catalog 失败")
-        return f"<h1>导入失败</h1><pre>{e}</pre>", 500
+        log.info("prompts_page: Step 1 完成")
+    except Exception as e:
+        log.exception("prompts_page: Step 1 失败 - 导入 prompts_catalog")
+        errors.append(f"Step 1 导入失败: {e}\n{traceback.format_exc()}")
+        return f"<h1>导入失败</h1><pre>{''.join(errors)}</pre>", 500
     
+    # Step 2: 查询数据库
     db = get_db()
     try:
+        log.info("prompts_page: Step 2 - 查询 prompts 表")
         defaults = db.execute("SELECT * FROM prompts WHERE is_default=1 ORDER BY kind").fetchall()
         mine = db.execute("SELECT * FROM prompts WHERE teacher_id=? ORDER BY kind, id DESC",
                           (g.user["id"],)).fetchall()
+        log.info("prompts_page: Step 2 完成 - defaults=%d, mine=%d", len(defaults), len(mine))
     except Exception as e:
-        log.exception("prompts_page: 查询 prompts 表失败")
-        return f"<h1>数据库查询失败</h1><pre>{e}</pre>", 500
+        log.exception("prompts_page: Step 2 失败 - 查询 prompts 表")
+        errors.append(f"Step 2 数据库查询失败: {e}\n{traceback.format_exc()}")
+        return f"<h1>数据库查询失败</h1><pre>{''.join(errors)}</pre>", 500
     
-    usage = {}
-    course_sql = ("SELECT c.* FROM courses c" if cfg.get(
-        "TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else
-        "SELECT c.* FROM courses c JOIN course_teachers ct "
-        "ON ct.course_id=c.id WHERE ct.teacher_id=?")
-    course_params = () if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else (g.user["id"],)
-    for course in db.execute(course_sql, course_params):
-        for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
-            if course[column]:
-                usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
-    
-    # 从 prompts_catalog 获取所有提示词，按分类分组
+    # Step 3: 查询课程使用情况
     try:
+        log.info("prompts_page: Step 3 - 查询课程使用情况")
+        usage = {}
+        course_sql = ("SELECT c.* FROM courses c" if cfg.get(
+            "TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else
+            "SELECT c.* FROM courses c JOIN course_teachers ct "
+            "ON ct.course_id=c.id WHERE ct.teacher_id=?")
+        course_params = () if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else (g.user["id"],)
+        for course in db.execute(course_sql, course_params):
+            for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
+                if course[column]:
+                    usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
+        log.info("prompts_page: Step 3 完成 - usage keys=%d", len(usage))
+    except Exception as e:
+        log.exception("prompts_page: Step 3 失败 - 查询课程使用情况")
+        errors.append(f"Step 3 课程查询失败: {e}\n{traceback.format_exc()}")
+        usage = {}
+    
+    # Step 4: 获取 prompts_catalog
+    try:
+        log.info("prompts_page: Step 4 - 获取 prompts_catalog")
         all_prompts = prompts_catalog.get_all_prompts()
         categories = prompts_catalog.get_categories()
         browse_groups = []
@@ -6083,32 +6105,43 @@ def prompts_page():
             items = prompts_catalog.get_prompts_by_category(category)
             if items:
                 browse_groups.append({"category": category, "items": items})
+        log.info("prompts_page: Step 4 完成 - all_prompts=%d, categories=%d, browse_groups=%d",
+                 len(all_prompts), len(categories), len(browse_groups))
     except Exception as e:
-        log.exception("prompts_page: 获取 prompts_catalog 失败")
+        log.exception("prompts_page: Step 4 失败 - 获取 prompts_catalog")
+        errors.append(f"Step 4 获取 catalog 失败: {e}\n{traceback.format_exc()}")
         browse_groups = []
-        categories = []
     
-    # 获取支持的学科列表
+    # Step 5: 获取学科列表
     try:
+        log.info("prompts_page: Step 5 - 获取学科列表")
         subjects = supported_subjects()
         default_subject = DEFAULT_SUBJECT
+        log.info("prompts_page: Step 5 完成 - subjects=%s, default=%s", subjects, default_subject)
     except Exception as e:
-        log.exception("prompts_page: 获取 subjects 失败")
+        log.exception("prompts_page: Step 5 失败 - 获取学科列表")
+        errors.append(f"Step 5 获取学科失败: {e}\n{traceback.format_exc()}")
         subjects = []
         default_subject = ""
     
+    # Step 6: 渲染模板
     try:
-        return render_template("prompts.html", defaults=defaults, mine=mine,
+        log.info("prompts_page: Step 6 - 渲染模板")
+        log.info("prompts_page: 模板参数 - defaults=%d, mine=%d, usage=%d, browse_groups=%d, subjects=%s",
+                 len(defaults), len(mine), len(usage), len(browse_groups), subjects)
+        result = render_template("prompts.html", defaults=defaults, mine=mine,
                                usage=usage,
                                kind_label=PROMPT_KIND_LABEL,
                                browse_groups=browse_groups,
                                placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
                                subjects=subjects,
                                default_subject=default_subject)
+        log.info("prompts_page: Step 6 完成 - 渲染成功")
+        return result
     except Exception as e:
-        import traceback
-        log.exception("prompts_page: 模板渲染失败")
-        return f"<h1>模板渲染失败</h1><pre>{traceback.format_exc()}</pre>", 500
+        log.exception("prompts_page: Step 6 失败 - 模板渲染")
+        errors.append(f"Step 6 模板渲染失败: {e}\n{traceback.format_exc()}")
+        return f"<h1>模板渲染失败</h1><pre>{''.join(errors)}</pre>", 500
 
 
 @_routes.route("/prompts/create", methods=["POST"])
