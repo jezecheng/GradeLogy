@@ -32,6 +32,7 @@ AI_OPERATION_LABEL = {
     "scope_analyze": "作业范围分析",
     "exam_scope": "考试题目识别",
     "exam_analysis": "考试题目讲解与标签",
+    "exam_grading": "考试答卷批改",
     "question_tagging": "知识点标注",
     "tag_horizontal": "横向知识点分析",
     "tag_vertical": "纵向知识点分析",

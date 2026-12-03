@@ -4254,10 +4254,11 @@ def exam_upload_student_answer(eid, student_id):
 @_routes.route("/exam/<int:eid>/student/<int:student_id>/grade", methods=["POST"])
 @role_required("teacher")
 def exam_grade_student(eid, student_id):
-    """启动 AI 批改学生答卷。"""
+    """启动 AI 批改学生答卷（后台异步任务）。"""
     import json as _json
     db = get_db()
     exam = own_exam(eid)
+    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
     
     # 获取学生信息和答卷
     row = db.execute(
@@ -4279,6 +4280,10 @@ def exam_grade_student(eid, student_id):
     if not os.path.exists(answer_sheet_path):
         return jsonify({"error": "答卷文件不存在，请重新上传"}), 400
     
+    # 检查是否已经在批改中
+    if row["grading_status"] == "running":
+        return jsonify({"error": "批改任务正在进行中"}), 400
+    
     # 获取题目结构
     try:
         candidates = _json.loads(exam["scope_candidates"] or "[]")
@@ -4289,33 +4294,102 @@ def exam_grade_student(eid, student_id):
         return jsonify({"error": "考试题目为空，请先上传试卷"}), 400
     
     # 获取 AI API 配置
-    key = db.execute("SELECT base_url,api_key,model FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone()
-    if not key or not key["api_key"]:
-        return jsonify({"error": "未配置 AI API Key"}), 400
+    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
+    if error:
+        return jsonify({"error": error}), 400
     
-    # 标记为批改中
+    student_name = row["display_name"]
+    answer_sheet = row["answer_sheet"]
+    
+    def runner(database, operation):
+        """后台执行批改任务。"""
+        from utilities import exam_grading
+        import datetime
+        
+        # 更新操作信息
+        database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+        database.commit()
+        
+        # 标记为批改中
+        database.execute(
+            "UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
+            (eid, student_id)
+        )
+        database.commit()
+        
+        _log_ai_progress(operation, f"开始批改学生「{student_name}」的答卷", {
+            "exam_id": eid, "student_id": student_id, "model": model
+        })
+        
+        usage_hook = operation.get("usage_hook")
+        student = {"id": student_id, "display_name": student_name}
+        
+        # 重新获取最新题目数据
+        exam_row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
+        try:
+            current_candidates = json.loads(exam_row["scope_candidates"] or "[]")
+        except (TypeError, ValueError):
+            current_candidates = candidates
+        
+        report, grading_error = exam_grading.run_grading_pipeline(
+            dict(exam), student, current_candidates, answer_sheet_path,
+            api_url, api_key, model, usage_hook=usage_hook
+        )
+        
+        if grading_error:
+            database.execute(
+                "UPDATE exam_scores SET grading_status='failed' WHERE exam_id=? AND student_id=?",
+                (eid, student_id)
+            )
+            database.commit()
+            _finish_ai_operation(operation, "failed", grading_error)
+            return
+        
+        # 保存批改报告
+        report["created_at"] = datetime.datetime.now().isoformat()
+        
+        database.execute(
+            "UPDATE exam_scores SET grading_report=?, grading_status='done', "
+            "score=?, status='recorded', updated_at=CURRENT_TIMESTAMP "
+            "WHERE exam_id=? AND student_id=?",
+            (json.dumps(report, ensure_ascii=False), str(report.get("total_score", "")), eid, student_id)
+        )
+        database.commit()
+        
+        _log_ai_progress(operation, f"批改完成：总分 {report.get('total_score', 0)}/{report.get('total_max', 0)}", {
+            "total_score": report.get("total_score"),
+            "total_max": report.get("total_max"),
+            "correct_count": report.get("correct_count"),
+            "wrong_count": report.get("wrong_count"),
+        })
+        _finish_ai_operation(operation, "success", result={
+            "total_score": report.get("total_score"),
+            "total_max": report.get("total_max"),
+        })
+    
+    # 提交后台任务
+    operation, queue_err = _ai_task_queue.submit(
+        g.user["id"], "exam_grading", model=model, runner=runner,
+        course_id=exam["course_id"], resource_key=f"exam_grading:{eid}:{student_id}",
+        dedup_key=f"exam_grading|{eid}|{student_id}"
+    )
+    
+    if queue_err:
+        return jsonify({"error": queue_err}), 500
+    
+    # 更新状态为排队中
+    db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
     db.execute(
-        "UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
+        "UPDATE exam_scores SET grading_status='queued' WHERE exam_id=? AND student_id=?",
         (eid, student_id)
     )
     db.commit()
     
-    # 执行批改（同步，后续可改为异步）
-    from utilities import exam_grading
-    student = {"id": student_id, "display_name": row["display_name"]}
-    
-    report, error = exam_grading.run_grading_pipeline(
-        dict(exam), student, candidates, answer_sheet_path,
-        key["base_url"], key["api_key"], key["model"]
-    )
-    
-    if error:
-        db.execute(
-            "UPDATE exam_scores SET grading_status='failed' WHERE exam_id=? AND student_id=?",
-            (eid, student_id)
-        )
-        db.commit()
-        return jsonify({"error": error}), 500
+    return jsonify({
+        "queued": True,
+        "operation_id": operation["id"],
+        "message": "批改任务已加入队列"
+    })
     
     # 保存批改报告
     import datetime
