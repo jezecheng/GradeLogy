@@ -421,7 +421,7 @@ class LecturePreparationTest(unittest.TestCase):
         # 勾选框通过 form 属性关联，避免在表格里嵌套表单
         self.assertIn('form="scope-form"', page)
         self.assertIn("编辑标签", page)
-        self.assertIn("<th>难度</th>", page)
+        self.assertIn("难度 · 可手动改", page)
         self.assertIn("data-difficulty-widget", page)
 
     def test_manual_difficulty_can_override_ai_score_and_restore_it(self):

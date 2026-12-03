@@ -234,16 +234,18 @@ class TagRouteTest(unittest.TestCase):
         self.assertEqual(row["note"], "部分正确")
 
     def test_question_reviewed_rejects_other_teacher(self):
-        other = self.login(3)
-        resp = other.post(
-            self.url("question_reviewed", qid=40),
-            json={"reviewed": 1, "verdict": "对"},
-            headers={"X-CSRF-Token": "test-token"})
-        self.assertEqual(resp.status_code, 403)
-        con = self._db()
-        row = con.execute("SELECT verdict FROM questions WHERE id=40").fetchone()
-        con.close()
-        self.assertEqual(row["verdict"], "错")  # 未被越权修改
+        settings = app_module.app.config.setdefault("GRADELOGY_SETTINGS", {})
+        with mock.patch.dict(settings, {"TEMPORARY_GLOBAL_TEACHER_ACCESS": False}):
+            other = self.login(3)
+            resp = other.post(
+                self.url("question_reviewed", qid=40),
+                json={"reviewed": 1, "verdict": "对"},
+                headers={"X-CSRF-Token": "test-token"})
+            self.assertEqual(resp.status_code, 403)
+            con = self._db()
+            row = con.execute("SELECT verdict FROM questions WHERE id=40").fetchone()
+            con.close()
+            self.assertEqual(row["verdict"], "错")  # 未被越权修改
 
     def test_question_reviewed_rejects_invalid_verdict(self):
         resp = self.client.post(
@@ -557,14 +559,16 @@ class TagRouteTest(unittest.TestCase):
 
     def test_other_teacher_cannot_assign_graphs_to_course_they_do_not_own(self):
         self._seed_graphs()
-        other = self.login(3)
-        resp = self._assign_graphs([31], client=other)
-        self.assertEqual(resp.status_code, 403)
-        con = self._db()
-        count = con.execute(
-            "SELECT COUNT(*) FROM course_knowledge_graphs").fetchone()[0]
-        con.close()
-        self.assertEqual(count, 0)
+        settings = app_module.app.config.setdefault("GRADELOGY_SETTINGS", {})
+        with mock.patch.dict(settings, {"TEMPORARY_GLOBAL_TEACHER_ACCESS": False}):
+            other = self.login(3)
+            resp = self._assign_graphs([31], client=other)
+            self.assertEqual(resp.status_code, 403)
+            con = self._db()
+            count = con.execute(
+                "SELECT COUNT(*) FROM course_knowledge_graphs").fetchone()[0]
+            con.close()
+            self.assertEqual(count, 0)
 
     def test_all_teachers_can_view_and_assign_system_graphs_to_their_courses(self):
         self._seed_graphs()

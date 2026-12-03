@@ -246,19 +246,19 @@ def student_mastery_stats(db, course_id, student_id):
             if field:
                 item[field] += 1
             item["lecture_ids"].add(lid)
-            by_lecture = item["lecture_breakdown"].setdefault(lid, {
+            breakdown_entry = item["lecture_breakdown"].setdefault(lid, {
                 "lecture": titles.get(lid, ""), "total": 0,
                 "right": 0, "partial": 0, "wrong": 0, "unknown": 0,
                 "difficulty_sum": 0.0, "difficulty_count": 0})
-            by_lecture["total"] += 1
+            breakdown_entry["total"] += 1
             difficulty = difficulty_by_lecture.get(lid, {}).get(no)
             if difficulty is not None:
                 item["difficulty_sum"] += difficulty
                 item["difficulty_count"] += 1
-                by_lecture["difficulty_sum"] += difficulty
-                by_lecture["difficulty_count"] += 1
+                breakdown_entry["difficulty_sum"] += difficulty
+                breakdown_entry["difficulty_count"] += 1
             if field:
-                by_lecture[field[2:]] += 1
+                breakdown_entry[field[2:]] += 1
             comment = str(q["ai_comment"] or "").strip()
             if verdict in ("错", "半对"):
                 mark = (tag, lid, no)

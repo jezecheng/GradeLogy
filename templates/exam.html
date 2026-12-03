@@ -51,7 +51,8 @@
     <div class="upload-fields" id="mode-split" data-mode-fields="split">
       <div class="upload-field">
         <label>试卷 PDF <span class="required">*</span> <small class="muted">含完整题干，用于 scope 识别</small></label>
-        <input type="file" name="exam_pdf" accept="application/pdf" required>
+        <input type="file" name="exam_pdf" accept="application/pdf"
+               data-required="{{ '0' if exam.exam_pdf else '1' }}" {% if not exam.exam_pdf %}required{% endif %}>
         {% if exam.exam_pdf %}
         <small class="muted">当前已上传：{{ exam.exam_pdf }}</small>
         {% endif %}
@@ -71,7 +72,8 @@
         <label>一体 PDF <span class="required">*</span>
           <small class="muted">同时包含试卷题干和答案；AI 会自动跳过答案区，只提取题干</small>
         </label>
-        <input type="file" name="combined_pdf" accept="application/pdf" required>
+        <input type="file" name="combined_pdf" accept="application/pdf"
+               data-required="{{ '0' if exam.exam_pdf else '1' }}" disabled>
         {% if exam.exam_pdf %}
         <small class="muted">当前已上传（一体模式下就是这份 PDF）：{{ exam.exam_pdf }}</small>
         {% endif %}
@@ -157,10 +159,11 @@
     });
     fields.forEach(function (f) {
       f.classList.toggle('hidden', f.dataset.modeFields !== mode);
-      // 切换时切换 required
+      // 隐藏模式不提交文件；答案始终可选，已有试卷时也允许只更新答案。
       var isMatch = f.dataset.modeFields === mode;
       f.querySelectorAll('input[type=file]').forEach(function (inp) {
-        inp.required = isMatch;
+        inp.disabled = !isMatch;
+        inp.required = isMatch && inp.dataset.required === '1';
       });
     });
   }

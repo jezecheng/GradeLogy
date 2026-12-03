@@ -45,6 +45,13 @@ def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXT
 
 
+def _safe_upload_name(filename):
+    """从原始文件名提取后缀，只清理主文件名，避免中文名称丢失扩展名。"""
+    stem, dot, ext = (filename or "").rpartition(".")
+    ext = ext.lower() if dot else "bin"
+    return f"{secure_filename(stem) or 'file'}.{ext}", ext
+
+
 def _upload_rel_dir(course_id, lecture_id, student_id=0):
     """附件在 uploads/ 下的相对目录：course/lecture[/student]。"""
     parts = [f"course_{course_id}", f"lecture_{lecture_id}"]
@@ -55,8 +62,7 @@ def _upload_rel_dir(course_id, lecture_id, student_id=0):
 
 def _validate_upload(file_storage):
     """校验扩展名与文件头，返回安全的落盘文件名（此时尚未写入磁盘）。"""
-    orig = secure_filename(file_storage.filename or "upload")
-    ext = orig.rsplit(".", 1)[1].lower() if "." in orig else "bin"
+    orig, ext = _safe_upload_name(file_storage.filename)
     if ext not in MAGIC_HEADS:
         raise ValueError("只支持 png / jpg / webp / pdf 文件")
     head = file_storage.stream.read(16)
@@ -71,7 +77,7 @@ def _validate_upload(file_storage):
         file_storage.stream.seek(0)
     if size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
         raise ValueError(f"单个文件不能超过 {cfg.get("MAX_UPLOAD_MB")}MB")
-    return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig or 'file.' + ext}"
+    return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig}"
 
 
 def save_upload(file_storage, course_id, lecture_id, student_id=0, filename=None):
@@ -90,8 +96,7 @@ CORRECTION_MAX_SIZE_MB = 5
 
 def _validate_correction_image(file_storage):
     """校验订正图片：格式 jpg/png/webp，大小 ≤5MB。"""
-    orig = secure_filename(file_storage.filename or "upload")
-    ext = orig.rsplit(".", 1)[1].lower() if "." in orig else "bin"
+    orig, ext = _safe_upload_name(file_storage.filename)
     if ext not in CORRECTION_ALLOWED_EXT:
         raise ValueError("订正图片只支持 png / jpg / webp 格式")
     if ext not in MAGIC_HEADS:
@@ -108,7 +113,7 @@ def _validate_correction_image(file_storage):
         file_storage.stream.seek(0)
     if size > CORRECTION_MAX_SIZE_MB * 1024 * 1024:
         raise ValueError(f"订正图片不能超过 {CORRECTION_MAX_SIZE_MB}MB")
-    return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig or 'file.' + ext}"
+    return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig}"
 
 
 def save_correction_image(file_storage, student_id):

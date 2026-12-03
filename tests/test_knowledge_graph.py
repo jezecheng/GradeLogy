@@ -2379,13 +2379,15 @@ class KGRouteTest(unittest.TestCase):
                     (graph["id"], 3, "edit"))
         con.commit()
         con.close()
-        other = self.login(3)
-        resp = self._post("knowledge_graph_edge_delete", client=other,
-                          gid=graph["id"], eid=edge_id)
-        self.assertEqual(resp.status_code, 302)
-        resp = self._post("knowledge_graph_edit", client=other,
-                          gid=graph["id"], data={"name": "改名尝试"})
-        self.assertEqual(resp.status_code, 403)
+        settings = app_module.app.config.setdefault("GRADELOGY_SETTINGS", {})
+        with mock.patch.dict(settings, {"TEMPORARY_GLOBAL_TEACHER_ACCESS": False}):
+            other = self.login(3)
+            resp = self._post("knowledge_graph_edge_delete", client=other,
+                              gid=graph["id"], eid=edge_id)
+            self.assertEqual(resp.status_code, 302)
+            resp = self._post("knowledge_graph_edit", client=other,
+                              gid=graph["id"], data={"name": "改名尝试"})
+            self.assertEqual(resp.status_code, 403)
 
     def test_use_member_can_attach_graph_to_own_course(self):
         graph = self._create_graph()
@@ -2413,19 +2415,22 @@ class KGRouteTest(unittest.TestCase):
         con.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(9,3)")
         con.commit()
         con.close()
-        other = self.login(3)
-        detail = other.get(self.url("knowledge_graph_detail", gid=graph["id"]))
-        self.assertEqual(detail.status_code, 200)
-        self.assertNotIn("只读", detail.get_data(as_text=True))
-        self.assertIn("上传资料", detail.get_data(as_text=True))
-        self._post("course_knowledge_graphs_save", client=other, cid=9,
-                   data={"graph_ids": [str(graph["id"])]})
-        con = self._db()
-        count = con.execute(
-            "SELECT COUNT(*) FROM course_knowledge_graphs WHERE course_id=9"
-        ).fetchone()[0]
-        con.close()
-        self.assertEqual(count, 1)
+        settings = app_module.app.config.setdefault("GRADELOGY_SETTINGS", {})
+        with mock.patch.dict(settings, {"TEMPORARY_GLOBAL_TEACHER_ACCESS": False}):
+            other = self.login(3)
+            detail = other.get(self.url("knowledge_graph_detail", gid=graph["id"]))
+            self.assertEqual(detail.status_code, 200)
+            # 非成员在正常权限模式下应该看到只读标签
+            self.assertIn("只读", detail.get_data(as_text=True))
+            self.assertNotIn("上传资料", detail.get_data(as_text=True))
+            self._post("course_knowledge_graphs_save", client=other, cid=9,
+                       data={"graph_ids": [str(graph["id"])]})
+            con = self._db()
+            count = con.execute(
+                "SELECT COUNT(*) FROM course_knowledge_graphs WHERE course_id=9"
+            ).fetchone()[0]
+            con.close()
+            self.assertEqual(count, 1)
 
     def test_member_management_requires_manage_role(self):
         graph = self._create_graph()

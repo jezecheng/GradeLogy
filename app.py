@@ -3473,29 +3473,32 @@ def exam_upload(eid):
     mode = request.form.get("mode", "split")
 
     try:
-        exam_file = request.files.get("exam_pdf") or request.files.get("combined_pdf")
-        answer_file = request.files.get("answer_pdf")
+        if mode not in {"split", "combined"}:
+            raise ValueError("请选择分开上传或一体上传")
+        exam_file = request.files.get("combined_pdf" if mode == "combined" else "exam_pdf")
+        answer_file = request.files.get("answer_pdf") if mode == "split" else None
 
+        exam_name = exam["exam_pdf"] or ""
+        answer_name = (exam["answer_pdf"] or "") if mode == "split" else ""
+        exam_filename = _validate_upload(exam_file) if exam_file and exam_file.filename else ""
+        if not exam_filename and not exam_name:
+            label = "一体 PDF" if mode == "combined" else "试卷 PDF"
+            raise ValueError(f"请先选择{label}")
+        answer_filename = _validate_upload(answer_file) if answer_file and answer_file.filename else ""
+
+        # 两份文件都校验通过后再落盘，避免答案校验失败留下无关联的试卷。
         # 考试独立存储路径：course_X/exams/exam_Y/
         course_id = exam["course_id"]
         rel_dir = f"course_{course_id}/exams/exam_{eid}"
         abs_dir = os.path.join(_upload_dir(), *rel_dir.split("/"))
         os.makedirs(abs_dir, exist_ok=True)
 
-        exam_name = ""
-        answer_name = ""
-        if exam_file and exam_file.filename:
-            fname = _validate_upload(exam_file)
-            exam_file.save(os.path.join(abs_dir, fname))
-            exam_name = f"{rel_dir}/{fname}"
-        elif exam["exam_pdf"]:
-            exam_name = exam["exam_pdf"]
-        if answer_file and answer_file.filename:
-            fname = _validate_upload(answer_file)
-            answer_file.save(os.path.join(abs_dir, fname))
-            answer_name = f"{rel_dir}/{fname}"
-        elif exam["answer_pdf"]:
-            answer_name = exam["answer_pdf"]
+        if exam_filename:
+            exam_file.save(os.path.join(abs_dir, exam_filename))
+            exam_name = f"{rel_dir}/{exam_filename}"
+        if answer_filename:
+            answer_file.save(os.path.join(abs_dir, answer_filename))
+            answer_name = f"{rel_dir}/{answer_filename}"
 
         db.execute(
             "UPDATE exams SET exam_pdf=?, answer_pdf=?, "
@@ -5114,13 +5117,16 @@ def _kg_role(graph):
     """当前用户在该图谱上的最高协作角色；创建者与管理员始终是管理。"""
     if g.user["role"] == "admin" or graph["created_by"] == g.user["id"]:
         return "manage"
-    if (g.user["role"] == "teacher"
-            and cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True)):
-        return "edit"
+    # 检查成员表中明确授予的角色
     row = get_db().execute(
         "SELECT role FROM kg_members WHERE graph_id=? AND user_id=?",
         (graph["id"], g.user["id"])).fetchone()
-    return row["role"] if row else ""
+    member_role = row["role"] if row else ""
+    # 全局开放模式下所有教师至少有编辑权限，但成员表中的更高权限优先
+    if (g.user["role"] == "teacher"
+            and cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True)):
+        return member_role if KG_ROLE_RANK.get(member_role, 0) >= KG_ROLE_RANK["edit"] else "edit"
+    return member_role
 
 
 def _kg_accessible_ids(db, user):
