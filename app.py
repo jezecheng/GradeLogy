@@ -3885,18 +3885,75 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     if not saved:
         _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
         return
-    tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项；文字已可查看，继续提取答案与配图")
+    tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项；文字已可查看，继续并行提取答案与配图")
 
+    # scope 完成后，answers / stem_images / answer_images 三者互不依赖，并行执行
+    # --------------------------------------------------------------------------
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    parallel_tasks = []  # [(name, stage_key, callable), ...]
     if answer_source:
-        tracker.start("answers")
-        tracker.progress("正在提取标准答案文字与评分点...")
         reference = json.loads(json.dumps(questions))
-        answers, answer_error = exam_answer_extract(answer_source, reference, api_url, api_key, model,
-                                                    usage_hook=usage_hook)
-        tracker.finish("answers", "failed" if answer_error else "done")
+
+        def _run_answers():
+            """提取标准答案文字 —— 只返回结果，不写 db。"""
+            try:
+                ans, err = exam_answer_extract(answer_source, reference, api_url, api_key, model,
+                                               usage_hook=usage_hook)
+                return ("answers", ans, err)
+            except Exception as exc:
+                log.exception("考试标准答案提取异常 exam=%s", eid)
+                return ("answers", None, f"标准答案提取异常：{type(exc).__name__}")
+        parallel_tasks.append(_run_answers)
+
+    if exam_path:
+        def _run_stem_images():
+            try:
+                ref = json.loads(json.dumps(questions))
+                result, err = locate_question_images(exam_path, ref, api_url, api_key, model,
+                                                     side="stem", mode=mode, usage_hook=usage_hook)
+                return ("stem_images", result, err)
+            except Exception as exc:
+                log.exception("考试试卷配图异常 exam=%s", eid)
+                return ("stem_images", None, f"配图处理异常：{type(exc).__name__}")
+        parallel_tasks.append(_run_stem_images)
+
+    if answer_source and answer_source != exam_path:
+        def _run_answer_images():
+            try:
+                ref = json.loads(json.dumps(questions))
+                result, err = locate_question_images(answer_source, ref, api_url, api_key, model,
+                                                     side="answer", mode=mode, usage_hook=usage_hook)
+                return ("answer_images", result, err)
+            except Exception as exc:
+                log.exception("考试答案配图异常 exam=%s", eid)
+                return ("answer_images", None, f"配图处理异常：{type(exc).__name__}")
+        parallel_tasks.append(_run_answer_images)
+
+    # 并行执行所有可并行的任务
+    tracker.progress(f"🚀 并行启动 {len(parallel_tasks)} 个处理任务："
+                     f"{'、'.join([t.__name__.replace('_run_', '') for t in parallel_tasks])}")
+    parallel_results = {}
+    with ThreadPoolExecutor(max_workers=min(3, len(parallel_tasks) or 1)) as pool:
+        futures = {pool.submit(fn): fn.__name__.replace("_run_", "") for fn in parallel_tasks}
+        for future in as_completed(futures):
+            name = futures[future]
+            tracker.progress(f"⏳ {name} 完成，等待其余并行任务...")
+            try:
+                parallel_results[name] = future.result()
+            except Exception as exc:
+                parallel_results[name] = (name, None, str(exc))
+
+    # 主线程按顺序更新 tracker + 写 db（SQLite 串行写 + tracker 线程安全）
+    # ---- answers ----
+    if "answers" in parallel_results:
+        _name, answers, answer_error = parallel_results["answers"]
+        tracker.start("answers")
         if answers:
+            tracker.progress(f"✓ 标准答案提取完成，合并到 scope...")
             def merge_answers(current):
-                before, latest = question_index(reference), question_index(current)
+                ref = json.loads(json.dumps(questions))
+                before, latest = question_index(ref), question_index(current)
                 for key, values in answers.items():
                     if key not in before or key not in latest:
                         continue
@@ -3905,7 +3962,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
                     if context_signature(old, old_parent, "stem") != context_signature(item, parent, "stem"):
                         continue
                     if item.get("answer") != old.get("answer"):
-                        continue  # A new OCR confidence must not certify a teacher's different answer.
+                        continue
                     for field, value in values.items():
                         if item.get(field) == old.get(field):
                             item[field] = value
@@ -3914,45 +3971,48 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
             if not saved:
                 _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
                 return
-            tracker.progress(f"✓ 已提取 {len(answers)} 道题的标准答案文字与识别信心，保留教师修改")
-        elif answer_error:
-            tracker.progress(f"⚠ 标准答案提取失败：{answer_error[:120]}；继续处理配图")
+            tracker.progress(f"✓ 已提取 {len(answers)} 道题的标准答案文字，保留教师修改")
+            tracker.finish("answers")
+        else:
+            tracker.progress(f"⚠ 标准答案提取失败：{(answer_error or '未知错误')[:120]}")
+            tracker.finish("answers", "failed", record=False)
 
+    # ---- stem_images ----
     image_summary = {}
-    for side, source in (("stem", exam_path), ("answer", answer_source)):
-        if not source:
+    for side, result_key, source, label in [
+        ("stem", "stem_images", exam_path, "试卷"),
+        ("answer", "answer_images", answer_source, "答案"),
+    ]:
+        if result_key not in parallel_results:
             continue
+        _name, result, image_error = parallel_results[result_key]
         stage_key = side + "_images"
         tracker.start(stage_key)
-        reference = json.loads(json.dumps(questions))
-        try:
-            result, image_error = locate_question_images(source, reference, api_url, api_key, model,
-                                                          side=side, mode=mode, usage_hook=usage_hook,
-                                                          progress_hook=tracker.progress)
-        except Exception as exc:
-            log.exception("考试自动配图异常 exam=%s side=%s", eid, side)
-            result, image_error = None, f"配图处理异常：{type(exc).__name__}"
         if image_error or not result:
-            image_summary[side] = {"error": str(image_error or "配图没有返回结果").replace(api_key, "[REDACTED]")[:300]}
-            tracker.progress(f"⚠ {'试卷' if side == 'stem' else '答案'}自动配图未完成：{image_summary[side]['error']}；题干和答案保留，可手动截图")
+            image_summary[side] = {"error": str(image_error or "配图没有返回结果")[:300]}
+            tracker.progress(f"⚠ {label}自动配图未完成：{image_summary[side]['error']}")
             tracker.finish(stage_key, "failed", record=False)
             continue
-        def merge_images(current):
-            messages = []
-            # A text-native PDF with zero image objects and no scan/rotation warning
-            # can clear the image stage for questions that explicitly do not need figures.
-            checked = dict(result)
-            if not result["candidate_count"] and not result["native_image_count"] and not result["warnings"]:
-                checked["not_needed_keys"] = [key for key, (item, _) in question_index(reference).items()
-                                               if not item.get("needs_image" if side == "stem" else "answer_needs_image")
-                                               and (side == "stem" or not item.get("subquestions"))]
-            summary = apply_image_matches(current, reference, checked, source, _upload_dir(),
-                                           f"course_{exam['course_id']}/exams/exam_{eid}/generated",
-                                           progress_hook=lambda message, details=None: messages.append(message))
-            summary.update(ignored_formula_count=result["ignored_formula_count"],
-                           rejected_count=result["rejected_count"], warnings=result["warnings"])
-            return current, (summary, messages)
-        saved, questions, applied = _exam_update_scope(database, operation, eid, exam_pdf_name, answer_pdf_name, merge_images)
+        ref = json.loads(json.dumps(questions))
+        def make_merge(s, r, src):
+            def merge_images(current):
+                messages = []
+                checked = dict(r)
+                if not r["candidate_count"] and not r["native_image_count"] and not r["warnings"]:
+                    checked["not_needed_keys"] = [
+                        key for key, (item, _) in question_index(ref).items()
+                        if not item.get("needs_image" if s == "stem" else "answer_needs_image")
+                        and (s == "stem" or not item.get("subquestions"))]
+                summary = apply_image_matches(current, ref, checked, src, _upload_dir(),
+                                              f"course_{exam['course_id']}/exams/exam_{eid}/generated",
+                                              progress_hook=lambda msg, det=None: messages.append(msg))
+                summary.update(ignored_formula_count=r["ignored_formula_count"],
+                               rejected_count=r["rejected_count"], warnings=r["warnings"])
+                return current, (summary, messages)
+            return merge_images
+        saved, questions, applied = _exam_update_scope(
+            database, operation, eid, exam_pdf_name, answer_pdf_name,
+            make_merge(side, result, source))
         if not saved:
             _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧配图不再写回")
             return
@@ -3962,10 +4022,10 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
             tracker.progress(message)
         for warning in result["warnings"]:
             tracker.progress("⚠ " + warning)
-        tracker.progress(f"✓ {'试卷' if side == 'stem' else '答案'}附图：自动附加 {summary['attached']} 处，"
-                         f"待人工确认 {summary['pending']} 处，保留手动图片 {summary['manual_preserved']} 处")
-        tracker.finish(stage_key, record=bool(result["request_count"]))
-        _log_ai_progress(operation, "配图阶段结果已保存", {"image_summary": image_summary})
+        tracker.progress(f"✓ {label}附图：自动附加 {summary['attached']} 处，"
+                         f"待人工确认 {summary['pending']} 处，保留手动 {summary['manual_preserved']} 处")
+        tracker.finish(stage_key, record=bool(result.get("request_count")))
+        _log_ai_progress(operation, f"{label}配图阶段已保存", {"image_summary": image_summary})
 
     analysis_summary = _exam_analyze_ready(database, operation, eid, exam_pdf_name, answer_pdf_name,
                                           (api_url, api_key, model), subject, tracker,
