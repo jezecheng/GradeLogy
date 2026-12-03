@@ -32,7 +32,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-from flask import (Flask, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
+from flask import (Flask, Response, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
                    render_template, request, send_file, send_from_directory, session, url_for)
 from itsdangerous import BadSignature, URLSafeSerializer
 from markupsafe import Markup
