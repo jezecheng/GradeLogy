@@ -533,4 +533,27 @@ def apply_image_matches(questions, reference_questions, result, path, storage_di
         q[field + "_meta"] = {"status": "not_needed", "source_sha256": result["source_sha256"]}
         if side == "stem" and not image_paths(parent or {}, field):
             q["needs_image"] = False
+    # Mark remaining questions without image as "not_needed" if they were not processed
+    # This ensures readiness() can proceed for questions that simply have no figures
+    matched_keys = {m["key"] for m in result["matches"]}
+    not_needed_set = set(result.get("not_needed_keys", []))
+    for key, (q, parent) in indexed.items():
+        if q.get("subquestions"):
+            continue  # Skip parent questions
+        if key in matched_keys or key in not_needed_set:
+            continue  # Already processed
+        if key not in reference:
+            continue  # Not in reference snapshot
+        old, old_parent = reference[key]
+        if context_signature(q, parent, side) != context_signature(old, old_parent, side):
+            continue  # Context changed
+        if image_paths(q, field):
+            continue  # Already has image
+        meta = q.get(field + "_meta") or {}
+        if meta.get("status") in ("attached", "not_needed", "low_confidence", "uncertain"):
+            continue  # Already has a valid status
+        # No match found and not explicitly marked - assume no figure needed for this question
+        q[field + "_meta"] = {"status": "not_needed", "source_sha256": result["source_sha256"]}
+        if side == "stem" and not image_paths(parent or {}, field):
+            q["needs_image"] = False
     return summary
