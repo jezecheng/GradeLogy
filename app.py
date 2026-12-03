@@ -82,10 +82,6 @@ from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 analyze_answer_pdf, analyze_question_tags,
                                 grade_pdf_submission, pdf_page_count,
                                 render_page_jpeg)
-from utilities import exam_analysis as exam_analysis_prompts
-from utilities import exam_grading as exam_grading_prompts
-from utilities import exam_images as exam_images_prompts
-from utilities import exam_scope as exam_scope_prompts
 
 BASE_DIR = cfg.BASE_DIR
 UPLOAD_DIR = cfg.get("STORAGE_DIR")
