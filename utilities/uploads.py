@@ -189,6 +189,25 @@ def can_read_file(db, user, filename):
         if row["image_path"]:
             paths.add(row["image_path"])
     for row in db.execute(
+            f"SELECT exam_pdf,answer_pdf,scope_candidates FROM exams WHERE course_id IN ({scope})",
+            scope_params):
+        paths.update(p for p in (row["exam_pdf"], row["answer_pdf"]) if p)
+        try:
+            candidates = json.loads(row["scope_candidates"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(candidates, list):
+            continue
+        for parent in candidates:
+            if not isinstance(parent, dict):
+                continue
+            parts = parent.get("subquestions") or []
+            for question in [parent] + (parts if isinstance(parts, list) else []):
+                if not isinstance(question, dict):
+                    continue
+                paths.update(question[field] for field in ("stem_image", "answer_image")
+                             if isinstance(question.get(field), str) and question[field])
+    for row in db.execute(
             "SELECT m.stored_name FROM kg_materials m JOIN knowledge_graphs k ON k.id=m.graph_id "
             f"WHERE k.id IN ({graph_scope})", graph_params):
         paths.add(row["stored_name"])

@@ -300,6 +300,201 @@ process.stdout.write(JSON.stringify(result));
         call_kwargs = queue.submit.call_args.kwargs
         self.assertEqual(call_kwargs["dedup_key"], "exam_scope|20")
 
+    def upload_layout(self):
+        class Layout(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.panel, self.form, self.files = {}, {}, {}
+                self.links_inside, self.status_inside, self.warnings_inside = [], [], []
+                self.panel_depth = 0
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "details":
+                    if attrs.get("id") == "exam-upload-panel":
+                        self.panel = attrs
+                        self.panel_depth = 1
+                    elif self.panel_depth:
+                        self.panel_depth += 1
+                if tag == "form" and attrs.get("id") == "exam-upload-form":
+                    self.form = attrs
+                if tag == "input" and attrs.get("type") == "file" and attrs.get("name"):
+                    self.files[attrs["name"]] = attrs
+                if "data-exam-preview" in attrs:
+                    self.links_inside.append(bool(self.panel_depth))
+                classes = attrs.get("class", "").split()
+                if "exam-parse-status" in classes:
+                    self.status_inside.append(bool(self.panel_depth))
+                if "exam-reupload-warning" in classes:
+                    self.warnings_inside.append(bool(self.panel_depth))
+
+            def handle_endtag(self, tag):
+                if tag == "details" and self.panel_depth:
+                    self.panel_depth -= 1
+
+        parser = Layout()
+        parser.html = self.client.get("/exam/20").text
+        parser.feed(parser.html)
+        return parser
+
+    def test_missing_paper_keeps_upload_panel_open(self):
+        layout = self.upload_layout()
+        self.assertIn("open", layout.panel)
+        self.assertEqual(layout.form["data-existing-materials"], "0")
+        self.assertEqual(layout.warnings_inside, [])
+
+    def test_existing_paper_collapses_upload_without_hiding_preview_or_parse_status(self):
+        self.existing_files()
+        for status in ("", "queued", "running", "done", "failed"):
+            with self.subTest(status=status):
+                with self.app.app_context():
+                    db = a.get_db()
+                    db.execute("UPDATE exams SET parse_status=? WHERE id=20", (status,))
+                    db.commit()
+                layout = self.upload_layout()
+                self.assertNotIn("open", layout.panel)
+                self.assertNotIn("data-fold", layout.panel)  # 不被上一次展开的存储状态覆盖。
+                self.assertEqual(layout.links_inside, [False, False])
+                self.assertEqual(layout.status_inside, [False] if status else [])
+                self.assertEqual(layout.warnings_inside, [True])
+                self.assertEqual(layout.form["data-existing-materials"], "1")
+                self.assertIn("<strong>重新上传</strong>", layout.html)
+
+    def test_paper_only_is_sufficient_to_collapse_upload(self):
+        self.existing_files()
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("UPDATE exams SET answer_pdf='' WHERE id=20")
+            db.commit()
+        layout = self.upload_layout()
+        self.assertNotIn("open", layout.panel)
+        self.assertEqual(layout.links_inside, [False])
+        self.assertNotIn("required", layout.files["answer_pdf"])
+
+    def test_answer_only_does_not_hide_required_paper_upload(self):
+        self.existing_files()
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("UPDATE exams SET exam_pdf='' WHERE id=20")
+            db.commit()
+        layout = self.upload_layout()
+        self.assertIn("open", layout.panel)
+        self.assertIn("required", layout.files["exam_pdf"])
+        self.assertEqual(layout.warnings_inside, [True])
+
+    def upload_progress_state(self, *, mode="split", confirm_result=False, counts=None, failure="", repeat=False):
+        layout = self.upload_layout()
+        match = re.search(r"// ============ 上传进度动画 ============.*?^\}\)\(\);", layout.html, re.S | re.M)
+        self.assertIsNotNone(match)
+        label = re.search(r'<button[^>]+id="exam-upload-btn">([^<]+)</button>', layout.html).group(1)
+        runner = r"""
+const fs = require('fs'), vm = require('vm');
+const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+const result = { confirmations: [], requests: 0, sent: 0, formData: 0, prevented: 0, progressHidden: true };
+const form = {action: '/exam/20/upload', dataset: {existingMaterials: data.form['data-existing-materials']},
+  addEventListener(event, callback) {this[event] = callback;}};
+const button = {disabled: false, textContent: data.label};
+const bar = {style: {}}, text = {textContent: ''};
+const progress = {classList: {remove() {result.progressHidden = false;}},
+  querySelector(selector) {return selector === '.upload-progress-fill' ? bar : text;}};
+const inputs = Object.fromEntries(Object.entries(data.files).map(([name, attrs]) => [name, {
+  dataset: {required: attrs['data-required']},
+  disabled: data.mode === 'combined' ? name !== 'combined_pdf' : name === 'combined_pdf',
+  files: Array.from({length: (data.counts || {})[name] || 0}, () => ({}))
+}]));
+const document = {
+  getElementById(id) {return {'exam-upload-form': form, 'exam-upload-btn': button, 'upload-progress': progress}[id];},
+  querySelector(selector) {
+    if (selector === 'input[name="mode"]:checked') return {value: data.mode};
+    if (selector === 'input[name="_csrf"]') return {value: 'exam-upload-token'};
+    const match = /input\[name="([^"]+)"\]/.exec(selector);
+    return match ? inputs[match[1]] : null;
+  }
+};
+let xhr;
+class XMLHttpRequest {
+  constructor() {result.requests++; xhr = this; this.listeners = {}; this.upload = {addEventListener() {}};}
+  addEventListener(event, callback) {this.listeners[event] = callback;}
+  open() {}
+  setRequestHeader() {}
+  send() {result.sent++;}
+}
+class FormData {constructor() {result.formData++;}}
+vm.runInNewContext(data.script, {document, XMLHttpRequest, FormData,
+  confirm(message) {result.confirmations.push(message); return data.confirm_result;},
+  setTimeout() {}, window: {location: {reload() {}}}});
+const event = {preventDefault() {result.prevented++;}};
+form.submit(event);
+if (data.repeat) form.submit(event);
+if (xhr && data.failure === 'network') xhr.listeners.error();
+if (xhr && data.failure === 'http') {xhr.status = 500; xhr.listeners.load();}
+result.disabled = button.disabled;
+result.label = button.textContent;
+result.progressText = text.textContent;
+process.stdout.write(JSON.stringify(result));
+"""
+        result = subprocess.run([shutil.which("node"), "-e", runner],
+                                input=json.dumps({"script": match.group(0), "form": layout.form,
+                                                  "files": layout.files, "label": label, "mode": mode,
+                                                  "confirm_result": confirm_result, "counts": counts,
+                                                  "failure": failure, "repeat": repeat}),
+                                capture_output=True, text=True, check=True, timeout=10)
+        return json.loads(result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查重新上传确认")
+    def test_cancelled_reupload_does_not_send_request_or_change_busy_state(self):
+        self.existing_files()
+        before = self.exam()
+        state = self.upload_progress_state(counts={"exam_pdf": 1})
+        self.assertEqual((state["requests"], state["sent"], state["formData"]), (0, 0, 0))
+        self.assertFalse(state["disabled"])
+        self.assertTrue(state["progressHidden"])
+        self.assertEqual(state["label"], "重新上传并识别题目")
+        self.assertIn("覆盖", state["confirmations"][0])
+        self.assertIn("重置", state["confirmations"][0])
+        self.assertIn("未保存的成绩请先保存", state["confirmations"][0])
+        self.assertEqual(self.exam(), before)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查重新上传确认")
+    def test_confirmed_reupload_starts_only_one_request(self):
+        self.existing_files()
+        state = self.upload_progress_state(counts={"answer_pdf": 1}, confirm_result=True, repeat=True)
+        self.assertEqual((state["requests"], state["sent"], len(state["confirmations"])), (1, 1, 1))
+        self.assertTrue(state["disabled"])
+        self.assertFalse(state["progressHidden"])
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查重新上传确认")
+    def test_first_upload_does_not_ask_overwrite_confirmation(self):
+        state = self.upload_progress_state(counts={"exam_pdf": 1})
+        self.assertEqual(state["confirmations"], [])
+        self.assertEqual(state["sent"], 1)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查重新识别确认")
+    def test_reidentify_without_new_files_warns_before_sending(self):
+        self.existing_files()
+        state = self.upload_progress_state()
+        self.assertTrue(state["confirmations"][0].startswith("未选择新文件"))
+        self.assertIn("附加图片关联将被重置", state["confirmations"][0])
+        self.assertEqual(state["sent"], 0)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查一体上传确认")
+    def test_combined_confirmation_ignores_files_from_hidden_mode(self):
+        self.existing_files()
+        state = self.upload_progress_state(mode="combined", counts={"exam_pdf": 1, "answer_pdf": 1})
+        self.assertTrue(state["confirmations"][0].startswith("未选择新文件"))
+        self.assertIn("取消单独答案附件的关联", state["confirmations"][0])
+        self.assertEqual(state["sent"], 0)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 检查上传失败恢复")
+    def test_failed_reupload_restores_original_submit_label(self):
+        self.existing_files()
+        for failure in ("network", "http"):
+            with self.subTest(failure=failure):
+                state = self.upload_progress_state(counts={"exam_pdf": 1}, confirm_result=True, failure=failure)
+                self.assertEqual(state["label"], "重新上传并识别题目")
+                self.assertFalse(state["disabled"])
+                self.assertIn("上传失败", state["progressText"])
+
 
 if __name__ == "__main__":
     unittest.main()

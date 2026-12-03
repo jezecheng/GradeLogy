@@ -1,6 +1,28 @@
 {% extends "base.html" %}
 {% block title %}{{ exam.title }}{% endblock %}
+{% block body_class %}exam-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='exam_workspace.css') }}">{% endblock %}
 {% block content %}
+{% macro question_image(q, key, field, question_label) %}
+  {% set is_stem = field == 'stem_image' %}
+  {% set image = q.get(field) %}
+  {% set image_label = '题干' if is_stem else '答案' %}
+  {% if image %}
+  <details class="exam-image-details" open data-image-field="{{ field }}">
+    <summary class="small muted">🖼️ {{ image_label }}图片</summary>
+    <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=image) }}" alt="{{ image_label }}图片"></div>
+  </details>
+  {% endif %}
+  <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}"
+       data-field="{{ field }}" data-question-label="{{ question_label }}" data-has-image="{{ '1' if image else '0' }}">
+    <label class="small muted upload-link">📷 {% if is_stem and q.needs_image and not image %}<strong style="color:#ef4444">需要</strong>{% elif image %}替换{% else %}上传{% endif %}{{ image_label }}图片</label>
+    <button type="button" class="exam-capture-btn ghost small" data-exam-capture
+            {% if not (exam.exam_pdf or exam.answer_pdf) %}disabled title="请先上传试卷或答案 PDF"{% else %}title="在附件预览中框选区域，直接附加到{{ image_label }}"{% endif %}>✂ 动态截图</button>
+    <button type="button" class="paste-btn small" title="粘贴截图（Ctrl+V / ⌘V）">📋 粘贴</button>
+    <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+    <span class="exam-image-status small" data-image-status role="status"></span>
+  </div>
+{% endmacro %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('course_detail', cid=course.id) }}">← 返回 {{ course.name }}</a>
 </nav>
@@ -14,7 +36,11 @@
 
 {# ---------- 试卷/答案 PDF 上传区（独立于讲次） ---------- #}
 <div class="card">
-  <h2>试卷与答案</h2>
+  <div class="card-head">
+    <h2>试卷与答案</h2>
+    <button type="button" class="ghost small" id="exam-capture-open"
+            {% if not (exam.exam_pdf or exam.answer_pdf) or not candidates %}disabled title="上传 PDF 并识别出题目后即可截图附加"{% else %}title="选择题目，在附件预览中截图附加"{% endif %}>✂ 动态截图</button>
+  </div>
 
   {# 已上传附件显示 #}
   {% if exam.exam_pdf or exam.answer_pdf %}
@@ -22,16 +48,19 @@
     <h3 class="small muted">📎 已上传附件</h3>
     <div class="attachment-list">
       {% if exam.exam_pdf %}
-      <a href="{{ url_for('uploaded_file', filename=exam.exam_pdf) }}" target="_blank" class="attachment-link">
+      <a href="{{ url_for('uploaded_file', filename=exam.exam_pdf) }}" target="_blank" rel="noopener" class="attachment-link"
+         data-exam-preview="exam" aria-controls="exam-preview" aria-expanded="false">
         📄 试卷 PDF
       </a>
       {% endif %}
       {% if exam.answer_pdf %}
-      <a href="{{ url_for('uploaded_file', filename=exam.answer_pdf) }}" target="_blank" class="attachment-link">
+      <a href="{{ url_for('uploaded_file', filename=exam.answer_pdf) }}" target="_blank" rel="noopener" class="attachment-link"
+         data-exam-preview="answer" aria-controls="exam-preview" aria-expanded="false">
         📄 答案 PDF
       </a>
       {% endif %}
     </div>
+    <p class="muted small exam-attachment-hint">点击附件可在本页预览、滚动翻页；宽屏在右侧显示。题目识别后，点击对应题干或答案的「动态截图」可框选并直接附加。</p>
   </div>
   {% endif %}
 
@@ -57,8 +86,21 @@
   </div>
   {% endif %}
 
+  {# 答案可选，一体 PDF 也只占用 exam_pdf；有试卷即具备上传资料，不记忆展开状态。 #}
+  <details id="exam-upload-panel" class="exam-upload-details" {% if not exam.exam_pdf %}open{% endif %}>
+    <summary>
+      <strong>{{ '重新上传' if exam.exam_pdf else '上传资料' }}</strong>
+      {% if exam.exam_pdf %}<span class="exam-reupload-summary-note small">会覆盖对应资料并重置题目清单</span>{% endif %}
+    </summary>
+    {% if exam.exam_pdf or exam.answer_pdf %}
+    <div class="exam-reupload-warning" role="note">
+      <strong>注意：重新上传会覆盖对应资料，并重新识别题目。</strong>
+      <p>新选文件会替换对应的试卷或答案；切换为一体上传会取消单独答案附件的关联。重新识别会重置题目清单中的人工编辑、确认状态和附加图片关联。</p>
+      <p>已保存的考试成绩不受影响；未保存的成绩请先保存。仅展开或选择文件不会修改资料，提交并确认后才生效。</p>
+    </div>
+    {% endif %}
   <form id="exam-upload-form" method="post" action="{{ url_for('exam_upload', eid=exam.id) }}"
-        enctype="multipart/form-data" data-exam-upload>
+        enctype="multipart/form-data" data-exam-upload data-existing-materials="{{ '1' if exam.exam_pdf or exam.answer_pdf else '0' }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
     {# 两种上传模式 tab —— 默认分开 #}
@@ -107,7 +149,7 @@
     </div>
 
     <div class="upload-submit-bar">
-      <button type="submit" id="exam-upload-btn">上传并识别题目</button>
+      <button type="submit" id="exam-upload-btn">{{ '重新上传并识别题目' if exam.exam_pdf else '上传并识别题目' }}</button>
       <small class="muted">上传后自动在后台识别题目范围，所有识别到的题目默认全选</small>
     </div>
     
@@ -119,6 +161,7 @@
       <div class="upload-progress-text">正在上传文件...</div>
     </div>
   </form>
+  </details>
 </div>
 
 {# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
@@ -169,7 +212,7 @@
           {% set needs_img = q.needs_image %}
           {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
           {% if q.ai_generated %}
-          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" 
+          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" data-base-confidence="{{ conf }}"
                title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ q.image_type or '图片' }}）{% endif %}">
             <span class="conf-icon">🤖</span>
             <span class="conf-value">{{ actual_conf }}%</span>
@@ -201,36 +244,14 @@
           {% else %}
           <div class="question-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem">{{ q.stem or '（未提取到题干）' }}</div>
           {% endif %}
-          {# 题干图片 - 可折叠 #}
-          {% if q.stem_image %}
-          <details class="exam-image-details" open>
-            <summary class="small muted">🖼️ 题干图片</summary>
-            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.stem_image) }}" alt="题干图片"></div>
-          </details>
-          {% endif %}
-          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif q.stem_image %}替换{% else %}上传{% endif %}题干图片</label>
-            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
-            <input type="file" accept="image/*" style="display:none">
-          </div>
+          {{ question_image(q, qkey, 'stem_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题' ~ ('（母题）' if parts else '')) }}
         </td>
         {% if parts %}
         <td colspan="3" class="muted small">按小问分别展示</td>
         {% else %}
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</div>
-          {# 答案图片 - 可折叠 #}
-          {% if q.answer_image %}
-          <details class="exam-image-details" open>
-            <summary class="small muted">🖼️ 答案图片</summary>
-            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.answer_image) }}" alt="答案图片"></div>
-          </details>
-          {% endif %}
-          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 {% if q.answer_image %}替换{% else %}上传{% endif %}答案图片</label>
-            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
-            <input type="file" accept="image/*" style="display:none">
-          </div>
+          {{ question_image(q, qkey, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题') }}
           {# 解题步骤折叠 #}
           {% if q.solution %}
           <details class="solution-details">
@@ -270,7 +291,7 @@
           {% set needs_img = part.needs_image %}
           {% set actual_conf = conf if (not needs_img or has_stem_img) else (conf * 0.3)|int %}
           {% if part.ai_generated %}
-          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" 
+          <div class="ai-confidence {% if actual_conf >= 70 %}conf-high{% elif actual_conf >= 40 %}conf-medium{% else %}conf-low{% endif %}" data-base-confidence="{{ conf }}"
                title="AI 信心：{{ actual_conf }}%{% if needs_img and not has_stem_img %}（缺少{{ part.image_type or '图片' }}）{% endif %}">
             <span class="conf-icon">🤖</span>
             <span class="conf-value">{{ actual_conf }}%</span>
@@ -294,31 +315,11 @@
         </td>
         <td>
           <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
-          {% if part.stem_image %}
-          <details class="exam-image-details" open>
-            <summary class="small muted">🖼️ 题干图片</summary>
-            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.stem_image) }}" alt="题干图片"></div>
-          </details>
-          {% endif %}
-          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif part.stem_image %}替换{% else %}上传{% endif %}题干图片</label>
-            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
-            <input type="file" accept="image/*" style="display:none">
-          </div>
+          {{ question_image(part, part_key, 'stem_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index)) }}
         </td>
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</div>
-          {% if part.answer_image %}
-          <details class="exam-image-details" open>
-            <summary class="small muted">🖼️ 答案图片</summary>
-            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.answer_image) }}" alt="答案图片"></div>
-          </details>
-          {% endif %}
-          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 {% if part.answer_image %}替换{% else %}上传{% endif %}答案图片</label>
-            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
-            <input type="file" accept="image/*" style="display:none">
-          </div>
+          {{ question_image(part, part_key, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index)) }}
           {% if part.solution %}
           <details class="solution-details">
             <summary class="small muted">📝 解题步骤</summary>
@@ -347,7 +348,7 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted small" style="margin-top:8px">点击题干、答案、解题步骤可编辑；点击星星修改难度；点击📷上传图片。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
+  <p class="muted small" style="margin-top:8px">点击题干、答案、解题步骤可编辑；点击星星修改难度；图片支持上传、粘贴或「动态截图」附加。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
 </div>
 {% endif %}
 
@@ -388,6 +389,9 @@
   {% endif %}
 </div>
 
+{% include "_exam_preview.html" %}
+<script src="{{ url_for('static', filename='exam_workspace.js') }}" defer></script>
+
 <script>
 // ============ 上传模式 tab 切换 ============
 (function () {
@@ -426,8 +430,10 @@
 
   var progressBar = progress.querySelector('.upload-progress-fill');
   var progressText = progress.querySelector('.upload-progress-text');
+  var buttonLabel = btn.textContent;
 
   form.addEventListener('submit', function (e) {
+    if (btn.disabled) { e.preventDefault(); return; }
     // 检查是否有文件
     var mode = document.querySelector('input[name="mode"]:checked').value;
     var examFile = mode === 'combined' 
@@ -435,21 +441,32 @@
       : document.querySelector('input[name="exam_pdf"]');
     var answerFile = document.querySelector('input[name="answer_pdf"]');
     
-    var hasNewFile = (examFile && examFile.files.length > 0) || 
-                     (answerFile && answerFile.files.length > 0);
+    var hasNewFile = (examFile && !examFile.disabled && examFile.files.length > 0) ||
+                     (answerFile && !answerFile.disabled && answerFile.files.length > 0);
     
     // 如果没有新文件但已有上传，也允许重新识别
-    if (!hasNewFile && !examFile.dataset.required === '0') {
+    if (!hasNewFile && (!examFile || examFile.dataset.required !== '0')) {
       return; // 让浏览器原生校验处理
     }
 
     e.preventDefault();
+    // 展开、选文件都不覆盖资料；确认后才发出上传 / 重新识别请求。
+    if (form.dataset.existingMaterials === '1') {
+      var warning = hasNewFile
+        ? '重新上传会覆盖所选文件对应的试卷或答案资料，并重新识别题目。'
+        : '未选择新文件，将使用现有试卷重新识别题目。';
+      if (mode === 'combined') warning += '\n一体上传会取消单独答案附件的关联。';
+      warning += '\n题目清单中的人工编辑、确认状态和附加图片关联将被重置。'
+        + '\n已保存的考试成绩不受影响；未保存的成绩请先保存。\n确定继续吗？';
+      if (!confirm(warning)) return;
+    }
     
     // 显示进度条
     btn.disabled = true;
     btn.textContent = '上传中...';
     progress.classList.remove('hidden');
     progressBar.style.width = '0%';
+    progressBar.style.background = '';
     progressText.textContent = '正在上传文件...';
 
     // 使用 XMLHttpRequest 以获取上传进度
@@ -476,7 +493,7 @@
         progressText.textContent = '上传失败，请重试';
         progressBar.style.background = '#ef4444';
         btn.disabled = false;
-        btn.textContent = '上传并识别题目';
+        btn.textContent = buttonLabel;
       }
     });
 
@@ -484,7 +501,7 @@
       progressText.textContent = '上传失败，请检查网络连接';
       progressBar.style.background = '#ef4444';
       btn.disabled = false;
-      btn.textContent = '上传并识别题目';
+      btn.textContent = buttonLabel;
     });
 
     xhr.open('POST', form.action);
@@ -495,7 +512,7 @@
 
 // ============ 上传后自动轮询 scope 状态 ============
 (function () {
-  var statusEl = document.querySelector('[data-exam-status]');
+  var statusEl = document.querySelector('.exam-parse-status[data-exam-status]');
   if (!statusEl) return;
   var eid = statusEl.dataset.examStatus;
   var url = '/exam/' + eid + '/scope/status';
@@ -564,7 +581,7 @@
 
 // ============ 成绩状态切换清除确认 ============
 (function () {
-  document.querySelectorAll('[data-exam-status]').forEach(function (select) {
+  document.querySelectorAll('select[data-exam-status]').forEach(function (select) {
     var previous = select.value;
     select.addEventListener('change', function () {
       var score = document.getElementById(select.dataset.scoreInput);
@@ -676,169 +693,6 @@
       container.appendChild(div);
       el.parentNode.replaceChild(container, el);
       makeEditable(div);
-    });
-  });
-
-  // 图片上传
-  document.querySelectorAll('.exam-image-upload').forEach(function (el) {
-    var label = el.querySelector('label');
-    var input = el.querySelector('input[type="file"]');
-    var pasteBtn = el.querySelector('.paste-btn');
-    var field = el.dataset.field;
-    
-    label.style.cursor = 'pointer';
-    label.addEventListener('click', function (e) {
-      e.stopPropagation();
-      input.click();
-    });
-
-    // 通用上传函数
-    function uploadFile(file) {
-      var examId = el.dataset.examId;
-      var questionKey = el.dataset.questionKey;
-
-      var formData = new FormData();
-      formData.append('file', file);
-      formData.append('question_key', questionKey);
-      formData.append('field', field);
-
-      label.textContent = '上传中...';
-      if (pasteBtn) pasteBtn.disabled = true;
-      el.classList.remove('drag-over');
-      fetch('/exam/' + examId + '/scope/upload-image', {
-        method: 'POST',
-        headers: {'X-CSRF-Token': csrf.value},
-        body: formData
-      }).then(function (r) {
-        if (!r.ok) throw new Error('上传失败');
-        return r.json();
-      }).then(function (data) {
-        if (data.error) {
-          alert('上传失败：' + data.error);
-          label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
-          if (pasteBtn) pasteBtn.disabled = false;
-        } else {
-          // 刷新页面显示图片
-          location.reload();
-        }
-      }).catch(function (e) {
-        alert('上传失败：' + e.message);
-        label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
-        if (pasteBtn) pasteBtn.disabled = false;
-      });
-    }
-
-    input.addEventListener('change', function () {
-      if (!input.files.length) return;
-      uploadFile(input.files[0]);
-    });
-
-    // 粘贴按钮点击 - 读取剪贴板图片
-    if (pasteBtn) {
-      pasteBtn.addEventListener('click', async function (e) {
-        e.stopPropagation();
-        
-        // 检查是否支持 Clipboard API
-        if (!navigator.clipboard || !navigator.clipboard.read) {
-          alert('当前浏览器不支持读取剪贴板，请使用 Ctrl+V 粘贴或拖入图片');
-          return;
-        }
-        
-        pasteBtn.classList.add('waiting');
-        pasteBtn.textContent = '读取中...';
-        
-        try {
-          var clipboardItems = await navigator.clipboard.read();
-          var imageFound = false;
-          
-          for (var item of clipboardItems) {
-            // 查找图片类型
-            var imageType = item.types.find(function(t) { return t.startsWith('image/'); });
-            if (imageType) {
-              var blob = await item.getType(imageType);
-              var file = new File([blob], 'screenshot.png', { type: imageType });
-              uploadFile(file);
-              imageFound = true;
-              break;
-            }
-          }
-          
-          if (!imageFound) {
-            alert('剪贴板中没有图片。请先截图（如使用系统截图工具），然后点击粘贴按钮');
-            pasteBtn.classList.remove('waiting');
-            pasteBtn.textContent = '📋 粘贴';
-          }
-        } catch (err) {
-          console.error('读取剪贴板失败:', err);
-          if (err.name === 'NotAllowedError') {
-            alert('请允许网页访问剪贴板，或使用 Ctrl+V 粘贴');
-          } else {
-            alert('读取剪贴板失败：' + err.message);
-          }
-          pasteBtn.classList.remove('waiting');
-          pasteBtn.textContent = '📋 粘贴';
-        }
-      });
-    }
-
-    // 拖拽上传支持
-    el.addEventListener('dragover', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      el.classList.add('drag-over');
-    });
-    el.addEventListener('dragleave', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      el.classList.remove('drag-over');
-    });
-    el.addEventListener('drop', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      el.classList.remove('drag-over');
-
-      // 处理拖入的文件
-      var files = e.dataTransfer.files;
-      if (files && files.length > 0) {
-        var file = files[0];
-        if (file.type.startsWith('image/')) {
-          uploadFile(file);
-        } else {
-          alert('请拖入图片文件');
-        }
-        return;
-      }
-
-      // 处理剪贴板图片（从截图粘贴）
-      var items = e.dataTransfer.items;
-      if (items) {
-        for (var i = 0; i < items.length; i++) {
-          if (items[i].type.startsWith('image/')) {
-            var file = items[i].getAsFile();
-            if (file) {
-              uploadFile(file);
-              return;
-            }
-          }
-        }
-      }
-    });
-
-    // 键盘粘贴支持（Ctrl+V）
-    el.setAttribute('tabindex', '0');
-    el.addEventListener('paste', function (e) {
-      var items = e.clipboardData && e.clipboardData.items;
-      if (!items) return;
-      for (var i = 0; i < items.length; i++) {
-        if (items[i].type.startsWith('image/')) {
-          e.preventDefault();
-          var file = items[i].getAsFile();
-          if (file) {
-            uploadFile(file);
-            return;
-          }
-        }
-      }
     });
   });
 

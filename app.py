@@ -3984,9 +3984,10 @@ def exam_scope_regenerate(eid):
 def exam_scope_upload_image(eid):
     """AJAX 上传题目图片（题干图或答案图）。"""
     import json as _json
+    from PIL import Image
+
     db = get_db()
     exam = own_exam(eid)
-    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
 
     question_key = request.form.get("question_key", "").strip()
     field = request.form.get("field", "").strip()
@@ -3997,49 +3998,69 @@ def exam_scope_upload_image(eid):
     if not file or not file.filename:
         return jsonify({"error": "未选择文件"}), 400
 
-    # 验证文件类型
-    allowed_ext = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+    # 验证实际图片内容和大小；框选生成的 PNG 与普通上传走同一条保存链路。
+    image_formats = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".gif": "GIF", ".webp": "WEBP"}
     ext = os.path.splitext(file.filename)[1].lower()
-    if ext not in allowed_ext:
-        return jsonify({"error": f"不支持的图片格式，请上传 {', '.join(allowed_ext)}"}), 400
-
-    # 保存文件
-    import uuid
-    safe_key = question_key.replace(".", "_")
-    filename = f"course_{course['id']}/exams/exam_{eid}/{safe_key}_{field}_{uuid.uuid4().hex[:8]}{ext}"
-    filepath = os.path.join(_upload_dir(), filename)
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    file.save(filepath)
+    if ext not in image_formats:
+        return jsonify({"error": "不支持的图片格式，请上传 PNG / JPG / GIF / WebP"}), 400
+    try:
+        file.stream.seek(0, os.SEEK_END)
+        size = file.stream.tell()
+        file.stream.seek(0)
+        if size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
+            return jsonify({"error": f"单个文件不能超过 {cfg.get('MAX_UPLOAD_MB')}MB"}), 400
+        with Image.open(file.stream) as image:
+            if image.format != image_formats[ext]:
+                return jsonify({"error": "文件内容与扩展名不符，请重新导出后再上传"}), 400
+            image.verify()
+        file.stream.seek(0)
+    except (ValueError, OSError, Image.DecompressionBombError):
+        return jsonify({"error": "图片无法读取，请重新导出后再上传"}), 400
 
     # 更新 scope_candidates
     try:
         candidates = _json.loads(exam["scope_candidates"] or "[]")
     except (TypeError, ValueError):
         return jsonify({"error": "题目数据异常"}), 500
+    if not isinstance(candidates, list) or any(not isinstance(q, dict) for q in candidates):
+        return jsonify({"error": "题目数据异常"}), 500
 
-    found = False
+    target = None
     for parent in candidates:
+        parts = parent.get("subquestions") or []
+        if not isinstance(parts, list):
+            return jsonify({"error": "题目数据异常"}), 500
         parent_key = str(parent.get("key") or parent.get("no") or "")
         if parent_key == question_key:
-            parent[field] = filename
-            found = True
+            target = parent
             break
-        for i, part in enumerate(parent.get("subquestions") or []):
+        for i, part in enumerate(parts):
+            if not isinstance(part, dict):
+                continue
             part_key = str(part.get("key") or f"{parent_key}.{i+1}")
             if part_key == question_key:
-                part[field] = filename
-                found = True
+                target = part
                 break
-        if found:
+        if target is not None:
             break
 
-    if not found:
+    if target is None:
         return jsonify({"error": "未找到题目"}), 404
 
+    # 题目存在后才落盘；不将 question_key 拼入路径，兼容非数字题号且防止路径穿越。
+    filename = f"course_{exam['course_id']}/exams/exam_{eid}/{field}_{secrets.token_hex(8)}{ext}"
+    filepath = os.path.join(_upload_dir(), filename)
+    try:
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        file.save(filepath)
+    except OSError:
+        log.exception("考试题目图片保存失败 exam=%s field=%s", eid, field)
+        return jsonify({"error": "图片保存失败，请检查磁盘空间或稍后重试"}), 500
+    target[field] = filename
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
     db.commit()
-    return jsonify({"ok": True, "filename": filename})
+    return jsonify({"ok": True, "filename": filename, "url": url_for("uploaded_file", filename=filename)})
 
 
 @_routes.route("/exam/<int:eid>/delete", methods=["POST"])

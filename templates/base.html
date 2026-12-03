@@ -11,6 +11,7 @@
   {% if g.user and g.user.role == 'teacher' %}<link rel="stylesheet" href="{{ url_for('static', filename='teacher_ui.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='responsive.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/katex/katex.min.css') }}">
+  {% block extra_head %}{% endblock %}
 </head>
 <body class="{% if g.user and g.user.role == 'teacher' %}teacher-ui{% endif %} {% block body_class %}{% endblock %}"
       data-ui-user="{{ g.user.id if g.user else '' }}"

@@ -247,7 +247,7 @@
     <h2>考试（{{ exams|length }}）</h2>
     <button type="button" class="small" data-dialog-open="exam-dialog">＋ 新建考试</button>
   </div>
-  <p class="muted small">考试只记录分数与评语，不上传试卷、不做 AI 批阅。</p>
+  <p class="muted small">考试可上传试卷与答案整理题目；成绩由老师录入，不做 AI 批阅。</p>
 
   <dialog id="exam-dialog" class="modal">
     <form method="post" action="{{ url_for('exam_create', cid=course.id) }}" class="stack-form">
