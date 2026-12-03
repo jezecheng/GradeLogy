@@ -209,7 +209,8 @@
           </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif q.stem_image %}替换{% else %}上传{% endif %}题干图片 <span class="drag-hint muted">(可拖入)</span></label>
+            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif q.stem_image %}替换{% else %}上传{% endif %}题干图片</label>
+            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
@@ -226,7 +227,8 @@
           </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 {% if q.answer_image %}替换{% else %}上传{% endif %}答案图片 <span class="drag-hint muted">(可拖入)</span></label>
+            <label class="small muted upload-link">📷 {% if q.answer_image %}替换{% else %}上传{% endif %}答案图片</label>
+            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
             <input type="file" accept="image/*" style="display:none">
           </div>
           {# 解题步骤折叠 #}
@@ -299,7 +301,8 @@
           </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif part.stem_image %}替换{% else %}上传{% endif %}题干图片 <span class="drag-hint muted">(可拖入)</span></label>
+            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif part.stem_image %}替换{% else %}上传{% endif %}题干图片</label>
+            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
@@ -312,7 +315,8 @@
           </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 {% if part.answer_image %}替换{% else %}上传{% endif %}答案图片 <span class="drag-hint muted">(可拖入)</span></label>
+            <label class="small muted upload-link">📷 {% if part.answer_image %}替换{% else %}上传{% endif %}答案图片</label>
+            <button type="button" class="paste-btn small" title="粘贴截图 (Ctrl+V)">📋 粘贴</button>
             <input type="file" accept="image/*" style="display:none">
           </div>
           {% if part.solution %}
@@ -679,6 +683,9 @@
   document.querySelectorAll('.exam-image-upload').forEach(function (el) {
     var label = el.querySelector('label');
     var input = el.querySelector('input[type="file"]');
+    var pasteBtn = el.querySelector('.paste-btn');
+    var field = el.dataset.field;
+    
     label.style.cursor = 'pointer';
     label.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -689,7 +696,6 @@
     function uploadFile(file) {
       var examId = el.dataset.examId;
       var questionKey = el.dataset.questionKey;
-      var field = el.dataset.field;
 
       var formData = new FormData();
       formData.append('file', file);
@@ -697,6 +703,7 @@
       formData.append('field', field);
 
       label.textContent = '上传中...';
+      if (pasteBtn) pasteBtn.disabled = true;
       el.classList.remove('drag-over');
       fetch('/exam/' + examId + '/scope/upload-image', {
         method: 'POST',
@@ -708,14 +715,16 @@
       }).then(function (data) {
         if (data.error) {
           alert('上传失败：' + data.error);
-          label.innerHTML = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片 <span class="drag-hint muted">(可拖入)</span>';
+          label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+          if (pasteBtn) pasteBtn.disabled = false;
         } else {
           // 刷新页面显示图片
           location.reload();
         }
       }).catch(function (e) {
         alert('上传失败：' + e.message);
-        label.innerHTML = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片 <span class="drag-hint muted">(可拖入)</span>';
+        label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+        if (pasteBtn) pasteBtn.disabled = false;
       });
     }
 
@@ -723,6 +732,54 @@
       if (!input.files.length) return;
       uploadFile(input.files[0]);
     });
+
+    // 粘贴按钮点击 - 读取剪贴板图片
+    if (pasteBtn) {
+      pasteBtn.addEventListener('click', async function (e) {
+        e.stopPropagation();
+        
+        // 检查是否支持 Clipboard API
+        if (!navigator.clipboard || !navigator.clipboard.read) {
+          alert('当前浏览器不支持读取剪贴板，请使用 Ctrl+V 粘贴或拖入图片');
+          return;
+        }
+        
+        pasteBtn.classList.add('waiting');
+        pasteBtn.textContent = '读取中...';
+        
+        try {
+          var clipboardItems = await navigator.clipboard.read();
+          var imageFound = false;
+          
+          for (var item of clipboardItems) {
+            // 查找图片类型
+            var imageType = item.types.find(function(t) { return t.startsWith('image/'); });
+            if (imageType) {
+              var blob = await item.getType(imageType);
+              var file = new File([blob], 'screenshot.png', { type: imageType });
+              uploadFile(file);
+              imageFound = true;
+              break;
+            }
+          }
+          
+          if (!imageFound) {
+            alert('剪贴板中没有图片。请先截图（如使用系统截图工具），然后点击粘贴按钮');
+            pasteBtn.classList.remove('waiting');
+            pasteBtn.textContent = '📋 粘贴';
+          }
+        } catch (err) {
+          console.error('读取剪贴板失败:', err);
+          if (err.name === 'NotAllowedError') {
+            alert('请允许网页访问剪贴板，或使用 Ctrl+V 粘贴');
+          } else {
+            alert('读取剪贴板失败：' + err.message);
+          }
+          pasteBtn.classList.remove('waiting');
+          pasteBtn.textContent = '📋 粘贴';
+        }
+      });
+    }
 
     // 拖拽上传支持
     el.addEventListener('dragover', function (e) {
@@ -767,11 +824,8 @@
       }
     });
 
-    // 粘贴支持（Ctrl+V 粘贴截图）
-    el.addEventListener('click', function () {
-      el.setAttribute('tabindex', '0');
-      el.focus();
-    });
+    // 键盘粘贴支持（Ctrl+V）
+    el.setAttribute('tabindex', '0');
     el.addEventListener('paste', function (e) {
       var items = e.clipboardData && e.clipboardData.items;
       if (!items) return;
