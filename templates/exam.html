@@ -271,7 +271,10 @@
 {# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
 {% if candidates %}
 <div class="card">
-  <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
+  <div class="card-head">
+    <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
+    <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
+  </div>
   <table class="scope-table exam-scope-table">
     <colgroup>
       <col style="width:60px">

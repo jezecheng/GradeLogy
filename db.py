@@ -84,6 +84,18 @@ CREATE TABLE IF NOT EXISTS exam_scores(
   status TEXT NOT NULL DEFAULT 'pending',
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(exam_id, student_id));
+CREATE TABLE IF NOT EXISTS exam_publications(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  exam_id INTEGER NOT NULL REFERENCES exams(id),
+  teacher_id INTEGER NOT NULL REFERENCES users(id),
+  md_content TEXT NOT NULL,
+  html_content TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'teacher',
+  include_answers INTEGER NOT NULL DEFAULT 1,
+  include_solutions INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_exam_publications_exam ON exam_publications(exam_id);
 CREATE TABLE IF NOT EXISTS submissions(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   lecture_id INTEGER NOT NULL REFERENCES lectures(id),

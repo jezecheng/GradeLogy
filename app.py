@@ -4316,6 +4316,222 @@ def exam_scope_upload_image(eid):
                     "analysis_queued": False, "analysis_note": "附图已保存，请核对文字与图片后确认题目，条件齐全会自动分析"})
 
 
+@_routes.route("/exam/<int:eid>/export")
+@role_required("teacher")
+def exam_export_page(eid):
+    """导出设置页面。"""
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    db = get_db()
+    
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    try:
+        selected_keys = _json.loads(exam["scope_selected"] or "[]")
+    except (TypeError, ValueError):
+        selected_keys = []
+    scope_items = _scope_items(candidates, selected_keys) if candidates else []
+    
+    # 检查试卷完整性
+    from utilities.exam_export import exam_completeness
+    is_complete, complete_count, total_count, missing_items = exam_completeness(candidates)
+    
+    # 获取已发布的版本
+    publications = db.execute("""
+        SELECT id, visibility, include_answers, include_solutions, content_hash, created_at
+        FROM exam_publications WHERE exam_id=? ORDER BY created_at DESC LIMIT 10
+    """, (eid,)).fetchall()
+    
+    return render_template("exam_export.html", exam=exam, course=course,
+                           scope_items=scope_items, is_complete=is_complete,
+                           complete_count=complete_count, total_count=total_count,
+                           missing_items=missing_items[:10], publications=publications)
+
+
+@_routes.route("/exam/<int:eid>/export/preview")
+@role_required("teacher")
+def exam_export_preview(eid):
+    """预览导出的 Markdown/HTML。"""
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    
+    include_answers = request.args.get("answers", "1") == "1"
+    include_solutions = request.args.get("solutions", "1") == "1"
+    include_scoring = request.args.get("scoring", "0") == "1"
+    output_format = request.args.get("format", "html")
+    
+    from utilities.exam_export import generate_exam_markdown, generate_exam_html
+    subject = course.get("name", "") if course else ""
+    base_url = request.host_url.rstrip("/")
+    
+    if output_format == "md":
+        content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+                                          include_answers=include_answers,
+                                          include_solutions=include_solutions,
+                                          include_scoring=include_scoring)
+        return Response(content, mimetype="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f"inline; filename={exam['title']}.md"})
+    else:
+        content = generate_exam_html(exam, candidates, subject=subject, base_url=base_url,
+                                      include_answers=include_answers,
+                                      include_solutions=include_solutions,
+                                      include_scoring=include_scoring)
+        return Response(content, mimetype="text/html; charset=utf-8")
+
+
+@_routes.route("/exam/<int:eid>/export/download")
+@role_required("teacher")
+def exam_export_download(eid):
+    """下载 Markdown 文件。"""
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    
+    include_answers = request.args.get("answers", "1") == "1"
+    include_solutions = request.args.get("solutions", "1") == "1"
+    include_scoring = request.args.get("scoring", "0") == "1"
+    
+    from utilities.exam_export import generate_exam_markdown
+    subject = course.get("name", "") if course else ""
+    base_url = request.host_url.rstrip("/")
+    
+    content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+                                      include_answers=include_answers,
+                                      include_solutions=include_solutions,
+                                      include_scoring=include_scoring)
+    
+    filename = f"{exam['title']}_{datetime.now().strftime('%Y%m%d')}.md"
+    return Response(content, mimetype="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"})
+
+
+@_routes.route("/exam/<int:eid>/export/publish", methods=["POST"])
+@role_required("teacher")
+def exam_export_publish(eid):
+    """发布试卷，保存可见性设置。"""
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    db = get_db()
+    
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    
+    visibility = request.form.get("visibility", "teacher")
+    if visibility not in ("students", "teacher", "admin"):
+        visibility = "teacher"
+    include_answers = request.form.get("answers") == "1"
+    include_solutions = request.form.get("solutions") == "1"
+    include_scoring = request.form.get("scoring") == "1"
+    
+    from utilities.exam_export import generate_exam_markdown, generate_exam_html, save_exam_publication
+    subject = course.get("name", "") if course else ""
+    base_url = request.host_url.rstrip("/")
+    
+    md_content = generate_exam_markdown(exam, candidates, subject=subject, base_url=base_url,
+                                         include_answers=include_answers,
+                                         include_solutions=include_solutions,
+                                         include_scoring=include_scoring)
+    html_content = generate_exam_html(exam, candidates, subject=subject, base_url=base_url,
+                                       include_answers=include_answers,
+                                       include_solutions=include_solutions,
+                                       include_scoring=include_scoring)
+    
+    pub_id = save_exam_publication(db, eid, g.user["id"], md_content, html_content,
+                                    visibility=visibility, include_answers=include_answers,
+                                    include_solutions=include_solutions)
+    db.commit()
+    
+    visibility_labels = {'students': '本班学生', 'teacher': '仅教师', 'admin': '管理员'}
+    flash(f"试卷已发布，可见范围：{visibility_labels.get(visibility, visibility)}")
+    return redirect(url_for("exam_export_page", eid=eid))
+
+
+@_routes.route("/exam/publication/<int:pub_id>")
+def exam_publication_view(pub_id):
+    """查看已发布的试卷。"""
+    db = get_db()
+    pub = db.execute("""
+        SELECT p.*, e.title, e.course_id, c.name AS course_name
+        FROM exam_publications p
+        JOIN exams e ON e.id = p.exam_id
+        JOIN courses c ON c.id = e.course_id
+        WHERE p.id = ?
+    """, (pub_id,)).fetchone()
+    
+    if not pub:
+        abort(404)
+    
+    # 权限检查
+    user = g.user if hasattr(g, "user") and g.user else None
+    visibility = pub["visibility"]
+    
+    if visibility == "admin" and (not user or user["role"] != "admin"):
+        abort(403)
+    elif visibility == "teacher" and (not user or user["role"] not in ("teacher", "admin")):
+        abort(403)
+    elif visibility == "students":
+        # 检查是否是本班学生或教师
+        if not user:
+            abort(403)
+        if user["role"] == "admin":
+            pass  # 管理员可见
+        elif user["role"] == "teacher":
+            # 检查是否是课程教师
+            is_owner = db.execute("SELECT 1 FROM courses WHERE id=? AND teacher_id=?",
+                                   (pub["course_id"], user["id"])).fetchone()
+            if not is_owner:
+                abort(403)
+        elif user["role"] == "student":
+            # 检查是否已选课
+            enrolled = db.execute("SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+                                   (pub["course_id"], user["id"])).fetchone()
+            if not enrolled:
+                abort(403)
+        else:
+            abort(403)
+    
+    return Response(pub["html_content"], mimetype="text/html; charset=utf-8")
+
+
+@_routes.route("/exam/publication/<int:pub_id>/md")
+def exam_publication_md(pub_id):
+    """下载已发布试卷的 Markdown。"""
+    db = get_db()
+    pub = db.execute("""
+        SELECT p.*, e.title FROM exam_publications p
+        JOIN exams e ON e.id = p.exam_id WHERE p.id = ?
+    """, (pub_id,)).fetchone()
+    
+    if not pub:
+        abort(404)
+    
+    # 同样的权限检查（简化）
+    user = g.user if hasattr(g, "user") and g.user else None
+    if pub["visibility"] != "students" and (not user or user["role"] not in ("teacher", "admin")):
+        abort(403)
+    
+    filename = f"{pub['title']}.md"
+    return Response(pub["md_content"], mimetype="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"})
+
+
 @_routes.route("/exam/<int:eid>/delete", methods=["POST"])
 @role_required("teacher")
 def exam_delete(eid):

@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+{% block title %}导出试卷 - {{ exam.title }}{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('exam_detail', eid=exam.id) }}">← 返回 {{ exam.title }}</a>
+</nav>
+
+<h1>导出试卷</h1>
+<p class="muted">{{ course.name }} · {{ exam.title }}{% if exam.exam_date %} · {{ exam.exam_date }}{% endif %}</p>
+
+<div class="card">
+  <div class="card-head">
+    <h2>试卷完整性检查</h2>
+  </div>
+  
+  {% if is_complete %}
+  <p class="success-message">✅ 试卷信息完整（{{ complete_count }}/{{ total_count }} 题），可以导出发布。</p>
+  {% else %}
+  <p class="warning-message">⚠️ 试卷信息不完整（{{ complete_count }}/{{ total_count }} 题已完成）</p>
+  {% if missing_items %}
+  <details class="missing-details">
+    <summary class="small muted">查看缺失信息</summary>
+    <ul class="missing-list">
+      {% for key, fields in missing_items %}
+      <li><code>{{ key }}</code>：缺少 {{ fields|join('、') }}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  <p class="small muted">建议补齐题干、答案后再导出，以确保试卷完整。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h2>导出设置</h2>
+  </div>
+  
+  <form id="export-form" class="export-form">
+    <div class="form-group">
+      <label class="form-label">包含内容</label>
+      <div class="checkbox-group">
+        <label><input type="checkbox" name="answers" value="1" checked> 答案</label>
+        <label><input type="checkbox" name="solutions" value="1" checked> 解题步骤</label>
+        <label><input type="checkbox" name="scoring" value="1"> 评分标准</label>
+      </div>
+    </div>
+    
+    <div class="form-group">
+      <label class="form-label">可见范围（发布时使用）</label>
+      <div class="radio-group">
+        <label><input type="radio" name="visibility" value="teacher" checked> 仅教师可见</label>
+        <label><input type="radio" name="visibility" value="students"> 本班学生可见</label>
+        <label><input type="radio" name="visibility" value="admin"> 仅管理员可见</label>
+      </div>
+    </div>
+    
+    <div class="button-group">
+      <button type="button" class="primary" id="btn-preview">👁️ 预览</button>
+      <button type="button" class="secondary" id="btn-download-md">📄 下载 Markdown</button>
+      <button type="button" class="secondary" id="btn-download-png">🖼️ 导出 PNG 长图</button>
+      <button type="submit" class="success" id="btn-publish">📢 发布</button>
+    </div>
+  </form>
+</div>
+
+<div class="card" id="preview-card" style="display:none;">
+  <div class="card-head">
+    <h2>预览</h2>
+    <button type="button" class="ghost small" id="btn-close-preview">关闭预览</button>
+  </div>
+  <div id="preview-container" class="preview-container">
+    <iframe id="preview-frame" class="preview-frame"></iframe>
+  </div>
+</div>
+
+{% if publications %}
+<div class="card">
+  <div class="card-head">
+    <h2>已发布版本</h2>
+  </div>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>发布时间</th>
+        <th>可见范围</th>
+        <th>包含内容</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for pub in publications %}
+      <tr>
+        <td class="mono small">{{ pub.created_at }}</td>
+        <td>
+          <span class="tag tag-{{ pub.visibility }}">
+            {{ {'students': '学生', 'teacher': '教师', 'admin': '管理员'}[pub.visibility] or pub.visibility }}
+          </span>
+        </td>
+        <td class="small">
+          {% if pub.include_answers %}答案{% endif %}
+          {% if pub.include_solutions %}、步骤{% endif %}
+        </td>
+        <td>
+          <a href="{{ url_for('exam_publication_view', pub_id=pub.id) }}" target="_blank" class="small">查看</a>
+          <a href="{{ url_for('exam_publication_md', pub_id=pub.id) }}" class="small">下载 MD</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<style>
+.export-form { padding: 16px 0; }
+.form-group { margin-bottom: 20px; }
+.form-label { display: block; font-weight: 500; margin-bottom: 8px; }
+.checkbox-group, .radio-group { display: flex; gap: 20px; flex-wrap: wrap; }
+.checkbox-group label, .radio-group label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.button-group { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+.success-message { color: #059669; padding: 12px; background: #ecfdf5; border-radius: 6px; }
+.warning-message { color: #d97706; padding: 12px; background: #fffbeb; border-radius: 6px; }
+.missing-details { margin-top: 12px; }
+.missing-list { margin: 8px 0; padding-left: 20px; font-size: 13px; }
+.missing-list li { margin: 4px 0; }
+.preview-container { border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.preview-frame { width: 100%; min-height: 600px; border: none; }
+.tag-students { background: #dbeafe; color: #1d4ed8; }
+.tag-teacher { background: #fef3c7; color: #b45309; }
+.tag-admin { background: #fee2e2; color: #b91c1c; }
+</style>
+
+<script>
+(function() {
+  const examId = {{ exam.id }};
+  const form = document.getElementById('export-form');
+  const previewCard = document.getElementById('preview-card');
+  const previewFrame = document.getElementById('preview-frame');
+  
+  function getParams() {
+    const params = new URLSearchParams();
+    params.set('answers', form.answers.checked ? '1' : '0');
+    params.set('solutions', form.solutions.checked ? '1' : '0');
+    params.set('scoring', form.scoring.checked ? '1' : '0');
+    return params;
+  }
+  
+  document.getElementById('btn-preview').onclick = function() {
+    const params = getParams();
+    params.set('format', 'html');
+    previewFrame.src = `/exam/${examId}/export/preview?${params}`;
+    previewCard.style.display = 'block';
+    previewCard.scrollIntoView({ behavior: 'smooth' });
+  };
+  
+  document.getElementById('btn-close-preview').onclick = function() {
+    previewCard.style.display = 'none';
+    previewFrame.src = '';
+  };
+  
+  document.getElementById('btn-download-md').onclick = function() {
+    const params = getParams();
+    window.location.href = `/exam/${examId}/export/download?${params}`;
+  };
+  
+  document.getElementById('btn-download-png').onclick = function() {
+    const params = getParams();
+    params.set('format', 'html');
+    const previewUrl = `/exam/${examId}/export/preview?${params}`;
+    
+    // 在新窗口打开预览，提示用户使用浏览器截图功能
+    const win = window.open(previewUrl, '_blank');
+    alert('已在新窗口打开预览。\n\n请使用以下方法保存为长图：\n' +
+          '• Chrome/Edge：右键 → 检查 → Ctrl+Shift+P → 输入 "screenshot" → 选择 "Capture full size screenshot"\n' +
+          '• Firefox：右键 → 截取整个页面\n' +
+          '• Safari：开发 → 显示网页检查器 → 文件 → 导出为 PDF\n\n' +
+          '或使用第三方截图工具（如 GoFullPage 扩展）');
+  };
+  
+  form.onsubmit = function(e) {
+    e.preventDefault();
+    const data = new FormData();
+    data.append('answers', form.answers.checked ? '1' : '0');
+    data.append('solutions', form.solutions.checked ? '1' : '0');
+    data.append('scoring', form.scoring.checked ? '1' : '0');
+    data.append('visibility', form.visibility.value);
+    
+    fetch(`/exam/${examId}/export/publish`, {
+      method: 'POST',
+      body: data
+    }).then(r => {
+      if (r.redirected) {
+        window.location.href = r.url;
+      } else {
+        window.location.reload();
+      }
+    });
+  };
+})();
+</script>
+{% endblock %}
