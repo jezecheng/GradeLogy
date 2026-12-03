@@ -483,7 +483,7 @@
         <td class="muted">{{ r.student_no or '—' }}</td>
         <td class="answer-sheet-cell">
           {% if r.answer_sheet %}
-          <a href="{{ url_for('static', filename='uploads/' ~ r.answer_sheet) }}" target="_blank" class="btn small secondary">📄 查看</a>
+          <a href="{{ url_for('uploaded_file', filename=r.answer_sheet) }}" target="_blank" class="btn small secondary">📄 查看</a>
           {% else %}
           <span class="muted small">未上传</span>
           {% endif %}
