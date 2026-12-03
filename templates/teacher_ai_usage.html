@@ -6,27 +6,6 @@
 {% macro cost_text(value) -%}
   {%- if value is not none %}¥{{ ('%.4f' if 0 <= value < 1 else '%.2f')|format(value) }}{% else %}—{% endif -%}
 {%- endmacro %}
-{% macro stage_label(stage) -%}
-  {%- if stage -%}
-    {%- set parts = stage.split(':') -%}
-    {%- set type = parts[0] -%}
-    {%- set detail = parts[1] if parts|length > 1 else '' -%}
-    {%- if type == 'exam_scope_text' %}题目识别{% if detail %} ({{ detail }}){% endif %}
-    {%- elif type == 'exam_answer_extract' %}答案提取{% if detail %} ({{ detail }}){% endif %}
-    {%- elif type == 'exam_analysis.question' %}题目分析{% if detail %} [{{ detail }}]{% endif %}
-    {%- elif type == 'exam_images.stem' %}试卷配图{% if detail %} ({{ detail }}){% endif %}
-    {%- elif type == 'exam_images.answer' %}答案配图{% if detail %} ({{ detail }}){% endif %}
-    {%- elif type == 'kg_build.extract' %}知识抽取
-    {%- elif type == 'kg_audit' %}图谱审核
-    {%- elif type == 'kg_cycle' %}环路检测
-    {%- elif type == 'kg_category' %}分类治理
-    {%- elif type == 'kg_dedup' %}概念去重
-    {%- elif type == 'kg_relevance' %}相关性判断
-    {%- elif type == 'assistant' %}AI 助手
-    {%- else %}{{ stage }}
-    {%- endif -%}
-  {%- else %}—{%- endif -%}
-{%- endmacro %}
 {% block content %}
 <header class="page-heading">
   <div>
@@ -66,18 +45,12 @@
         {% endfor %}
       </select>
     </label>
-    <label>视图
-      <select name="view">
-        <option value="grouped" {% if filters.view == 'grouped' %}selected{% endif %}>按操作分组</option>
-        <option value="flat" {% if filters.view == 'flat' %}selected{% endif %}>平铺请求</option>
-      </select>
-    </label>
     <div class="filter-actions">
       <button type="submit">应用筛选</button>
       <a class="small" href="{{ url_for('teacher_ai_usage') }}">重置</a>
     </div>
   </form>
-  <p class="muted small ai-usage-filter-note">开始/结束日期仅在选择"指定时间段"时生效；日期包含首尾，按北京时间的操作开始时间筛选。汇总卡片和请求明细使用相同条件。</p>
+  <p class="muted small ai-usage-filter-note">开始/结束日期仅在选择“指定时间段”时生效；日期包含首尾，按北京时间的操作开始时间筛选。汇总卡片和请求明细使用相同条件。</p>
   {% if filter_error %}<p class="danger-text small" role="alert">{{ filter_error }}</p>{% endif %}
 </section>
 
@@ -104,84 +77,16 @@
   </article>
 </section>
 
-{# 分组视图 #}
-{% if filters.view == 'grouped' and grouped_operations %}
-<section class="card request-log-card">
-  <div class="card-head">
-    <div><h2>AI 操作</h2><span class="muted small">点击展开查看子请求详情</span></div>
-    <span class="monitor-log-count">共 {{ grouped_operations|length }} 个操作</span>
-  </div>
-  <div class="table-scroll ai-operation-table">
-    <table>
-      <thead>
-        <tr>
-          <th></th>
-          <th>操作时间</th>
-          <th>操作类型</th>
-          <th>状态</th>
-          <th>请求数</th>
-          <th class="right">总 Tokens</th>
-          <th class="right">输入</th>
-          <th class="right">输出</th>
-          <th class="right">总耗时</th>
-          <th class="right">费用</th>
-          <th>调试</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for op in grouped_operations %}
-        <tr class="operation-row" data-operation-id="{{ op.operation_id }}" data-events-url="{{ url_for('teacher_ai_operation_events', operation_id=op.operation_id) }}">
-          <td class="toggle-cell"><button type="button" class="toggle-btn" aria-expanded="false" title="展开/收起">▶</button></td>
-          <td class="nowrap">{{ op.started_at|localtime }}</td>
-          <td>
-            {{ ai_operation_label.get(op.operation_type, op.operation_type) }} <span class="muted">#{{ op.operation_id }}</span>
-            <div class="muted small">{{ op.course_name or '未关联课程' }}{% if op.lecture_title %} · {{ op.lecture_title }}{% endif %}{% if op.student_name %} · {{ op.student_name }}{% endif %}</div>
-          </td>
-          <td>
-            {% if op.operation_status == 'success' %}<span class="request-status is-success">成功</span>
-            {% elif op.operation_status == 'failed' %}<span class="request-status is-error">失败</span>
-            {% elif op.operation_status == 'running' %}<span class="request-status is-running">运行中</span>
-            {% else %}<span class="request-status">{{ ai_status_label.get(op.operation_status, op.operation_status) }}</span>{% endif %}
-          </td>
-          <td class="center">{{ op.request_count }}</td>
-          <td class="right nowrap">{{ token_text(op.total_tokens) }}</td>
-          <td class="right nowrap">{{ token_text(op.prompt_tokens) }}</td>
-          <td class="right nowrap">{{ token_text(op.completion_tokens) }}</td>
-          <td class="right nowrap">{% if op.total_latency_ms is not none %}{{ '%.1f'|format(op.total_latency_ms / 1000) }}s{% else %}—{% endif %}</td>
-          <td class="right nowrap">{{ cost_text(op.estimated_cost) }}</td>
-          <td class="actions">
-            <a class="btn-link small" href="{{ url_for('teacher_ai_operation_debug', operation_id=op.operation_id) }}" target="_blank">日志</a>
-            <a class="btn-link small" href="{{ url_for('teacher_ai_operation_debug_zip', operation_id=op.operation_id) }}">ZIP</a>
-          </td>
-        </tr>
-        <tr class="events-row" data-operation-id="{{ op.operation_id }}" style="display:none;">
-          <td colspan="11" class="events-cell">
-            <div class="events-loading">加载中…</div>
-            <table class="events-table" style="display:none;">
-              <thead>
-                <tr><th>子任务</th><th>请求 ID</th><th>模型</th><th>状态</th><th class="right">Tokens</th><th class="right">耗时</th><th class="right">费用</th></tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-{% elif requests %}
-{# 平铺视图 #}
 <section class="card request-log-card">
   <div class="card-head">
     <div><h2>模型请求</h2><span class="muted small">每次调用和重试分别记录</span></div>
     <span class="monitor-log-count">{% if summary.request_count > 0 %}显示第 {{ (page - 1) * page_size + 1 }}–{{ (page - 1) * page_size + requests|length }} 条 / 共 {{ summary.request_count }} 条{% else %}共 0 条{% endif %}</span>
   </div>
+  {% if requests %}
   <div class="table-scroll ai-request-table">
     <table>
       <thead>
-        <tr><th>请求时间</th><th>请求 ID</th><th>子任务</th><th>模型</th><th>操作</th><th>状态</th><th class="right">总 Tokens</th><th class="right">输入</th><th class="right">输出</th><th class="right">耗时</th><th class="right">费用</th><th>详情</th><th>调试日志</th></tr>
+        <tr><th>请求时间</th><th>请求 ID</th><th>模型</th><th>操作</th><th>状态</th><th class="right">总 Tokens</th><th class="right">输入</th><th class="right">输出</th><th class="right">耗时</th><th class="right">费用</th><th>详情</th><th>调试日志</th></tr>
       </thead>
       <tbody>
         {% for row in requests %}
@@ -192,7 +97,6 @@
             {% else %}<span class="muted">内部 #{{ row.id }}</span>{% endif %}
             <div class="muted small">第 {{ row.attempt }} 次尝试{% if row.chunk_id %} · 分块 {{ row.chunk_id }}{% endif %}</div>
           </td>
-          <td class="stage-cell">{{ stage_label(row.stage) }}</td>
           <td class="request-model">{{ row.model }}</td>
           <td>{{ ai_operation_label.get(row.operation_type, row.operation_type) }} <span class="muted">#{{ row.operation_id }}</span><div class="muted small">{{ row.course_name or '未关联课程' }}{% if row.lecture_title %} · {{ row.lecture_title }}{% endif %}{% if row.student_name %} · {{ row.student_name }}{% endif %}</div></td>
           <td>{% if row.event_status == 'success' %}<span class="request-status is-success">成功</span>{% elif row.event_status == 'error' %}<span class="request-status is-error">失败</span>{% else %}<span class="request-status">{{ row.event_status }}</span>{% endif %}<div class="muted small">操作{{ ai_status_label.get(row.operation_status, row.operation_status) }}</div></td>
@@ -203,7 +107,7 @@
           <td class="right nowrap">{{ cost_text(row.estimated_cost) }}</td>
           <td>
             <details class="request-detail">
-              <summary>▶查看</summary>
+              <summary>查看</summary>
               <dl>
                 <dt>完整请求 ID</dt><dd>{{ row.provider_request_id or '服务商未返回' }}</dd>
                 <dt>结束原因</dt><dd>{{ row.finish_reason or '—' }}</dd>
@@ -233,139 +137,7 @@
     {% if page < pages %}<a class="btn-link" href="{{ page_links.next }}">下一页</a>{% endif %}
   </nav>
   {% endif %}
+  {% else %}<p class="muted">暂时没有与你的账号关联的模型请求。</p>{% endif %}
+  <p class="muted small request-log-note">“—”表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
 </section>
-{% else %}
-<section class="card"><p class="muted">暂时没有与你的账号关联的模型请求。</p></section>
-{% endif %}
-
-<p class="muted small request-log-note">"—"表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
-
-<style>
-.toggle-cell { width: 32px; text-align: center; }
-.toggle-btn { background: none; border: none; cursor: pointer; font-size: 12px; padding: 4px 8px; color: #6b7280; transition: transform 0.2s; }
-.toggle-btn[aria-expanded="true"] { transform: rotate(90deg); }
-.toggle-btn:hover { color: #1f2937; }
-.operation-row { cursor: pointer; }
-.operation-row:hover { background: #f9fafb; }
-.events-cell { padding: 0 !important; background: #f3f4f6; }
-.events-loading { padding: 12px 16px; color: #6b7280; }
-.events-table { width: 100%; margin: 0; border-collapse: collapse; }
-.events-table th { background: #e5e7eb; font-size: 12px; padding: 8px 12px; text-align: left; }
-.events-table td { padding: 8px 12px; font-size: 13px; border-bottom: 1px solid #e5e7eb; }
-.events-table tr:last-child td { border-bottom: none; }
-.stage-cell { max-width: 200px; font-size: 13px; }
-.request-status.is-running { background: #dbeafe; color: #1d4ed8; }
-</style>
-
-<script>
-(function() {
-  var loaded = {};
-  
-  function formatNumber(n) {
-    if (n == null) return '—';
-    if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
-    if (n >= 1000) return (n / 1000).toFixed(2) + 'K';
-    return n.toString();
-  }
-  
-  function formatCost(n) {
-    if (n == null) return '—';
-    return '¥' + (n < 1 ? n.toFixed(4) : n.toFixed(2));
-  }
-  
-  function formatLatency(ms) {
-    if (ms == null) return '—';
-    return (ms / 1000).toFixed(1) + 's';
-  }
-  
-  function formatStage(stage) {
-    if (!stage) return '—';
-    var parts = stage.split(':');
-    var type = parts[0];
-    var detail = parts[1] || '';
-    var labels = {
-      'exam_scope_text': '题目识别',
-      'exam_answer_extract': '答案提取',
-      'exam_analysis.question': '题目分析',
-      'exam_images.stem': '试卷配图',
-      'exam_images.answer': '答案配图',
-      'kg_build.extract': '知识抽取',
-      'kg_audit': '图谱审核',
-      'kg_cycle': '环路检测',
-      'kg_category': '分类治理',
-      'kg_dedup': '概念去重',
-      'kg_relevance': '相关性判断',
-      'assistant': 'AI 助手'
-    };
-    var label = labels[type] || type;
-    if (detail) label += ' [' + detail + ']';
-    return label;
-  }
-  
-  function formatStatus(status) {
-    if (status === 'success') return '<span class="request-status is-success">成功</span>';
-    if (status === 'error') return '<span class="request-status is-error">失败</span>';
-    return '<span class="request-status">' + (status || '—') + '</span>';
-  }
-  
-  document.querySelectorAll('.operation-row').forEach(function(row) {
-    var opId = row.dataset.operationId;
-    var eventsUrl = row.dataset.eventsUrl;
-    var eventsRow = document.querySelector('.events-row[data-operation-id="' + opId + '"]');
-    var toggleBtn = row.querySelector('.toggle-btn');
-    
-    row.addEventListener('click', function(e) {
-      if (e.target.closest('a')) return;  // 不拦截链接点击
-      
-      var expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
-      toggleBtn.setAttribute('aria-expanded', !expanded);
-      eventsRow.style.display = expanded ? 'none' : 'table-row';
-      
-      if (!expanded && !loaded[opId]) {
-        fetch(eventsUrl, {
-          headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-        })
-          .then(function(r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.json();
-          })
-          .then(function(data) {
-            loaded[opId] = true;
-            var loading = eventsRow.querySelector('.events-loading');
-            var table = eventsRow.querySelector('.events-table');
-            var tbody = table.querySelector('tbody');
-            
-            if (data.error) {
-              loading.textContent = '加载失败：' + data.error;
-              return;
-            }
-            
-            tbody.innerHTML = '';
-            data.events.forEach(function(ev) {
-              var tr = document.createElement('tr');
-              tr.innerHTML = [
-                '<td>' + formatStage(ev.stage) + '</td>',
-                '<td><code class="request-id" title="' + (ev.provider_request_id || '') + '">' + 
-                  (ev.provider_request_id ? ev.provider_request_id.substring(0, 16) + (ev.provider_request_id.length > 16 ? '…' : '') : '内部#' + ev.id) + 
-                  '</code><div class="muted small">第' + ev.attempt + '次尝试</div></td>',
-                '<td>' + (ev.model || '—') + '</td>',
-                '<td>' + formatStatus(ev.event_status) + '</td>',
-                '<td class="right">' + formatNumber(ev.total_tokens) + '</td>',
-                '<td class="right">' + formatLatency(ev.latency_ms) + '</td>',
-                '<td class="right">' + formatCost(ev.estimated_cost) + '</td>'
-              ].join('');
-              tbody.appendChild(tr);
-            });
-            
-            loading.style.display = 'none';
-            table.style.display = 'table';
-          })
-          .catch(function(e) {
-            eventsRow.querySelector('.events-loading').textContent = '加载失败：' + e.message;
-          });
-      }
-    });
-  });
-})();
-</script>
 {% endblock %}

@@ -129,57 +129,48 @@ def input_signature(question, parent=None, storage_dir=None):
 
 
 def readiness(question, parent=None, storage_dir=None):
-    """Return a concrete blocking reason; a high answer score cannot stand in for OCR."""
+    """简化的准备状态检查：只要题干、答案文字存在且信心达到阈值即可。
+    
+    配图状态不再阻塞分析流程，分析可以在配图完成后立即开始。
+    """
     limit = threshold()
     confirmed = question.get("inputs_confirmed") is True or question.get("confirmed") is True
+    # 基本文字检查
     if not str(question.get("stem") or "").strip():
         return False, "题干文字缺失"
     if not str(question.get("answer") or "").strip():
         return False, "标准答案文字缺失"
+    # 信心检查（已确认的题目跳过）
     if not confirmed:
         if (confidence(question.get("stem_confidence")) or 0) < limit:
             return False, f"题干识别信心未达到 {limit}%（或尚未提供）"
         if (confidence(question.get("answer_confidence")) or 0) < limit:
             return False, f"答案识别信心未达到 {limit}%（或尚未提供）"
+        # 母题公共条件信心检查
         if parent and str(parent.get("stem") or "").strip() and not (
                 parent.get("confirmed") is True or parent.get("inputs_confirmed") is True):
             if (confidence(parent.get("stem_confidence")) or 0) < limit:
                 return False, f"母题公共条件识别信心未达到 {limit}%"
-    stem_sources = [question]
-    parent_meta = (parent or {}).get("stem_image_meta") or {}
-    parent_meta = parent_meta if isinstance(parent_meta, dict) else {"status": "invalid"}
-    if parent and (image_paths(parent, "stem_image") or parent.get("needs_image") or
-                   parent_meta.get("status") not in (None, "not_needed")):
-        stem_sources.insert(0, parent)
-    for side, sources in (("stem", stem_sources), ("answer", [question])):
-        field = side + "_image"
-        label = "题干" if side == "stem" else "答案"
-        inherited = side == "stem" and bool(image_paths(parent or {}, field))
-        for item in sources:
-            paths = image_paths(item, field)
-            meta = item.get(field + "_meta") or {}
-            meta = meta if isinstance(meta, dict) else {"status": "invalid"}
-            status = meta.get("status")
-            needed = bool(item.get("needs_image" if side == "stem" else "answer_needs_image"))
+    # 配图文件存在性检查（如果有配图路径，确保文件存在）
+    if storage_dir:
+        for field in ("stem_image", "answer_image"):
+            paths = image_paths(question, field)
             if paths:
-                if len(paths) > 12:
-                    return False, f"{label}附图过多，请整理后确认"
-                if not confirmed and (status != "attached" or (confidence(meta.get("confidence")) or 0) < limit):
-                    return False, f"{label}配图信心不足或手动图片尚未确认"
-                if storage_dir:
+                try:
+                    for relative in paths:
+                        _image_path(relative, storage_dir)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    label = "题干" if field == "stem_image" else "答案"
+                    return False, f"{label}附图文件缺失或无效"
+            # 检查母题配图
+            if parent and field == "stem_image":
+                parent_paths = image_paths(parent, field)
+                if parent_paths:
                     try:
-                        for relative in paths:
+                        for relative in parent_paths:
                             _image_path(relative, storage_dir)
                     except (OSError, ValueError, Image.DecompressionBombError):
-                        return False, f"{label}附图文件缺失或无效"
-            elif status == "attached":
-                return False, f"{label}附图关联缺失，请重新附图"
-            elif needed and not (side == "stem" and item is question and inherited):
-                return False, f"缺少必要的{label}附图"
-            elif status not in ("not_needed", "attached") and not confirmed and not (side == "stem" and inherited):
-                return False, f"{label}附图检查尚未完成"
-            elif status in ("uncertain", "low_confidence", "save_failed"):
-                return False, f"{label}附图尚未补齐或确认"
+                        return False, "母题题干附图文件缺失或无效"
     return True, ""
 
 

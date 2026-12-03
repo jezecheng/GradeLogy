@@ -61,10 +61,9 @@ class ExamAnalysisTest(unittest.TestCase):
                     q = dict(self.question, confidence=100, **{field: value})
                     self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
 
-    def test_missing_answer_or_unfinished_figure_stage_blocks_analysis(self):
-        for changes in ({"answer": ""}, {"stem": ""}, {"stem_image_meta": {}},
-                        {"stem_image_meta": "invalid"}, {"stem_image_meta": {"status": "attached", "confidence": 99}},
-                        {"answer_image_meta": {"status": "uncertain"}}, {"needs_image": True}):
+    def test_missing_answer_or_stem_text_blocks_analysis(self):
+        """简化后的 readiness 只检查文字和信心，不检查配图状态"""
+        for changes in ({"answer": ""}, {"stem": ""}):
             with self.subTest(changes=changes):
                 self.assertFalse(analysis.readiness(dict(self.question, **changes), storage_dir=self.root)[0])
 
@@ -76,31 +75,31 @@ class ExamAnalysisTest(unittest.TestCase):
             q[side + "_image_meta"] = {"status": "attached", "confidence": 95}
         return q
 
-    def test_both_image_sides_require_high_confidence_and_existing_files(self):
+    def test_images_with_valid_files_pass_readiness(self):
+        """简化后的 readiness 只检查文件是否存在，不检查配图信心"""
         q = self.with_images()
         self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
+        # 文件缺失仍然阻塞
         for side in ("stem", "answer"):
-            low = copy.deepcopy(q)
-            low[side + "_image_meta"]["confidence"] = 89
-            self.assertFalse(analysis.readiness(low, storage_dir=self.root)[0])
             missing = dict(q, **{side + "_image": "missing.png"})
             self.assertFalse(analysis.readiness(missing, storage_dir=self.root)[0])
 
-    def test_manual_confirmation_can_complete_unknown_confidence_but_not_missing_images(self):
+    def test_manual_confirmation_allows_low_text_confidence(self):
+        """手动确认可以跳过信心检查，但缺失文件仍然阻塞"""
         q = self.with_images()
         q.update(stem_confidence=None, answer_confidence=None, inputs_confirmed=True)
-        q["stem_image_meta"] = {"status": "manual"}
         self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
         q["stem_image"] = "missing.png"
         self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
 
-    def test_child_inherits_common_stem_and_images_not_sibling_answers(self):
+    def test_child_inherits_common_stem_and_images_from_parent(self):
         parent = {"key": "p", "stem": "公共条件", "stem_confidence": 95, "stem_image": "shared.png",
                   "stem_image_meta": {"status": "attached", "confidence": 96},
                   "subquestions": [self.question, {"key": "sibling", "answer_image": "other.png"}]}
         q = dict(self.question, needs_image=True)
         self.assertTrue(analysis.readiness(q, parent, self.root)[0])
         self.assertEqual(analysis.attachments(q, parent), {"stem": ["shared.png"], "answer": []})
+        # 母题信心不足仍然阻塞
         parent["stem_confidence"] = 85
         self.assertFalse(analysis.readiness(q, parent, self.root)[0])
 
@@ -189,12 +188,14 @@ class ExamAnalysisTest(unittest.TestCase):
         self.assertFalse(q["confirmed"])
         self.assertEqual(analysis.pending_questions([q], self.root), ([], {}))
 
-    def test_editing_text_to_require_a_diagram_cannot_pass_without_adding_it(self):
+    def test_editing_text_marks_needs_image_flag(self):
+        """编辑题干添加"如图"会标记 needs_image，但不再阻塞 readiness"""
         q = dict(self.question, confirmed=True)
         analysis.mark_edited(q, "stem", "如图求电流")
         q.update(stem="如图求电流", inputs_confirmed=True)
         self.assertTrue(q["needs_image"])
-        self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+        # 简化后的 readiness 不再检查 needs_image
+        self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
 
     def test_scope_and_answer_ocr_keep_separate_confidence_and_do_not_generate_metadata_early(self):
         with mock.patch.object(exam_parse, "_file_parts", return_value=([], "")), mock.patch.object(
