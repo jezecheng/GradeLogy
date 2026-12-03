@@ -151,28 +151,32 @@ def _image_part(mime, data):
 
 
 def load_answer_sheet(path):
-    """加载答卷图像，返回 PIL Image 列表（PDF 转为多页图像）。"""
+    """加载答卷图像，返回 PIL Image 列表（PDF 转为多页图像）。
+    
+    使用系统已有的 pdfium 库处理 PDF。
+    """
+    from .pdfgrade import pdf_page_count, render_page_jpeg
+    
     images = []
     if path.lower().endswith('.pdf'):
-        try:
-            import fitz  # PyMuPDF
-            doc = fitz.open(path)
-            for page in doc:
-                pix = page.get_pixmap(dpi=150)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        # 使用 pdfium 渲染 PDF
+        page_count = pdf_page_count(path)
+        if not page_count:
+            raise ValueError("无法读取 PDF 文件或文件为空")
+        
+        for page_no in range(1, page_count + 1):
+            jpeg_data = render_page_jpeg(path, page_no, scale=1.5, quality=90)
+            if jpeg_data:
+                img = Image.open(io.BytesIO(jpeg_data))
                 images.append(img)
-            doc.close()
-        except ImportError:
-            # 没有 PyMuPDF，尝试 pdf2image
-            try:
-                from pdf2image import convert_from_path
-                images = convert_from_path(path, dpi=150)
-            except ImportError:
-                raise ValueError("需要安装 PyMuPDF 或 pdf2image 来处理 PDF")
+            else:
+                raise ValueError(f"无法渲染 PDF 第 {page_no} 页")
     else:
+        # 直接加载图片
         img = Image.open(path)
         img.load()
         images.append(img)
+    
     return images
 
 
