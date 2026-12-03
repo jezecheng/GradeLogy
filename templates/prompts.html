@@ -163,7 +163,7 @@
   </p>
   {% for group in browse_groups %}
   <details class="category-group" {% if loop.first %}open{% endif %}>
-    <summary class="category-header"><h3>{{ group.category }} <span class="muted small">（{{ group.items|length }} 个）</span></h3></summary>
+    <summary class="category-header"><h3>{{ group.category }} <span class="muted small">（{{ group['items']|length }} 个）</span></h3></summary>
     <div class="category-items">
     {% for p in group['items'] %}
     <details class="prompt-item" data-prompt-key="{{ p.key }}">
