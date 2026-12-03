@@ -87,14 +87,30 @@
   </form>
 </div>
 
-{# ---------- Scope 结果（母题 + 小问层次展示，可编辑） ---------- #}
+{# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
 {% if candidates %}
 <div class="card">
-  <h2>题目清单（{{ scope_items|length }} 个批改项，全选）</h2>
+  <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
   <table class="scope-table exam-scope-table">
-    <colgroup><col style="width:60px"><col style="width:80px"><col><col style="width:180px"></colgroup>
+    <colgroup>
+      <col style="width:50px">
+      <col style="width:70px">
+      <col style="width:35%">
+      <col style="width:20%">
+      <col style="width:15%">
+      <col style="width:120px">
+      <col style="width:80px">
+    </colgroup>
     <thead>
-      <tr><th>编号</th><th>题号</th><th>题干</th><th>考查点</th></tr>
+      <tr>
+        <th>编号</th>
+        <th>题号</th>
+        <th>题干</th>
+        <th>标准答案</th>
+        <th>知识点</th>
+        <th>解题方法</th>
+        <th>难度</th>
+      </tr>
     </thead>
     <tbody>
       {% for q in candidates %}
@@ -115,10 +131,26 @@
           <div class="question-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem">{{ q.stem or '（未提取到题干）' }}</div>
           {% endif %}
         </td>
+        {% if parts %}
+        <td colspan="4" class="muted small">按小问分别展示</td>
+        {% else %}
+        <td><span class="exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</span></td>
         <td>
-          {% if parts %}<span class="muted small">按小问分别描述</span>
-          {% else %}<span class="exam-hint-editable muted" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="hint">{{ q.hint or '—' }}</span>{% endif %}
+          <div class="exam-tags">
+            {% for tag in (q.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
+            {% if not q.tags %}<span class="muted small">—</span>{% endif %}
+          </div>
         </td>
+        <td><span class="exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="method">{{ q.method or '—' }}</span></td>
+        <td>
+          {% set diff = q.difficulty|default(0)|int %}
+          <span class="exam-difficulty" data-difficulty="{{ diff }}">
+            {% for i in range(1, 6) %}
+            <span class="star{% if i <= diff %} filled{% endif %}">★</span>
+            {% endfor %}
+          </span>
+        </td>
+        {% endif %}
       </tr>
       {# 小问行 #}
       {% for part in parts %}
@@ -127,13 +159,28 @@
         <td class="mono muted">{{ parent_index }}.{{ loop.index }}</td>
         <td class="muted">{{ part.no or '' }}</td>
         <td><div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div></td>
-        <td><span class="exam-hint-editable muted" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="hint">{{ part.hint or '—' }}</span></td>
+        <td><span class="exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</span></td>
+        <td>
+          <div class="exam-tags">
+            {% for tag in (part.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
+            {% if not part.tags %}<span class="muted small">—</span>{% endif %}
+          </div>
+        </td>
+        <td><span class="exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="method">{{ part.method or '—' }}</span></td>
+        <td>
+          {% set diff = part.difficulty|default(0)|int %}
+          <span class="exam-difficulty" data-difficulty="{{ diff }}">
+            {% for i in range(1, 6) %}
+            <span class="star{% if i <= diff %} filled{% endif %}">★</span>
+            {% endfor %}
+          </span>
+        </td>
       </tr>
       {% endfor %}
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted small" style="margin-top:8px">点击题干或考查点可编辑；编辑后自动保存。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
+  <p class="muted small" style="margin-top:8px">点击题干、答案、解题方法可编辑；编辑后自动保存。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
 </div>
 {% endif %}
 
@@ -281,7 +328,7 @@
     function save() {
       var newValue = textarea.value.trim();
       el.dataset.editing = '0';
-      el.textContent = newValue || (field === 'hint' ? '—' : '（未填写）');
+      el.textContent = newValue || '—';
 
       if (newValue !== original) {
         fetch('/exam/' + examId + '/scope/edit', {
@@ -294,11 +341,11 @@
         }).then(function (data) {
           if (data.error) {
             alert('保存失败：' + data.error);
-            el.textContent = original || (field === 'hint' ? '—' : '（未填写）');
+            el.textContent = original || '—';
           }
         }).catch(function (e) {
           alert('保存失败：' + e.message);
-          el.textContent = original || (field === 'hint' ? '—' : '（未填写）');
+          el.textContent = original || '—';
         });
       }
     }
@@ -310,7 +357,7 @@
     });
   }
 
-  document.querySelectorAll('.exam-stem-editable, .exam-hint-editable').forEach(function (el) {
+  document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-method-editable').forEach(function (el) {
     el.style.cursor = 'pointer';
     el.title = '点击编辑';
     el.addEventListener('click', function () { makeEditable(el); });

@@ -3533,7 +3533,7 @@ def exam_upload(eid):
 
 def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf_name):
     """考试 scope OCR 任务队列 runner —— 独立于讲次链路。"""
-    from utilities.exam_parse import exam_scope_parse
+    from utilities.exam_parse import exam_scope_parse, exam_answer_extract, merge_answers_to_questions
 
     if not database.execute("SELECT 1 FROM exams WHERE id=?", (eid,)).fetchone():
         _finish_ai_operation(operation, "failed", "考试不存在")
@@ -3554,6 +3554,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     database.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
     database.commit()
 
+    # 第一步：识别题目结构
     questions, err = exam_scope_parse(
         exam_pdf=exam_path,
         api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
@@ -3566,6 +3567,20 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         database.commit()
         _finish_ai_operation(operation, "failed", err[:200])
         return
+
+    # 第二步：如果有答案 PDF，提取答案并匹配到题目
+    if answer_path and mode == "split":
+        answers_dict, ans_err = exam_answer_extract(
+            answer_pdf=answer_path,
+            questions=questions,
+            api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
+        )
+        if answers_dict:
+            questions = merge_answers_to_questions(questions, answers_dict)
+            log.info("exam_answer_extract 完成 exam=%s answers=%d", eid, len(answers_dict))
+        elif ans_err:
+            log.warning("exam_answer_extract 失败 exam=%s: %s", eid, ans_err)
+            # 答案提取失败不阻塞流程，只记录警告
 
     import json as _json
     # 考试默认全选所有 scope 项，不需要教师手动勾选
@@ -3680,7 +3695,7 @@ def exam_scores_save(eid):
 @_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
 @role_required("teacher")
 def exam_scope_edit(eid):
-    """AJAX 编辑题干或考查点。"""
+    """AJAX 编辑题目字段（题干、答案、方法等）。"""
     import json as _json
     db = get_db()
     exam = own_exam(eid)
@@ -3690,7 +3705,9 @@ def exam_scope_edit(eid):
     field = data.get("field")
     value = str(data.get("value") or "").strip()
 
-    if not question_key or field not in ("stem", "hint"):
+    # 支持的可编辑字段
+    editable_fields = ("stem", "hint", "answer", "solution", "method")
+    if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
 
     try:

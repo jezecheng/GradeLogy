@@ -375,12 +375,21 @@ details summary { cursor: pointer; color: #1456f0; }
                  padding: 10px 12px; margin: 6px 0 10px; }
 
 /* 考试页题干/考查点可编辑样式 */
-.exam-stem-editable, .exam-hint-editable { cursor: pointer; transition: background 0.15s; }
-.exam-stem-editable:hover, .exam-hint-editable:hover { background: #f0f4fa; }
+.exam-stem-editable, .exam-answer-editable, .exam-method-editable { cursor: pointer; transition: background 0.15s; }
+.exam-stem-editable:hover, .exam-answer-editable:hover, .exam-method-editable:hover { background: #f0f4fa; }
 .exam-edit-textarea { font: inherit; line-height: 1.6; padding: 8px 10px;
                       border: 1px solid #3182f6; border-radius: 6px; resize: vertical;
                       box-sizing: border-box; }
 .exam-scope-table .scope-child-row td:first-child { padding-left: 20px; }
+
+/* 考试题目难度星星 */
+.exam-difficulty { white-space: nowrap; }
+.exam-difficulty .star { color: #d1d5dc; font-size: 14px; }
+.exam-difficulty .star.filled { color: #f59e0b; }
+
+/* 考试知识点标签 */
+.exam-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.exam-tags .tag { font-size: 12px; padding: 2px 6px; }
 
 /* 讲次页每份提交的批阅/审核状态 */
 .review-state { display: inline-block; padding: 2px 10px; border-radius: 999px;
