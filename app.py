@@ -3705,8 +3705,16 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys)
         summary["waiting"] = len(waiting)
         
+        # 调试日志
+        log.info("考试分析检查 exam=%s ready=%d waiting=%d force_keys=%s", 
+                 eid, len(ready), len(waiting), force_keys)
+        if waiting:
+            log.info("等待原因: %s", dict(list(waiting.items())[:3]))
+        
         # Filter out already visited items
         unvisited = [item for item in ready if (item[0], item[3]) not in visited]
+        log.info("未访问题目数: %d (已访问: %d)", len(unvisited), len(visited))
+        
         if not unvisited:
             def mark_waiting(current):
                 for key, (item, parent) in question_index(current).items():
@@ -3725,21 +3733,11 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         groups = group_by_parent(unvisited)
         all_results = []
         
-        if len(groups) == 1:
-            # Single group, process sequentially (avoid thread overhead)
-            for parent_key, items in groups.items():
-                all_results.extend(process_parent_group(parent_key, items))
-        else:
-            # Multiple groups, process in parallel
-            with ThreadPoolExecutor(max_workers=min(max_parallel, len(groups))) as executor:
-                futures = {executor.submit(process_parent_group, pk, items): pk
-                           for pk, items in groups.items()}
-                for future in as_completed(futures):
-                    try:
-                        results = future.result()
-                        all_results.extend(results)
-                    except Exception:
-                        log.exception("并行分析组异常 exam=%s", eid)
+        # 暂时禁用并发，全部串行处理以排查问题
+        log.info("开始串行处理 %d 个题目组", len(groups))
+        for parent_key, items in groups.items():
+            log.info("处理组 %s: %d 个题目", parent_key, len(items))
+            all_results.extend(process_parent_group(parent_key, items))
         
         # Apply all results
         for key, signature, result, error, reference in all_results:
