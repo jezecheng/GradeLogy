@@ -3554,12 +3554,16 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     database.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
     database.commit()
 
+    # 获取 usage_hook 用于记录 AI 用量
+    usage_hook = operation.get("usage_hook") if operation else None
+
     # 第一步：识别题目结构
     questions, err = exam_scope_parse(
         exam_pdf=exam_path,
         api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
         answer_pdf=answer_path or None,
         mode=mode,
+        usage_hook=usage_hook,
     )
     if err:
         database.execute("UPDATE exams SET parse_status='failed', "
@@ -3574,6 +3578,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
             answer_pdf=answer_path,
             questions=questions,
             api_url=key["base_url"], api_key=key["api_key"], model=key["model"],
+            usage_hook=usage_hook,
         )
         if answers_dict:
             questions = merge_answers_to_questions(questions, answers_dict)
