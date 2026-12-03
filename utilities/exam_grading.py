@@ -21,45 +21,35 @@ from utilities import llm
 
 # —— 图像预处理：消除批改痕迹 ——
 
-def remove_red_marks_pil(images):
-    """用 HSV 色彩空间消除红色/粉色像素（批改痕迹通常是红笔）。
+def remove_colored_marks_pil(images):
+    """消除所有彩色像素，只保留黑色/灰色（印刷体 + 黑笔手写）。
     
-    把 HSV 色域中红色（H≈0-10 或 160-180）和粉色（低 H + 高 S + 中高 V）区域识别出来，
-    用白色覆盖，保留黑色/蓝色的学生手写和印刷体。
+    学生答卷的手写**默认只可能是黑笔**；其他任何颜色（红、粉、蓝、绿、紫）
+    都是批改痕迹（勾叉、分数、圈画、评语）或干扰色，一律用白色覆盖。
     
-    处理后 VLM 看到的就是"干净"的学生答卷，不再被红笔勾叉干扰。
+    判定标准（HSV 色彩空间）：
+    - 饱和度 S < 25 → 灰阶（黑/灰/白），保留
+    - 饱和度 S ≥ 25 → 彩色，覆盖为白色
     
     Args:
         images: PIL Image 列表（RGB）
     
     Returns:
-        list: 消除红色后的 PIL Image 列表
+        list: 消除彩色后的 PIL Image 列表
     """
     result = []
     for img in images:
         arr = np.array(img.convert("RGB"))
         hsv = np.array(img.convert("HSV"))
         
-        # 红色范围：H ∈ [0, 10] ∪ [160, 180]，S > 30，V > 40
-        h = hsv[:, :, 0].astype(int)
+        # 饱和度 S ≥ 25 的像素视为彩色，覆盖为白色
         s = hsv[:, :, 1].astype(int)
-        v = hsv[:, :, 2].astype(int)
+        colored_mask = s >= 25
         
-        red_mask = (
-            ((h <= 10) | (h >= 160)) & (s >= 30) & (v >= 40)
-        )
+        # 轻微膨胀（覆盖抗锯齿边缘）
+        mask = Image.fromarray((colored_mask * 255).astype(np.uint8), mode="L")
+        mask = mask.filter(ImageFilter.MaxFilter(3))
         
-        # 粉色范围：H ∈ [140, 180]，S ∈ [15, 40]，V > 60（浅红/粉红批改）
-        pink_mask = (
-            (h >= 140) & (h <= 180) & (s >= 15) & (s <= 45) & (v >= 60)
-        )
-        
-        # 合并 + 轻微膨胀（覆盖抗锯齿边缘）
-        mask = red_mask | pink_mask
-        mask = Image.fromarray((mask * 255).astype(np.uint8), mode="L")
-        mask = mask.filter(ImageFilter.MaxFilter(3))  # 3x3 膨胀
-        
-        # 用白色覆盖红色/粉色区域
         mask_arr = np.array(mask) > 128
         arr[mask_arr] = [255, 255, 255]
         
@@ -501,7 +491,7 @@ def run_grading_pipeline(exam, student, questions, answer_sheet_path, api_url, a
     has_marks = marks_result.get("has_marks", False) if isinstance(marks_result, dict) else False
     processed_images = images
     if has_marks:
-        processed_images = remove_red_marks_pil(images)
+        processed_images = remove_colored_marks_pil(images)
     processed_images = enhance_handwriting(processed_images)
     
     # 4. 识别作答区域（用预处理后的干净图像）
