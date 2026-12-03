@@ -3700,7 +3700,7 @@ def exam_scores_save(eid):
 @_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
 @role_required("teacher")
 def exam_scope_edit(eid):
-    """AJAX 编辑题目字段（题干、答案、方法等）。"""
+    """AJAX 编辑题目字段（题干、答案、方法、难度等）。"""
     import json as _json
     db = get_db()
     exam = own_exam(eid)
@@ -3708,12 +3708,18 @@ def exam_scope_edit(eid):
     data = request.get_json(silent=True) or {}
     question_key = str(data.get("question_key") or "").strip()
     field = data.get("field")
-    value = str(data.get("value") or "").strip()
+    value = data.get("value")
 
-    # 支持的可编辑字段
-    editable_fields = ("stem", "hint", "answer", "solution", "method")
+    # 支持的可编辑字段（文本和数值）
+    editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty")
     if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
+
+    # difficulty 是整数，其他是字符串
+    if field == "difficulty":
+        value = int(value) if isinstance(value, (int, float, str)) and str(value).isdigit() else 3
+    else:
+        value = str(value or "").strip()
 
     try:
         candidates = _json.loads(exam["scope_candidates"] or "[]")
@@ -3744,6 +3750,69 @@ def exam_scope_edit(eid):
                (_json.dumps(candidates, ensure_ascii=False), eid))
     db.commit()
     return jsonify({"ok": True})
+
+
+@_routes.route("/exam/<int:eid>/scope/upload-image", methods=["POST"])
+@role_required("teacher")
+def exam_scope_upload_image(eid):
+    """AJAX 上传题目图片（题干图或答案图）。"""
+    import json as _json
+    db = get_db()
+    exam = own_exam(eid)
+    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
+
+    question_key = request.form.get("question_key", "").strip()
+    field = request.form.get("field", "").strip()
+    file = request.files.get("file")
+
+    if not question_key or field not in ("stem_image", "answer_image"):
+        return jsonify({"error": "参数错误"}), 400
+    if not file or not file.filename:
+        return jsonify({"error": "未选择文件"}), 400
+
+    # 验证文件类型
+    allowed_ext = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in allowed_ext:
+        return jsonify({"error": f"不支持的图片格式，请上传 {', '.join(allowed_ext)}"}), 400
+
+    # 保存文件
+    import uuid
+    safe_key = question_key.replace(".", "_")
+    filename = f"course_{course['id']}/exams/exam_{eid}/{safe_key}_{field}_{uuid.uuid4().hex[:8]}{ext}"
+    filepath = os.path.join(_upload_dir(), filename)
+    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    file.save(filepath)
+
+    # 更新 scope_candidates
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+
+    found = False
+    for parent in candidates:
+        parent_key = str(parent.get("key") or parent.get("no") or "")
+        if parent_key == question_key:
+            parent[field] = filename
+            found = True
+            break
+        for i, part in enumerate(parent.get("subquestions") or []):
+            part_key = str(part.get("key") or f"{parent_key}.{i+1}")
+            if part_key == question_key:
+                part[field] = filename
+                found = True
+                break
+        if found:
+            break
+
+    if not found:
+        return jsonify({"error": "未找到题目"}), 404
+
+    db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+               (_json.dumps(candidates, ensure_ascii=False), eid))
+    db.commit()
+    return jsonify({"ok": True, "filename": filename})
 
 
 @_routes.route("/exam/<int:eid>/delete", methods=["POST"])

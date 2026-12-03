@@ -374,9 +374,9 @@ details summary { cursor: pointer; color: #1456f0; }
                  border: 1px solid #e3e7ee; border-radius: 10px; background: #fff;
                  padding: 10px 12px; margin: 6px 0 10px; }
 
-/* 考试页题干/考查点可编辑样式 */
-.exam-stem-editable, .exam-answer-editable, .exam-method-editable { cursor: pointer; transition: background 0.15s; }
-.exam-stem-editable:hover, .exam-answer-editable:hover, .exam-method-editable:hover { background: #f0f4fa; }
+/* 考试页题干/答案/解题步骤可编辑样式 */
+.exam-stem-editable, .exam-answer-editable, .exam-solution-editable { cursor: pointer; transition: background 0.15s; }
+.exam-stem-editable:hover, .exam-answer-editable:hover, .exam-solution-editable:hover { background: #f0f4fa; }
 .exam-edit-textarea { font: inherit; line-height: 1.6; padding: 8px 10px;
                       border: 1px solid #3182f6; border-radius: 6px; resize: vertical;
                       box-sizing: border-box; }
@@ -384,12 +384,27 @@ details summary { cursor: pointer; color: #1456f0; }
 
 /* 考试题目难度星星 */
 .exam-difficulty { white-space: nowrap; }
-.exam-difficulty .star { color: #d1d5dc; font-size: 14px; }
+.exam-difficulty .star { color: #d1d5dc; font-size: 14px; cursor: pointer; transition: color 0.1s; }
 .exam-difficulty .star.filled { color: #f59e0b; }
+.exam-difficulty .star:hover { color: #fbbf24; }
 
 /* 考试知识点标签 */
 .exam-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .exam-tags .tag { font-size: 12px; padding: 2px 6px; }
+
+/* 解题步骤折叠 */
+.solution-details { margin-top: 8px; }
+.solution-details summary { cursor: pointer; user-select: none; }
+.solution-details[open] summary { margin-bottom: 6px; }
+.exam-solution-add { cursor: pointer; color: #6b7280; margin-top: 6px; }
+.exam-solution-add:hover { color: #3182f6; }
+
+/* 题目图片 */
+.exam-image-preview { margin: 8px 0; }
+.exam-image-preview img { max-width: 100%; max-height: 200px; border: 1px solid #e5e7eb; border-radius: 6px; }
+.exam-image-upload { margin-top: 4px; }
+.exam-image-upload .upload-link { cursor: pointer; color: #6b7280; }
+.exam-image-upload .upload-link:hover { color: #3182f6; }
 
 /* 讲次页每份提交的批阅/审核状态 */
 .review-state { display: inline-block; padding: 2px 10px; border-radius: 999px;

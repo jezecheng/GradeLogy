@@ -93,22 +93,18 @@
   <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
   <table class="scope-table exam-scope-table">
     <colgroup>
-      <col style="width:50px">
       <col style="width:70px">
-      <col style="width:35%">
-      <col style="width:20%">
+      <col style="width:38%">
+      <col style="width:25%">
       <col style="width:15%">
-      <col style="width:120px">
-      <col style="width:80px">
+      <col style="width:70px">
     </colgroup>
     <thead>
       <tr>
-        <th>编号</th>
         <th>题号</th>
         <th>题干</th>
-        <th>标准答案</th>
+        <th>标准答案 / 解题步骤</th>
         <th>知识点</th>
-        <th>解题方法</th>
         <th>难度</th>
       </tr>
     </thead>
@@ -119,8 +115,7 @@
       {% set parent_index = loop.index %}
       {# 母题行 #}
       <tr class="scope-parent-row">
-        <td class="mono">{{ parent_index }}</td>
-        <td>{{ q.no or '' }}</td>
+        <td class="mono">{{ q.no or parent_index }}</td>
         <td>
           {% if parts %}
           <details class="stem-details" open>
@@ -130,23 +125,49 @@
           {% else %}
           <div class="question-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem">{{ q.stem or '（未提取到题干）' }}</div>
           {% endif %}
+          {# 题干图片 #}
+          {% if q.stem_image %}
+          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.stem_image) }}" alt="题干图片"></div>
+          {% endif %}
+          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem_image">
+            <label class="small muted upload-link">📷 上传题干图片</label>
+            <input type="file" accept="image/*" style="display:none">
+          </div>
         </td>
         {% if parts %}
-        <td colspan="4" class="muted small">按小问分别展示</td>
+        <td colspan="3" class="muted small">按小问分别展示</td>
         {% else %}
-        <td><span class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</span></td>
+        <td>
+          <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</div>
+          {# 答案图片 #}
+          {% if q.answer_image %}
+          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.answer_image) }}" alt="答案图片"></div>
+          {% endif %}
+          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer_image">
+            <label class="small muted upload-link">📷 上传答案图片</label>
+            <input type="file" accept="image/*" style="display:none">
+          </div>
+          {# 解题步骤折叠 #}
+          {% if q.solution %}
+          <details class="solution-details">
+            <summary class="small muted">📝 解题步骤</summary>
+            <div class="question-stem exam-solution-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="solution">{{ q.solution }}</div>
+          </details>
+          {% else %}
+          <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}">+ 添加解题步骤</div>
+          {% endif %}
+        </td>
         <td>
           <div class="exam-tags">
             {% for tag in (q.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
             {% if not q.tags %}<span class="muted small">—</span>{% endif %}
           </div>
         </td>
-        <td><span class="question-stem exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="method">{{ q.method or '—' }}</span></td>
         <td>
           {% set diff = q.difficulty|default(0)|int %}
-          <span class="exam-difficulty" data-difficulty="{{ diff }}">
+          <span class="exam-difficulty" data-difficulty="{{ diff }}" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}">
             {% for i in range(1, 6) %}
-            <span class="star{% if i <= diff %} filled{% endif %}">★</span>
+            <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
         </td>
@@ -156,22 +177,46 @@
       {% for part in parts %}
       {% set part_key = part.key or (qkey ~ '.' ~ loop.index) %}
       <tr class="scope-child-row" data-parent-row="{{ qkey }}">
-        <td class="mono muted">{{ parent_index }}.{{ loop.index }}</td>
-        <td class="muted">{{ part.no or '' }}</td>
-        <td><div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div></td>
-        <td><span class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</span></td>
+        <td class="mono muted">{{ q.no or parent_index }}.{{ part.no or loop.index }}</td>
+        <td>
+          <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
+          {% if part.stem_image %}
+          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.stem_image) }}" alt="题干图片"></div>
+          {% endif %}
+          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem_image">
+            <label class="small muted upload-link">📷 上传题干图片</label>
+            <input type="file" accept="image/*" style="display:none">
+          </div>
+        </td>
+        <td>
+          <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</div>
+          {% if part.answer_image %}
+          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.answer_image) }}" alt="答案图片"></div>
+          {% endif %}
+          <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer_image">
+            <label class="small muted upload-link">📷 上传答案图片</label>
+            <input type="file" accept="image/*" style="display:none">
+          </div>
+          {% if part.solution %}
+          <details class="solution-details">
+            <summary class="small muted">📝 解题步骤</summary>
+            <div class="question-stem exam-solution-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="solution">{{ part.solution }}</div>
+          </details>
+          {% else %}
+          <div class="exam-solution-add small muted" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}">+ 添加解题步骤</div>
+          {% endif %}
+        </td>
         <td>
           <div class="exam-tags">
             {% for tag in (part.tags or []) %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
             {% if not part.tags %}<span class="muted small">—</span>{% endif %}
           </div>
         </td>
-        <td><span class="question-stem exam-method-editable muted small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="method">{{ part.method or '—' }}</span></td>
         <td>
           {% set diff = part.difficulty|default(0)|int %}
-          <span class="exam-difficulty" data-difficulty="{{ diff }}">
+          <span class="exam-difficulty" data-difficulty="{{ diff }}" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}">
             {% for i in range(1, 6) %}
-            <span class="star{% if i <= diff %} filled{% endif %}">★</span>
+            <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
         </td>
@@ -180,7 +225,7 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="muted small" style="margin-top:8px">点击题干、答案、解题方法可编辑；编辑后自动保存。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
+  <p class="muted small" style="margin-top:8px">点击题干、答案、解题步骤可编辑；点击星星修改难度；点击📷上传图片。公式使用 LaTeX 语法，如 <code>$F=ma$</code>。</p>
 </div>
 {% endif %}
 
@@ -357,10 +402,111 @@
     });
   }
 
-  document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-method-editable').forEach(function (el) {
+  // 文本字段编辑
+  document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-solution-editable').forEach(function (el) {
     el.style.cursor = 'pointer';
     el.title = '点击编辑';
-    el.addEventListener('click', function () { makeEditable(el); });
+    el.addEventListener('click', function (e) {
+      e.stopPropagation();
+      makeEditable(el);
+    });
+  });
+
+  // 添加解题步骤
+  document.querySelectorAll('.exam-solution-add').forEach(function (el) {
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', function () {
+      var examId = el.dataset.examId;
+      var questionKey = el.dataset.questionKey;
+      // 创建一个临时的可编辑元素
+      var container = document.createElement('details');
+      container.className = 'solution-details';
+      container.open = true;
+      var summary = document.createElement('summary');
+      summary.className = 'small muted';
+      summary.textContent = '📝 解题步骤';
+      var div = document.createElement('div');
+      div.className = 'question-stem exam-solution-editable';
+      div.dataset.examId = examId;
+      div.dataset.questionKey = questionKey;
+      div.dataset.field = 'solution';
+      div.textContent = '—';
+      container.appendChild(summary);
+      container.appendChild(div);
+      el.parentNode.replaceChild(container, el);
+      makeEditable(div);
+    });
+  });
+
+  // 图片上传
+  document.querySelectorAll('.exam-image-upload').forEach(function (el) {
+    var label = el.querySelector('label');
+    var input = el.querySelector('input[type="file"]');
+    label.style.cursor = 'pointer';
+    label.addEventListener('click', function () { input.click(); });
+    input.addEventListener('change', function () {
+      if (!input.files.length) return;
+      var file = input.files[0];
+      var examId = el.dataset.examId;
+      var questionKey = el.dataset.questionKey;
+      var field = el.dataset.field;
+
+      var formData = new FormData();
+      formData.append('file', file);
+      formData.append('question_key', questionKey);
+      formData.append('field', field);
+
+      label.textContent = '上传中...';
+      fetch('/exam/' + examId + '/scope/upload-image', {
+        method: 'POST',
+        headers: {'X-CSRF-Token': csrf.value},
+        body: formData
+      }).then(function (r) {
+        if (!r.ok) throw new Error('上传失败');
+        return r.json();
+      }).then(function (data) {
+        if (data.error) {
+          alert('上传失败：' + data.error);
+          label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+        } else {
+          // 刷新页面显示图片
+          location.reload();
+        }
+      }).catch(function (e) {
+        alert('上传失败：' + e.message);
+        label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+      });
+    });
+  });
+
+  // 难度星星点击
+  document.querySelectorAll('.exam-difficulty').forEach(function (el) {
+    if (!el.dataset.examId) return; // 跳过没有 data-exam-id 的（母题有小问时）
+    el.style.cursor = 'pointer';
+    el.querySelectorAll('.star').forEach(function (star) {
+      star.addEventListener('click', function () {
+        var newDiff = parseInt(star.dataset.value, 10);
+        var examId = el.dataset.examId;
+        var questionKey = el.dataset.questionKey;
+
+        // 更新 UI
+        el.querySelectorAll('.star').forEach(function (s, i) {
+          s.classList.toggle('filled', i < newDiff);
+        });
+        el.dataset.difficulty = newDiff;
+
+        // 保存到后端
+        fetch('/exam/' + examId + '/scope/edit', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+          body: JSON.stringify({question_key: questionKey, field: 'difficulty', value: newDiff})
+        }).then(function (r) {
+          if (!r.ok) throw new Error('保存失败');
+        }).catch(function (e) {
+          alert('保存难度失败：' + e.message);
+        });
+      });
+    });
   });
 })();
 </script>
