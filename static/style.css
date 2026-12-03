@@ -399,12 +399,22 @@ details summary { cursor: pointer; color: #1456f0; }
 .exam-solution-add { cursor: pointer; color: #6b7280; margin-top: 6px; }
 .exam-solution-add:hover { color: #3182f6; }
 
-/* 题目图片 */
-.exam-image-preview { margin: 8px 0; }
+/* 题目图片 - 可折叠 */
+.exam-image-details { margin: 8px 0; }
+.exam-image-details summary { cursor: pointer; user-select: none; }
+.exam-image-details[open] summary { margin-bottom: 6px; }
+.exam-image-preview { margin: 0; }
 .exam-image-preview img { max-width: 100%; max-height: 200px; border: 1px solid #e5e7eb; border-radius: 6px; }
-.exam-image-upload { margin-top: 4px; }
-.exam-image-upload .upload-link { cursor: pointer; color: #6b7280; }
+.exam-image-upload { margin-top: 4px; position: relative; }
+.exam-image-upload .upload-link { cursor: pointer; color: #6b7280; display: inline-block; }
 .exam-image-upload .upload-link:hover { color: #3182f6; }
+
+/* 拖拽上传区域 */
+.exam-image-upload.drag-over { background: #eff6ff; border: 2px dashed #3182f6; border-radius: 6px;
+                                padding: 8px; margin: 4px 0; }
+.exam-image-upload.drag-over .upload-link { color: #3182f6; font-weight: 500; }
+.drag-hint { font-size: 11px; opacity: 0.7; }
+.exam-image-upload:focus { outline: 2px solid #3182f6; outline-offset: 2px; border-radius: 4px; }
 
 /* 上传进度条 */
 .upload-progress { margin-top: 16px; }
@@ -459,17 +469,18 @@ details summary { cursor: pointer; color: #1456f0; }
                    color: #3182f6; text-decoration: none; font-size: 13px; }
 .attachment-link:hover { background: #f1f5f9; border-color: #3182f6; }
 
-/* 确认状态按钮 */
-.confirm-btn { font-size: 11px; padding: 3px 8px; border-radius: 4px; border: 1px solid #d1d5db;
-               background: #fff; color: #6b7280; cursor: pointer; white-space: nowrap; }
-.confirm-btn:hover { background: #f3f4f6; }
-.confirm-btn.confirmed { background: #dcfce7; border-color: #86efac; color: #166534; }
-.confirm-btn.confirmed:hover { background: #bbf7d0; }
+/* 确认状态按钮 - 参照复核界面风格 */
+.confirm-btn { font-size: 13px; padding: 6px 14px; border-radius: 6px; border: 1px solid #d0d5dd;
+               background: #fff; color: #4a5260; cursor: pointer; white-space: nowrap;
+               transition: all 0.15s ease; }
+.confirm-btn:hover { background: #f4f6f8; border-color: #b8bfc9; }
+.confirm-btn.confirmed { background: #e6f6ec; border-color: #b7e2c6; color: #18794e; }
+.confirm-btn.confirmed:hover { background: #d8f0e2; }
 
-/* AI 重新生成按钮 */
-.regen-btn { font-size: 12px; padding: 2px 6px; border-radius: 4px; border: 1px solid #e5e7eb;
-             background: #fff; cursor: pointer; margin-left: 4px; }
-.regen-btn:hover { background: #fef3c7; border-color: #fbbf24; }
+/* AI 重新生成按钮 - 与确认按钮一致风格 */
+.regen-btn { font-size: 15px; padding: 6px 10px; border-radius: 6px; border: 1px solid #d0d5dd;
+             background: #fff; color: #6b7280; cursor: pointer; transition: all 0.15s ease; }
+.regen-btn:hover { background: #fef3c7; border-color: #fbbf24; color: #92400e; }
 .regen-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .regen-btn.loading { animation: pulse 1s infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }

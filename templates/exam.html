@@ -201,12 +201,15 @@
           {% else %}
           <div class="question-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem">{{ q.stem or '（未提取到题干）' }}</div>
           {% endif %}
-          {# 题干图片 #}
+          {# 题干图片 - 可折叠 #}
           {% if q.stem_image %}
-          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.stem_image) }}" alt="题干图片"></div>
+          <details class="exam-image-details" open>
+            <summary class="small muted">🖼️ 题干图片</summary>
+            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.stem_image) }}" alt="题干图片"></div>
+          </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% else %}上传{% endif %}题干图片</label>
+            <label class="small muted upload-link">📷 {% if q.needs_image and not q.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif q.stem_image %}替换{% else %}上传{% endif %}题干图片 <span class="drag-hint muted">(可拖入)</span></label>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
@@ -215,12 +218,15 @@
         {% else %}
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</div>
-          {# 答案图片 #}
+          {# 答案图片 - 可折叠 #}
           {% if q.answer_image %}
-          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.answer_image) }}" alt="答案图片"></div>
+          <details class="exam-image-details" open>
+            <summary class="small muted">🖼️ 答案图片</summary>
+            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=q.answer_image) }}" alt="答案图片"></div>
+          </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 上传答案图片</label>
+            <label class="small muted upload-link">📷 {% if q.answer_image %}替换{% else %}上传{% endif %}答案图片 <span class="drag-hint muted">(可拖入)</span></label>
             <input type="file" accept="image/*" style="display:none">
           </div>
           {# 解题步骤折叠 #}
@@ -287,20 +293,26 @@
         <td>
           <div class="question-stem scope-child-stem exam-stem-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem">{{ part.stem or '（未提取到小问题干）' }}</div>
           {% if part.stem_image %}
-          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.stem_image) }}" alt="题干图片"></div>
+          <details class="exam-image-details" open>
+            <summary class="small muted">🖼️ 题干图片</summary>
+            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.stem_image) }}" alt="题干图片"></div>
+          </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="stem_image">
-            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% else %}上传{% endif %}题干图片</label>
+            <label class="small muted upload-link">📷 {% if part.needs_image and not part.stem_image %}<strong style="color:#ef4444">需要</strong>{% elif part.stem_image %}替换{% else %}上传{% endif %}题干图片 <span class="drag-hint muted">(可拖入)</span></label>
             <input type="file" accept="image/*" style="display:none">
           </div>
         </td>
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</div>
           {% if part.answer_image %}
-          <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.answer_image) }}" alt="答案图片"></div>
+          <details class="exam-image-details" open>
+            <summary class="small muted">🖼️ 答案图片</summary>
+            <div class="exam-image-preview"><img src="{{ url_for('uploaded_file', filename=part.answer_image) }}" alt="答案图片"></div>
+          </details>
           {% endif %}
           <div class="exam-image-upload" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer_image">
-            <label class="small muted upload-link">📷 上传答案图片</label>
+            <label class="small muted upload-link">📷 {% if part.answer_image %}替换{% else %}上传{% endif %}答案图片 <span class="drag-hint muted">(可拖入)</span></label>
             <input type="file" accept="image/*" style="display:none">
           </div>
           {% if part.solution %}
@@ -668,10 +680,13 @@
     var label = el.querySelector('label');
     var input = el.querySelector('input[type="file"]');
     label.style.cursor = 'pointer';
-    label.addEventListener('click', function () { input.click(); });
-    input.addEventListener('change', function () {
-      if (!input.files.length) return;
-      var file = input.files[0];
+    label.addEventListener('click', function (e) {
+      e.stopPropagation();
+      input.click();
+    });
+
+    // 通用上传函数
+    function uploadFile(file) {
       var examId = el.dataset.examId;
       var questionKey = el.dataset.questionKey;
       var field = el.dataset.field;
@@ -682,6 +697,7 @@
       formData.append('field', field);
 
       label.textContent = '上传中...';
+      el.classList.remove('drag-over');
       fetch('/exam/' + examId + '/scope/upload-image', {
         method: 'POST',
         headers: {'X-CSRF-Token': csrf.value},
@@ -692,15 +708,83 @@
       }).then(function (data) {
         if (data.error) {
           alert('上传失败：' + data.error);
-          label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+          label.innerHTML = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片 <span class="drag-hint muted">(可拖入)</span>';
         } else {
           // 刷新页面显示图片
           location.reload();
         }
       }).catch(function (e) {
         alert('上传失败：' + e.message);
-        label.textContent = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片';
+        label.innerHTML = '📷 上传' + (field === 'stem_image' ? '题干' : '答案') + '图片 <span class="drag-hint muted">(可拖入)</span>';
       });
+    }
+
+    input.addEventListener('change', function () {
+      if (!input.files.length) return;
+      uploadFile(input.files[0]);
+    });
+
+    // 拖拽上传支持
+    el.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add('drag-over');
+    });
+    el.addEventListener('dragleave', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove('drag-over');
+    });
+    el.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove('drag-over');
+
+      // 处理拖入的文件
+      var files = e.dataTransfer.files;
+      if (files && files.length > 0) {
+        var file = files[0];
+        if (file.type.startsWith('image/')) {
+          uploadFile(file);
+        } else {
+          alert('请拖入图片文件');
+        }
+        return;
+      }
+
+      // 处理剪贴板图片（从截图粘贴）
+      var items = e.dataTransfer.items;
+      if (items) {
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].type.startsWith('image/')) {
+            var file = items[i].getAsFile();
+            if (file) {
+              uploadFile(file);
+              return;
+            }
+          }
+        }
+      }
+    });
+
+    // 粘贴支持（Ctrl+V 粘贴截图）
+    el.addEventListener('click', function () {
+      el.setAttribute('tabindex', '0');
+      el.focus();
+    });
+    el.addEventListener('paste', function (e) {
+      var items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith('image/')) {
+          e.preventDefault();
+          var file = items[i].getAsFile();
+          if (file) {
+            uploadFile(file);
+            return;
+          }
+        }
+      }
     });
   });
 
