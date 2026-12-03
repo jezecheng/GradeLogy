@@ -360,6 +360,33 @@ details summary { cursor: pointer; color: #1456f0; }
 .equivalent-answers { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 .exam-grading-suggestion { margin-top: 4px; }
 .exam-grading-suggestion > summary { color: #ca8a04; cursor: pointer; }
+/* 答案审视结果样式 */
+.answer-review-box { margin: 8px 0; padding: 10px 12px; border-radius: 6px; font-size: 13px; border-left: 4px solid; }
+.answer-review-box.review-correct { background: #f0fdf4; border-color: #22c55e; }
+.answer-review-box.review-likely-correct { background: #f0fdf4; border-color: #86efac; }
+.answer-review-box.review-suspicious { background: #fefce8; border-color: #facc15; }
+.answer-review-box.review-likely-wrong { background: #fff7ed; border-color: #fb923c; }
+.answer-review-box.review-wrong { background: #fef2f2; border-color: #ef4444; }
+.review-header { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 8px; }
+.review-icon { font-size: 16px; }
+.review-correct .review-icon { color: #22c55e; }
+.review-likely-correct .review-icon { color: #86efac; }
+.review-suspicious .review-icon { color: #facc15; }
+.review-likely-wrong .review-icon { color: #fb923c; }
+.review-wrong .review-icon { color: #ef4444; }
+.review-status { font-size: 14px; }
+.review-correct .review-status { color: #166534; }
+.review-likely-correct .review-status { color: #15803d; }
+.review-suspicious .review-status { color: #a16207; }
+.review-likely-wrong .review-status { color: #c2410c; }
+.review-wrong .review-status { color: #dc2626; }
+.review-item { margin: 4px 0; line-height: 1.5; }
+.review-label { color: #6b7280; }
+.review-value { color: #374151; }
+.review-discrepancy { background: #fef3c7; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+.review-discrepancy .review-value { color: #92400e; font-weight: 500; }
+.review-suggestion { background: #dbeafe; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+.review-suggestion .review-value { color: #1e40af; }
 /* 作业范围：题干展开与标签手动编辑 */
 .tag-list { display: flex; flex-wrap: wrap; gap: 2px 0; align-items: center; }
 .tag-editor { margin-top: 4px; }

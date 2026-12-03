@@ -84,6 +84,48 @@
   </details>
   {% endif %}
 {% endmacro %}
+{% macro answer_review(q, key) %}
+  {% set review = q.get('answer_review') %}
+  {% if review is mapping and review.status %}
+  {% set status_class = {'correct': 'review-correct', 'likely_correct': 'review-likely-correct', 
+                         'suspicious': 'review-suspicious', 'likely_wrong': 'review-likely-wrong',
+                         'wrong': 'review-wrong'}[review.status] or '' %}
+  {% set status_icon = {'correct': '✓', 'likely_correct': '○', 'suspicious': '?', 
+                        'likely_wrong': '⚠', 'wrong': '✗'}[review.status] or '?' %}
+  {% set status_label = {'correct': '答案正确', 'likely_correct': '可能正确', 'suspicious': '答案存疑', 
+                         'likely_wrong': '可能有误', 'wrong': '答案错误'}[review.status] or '未知' %}
+  <div class="answer-review-box {{ status_class }}" data-review-status="{{ review.status }}">
+    <div class="review-header">
+      <span class="review-icon">{{ status_icon }}</span>
+      <span class="review-status">{{ status_label }}</span>
+    </div>
+    {% if review.verified_answer %}
+    <div class="review-item">
+      <span class="review-label">AI 推导答案：</span>
+      <span class="review-value">{{ review.verified_answer }}</span>
+    </div>
+    {% endif %}
+    {% if review.discrepancy %}
+    <div class="review-item review-discrepancy">
+      <span class="review-label">差异：</span>
+      <span class="review-value">{{ review.discrepancy }}</span>
+    </div>
+    {% endif %}
+    {% if review.reasoning %}
+    <div class="review-item">
+      <span class="review-label">验证过程：</span>
+      <span class="review-value">{{ review.reasoning }}</span>
+    </div>
+    {% endif %}
+    {% if review.suggestion %}
+    <div class="review-item review-suggestion">
+      <span class="review-label">建议：</span>
+      <span class="review-value">{{ review.suggestion }}</span>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+{% endmacro %}
 {% macro analysis_draft(q) %}
   {% if q.get('analysis_suggestion') is mapping %}
   <details class="exam-analysis-draft"><summary class="small muted">AI 待复核建议（未覆盖正式内容）</summary>
@@ -345,6 +387,7 @@
         {% else %}
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" data-field="answer">{{ q.answer or '—' }}</div>
+          {{ answer_review(q, qkey) }}
           {{ question_image(q, qkey, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题') }}
           {# 解题步骤折叠 #}
           {% if q.solution %}
@@ -400,6 +443,7 @@
         </td>
         <td>
           <div class="question-stem exam-answer-editable" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" data-field="answer">{{ part.answer or '—' }}</div>
+          {{ answer_review(part, part_key) }}
           {{ question_image(part, part_key, 'answer_image', '第 ' ~ (q.source_no or q.no or parent_index) ~ ' 题 · 小问 ' ~ (part.source_no or part.no or loop.index), q) }}
           {% if part.solution %}
           <details class="solution-details">

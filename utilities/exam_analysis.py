@@ -36,9 +36,18 @@ ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提供的�
 4. tags 为 1-6 个具体考察知识点，不用"数学""综合能力"这样的泛标签。
    method_tags 为 1-5 个核心方法论标签（如守恒建模、等效变换、分类讨论、图像信息提取、
    证据定位、控制变量）；与知识点分开。method 用一句话概括核心方法及其用途。
-5. 标准答案是参考依据，不得修改它。若答案与题干/图像矛盾，answer_consistent=false，
-   在 issues 中具体说明，降低 confidence，不强行编造解释把矛盾抹平。
+5. **审视标准答案**：你必须独立验证标准答案的正确性，不能盲目信任。
+   - answer_consistent：标准答案是否与题干、图像、物理/数学规律一致
+   - answer_review：对标准答案的审视结果，包含以下字段：
+     * status: "correct"（正确）/ "likely_correct"（可能正确）/ "suspicious"（存疑）/ "likely_wrong"（可能有误）/ "wrong"（明确错误）
+     * verified_answer: 你独立推导得出的答案（即使与标准答案相同也要填写）
+     * discrepancy: 若与标准答案不同，说明差异（如"标准答案 2A，推导结果 3A"）
+     * reasoning: 简述你的验证过程或发现问题的原因
+     * suggestion: 若有问题，给出修正建议
+   - 若发现问题，answer_consistent=false，在 issues 中详细说明，降低 confidence
+   - 常见问题类型：计算错误、单位错误、公式误用、条件遗漏、图像数据误读、概念混淆
 6. confidence 为 0-100 整数，表示本次难度/讲解/标签建议的可信程度，与文字识别、配图信心分开。
+   若答案存疑，confidence 应降至 80 以下触发人工复核。
 7. **评分信息优化**：输入可能已包含 full_score、scoring_points、grading_rules。
    - 如果已有评分点但不完整或可优化，在 scoring_points_refined 中给出补充建议
    - 如果已有批改规则但缺失常见错误，在 grading_rules_refined 中补充
@@ -48,6 +57,7 @@ ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提供的�
 8. 数学式、化学式使用 $ 包裹的轻量 LaTeX。只输出合法 JSON，不要代码块或前后解释：
 {"key":"输入key","difficulty":3,"difficulty_reason":"难度依据","solution":"1. ...\\n2. ...",
 "tags":["考察知识点"],"method":"核心方法说明","method_tags":["核心方法论"],
+"answer_review":{"status":"correct","verified_answer":"你推导的答案","discrepancy":"","reasoning":"验证过程","suggestion":""},
 "scoring_points_refined":[{"point":"得分点","score":2,"keywords":["关键词"]}],
 "grading_rules_refined":{"partial_credit":"部分给分","common_errors":["常见错误"],"equivalent_answers":["等价答案"]},
 "confidence":95,"answer_consistent":true,"issues":[]}
@@ -245,6 +255,18 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     output = {**text, "difficulty": difficulty, "tags": tags, "method_tags": methods,
               "confidence": score, "answer_consistent": result["answer_consistent"],
               "issues": _tags(result.get("issues"), 6)}
+    # 处理答案审视结果
+    answer_review = _parse_answer_review(result.get("answer_review"))
+    if answer_review:
+        output["answer_review"] = answer_review
+        # 如果答案存疑，自动添加到 issues 并降低一致性标记
+        if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
+            if not output["answer_consistent"]:
+                pass  # 已经标记为不一致
+            elif answer_review["status"] in ("likely_wrong", "wrong"):
+                output["answer_consistent"] = False
+            if answer_review.get("discrepancy") and answer_review["discrepancy"] not in output["issues"]:
+                output["issues"] = output["issues"] + [f"答案存疑：{answer_review['discrepancy']}"]
     # 处理评分信息优化建议
     refined_points = result.get("scoring_points_refined")
     if isinstance(refined_points, list) and refined_points:
@@ -253,6 +275,22 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     if isinstance(refined_rules, dict) and refined_rules:
         output["grading_rules_refined"] = _parse_grading_rules(refined_rules)
     return output, ""
+
+
+def _parse_answer_review(review):
+    """解析答案审视结果，确保格式规范。"""
+    if not isinstance(review, dict):
+        return None
+    status = review.get("status", "")
+    if status not in ("correct", "likely_correct", "suspicious", "likely_wrong", "wrong"):
+        return None
+    return {
+        "status": status,
+        "verified_answer": str(review.get("verified_answer", "")).strip()[:500],
+        "discrepancy": str(review.get("discrepancy", "")).strip()[:300],
+        "reasoning": str(review.get("reasoning", "")).strip()[:500],
+        "suggestion": str(review.get("suggestion", "")).strip()[:300],
+    }
 
 
 def _parse_scoring_points(points):
@@ -322,9 +360,21 @@ def apply_analysis(questions, key, reference, signature, result, error, storage_
         question.update(analysis_status="failed", analysis_reason=str(error)[:300])
         return "failed"
     question["analysis_confidence"] = result["confidence"]
-    if result["confidence"] < threshold() or not result["answer_consistent"]:
+    # 保存答案审视结果
+    if result.get("answer_review"):
+        question["answer_review"] = result["answer_review"]
+    # 判断是否需要人工复核
+    needs_review = result["confidence"] < threshold() or not result["answer_consistent"]
+    # 答案存疑时也需要复核
+    review_status = (result.get("answer_review") or {}).get("status", "correct")
+    if review_status in ("suspicious", "likely_wrong", "wrong"):
+        needs_review = True
+    if needs_review:
+        reason_parts = result["issues"][:]
+        if not result["answer_consistent"]:
+            reason_parts.insert(0, "标准答案可能存在问题")
         question.update(analysis_status="needs_review", analysis_suggestion=result, confirmed=False,
-                        analysis_reason="；".join(result["issues"]) or "生成建议信心不足或标准答案存在矛盾，请人工核对")
+                        analysis_reason="；".join(reason_parts) or "生成建议信心不足或标准答案存在矛盾，请人工核对")
         return "needs_review"
     manual = question.get("manual_metadata_fields") or []
     for field in ANALYSIS_FIELDS:

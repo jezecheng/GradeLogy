@@ -271,6 +271,49 @@ class ExamAnalysisTest(unittest.TestCase):
         self.assertEqual(status, "done")
         self.assertEqual(q["scoring_points"][0]["point"], "教师评分点")
 
+    def test_answer_review_suspicious_triggers_needs_review(self):
+        """AI flagging suspicious answer should trigger human review."""
+        q = copy.deepcopy(self.question)
+        wire = {"key": "q0", **result(), "confidence": 95,
+                "answer_review": {"status": "suspicious", "verified_answer": "3A",
+                                   "discrepancy": "标准答案 2A，推导结果 3A",
+                                   "reasoning": "根据 I=U/R=6/2=3A", "suggestion": "请核实电压值"}}
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            data, error = analysis.analyze_question("q0", q, None, "url", "key", "model", self.root)
+        self.assertEqual(error, "")
+        self.assertEqual(data["answer_review"]["status"], "suspicious")
+        status = analysis.apply_analysis([q], "q0", dict(q), signature, data, "", self.root)
+        self.assertEqual(status, "needs_review")
+        self.assertIn("answer_review", q)
+        self.assertEqual(q["answer_review"]["verified_answer"], "3A")
+
+    def test_answer_review_wrong_sets_inconsistent_flag(self):
+        """AI flagging wrong answer should set answer_consistent=False."""
+        q = copy.deepcopy(self.question)
+        wire = {"key": "q0", **result(), "answer_consistent": True,
+                "answer_review": {"status": "wrong", "verified_answer": "5A",
+                                   "discrepancy": "计算错误", "reasoning": "...", "suggestion": "..."}}
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            data, error = analysis.analyze_question("q0", q, None, "url", "key", "model", self.root)
+        # answer_consistent should be overridden to False for wrong answers
+        self.assertFalse(data["answer_consistent"])
+        self.assertIn("答案存疑", data["issues"][0])
+
+    def test_answer_review_correct_does_not_block(self):
+        """AI confirming correct answer should not block auto-apply."""
+        q = copy.deepcopy(self.question)
+        wire = {"key": "q0", **result(),
+                "answer_review": {"status": "correct", "verified_answer": "2A",
+                                   "discrepancy": "", "reasoning": "计算验证正确", "suggestion": ""}}
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")):
+            data, error = analysis.analyze_question("q0", q, None, "url", "key", "model", self.root)
+        self.assertEqual(data["answer_review"]["status"], "correct")
+        status = analysis.apply_analysis([q], "q0", dict(q), signature, data, "", self.root)
+        self.assertEqual(status, "done")  # Should auto-apply without review
+
 
 class ExamAnalysisWorkflowTest(unittest.TestCase):
     def setUp(self):
