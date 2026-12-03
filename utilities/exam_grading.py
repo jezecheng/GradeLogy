@@ -294,59 +294,306 @@ def detect_grading_marks(images, api_url, api_key, model, usage_hook=None):
     return result
 
 
-def identify_answer_regions(images, questions, api_url, api_key, model, usage_hook=None):
-    """识别答卷中各题的作答区域和内容。
-    
-    Args:
-        images: PIL Image 列表
-        questions: 题目结构列表（从 scope_candidates 解析）
-        
-    Returns:
-        dict: {"regions": [...], "overall_notes": str}
-    """
-    # 构建题目结构描述
-    question_list = []
+# —— 两层定位 Prompt ——
+
+# 第一层：大题框定位 —— 只找位置，不识别内容
+LOCATE_BOXES_PROMPT = """你是答卷版面分析专家。任务：在答卷页面上，找到每道**大题**的答题区域。
+
+答卷上可能有印刷体的"大题标题/题号"和一个或多个答题框。
+你需要找到这些大题框的边界（bounding box），格式为 [x, y, w, h]：
+- x, y: 大题框左上角坐标（像素，相对于单页图像）
+- w, h: 大题框的宽度和高度（像素）
+
+已知本题卷的大题列表：
+{major_questions}
+
+请返回 JSON：
+{{
+  "pages": [
+    {{
+      "page_index": 0,
+      "image_size": [宽, 高],
+      "boxes": [
+        {{
+          "question_no": "4",
+          "question_title": "计算题（共8分）",
+          "bbox": [x, y, w, h],
+          "notes": "该区域包含第4题全部作答"
+        }}
+      ]
+    }}
+  ],
+  "layout_notes": "整体布局描述（如：'1张拼接图含4页'、'正常单页'）"
+}}
+
+如果某道大题找不到明确的框，bbox 返回 null。答题卡上的"选择题填涂区"如果是表格形式，也视为一个大题框。"""
+
+# 第二层：大题框内识别 —— 只看裁好的局部图
+IDENTIFY_IN_BOX_PROMPT = """你是答卷手写文字识别专家。这张图片是从答卷上**裁切**下来的某道大题的答题区域。
+
+═══════════════════════════════════════════════════════════════
+【三条铁律 —— 违反任何一条即判定失败】
+═══════════════════════════════════════════════════════════════
+
+铁律 1 —— 印刷体 ≠ 学生答案：
+  印刷体（试卷本身印好的文字、题号、标题）**绝对不是**学生答案，一律忽略！
+  只有黑色的、手写的才是学生写的。
+  反例：题号"4."或标题"计算题" → 这是印刷体，不是学生答案。
+
+铁律 2 —— 宁空不编：
+  找不到明确的黑色手写内容 → 返回空字符串。
+  **绝对禁止**：从题干/标准答案里抄内容当作学生答案。
+
+铁律 3 —— 彩色 = 干扰：
+  所有非黑色痕迹（红/粉/蓝/绿/紫）都是批改痕迹，一律忽略。
+
+═══════════════════════════════════════════════════════════════
+
+当前大题的小问结构：
+{subquestions}
+
+请逐个定位每个小问的**黑色手写**作答，返回 JSON：
+{{
+  "regions": [
+    {{
+      "question_key": "小问 key，如 q0_4_1",
+      "question_no": "小问题号，如 4(1)",
+      "found": true/false,
+      "student_answer": "学生黑色手写的实际内容，转文字。找不到则留空",
+      "answer_type": "文字/公式/图形/混合/空白",
+      "completeness": "完整/部分/空白",
+      "notes": "识别备注（如：字迹模糊、框太小看不清等）"
+    }}
+  ],
+  "marks_detected": true/false,
+  "overall_notes": "整体备注"
+}}
+
+最后一条红线：
+- 如果这张裁出来的图片太小、内容太少、或完全看不清 → 所有小问都返回 found=false，notes 里说明原因（不要脑补下面其他框里的内容！）"""
+
+
+def _flatten_questions(questions):
+    """把题目结构拍平成小问列表。"""
+    flat = []
     for q in questions:
         q_key = q.get("key") or q.get("no")
         q_no = q.get("source_no") or q.get("no")
         parts = q.get("subquestions") or []
         if parts:
             for i, p in enumerate(parts):
-                p_key = p.get("key") or f"{q_key}.{i+1}"
-                p_no = p.get("source_no") or p.get("no") or f"{q_no}({i+1})"
-                question_list.append({
-                    "key": p_key,
-                    "no": p_no,
-                    "stem_preview": (p.get("stem") or "")[:100],
-                    "full_score": p.get("full_score") or 0
+                flat.append({
+                    "key": p.get("key") or f"{q_key}.{i+1}",
+                    "no": p.get("source_no") or p.get("no") or f"{q_no}({i+1})",
+                    "stem": (p.get("stem") or "")[:80],
+                    "parent_key": q_key,
+                    "parent_no": q_no,
                 })
         else:
-            question_list.append({
-                "key": q_key,
-                "no": q_no,
-                "stem_preview": (q.get("stem") or "")[:100],
-                "full_score": q.get("full_score") or 0
-            })
-    
-    prompt = IDENTIFY_REGIONS_PROMPT.format(questions=json.dumps(question_list, ensure_ascii=False, indent=2))
-    content = [{"type": "text", "text": prompt}]
-    
+            flat.append({"key": q_key, "no": q_no, "stem": (q.get("stem") or "")[:80], "parent_key": None})
+    return flat
+
+
+def _major_questions_summary(questions):
+    """构建大题列表（用于第一层定位）。"""
+    majors = []
+    for q in questions:
+        q_key = q.get("key") or q.get("no")
+        q_no = q.get("source_no") or q.get("no")
+        parts = q.get("subquestions") or []
+        sub_count = len(parts) if parts else 0
+        majors.append({
+            "question_key": q_key,
+            "question_no": q_no,
+            "subquestions_count": sub_count,
+            "subquestions": [
+                {"key": p.get("key") or f"{q_key}.{i+1}", "no": p.get("source_no") or p.get("no") or f"{q_no}({i+1})"}
+                for i, p in enumerate(parts)
+            ] if parts else []
+        })
+    return majors
+
+
+def _crop_box(img, bbox):
+    """从 PIL Image 上裁 bbox 区域，加 5% padding。"""
+    if not bbox or len(bbox) != 4:
+        return None
+    x, y, w, h = bbox
+    pad_x = int(w * 0.05)
+    pad_y = int(h * 0.05)
+    x1 = max(0, x - pad_x)
+    y1 = max(0, y - pad_y)
+    x2 = min(img.width, x + w + pad_x)
+    y2 = min(img.height, y + h + pad_y)
+    return img.crop((x1, y1, x2, y2))
+
+
+def identify_answer_regions(images, questions, api_url, api_key, model, usage_hook=None):
+    """识别答卷中各题的作答区域和内容（两层定位）。
+
+    第一层：用 VLM 在整页上定位每道**大题**的答题框（bbox）。
+    第二层：把每个大题框裁出来，单独发给 VLM 识别里面所有小问的学生作答。
+
+    这样做的好处：
+    - 每次 VLM 只处理一个大题的局部图，认知负担小
+    - 大图被切成小图后，局部细节（字迹）更清晰
+    - 避免一次性处理太多题目导致 token 耗尽
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    flat_questions = _flatten_questions(questions)
+    major_summary = _major_questions_summary(questions)
+
+    # ===== 第一层：大题框定位 =====
+    locate_prompt = LOCATE_BOXES_PROMPT.format(
+        major_questions=json.dumps(major_summary, ensure_ascii=False, indent=2)
+    )
+
+    locate_content = [{"type": "text", "text": locate_prompt}]
     for i, img in enumerate(images):
-        output = io.BytesIO()
-        img.convert("RGB").save(output, format="JPEG", quality=85)
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=85)
+        locate_content.append({"type": "text", "text": f"答卷第 {i+1} 页（{img.width}×{img.height}）："})
+        locate_content.append(_image_part("image/jpeg", buf.getvalue()))
+
+    reply, finish, error = llm.chat(api_url, api_key, model, locate_content, max_tokens=16384,
+                                    usage_hook=usage_hook, stage="grading.locate_boxes")
+    if error:
+        return {"regions": [], "error": f"大题框定位失败：{error}"}
+
+    locate_result = llm.extract_json(reply)
+    if not isinstance(locate_result, dict):
+        return {"regions": [], "error": "大题框定位解析失败"}
+
+    # 收集所有大题框
+    all_boxes = []
+    page_boxes = locate_result.get("pages", [])
+    for page in page_boxes:
+        page_idx = page.get("page_index", 0)
+        for box in page.get("boxes", []):
+            all_boxes.append({
+                "question_key": box.get("question_key") or box.get("question_no"),
+                "question_no": box.get("question_no"),
+                "bbox": box.get("bbox"),
+                "page_index": page_idx,
+            })
+
+    if not all_boxes:
+        # 兜底：如果没定位到大题框，退回到单页多题模式
+        return _identify_all_at_once(images, flat_questions, api_url, api_key, model, usage_hook)
+
+    # ===== 第二层：每个大题框独立识别 =====
+    # 构建大题 → 小问映射
+    major_to_subs = {}
+    for fq in flat_questions:
+        parent = fq.get("parent_key")
+        key = parent or fq["key"]
+        major_to_subs.setdefault(key, []).append(fq)
+
+    all_regions = []
+
+    def _process_box(box_info):
+        """处理单个大题框：裁图 + VLM 识别。"""
+        box_key = box_info["question_key"]
+        page_idx = box_info["page_index"]
+        bbox = box_info["bbox"]
+
+        if page_idx >= len(images) or not bbox:
+            return []
+
+        page_img = images[page_idx]
+        cropped = _crop_box(page_img, bbox)
+        if cropped is None:
+            return []
+
+        subs = major_to_subs.get(box_key) or []
+        if not subs:
+            return []
+
+        subs_desc = json.dumps([
+            {"key": s["key"], "no": s["no"], "stem_preview": s["stem"]}
+            for s in subs
+        ], ensure_ascii=False, indent=2)
+
+        box_prompt = IDENTIFY_IN_BOX_PROMPT.format(subquestions=subs_desc)
+        buf = io.BytesIO()
+        cropped.convert("RGB").save(buf, format="JPEG", quality=90)
+        content = [
+            {"type": "text", "text": box_prompt},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{__import__('base64').b64encode(buf.getvalue()).decode()}"}},
+        ]
+
+        reply2, finish2, error2 = llm.chat(api_url, api_key, model, content, max_tokens=16384,
+                                           usage_hook=usage_hook, stage="grading.identify_in_box")
+
+        if error2:
+            # 失败时标记所有小问为空白
+            return [{
+                "question_key": s["key"], "question_no": s["no"],
+                "found": False, "student_answer": "", "answer_type": "空白",
+                "completeness": "空白", "notes": f"识别失败：{error2}"
+            } for s in subs]
+
+        result2 = llm.extract_json(reply2)
+        if isinstance(result2, dict):
+            return result2.get("regions", [])
+        return []
+
+    # 并行处理所有大题框
+    with ThreadPoolExecutor(max_workers=min(3, len(all_boxes))) as pool:
+        futures = {pool.submit(_process_box, b): b for b in all_boxes}
+        for future in as_completed(futures):
+            try:
+                regions = future.result()
+                all_regions.extend(regions)
+            except Exception as e:
+                box = futures[future]
+                for subs in major_to_subs.get(box["question_key"], []):
+                    all_regions.append({
+                        "question_key": subs["key"], "question_no": subs["no"],
+                        "found": False, "student_answer": "", "answer_type": "空白",
+                        "completeness": "空白", "notes": f"处理异常：{e}"
+                    })
+
+    # 确保所有小问都有结果（没框的 → 兜底为空）
+    result_keys = {r["question_key"] for r in all_regions}
+    for fq in flat_questions:
+        if fq["key"] not in result_keys:
+            all_regions.append({
+                "question_key": fq["key"], "question_no": fq["no"],
+                "found": False, "student_answer": "", "answer_type": "空白",
+                "completeness": "空白", "notes": "未找到对应大题框"
+            })
+
+    return {
+        "regions": all_regions,
+        "overall_notes": locate_result.get("layout_notes", "两层定位完成"),
+        "boxes_located": len(all_boxes),
+        "total_questions": len(flat_questions),
+    }
+
+
+def _identify_all_at_once(images, flat_questions, api_url, api_key, model, usage_hook=None):
+    """兜底：单层模式 —— 没定位到大题框时退回到整页一次性识别。"""
+    prompt = IDENTIFY_REGIONS_PROMPT.format(questions=json.dumps(
+        [{"key": fq["key"], "no": fq["no"], "stem_preview": fq["stem"]} for fq in flat_questions],
+        ensure_ascii=False, indent=2
+    ))
+    content = [{"type": "text", "text": prompt}]
+    for i, img in enumerate(images):
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=85)
         content.append({"type": "text", "text": f"答卷第 {i+1} 页："})
-        content.append(_image_part("image/jpeg", output.getvalue()))
-    
+        content.append(_image_part("image/jpeg", buf.getvalue()))
+
     reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=16384,
-                                    usage_hook=usage_hook, stage="grading.identify_regions")
-    
+                                    usage_hook=usage_hook, stage="grading.identify_regions_fallback")
     if error:
         return {"regions": [], "error": error}
-    
+
     result = llm.extract_json(reply)
     if not isinstance(result, dict):
         return {"regions": [], "error": "解析失败"}
-    
     return result
 
 
