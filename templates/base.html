@@ -36,6 +36,7 @@
   </a>
   {% if g.user.role == 'admin' %}
     <a href="{{ url_for('admin_users') }}">系统管理</a>
+    <a href="{{ url_for('admin_prompts') }}">提示词</a>
   {% elif g.user.role == 'teacher' %}
     <a href="{{ url_for('courses') }}">我的课程</a>
     <a href="{{ url_for('knowledge_graphs') }}">知识图谱</a>

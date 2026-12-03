@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }} - 提示词详情{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('admin_prompts') }}">← 返回提示词管理</a>
+</nav>
+
+<h1>{{ item.name }}</h1>
+<p class="muted">{{ item.description }}</p>
+
+<div class="prompt-detail-meta">
+  <span class="meta-badge">{{ item.category }}</span>
+  {% if item.has_subject_variant %}
+  <span class="meta-badge subject-variant">📚 支持学科版本</span>
+  {% endif %}
+</div>
+
+{% if item.has_subject_variant %}
+<div class="card subject-selector-card">
+  <form method="get" class="subject-form">
+    <label for="subject">选择学科版本：</label>
+    <select name="subject" id="subject" onchange="this.form.submit()">
+      {% for subj in subjects %}
+      <option value="{{ subj }}" {% if subj == subject %}selected{% endif %}>{{ subj }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn secondary small">切换</button></noscript>
+  </form>
+  <p class="small muted">当前显示：{{ subject or '默认' }} 版本</p>
+</div>
+{% endif %}
+
+<div class="card prompt-content-card">
+  <div class="card-head">
+    <h2>提示词内容</h2>
+    <button type="button" class="btn secondary small" id="copy-btn">📋 复制</button>
+  </div>
+  <pre class="prompt-content-block" id="prompt-content">{{ content }}</pre>
+  <div class="prompt-stats">
+    <span class="stat-item">字符数：{{ content|length }}</span>
+    <span class="stat-item">预估 Token：~{{ (content|length / 2)|int }}</span>
+  </div>
+</div>
+
+<style>
+.prompt-detail-meta { display: flex; gap: 8px; margin-bottom: 20px; }
+.meta-badge { background: #e5e7eb; color: #374151; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 500; }
+.meta-badge.subject-variant { background: #dbeafe; color: #1d4ed8; }
+.subject-selector-card { padding: 16px; margin-bottom: 20px; }
+.subject-form { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.prompt-content-card { }
+.prompt-content-card .card-head { display: flex; justify-content: space-between; align-items: center; }
+.prompt-content-block { background: #1f2937; color: #f3f4f6; padding: 16px; border-radius: 6px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; max-height: 70vh; overflow-y: auto; font-family: "SF Mono", Monaco, Consolas, monospace; }
+.prompt-stats { display: flex; gap: 16px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5e7eb; }
+.stat-item { font-size: 12px; color: #6b7280; }
+</style>
+
+<script>
+document.getElementById('copy-btn').addEventListener('click', async function() {
+  const content = document.getElementById('prompt-content').textContent;
+  try {
+    await navigator.clipboard.writeText(content);
+    this.textContent = '✓ 已复制';
+    setTimeout(() => { this.textContent = '📋 复制'; }, 2000);
+  } catch (e) {
+    alert('复制失败：' + e.message);
+  }
+});
+</script>
+{% endblock %}

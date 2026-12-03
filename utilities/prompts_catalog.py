@@ -1,0 +1,316 @@
+# -*- coding: utf-8 -*-
+"""提示词目录：收集系统所有提示词，供管理界面展示。
+
+每个提示词条目包含：
+- key: 唯一标识
+- name: 中文名称
+- description: 用途说明
+- category: 分类（批改、报告、考试、知识图谱、助手）
+- has_subject_variant: 是否有学科特定版本
+- builder: 生成函数（接受 subject 参数）或静态字符串
+"""
+
+from . import prompts_builder
+from .prompts_subjects import supported_subjects, DEFAULT_SUBJECT
+
+
+def _static(value):
+    """包装静态字符串为可调用函数。"""
+    return lambda subject=None: value
+
+
+# ---------------------------------------------------------------------------
+# 惰性导入辅助函数（避免循环导入）- 必须在 PROMPT_CATALOG 之前定义
+# ---------------------------------------------------------------------------
+
+def _get_exam_prompt(name):
+    """从 exam_parse.py 或 exam_analysis.py 获取提示词。"""
+    if name == "ANALYSIS_PROMPT":
+        from . import exam_analysis
+        return getattr(exam_analysis, name, f"[{name} 未找到]")
+    if name == "IMAGE_MATCH_PROMPT":
+        from . import exam_images
+        return getattr(exam_images, name, f"[{name} 未找到]")
+    from . import exam_parse
+    return getattr(exam_parse, name, f"[{name} 未找到]")
+
+
+def _get_kg_prompt(name):
+    """从 knowledge_graph.py 获取提示词。"""
+    from . import knowledge_graph
+    return getattr(knowledge_graph, name, f"[{name} 未找到]")
+
+
+def _get_dedup_prompt():
+    """从 kg_dedup.py 获取提示词。"""
+    from . import kg_dedup
+    return getattr(kg_dedup, "DEDUP_PROMPT", "[DEDUP_PROMPT 未找到]")
+
+
+def _get_relevance_prompt(subject=None):
+    """从 kg_relevance.py 获取提示词（包含学科占位符）。"""
+    from . import kg_relevance
+    prompt = getattr(kg_relevance, "RELEVANCE_PROMPT", "[RELEVANCE_PROMPT 未找到]")
+    return prompt.format(subject=subject or "未指定")
+
+
+def _get_assistant_prompt(role):
+    """从 assistant.py 获取系统提示词。"""
+    from . import assistant
+    prompts = getattr(assistant, "SYSTEM_PROMPTS", {})
+    return prompts.get(role, f"[{role} 提示词未找到]")
+
+
+def _get_tag_prompt():
+    """从 pdfgrade.py 获取标签提示词。"""
+    from . import pdfgrade
+    return getattr(pdfgrade, "TAG_PROMPT", "[TAG_PROMPT 未找到]")
+
+
+def _get_pdfgrade_prompt(name):
+    """从 pdfgrade.py 获取提示词。"""
+    from . import pdfgrade
+    return getattr(pdfgrade, name, f"[{name} 未找到]")
+
+
+# ---------------------------------------------------------------------------
+# 提示词目录定义
+# ---------------------------------------------------------------------------
+
+PROMPT_CATALOG = [
+    # 批改相关
+    {
+        "key": "grade_prompt",
+        "name": "作业批改提示词",
+        "description": "AI 逐题批阅学生作业时使用的核心提示词，包含判定规则、评语要求、公式格式等",
+        "category": "批改",
+        "has_subject_variant": True,
+        "builder": prompts_builder.build_grade_prompt,
+    },
+    {
+        "key": "scope_prompt",
+        "name": "作业范围识别提示词",
+        "description": "从标准答案 PDF 中识别题目结构（大题、小问）时使用的提示词",
+        "category": "批改",
+        "has_subject_variant": True,
+        "builder": prompts_builder.build_scope_prompt,
+    },
+    {
+        "key": "quick_note_prompt",
+        "name": "快速评语重写提示词",
+        "description": "教师复核时，AI 根据判定结果重写单题评语的提示词",
+        "category": "批改",
+        "has_subject_variant": True,
+        "builder": prompts_builder.build_quick_note_prompt,
+    },
+    {
+        "key": "report_prompt",
+        "name": "学生报告生成提示词",
+        "description": "生成单个学生的作业批改评语和建议时使用的提示词",
+        "category": "报告",
+        "has_subject_variant": True,
+        "builder": prompts_builder.build_report_prompt,
+    },
+    {
+        "key": "lecture_summary_prompt",
+        "name": "全班讲评总结提示词",
+        "description": "生成全班作业整体情况分析和教学建议时使用的提示词",
+        "category": "报告",
+        "has_subject_variant": True,
+        "builder": prompts_builder.build_lecture_summary_prompt,
+    },
+    # 考试相关（从 exam_parse.py 和 exam_analysis.py 导入）
+    {
+        "key": "exam_scope_split_prompt",
+        "name": "考试题目识别提示词（分离式）",
+        "description": "从试卷 PDF 识别题目结构，答案 PDF 分开处理时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("EXAM_SCOPE_SPLIT_PROMPT"),
+    },
+    {
+        "key": "exam_scope_combined_prompt",
+        "name": "考试题目识别提示词（合并式）",
+        "description": "从试卷 PDF 识别题目结构，答案在同一 PDF 时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("EXAM_SCOPE_COMBINED_PROMPT"),
+    },
+    {
+        "key": "exam_answer_extract_prompt",
+        "name": "答案提取提示词",
+        "description": "从答案 PDF 提取标准答案、评分点、批改规则时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("EXAM_ANSWER_EXTRACT_PROMPT"),
+    },
+    {
+        "key": "exam_analysis_prompt",
+        "name": "题目分析提示词",
+        "description": "分析题目难度、生成解题步骤、知识点标签、审视标准答案时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("ANALYSIS_PROMPT"),
+    },
+    {
+        "key": "image_match_prompt",
+        "name": "试卷配图匹配提示词",
+        "description": "将 PDF 中的图片与题目进行关联匹配时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("IMAGE_MATCH_PROMPT"),
+    },
+    {
+        "key": "regenerate_metadata_prompt",
+        "name": "元数据重生成提示词",
+        "description": "根据题干和答案重新生成难度、标签等元数据时使用",
+        "category": "考试",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_exam_prompt("REGENERATE_METADATA_PROMPT"),
+    },
+    # 知识图谱相关
+    {
+        "key": "kg_build_prompt",
+        "name": "知识图谱构建提示词",
+        "description": "从学科资料中抽取概念及关系，构建知识图谱时使用",
+        "category": "知识图谱",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_kg_prompt("KG_BUILD_PROMPT"),
+    },
+    {
+        "key": "kg_audit_prompt",
+        "name": "知识图谱审核提示词",
+        "description": "检查知识图谱中的概念与关系，指出需要修正的问题",
+        "category": "知识图谱",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_kg_prompt("AUDIT_PROMPT"),
+    },
+    {
+        "key": "kg_cycle_prompt",
+        "name": "知识图谱环路检测提示词",
+        "description": "检测并处理知识图谱中的前置关系成环问题",
+        "category": "知识图谱",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_kg_prompt("CYCLE_PROMPT"),
+    },
+    {
+        "key": "kg_category_prompt",
+        "name": "知识图谱分类治理提示词",
+        "description": "整理和规范化知识图谱中的分类标签",
+        "category": "知识图谱",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_kg_prompt("CATEGORY_PROMPT"),
+    },
+    {
+        "key": "kg_dedup_prompt",
+        "name": "知识图谱去重提示词",
+        "description": "识别和合并知识图谱中重复的概念",
+        "category": "知识图谱",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_dedup_prompt(),
+    },
+    {
+        "key": "kg_relevance_prompt",
+        "name": "知识图谱相关性判断提示词",
+        "description": "判断候选概念是否与学科相关",
+        "category": "知识图谱",
+        "has_subject_variant": True,
+        "builder": _get_relevance_prompt,
+    },
+    # 助手相关
+    {
+        "key": "assistant_teacher_prompt",
+        "name": "教师助手系统提示词",
+        "description": "教师角色使用 AI 助手时的系统提示词",
+        "category": "助手",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_assistant_prompt("teacher"),
+    },
+    {
+        "key": "assistant_student_prompt",
+        "name": "学生助手系统提示词",
+        "description": "学生角色使用 AI 助手时的系统提示词",
+        "category": "助手",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_assistant_prompt("student"),
+    },
+    {
+        "key": "assistant_admin_prompt",
+        "name": "管理员助手系统提示词",
+        "description": "管理员角色使用 AI 助手时的系统提示词",
+        "category": "助手",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_assistant_prompt("admin"),
+    },
+    # 标签相关
+    {
+        "key": "tag_prompt",
+        "name": "标签生成提示词",
+        "description": "为题目生成知识点标签时使用的提示词",
+        "category": "批改",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_tag_prompt(),
+    },
+    {
+        "key": "tag_horizontal_prompt",
+        "name": "横向标签分析提示词",
+        "description": "横向分析多道题目的标签关联时使用",
+        "category": "批改",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_pdfgrade_prompt("TAG_HORIZONTAL_PROMPT"),
+    },
+    {
+        "key": "tag_vertical_prompt",
+        "name": "纵向标签分析提示词",
+        "description": "纵向分析单道题目的标签层次时使用",
+        "category": "批改",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_pdfgrade_prompt("TAG_VERTICAL_PROMPT"),
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# 公开 API
+# ---------------------------------------------------------------------------
+
+def get_all_prompts():
+    """返回所有提示词的元数据列表。"""
+    return PROMPT_CATALOG
+
+
+def get_prompt_by_key(key):
+    """根据 key 获取单个提示词条目。"""
+    for item in PROMPT_CATALOG:
+        if item["key"] == key:
+            return item
+    return None
+
+
+def get_prompt_content(key, subject=None):
+    """获取指定提示词的完整内容。"""
+    item = get_prompt_by_key(key)
+    if not item:
+        return None
+    builder = item["builder"]
+    if callable(builder):
+        try:
+            return builder(subject or DEFAULT_SUBJECT)
+        except Exception as e:
+            return f"[生成提示词时出错: {e}]"
+    return str(builder)
+
+
+def get_categories():
+    """返回所有提示词分类。"""
+    return sorted(set(item["category"] for item in PROMPT_CATALOG))
+
+
+def get_prompts_by_category(category):
+    """返回指定分类的所有提示词。"""
+    return [item for item in PROMPT_CATALOG if item["category"] == category]
+
+
+def get_available_subjects():
+    """返回所有可用的学科。"""
+    return supported_subjects()

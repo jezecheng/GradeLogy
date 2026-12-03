@@ -1,0 +1,265 @@
+{% extends "base.html" %}
+{% block title %}提示词管理{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('index') }}">← 返回首页</a>
+</nav>
+
+<h1>提示词管理</h1>
+<p class="muted">查看系统所有 AI 提示词，了解各功能的工作原理</p>
+
+<div class="prompts-controls">
+  <div class="prompts-filter">
+    <label for="category-filter">分类筛选：</label>
+    <select id="category-filter">
+      <option value="">全部分类</option>
+      {% for cat in categories %}
+      <option value="{{ cat }}">{{ cat }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="prompts-search">
+    <input type="text" id="prompt-search" placeholder="搜索提示词名称或描述…">
+  </div>
+</div>
+
+<div class="prompts-container">
+  {% for category, items in prompts_by_category.items() %}
+  <div class="prompts-category" data-category="{{ category }}">
+    <h2 class="category-title">
+      <span class="category-icon">
+        {% if category == '批改' %}📝{% elif category == '报告' %}📊{% elif category == '考试' %}📋{% elif category == '知识图谱' %}🧠{% elif category == '助手' %}💬{% else %}📄{% endif %}
+      </span>
+      {{ category }}
+      <span class="category-count">({{ items|length }})</span>
+    </h2>
+    <div class="prompts-list">
+      {% for item in items %}
+      <div class="prompt-card" data-key="{{ item.key }}" data-name="{{ item.name }}" data-desc="{{ item.description }}">
+        <div class="prompt-header">
+          <h3 class="prompt-name">{{ item.name }}</h3>
+          {% if item.has_subject_variant %}
+          <span class="prompt-badge subject-variant" title="支持学科特定版本">📚 分学科</span>
+          {% endif %}
+        </div>
+        <p class="prompt-description">{{ item.description }}</p>
+        <div class="prompt-actions">
+          <button type="button" class="btn secondary small view-prompt-btn" data-key="{{ item.key }}" data-has-variant="{{ item.has_subject_variant|lower }}">
+            查看内容
+          </button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{# 提示词详情弹窗 #}
+<div id="prompt-modal" class="modal" style="display:none;">
+  <div class="modal-backdrop"></div>
+  <div class="modal-content modal-large">
+    <div class="modal-header">
+      <h2 id="modal-title">提示词内容</h2>
+      <button type="button" class="modal-close" aria-label="关闭">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="subject-selector" class="subject-selector" style="display:none;">
+        <label for="subject-select">选择学科版本：</label>
+        <select id="subject-select">
+          {% for subj in subjects %}
+          <option value="{{ subj }}">{{ subj }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="prompt-meta">
+        <span id="modal-category" class="meta-badge"></span>
+        <span id="modal-description" class="meta-description"></span>
+      </div>
+      <div class="prompt-content-wrapper">
+        <div class="prompt-content-header">
+          <span class="content-label">提示词内容</span>
+          <button type="button" class="btn ghost small" id="copy-prompt-btn" title="复制到剪贴板">📋 复制</button>
+        </div>
+        <pre id="prompt-content" class="prompt-content"></pre>
+      </div>
+      <div class="prompt-stats">
+        <span id="char-count" class="stat-item">字符数：-</span>
+        <span id="token-estimate" class="stat-item">预估 Token：-</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+.prompts-controls { display: flex; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; align-items: center; }
+.prompts-filter, .prompts-search { display: flex; align-items: center; gap: 8px; }
+.prompts-search input { min-width: 250px; }
+.prompts-container { display: flex; flex-direction: column; gap: 32px; }
+.prompts-category { }
+.category-title { display: flex; align-items: center; gap: 8px; font-size: 18px; margin-bottom: 16px; padding-bottom: 8px; border-bottom: 2px solid #e5e7eb; }
+.category-icon { font-size: 20px; }
+.category-count { font-size: 14px; color: #6b7280; font-weight: normal; }
+.prompts-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.prompt-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; transition: box-shadow 0.2s, border-color 0.2s; }
+.prompt-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.08); border-color: #d1d5db; }
+.prompt-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.prompt-name { font-size: 15px; font-weight: 600; margin: 0; color: #1f2937; }
+.prompt-badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+.prompt-badge.subject-variant { background: #dbeafe; color: #1d4ed8; }
+.prompt-description { font-size: 13px; color: #6b7280; margin: 0 0 12px; line-height: 1.5; }
+.prompt-actions { display: flex; gap: 8px; }
+
+/* 弹窗样式 */
+.modal { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,0.5); }
+.modal-content { position: relative; background: #fff; border-radius: 12px; max-width: 900px; width: 90%; max-height: 90vh; display: flex; flex-direction: column; }
+.modal-large { max-width: 1000px; }
+.modal-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid #e5e7eb; }
+.modal-header h2 { margin: 0; font-size: 18px; }
+.modal-close { background: none; border: none; font-size: 24px; cursor: pointer; color: #6b7280; padding: 0 4px; }
+.modal-close:hover { color: #1f2937; }
+.modal-body { padding: 20px; overflow-y: auto; flex: 1; }
+
+.subject-selector { margin-bottom: 16px; padding: 12px; background: #f3f4f6; border-radius: 6px; }
+.subject-selector label { margin-right: 8px; font-weight: 500; }
+.subject-selector select { min-width: 150px; }
+
+.prompt-meta { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+.meta-badge { background: #e5e7eb; color: #374151; padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 500; }
+.meta-description { color: #6b7280; font-size: 13px; }
+
+.prompt-content-wrapper { border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; }
+.prompt-content-header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #f9fafb; border-bottom: 1px solid #e5e7eb; }
+.content-label { font-size: 13px; font-weight: 500; color: #374151; }
+.prompt-content { margin: 0; padding: 16px; background: #1f2937; color: #f3f4f6; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; max-height: 50vh; overflow-y: auto; font-family: "SF Mono", Monaco, Consolas, monospace; }
+
+.prompt-stats { display: flex; gap: 16px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5e7eb; }
+.stat-item { font-size: 12px; color: #6b7280; }
+
+/* 隐藏不匹配的卡片 */
+.prompt-card.hidden { display: none; }
+.prompts-category.hidden { display: none; }
+</style>
+
+<script>
+(function() {
+  const modal = document.getElementById('prompt-modal');
+  const modalTitle = document.getElementById('modal-title');
+  const modalCategory = document.getElementById('modal-category');
+  const modalDescription = document.getElementById('modal-description');
+  const promptContent = document.getElementById('prompt-content');
+  const subjectSelector = document.getElementById('subject-selector');
+  const subjectSelect = document.getElementById('subject-select');
+  const charCount = document.getElementById('char-count');
+  const tokenEstimate = document.getElementById('token-estimate');
+  const copyBtn = document.getElementById('copy-prompt-btn');
+  const categoryFilter = document.getElementById('category-filter');
+  const searchInput = document.getElementById('prompt-search');
+  
+  let currentKey = null;
+  
+  // 查看提示词
+  document.querySelectorAll('.view-prompt-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      currentKey = btn.dataset.key;
+      const hasVariant = btn.dataset.hasVariant === 'true';
+      const card = btn.closest('.prompt-card');
+      const name = card.dataset.name;
+      const desc = card.dataset.desc;
+      const category = card.closest('.prompts-category').dataset.category;
+      
+      modalTitle.textContent = name;
+      modalCategory.textContent = category;
+      modalDescription.textContent = desc;
+      subjectSelector.style.display = hasVariant ? 'block' : 'none';
+      
+      await loadPromptContent(currentKey, hasVariant ? subjectSelect.value : '');
+      modal.style.display = 'flex';
+    });
+  });
+  
+  // 学科切换
+  subjectSelect.addEventListener('change', async () => {
+    if (currentKey) {
+      await loadPromptContent(currentKey, subjectSelect.value);
+    }
+  });
+  
+  // 加载提示词内容
+  async function loadPromptContent(key, subject) {
+    promptContent.textContent = '加载中…';
+    try {
+      const url = `/admin/prompts/${key}${subject ? '?subject=' + encodeURIComponent(subject) : ''}`;
+      const resp = await fetch(url, { headers: { Accept: 'application/json' } });
+      const data = await resp.json();
+      promptContent.textContent = data.content;
+      
+      // 更新统计
+      const chars = data.content.length;
+      charCount.textContent = `字符数：${chars.toLocaleString()}`;
+      // 粗略估算 token（中文约 1.5 字符/token，英文约 4 字符/token）
+      const tokens = Math.ceil(chars / 2);
+      tokenEstimate.textContent = `预估 Token：~${tokens.toLocaleString()}`;
+    } catch (e) {
+      promptContent.textContent = '加载失败：' + e.message;
+    }
+  }
+  
+  // 关闭弹窗
+  modal.querySelector('.modal-close').addEventListener('click', () => {
+    modal.style.display = 'none';
+    currentKey = null;
+  });
+  modal.querySelector('.modal-backdrop').addEventListener('click', () => {
+    modal.style.display = 'none';
+    currentKey = null;
+  });
+  
+  // 复制功能
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(promptContent.textContent);
+      copyBtn.textContent = '✓ 已复制';
+      setTimeout(() => { copyBtn.textContent = '📋 复制'; }, 2000);
+    } catch (e) {
+      alert('复制失败：' + e.message);
+    }
+  });
+  
+  // 分类筛选
+  categoryFilter.addEventListener('change', filterPrompts);
+  searchInput.addEventListener('input', filterPrompts);
+  
+  function filterPrompts() {
+    const category = categoryFilter.value;
+    const search = searchInput.value.toLowerCase().trim();
+    
+    document.querySelectorAll('.prompts-category').forEach(cat => {
+      const catName = cat.dataset.category;
+      const matchCategory = !category || catName === category;
+      
+      let visibleCount = 0;
+      cat.querySelectorAll('.prompt-card').forEach(card => {
+        const name = card.dataset.name.toLowerCase();
+        const desc = card.dataset.desc.toLowerCase();
+        const matchSearch = !search || name.includes(search) || desc.includes(search);
+        const visible = matchCategory && matchSearch;
+        card.classList.toggle('hidden', !visible);
+        if (visible) visibleCount++;
+      });
+      
+      cat.classList.toggle('hidden', visibleCount === 0);
+    });
+  }
+  
+  // ESC 关闭弹窗
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && modal.style.display === 'flex') {
+      modal.style.display = 'none';
+      currentKey = null;
+    }
+  });
+})();
+</script>
+{% endblock %}

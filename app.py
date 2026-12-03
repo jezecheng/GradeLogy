@@ -1412,6 +1412,55 @@ def admin_user_delete(uid):
     return redirect(url_for("admin_users"))
 
 
+@_routes.route("/admin/prompts")
+@role_required("admin")
+def admin_prompts():
+    """提示词管理页面：展示系统所有提示词。"""
+    from utilities import prompts_catalog as catalog
+    
+    categories = catalog.get_categories()
+    prompts = catalog.get_all_prompts()
+    subjects = catalog.get_available_subjects()
+    
+    # 按分类分组
+    by_category = {}
+    for cat in categories:
+        by_category[cat] = catalog.get_prompts_by_category(cat)
+    
+    return render_template("admin_prompts.html", categories=categories,
+                           prompts_by_category=by_category, subjects=subjects)
+
+
+@_routes.route("/admin/prompts/<key>")
+@role_required("admin")
+def admin_prompt_detail(key):
+    """获取单个提示词的完整内容（支持学科选择）。"""
+    from utilities import prompts_catalog as catalog
+    
+    subject = request.args.get("subject", "")
+    item = catalog.get_prompt_by_key(key)
+    if not item:
+        abort(404)
+    
+    content = catalog.get_prompt_content(key, subject if subject else None)
+    subjects = catalog.get_available_subjects() if item["has_subject_variant"] else []
+    
+    if request.headers.get("Accept") == "application/json":
+        return jsonify({
+            "key": key,
+            "name": item["name"],
+            "description": item["description"],
+            "category": item["category"],
+            "has_subject_variant": item["has_subject_variant"],
+            "subject": subject,
+            "content": content,
+            "subjects": subjects,
+        })
+    
+    return render_template("admin_prompt_detail.html", item=item, content=content,
+                           subject=subject, subjects=subjects)
+
+
 # ---------- 老师：课程 ----------
 def own_course(cid):
     """课程归属校验；临时全局开放时任何老师可访问所有课程。"""
