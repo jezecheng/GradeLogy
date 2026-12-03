@@ -411,7 +411,7 @@
             <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
-          <div class="small muted" data-difficulty-reason>{{ q.difficulty_reason or '' }}</div>
+          <div class="small muted no-katex" data-difficulty-reason>{{ q.difficulty_reason or '' }}</div>
         </td>
         {% endif %}
       </tr>
@@ -466,7 +466,7 @@
             <span class="star{% if i <= diff %} filled{% endif %}" data-value="{{ i }}">★</span>
             {% endfor %}
           </span>
-          <div class="small muted" data-difficulty-reason>{{ part.difficulty_reason or '' }}</div>
+          <div class="small muted no-katex" data-difficulty-reason>{{ part.difficulty_reason or '' }}</div>
         </td>
       </tr>
       {% endfor %}

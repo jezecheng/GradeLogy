@@ -335,6 +335,7 @@
     var nodes = document.querySelectorAll(SELECTORS);
     nodes.forEach(function (el) {
       if (rendered.has(el)) return;
+      if (el.classList.contains('no-katex')) return;  // 跳过禁止渲染的元素
       if (renderElement(el)) rendered.add(el);
     });
     return true;
