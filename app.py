@@ -453,9 +453,20 @@ CSRF_EXEMPT = {"healthz", "static"}
 
 
 def _ajax_request():
-    return (request.headers.get("X-Requested-With") == "XMLHttpRequest"
-            or request.is_json
-            or request.accept_mimetypes["application/json"] > 0)
+    """判断请求是否来自 fetch/XHR 客户端，而非浏览器页面导航。
+
+    不能仅凭 Accept 头中 ``*/*`` 导致的 ``application/json`` 质量值大于 0
+    就判定为 AJAX——Chrome 等浏览器的正常表单 POST 也会发送 ``*/*;q=0.8``，
+    此时 ``accept_mimetypes["application/json"]`` 返回 0.8，会误判。
+    改用 ``best_match`` 比较 JSON 与 HTML 的优先级，只有 JSON 明确胜出时
+    （或带有 X-Requested-With / is_json 标志）才认定为 AJAX 请求。
+    """
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return True
+    if request.is_json:
+        return True
+    accept = request.accept_mimetypes
+    return accept.best_match(["application/json", "text/html"]) == "application/json"
 
 
 def _browser_document_request():
