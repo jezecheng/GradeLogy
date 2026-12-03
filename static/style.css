@@ -154,6 +154,18 @@ details.scope-card[open] > summary.card-head { margin-bottom: 12px; }
              gap: 12px; margin-bottom: 12px; }
 .card-head h1, .card-head h2 { margin-bottom: 0; }
 
+/* 处理中锁定状态 */
+.processing-locked { opacity: 0.85; pointer-events: auto; }
+.processing-locked .exam-stem-editable,
+.processing-locked .exam-answer-editable,
+.processing-locked .exam-solution-editable,
+.processing-locked .exam-method-editable,
+.processing-locked .confirm-btn,
+.processing-locked .regen-btn,
+.processing-locked .tag-add,
+.processing-locked .tag-remove { pointer-events: none; opacity: 0.6; cursor: not-allowed !important; }
+.processing-hint { color: #b45309; font-size: 13px; font-weight: 500; }
+
 /* 弹窗（原生 dialog） */
 dialog.modal { border: none; border-radius: 12px; padding: 22px 22px 18px;
                width: min(560px, 92vw); max-height: 88vh; overflow: auto;

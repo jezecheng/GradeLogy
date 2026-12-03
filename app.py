@@ -3891,6 +3891,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     usage_hook = operation.get("usage_hook")
 
     tracker.start("scope")
+    tracker.progress("正在识别题目结构（题干、小问层级）...")
     questions, error = exam_scope_parse(exam_path, api_url, api_key, model, answer_pdf=answer_path or None,
                                         mode=mode, usage_hook=usage_hook)
     tracker.finish("scope", "failed" if error else "done")
@@ -3910,6 +3911,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
 
     if answer_source:
         tracker.start("answers")
+        tracker.progress("正在提取标准答案文字与评分点...")
         reference = json.loads(json.dumps(questions))
         answers, answer_error = exam_answer_extract(answer_source, reference, api_url, api_key, model,
                                                     usage_hook=usage_hook)

@@ -317,10 +317,12 @@
 </div>
 
 {# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
+{% set is_processing = exam.parse_status in ('queued', 'running') %}
 {% if candidates %}
-<div class="card">
+<div class="card {% if is_processing %}processing-locked{% endif %}">
   <div class="card-head">
     <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
+    {% if is_processing %}<span class="processing-hint">⏳ 分析进行中，编辑已暂时锁定</span>{% endif %}
     <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
   </div>
   <table class="scope-table exam-scope-table">
@@ -843,8 +845,16 @@
     });
   }
 
+  // 检查是否处于处理中状态（锁定编辑）
+  var isProcessingLocked = document.querySelector('.processing-locked') !== null;
+
   // 文本字段编辑
   document.querySelectorAll('.exam-stem-editable, .exam-answer-editable, .exam-solution-editable, .exam-method-editable').forEach(function (el) {
+    if (isProcessingLocked) {
+      el.style.cursor = 'not-allowed';
+      el.title = '分析进行中，编辑已锁定';
+      return;
+    }
     el.style.cursor = 'pointer';
     el.title = '点击编辑';
     el.addEventListener('click', function (e) {
@@ -853,6 +863,7 @@
     });
   });
   document.addEventListener('click', function (event) {
+    if (isProcessingLocked) return;
     var el = event.target.closest('.exam-solution-editable, .exam-method-editable');
     if (el && !el.querySelector('textarea')) makeEditable(el);
   });
