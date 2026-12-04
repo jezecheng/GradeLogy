@@ -1558,11 +1558,23 @@ def course_edit(cid):
     if not name:
         flash("课程名称不能为空")
         return redirect(url_for("course_detail", cid=cid))
+    subject = request.form.get("subject", "").strip() or course["subject"]
     db = get_db()
-    db.execute("UPDATE courses SET name=?, description=? WHERE id=?",
-               (name, request.form.get("description", "").strip(), cid))
+    db.execute("UPDATE courses SET name=?, description=?, subject=? WHERE id=?",
+               (name, request.form.get("description", "").strip(), subject, cid))
+    # 科目变更：清理不再匹配新科目的知识图谱关联
+    if subject != course["subject"]:
+        db.execute("""
+            DELETE FROM course_knowledge_graphs WHERE course_id=? AND graph_id IN (
+              SELECT g.id FROM knowledge_graphs g
+              WHERE g.id IN (SELECT graph_id FROM course_knowledge_graphs WHERE course_id=?)
+                AND g.subject != ?)""",
+                   (cid, cid, subject))
+        flash(f"课程信息已更新（科目已由「{course['subject']}」改为「{subject}」，"
+              f"不匹配的知识图谱关联已自动清理）")
+    else:
+        flash("课程信息已更新")
     db.commit()
-    flash("课程信息已更新")
     return redirect(url_for("course_detail", cid=cid))
 
 
@@ -1631,6 +1643,7 @@ def _course_export_lectures(cid):
 @_routes.route("/course/<oid:cid>")
 @role_required("teacher", "admin")
 def course_detail(cid):
+    from utilities.prompts_subjects import supported_subjects
     db = get_db()
     course = own_course(cid)
     students = db.execute("""
@@ -1687,7 +1700,8 @@ def course_detail(cid):
                             exports=_course_exports(cid),
                             can_edit_course=(is_course_owner(course) or cfg.get(
                                 "TEMPORARY_GLOBAL_TEACHER_ACCESS", True)),
-                            can_manage_teachers=is_course_owner(course))
+                            can_manage_teachers=is_course_owner(course),
+                            available_subjects=supported_subjects())
 
 
 @_routes.route("/course/<oid:cid>/radar.json")

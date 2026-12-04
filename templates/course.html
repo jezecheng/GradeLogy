@@ -33,6 +33,13 @@
   <form method="post" action="{{ url_for('course_edit', cid=course.id) }}" class="stack-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <label>课程名称 <input name="name" value="{{ course.name }}" required autofocus></label>
+    <label>学科
+      <select name="subject" required>
+        {% for subj in available_subjects %}
+        <option value="{{ subj }}" {% if subj == course.subject %}selected{% endif %}>{{ subj }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <label>课程简介 <textarea name="description" rows="3">{{ course.description or '' }}</textarea></label>
     <div class="modal-actions">
       <button type="button" class="ghost" data-dialog-close>取消</button>
