@@ -48,14 +48,20 @@
         </div>
         <div class="selector-list" id="parent-checkbox-list">
           {% for item in parent_items %}
-          <label class="question-item">
-            <input type="checkbox" name="selected_parents" value="{{ item.key }}" checked>
-            <span class="q-no">{{ item.no }}.</span>
-            <span class="q-stem">{{ item.stem }}</span>
-            {% if item.has_subquestions %}
-            <span class="q-sub-badge">({{ item.sub_count }}小问)</span>
-            {% endif %}
-          </label>
+          <div class="question-item">
+            <div class="q-check-col">
+              <input type="checkbox" name="selected_parents" value="{{ item.key }}" checked>
+            </div>
+            <div class="q-body">
+              <div class="q-title">
+                <span class="q-no">{{ item.no }}.</span>
+                {% if item.has_subquestions %}
+                <span class="q-sub-badge">{{ item.sub_count }} 小问</span>
+                {% endif %}
+              </div>
+              <div class="q-stem">{{ item.stem }}</div>
+            </div>
+          </div>
           {% endfor %}
         </div>
       </div>
@@ -189,50 +195,63 @@
 }
 .selector-toolbar .muted { margin-left: auto; }
 .selector-list {
-  max-height: 320px;
+  max-height: 360px;
   overflow-y: auto;
 }
 .question-item {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 14px;
-  cursor: pointer;
+  gap: 0;
+  padding: 12px 14px;
   border-bottom: 1px solid #f3f4f6;
+  cursor: pointer;
   transition: background 0.15s;
 }
 .question-item:last-child { border-bottom: none; }
 .question-item:hover { background: #f9fafb; }
-.question-item input[type="checkbox"] {
-  margin-top: 3px;
+.q-check-col {
+  width: 36px;
   flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 2px;
+}
+.q-check-col input[type="checkbox"] {
   cursor: pointer;
+  width: 16px;
+  height: 16px;
+}
+.q-body {
+  flex: 1;
+  min-width: 0;
+}
+.q-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
 }
 .q-no {
-  font-weight: 600;
-  color: #374151;
-  min-width: 28px;
-  flex-shrink: 0;
-}
-.q-stem {
-  flex: 1;
-  color: #4b5563;
-  font-size: 13px;
-  line-height: 1.5;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  font-weight: 700;
+  color: #111827;
+  font-size: 14px;
 }
 .q-sub-badge {
   background: #e0f2fe;
   color: #0369a1;
   font-size: 11px;
-  padding: 1px 8px;
+  font-weight: 500;
+  padding: 2px 8px;
   border-radius: 10px;
-  flex-shrink: 0;
-  align-self: center;
+}
+.q-stem {
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>
 
