@@ -150,8 +150,8 @@
   {% set image_label = '题干' if is_stem else '答案' %}
   {% if images %}
   <details class="exam-image-details" open data-image-field="{{ field }}">
-    <summary class="small muted">🖼️ {{ image_label }}图片{% if q.get(field ~ '_source') == 'auto' and meta.status == 'attached' %}<span data-auto-image-badge> · 自动匹配 {{ meta.confidence }}%</span>{% endif %}</summary>
-    <div class="exam-image-preview">{% for path in images %}<img src="{{ url_for('uploaded_file', filename=path) }}" alt="{{ image_label }}图片">{% endfor %}</div>
+    <summary class="small muted">🖼️ {{ image_label }}图片{% if q.get(field ~ '_source') == 'auto' and meta.status == 'attached' %}<span data-auto-image-badge> · 自动匹配 {{ meta.confidence }}%</span>{% endif %}<button type="button" class="small danger ghost exam-image-delete" style="float:right" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}" title="删除这一组配图">✕ 删除</button></summary>
+    <div class="exam-image-preview">{% for path in images %}<div class="exam-image-wrapper"><img src="{{ url_for('uploaded_file', filename=path) }}" alt="{{ image_label }}图片"><button type="button" class="exam-image-del-btn" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}" data-path="{{ path }}" title="删除这张图片" aria-label="删除图片">✕</button></div>{% endfor %}</div>
   </details>
   {% elif inherited %}
   <p class="small muted" data-image-inherited="{{ field }}"><a href="#scope-{{ parent.key or parent.no }}">使用母题{{ image_label }}图片</a></p>
@@ -353,6 +353,13 @@
       <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
     </div>
   </div>
+  {# 批量操作条：全选 + 批量重新生成 #}
+  <div class="scope-batch-bar" hidden data-exam-id="{{ exam.id }}">
+    <span class="small muted">已选 <strong data-batch-count>0</strong> 小题</span>
+    <button type="button" class="small ghost" data-batch-select-none>全不选</button>
+    <button type="button" class="small ghost" data-batch-regenerate>🔄 批量重新生成（只更新难度、知识点、解题步骤）</button>
+    <span class="small muted" data-batch-hint></span>
+  </div>
   <table class="scope-table exam-scope-table">
     <colgroup>
       <col style="width:60px">
@@ -364,6 +371,7 @@
     </colgroup>
     <thead>
       <tr>
+        <th style="width:32px"><input type="checkbox" id="scope-select-all" title="全选/全不选所有小题"></th>
         <th>题号</th>
         <th>操作</th>
         <th>题干</th>
@@ -379,6 +387,9 @@
       {% set parent_index = loop.index %}
       {# 母题行 #}
       <tr id="scope-{{ qkey }}" class="scope-parent-row" data-question-key="{{ qkey }}" data-has-children="{{ 'true' if parts else 'false' }}">
+        <td class="scope-checkbox-cell">
+          <input type="checkbox" class="scope-row-check" data-scope-key="{{ qkey }}" data-row-type="{{ 'parent' if parts else 'single' }}" title="{{ '勾选母题及所有小问' if parts else '勾选此题' }}">
+        </td>
         <td class="mono">
           <div class="question-no">{{ q.source_no or q.no or parent_index }}</div>
           {# 只在无小问的母题上显示信心指数 #}
@@ -442,6 +453,9 @@
       {% for part in parts %}
       {% set part_key = part.key or (qkey ~ '.' ~ loop.index) %}
       <tr class="scope-child-row" data-parent-row="{{ qkey }}" data-question-key="{{ part_key }}">
+        <td class="scope-checkbox-cell">
+          <input type="checkbox" class="scope-row-check" data-scope-key="{{ part_key }}" data-parent-key="{{ qkey }}" data-row-type="child" title="勾选此小问">
+        </td>
         <td class="mono muted">
           <div class="question-no">{{ part.source_no or part.no or loop.index }}</div>
           {# 小问的信心指数 #}
@@ -1424,6 +1438,156 @@
         btn.classList.remove('loading');
         btn.textContent = '🔄';
         alert('生成失败：' + e.message);
+      });
+    });
+  });
+
+  // ============ 复选框 + 批量重新生成 ============
+  var batchBar = document.querySelector('.scope-batch-bar');
+  var batchCountEl = batchBar ? batchBar.querySelector('[data-batch-count]') : null;
+  var batchHintEl = batchBar ? batchBar.querySelector('[data-batch-hint]') : null;
+  var selectAllCb = document.getElementById('scope-select-all');
+
+  function collectCheckedKeys() {
+    var keys = [];
+    document.querySelectorAll('.scope-row-check:checked').forEach(function (cb) {
+      var rowType = cb.dataset.rowType;
+      var key = cb.dataset.scopeKey;
+      if (rowType === 'parent') {
+        // 母题勾选 = 包含母题本身 + 所有子小题
+        keys.push(key);
+        document.querySelectorAll('tr.scope-child-row[data-parent-row="' + key + '"] input.scope-row-check').forEach(function (cc) {
+          if (!cc.checked) keys.push(cc.dataset.scopeKey);
+        });
+      } else if (rowType === 'child') {
+        keys.push(key);
+      } else {
+        keys.push(key);
+      }
+    });
+    return keys.filter(function (v, i, a) { return a.indexOf(v) === i; }); // 去重
+  }
+
+  function updateBatchBar() {
+    if (!batchBar) return;
+    var allCbs = document.querySelectorAll('.scope-row-check');
+    var checkedCbs = document.querySelectorAll('.scope-row-check:checked');
+    // 只统计小题级别的数量（child + single 模式的母题）
+    var childCount = document.querySelectorAll('.scope-row-check[data-row-type="child"], .scope-row-check[data-row-type="single"]').length;
+    var childChecked = document.querySelectorAll('.scope-row-check[data-row-type="child"]:checked, .scope-row-check[data-row-type="single"]:checked').length;
+    if (checkedCbs.length > 0) {
+      batchBar.hidden = false;
+      if (batchCountEl) batchCountEl.textContent = childChecked;
+      if (selectAllCb) selectAllCb.checked = (childChecked === childCount && childCount > 0);
+    } else {
+      batchBar.hidden = true;
+      if (selectAllCb) selectAllCb.checked = false;
+    }
+  }
+
+  // 全选 / 全不选 header 复选框
+  if (selectAllCb) {
+    selectAllCb.addEventListener('change', function () {
+      var want = selectAllCb.checked;
+      document.querySelectorAll('.scope-row-check').forEach(function (cb) { cb.checked = want; });
+      // 母题勾选时自动勾选子小题
+      document.querySelectorAll('.scope-row-check[data-row-type="parent"]').forEach(function (cb) {
+        if (cb.checked) {
+          var key = cb.dataset.scopeKey;
+          document.querySelectorAll('tr.scope-child-row[data-parent-row="' + key + '"] input.scope-row-check').forEach(function (cc) {
+            cc.checked = true;
+          });
+        }
+      });
+      updateBatchBar();
+    });
+  }
+
+  // 单行复选框
+  document.querySelectorAll('.scope-row-check').forEach(function (cb) {
+    cb.addEventListener('change', function () {
+      var rowType = cb.dataset.rowType;
+      if (rowType === 'parent') {
+        var key = cb.dataset.scopeKey;
+        document.querySelectorAll('tr.scope-child-row[data-parent-row="' + key + '"] input.scope-row-check').forEach(function (cc) {
+          cc.checked = cb.checked;
+        });
+      }
+      updateBatchBar();
+    });
+  });
+
+  // 全不选按钮
+  if (batchBar) {
+    batchBar.querySelector('[data-batch-select-none]').addEventListener('click', function () {
+      document.querySelectorAll('.scope-row-check').forEach(function (cb) { cb.checked = false; });
+      updateBatchBar();
+    });
+
+    // 批量重新生成
+    batchBar.querySelector('[data-batch-regenerate]').addEventListener('click', function () {
+      var examId = batchBar.dataset.examId;
+      var keys = collectCheckedKeys();
+      if (!keys.length) return;
+      if (!confirm('确定要让 AI 重新生成 ' + keys.length + ' 道题的难度、知识点和解题步骤吗？\n（题干和答案会原样保留）')) return;
+
+      var btn = this;
+      btn.disabled = true;
+      var origText = btn.textContent;
+      btn.textContent = '⏳ 生成中...';
+      if (batchHintEl) batchHintEl.textContent = '正在调用 AI 分析 ' + keys.length + ' 道题...';
+
+      fetch('/exam/' + examId + '/scope/regenerate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_keys: keys})
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '请求失败'); return d; });
+      }).then(function (data) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        if (data.queued) {
+          if (batchHintEl) batchHintEl.textContent = '已入队，稍后自动刷新...';
+          if (window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
+        } else if (data.ok) {
+          if (batchHintEl) batchHintEl.textContent = '✓ 已生成';
+          setTimeout(function () { location.reload(); }, 500);
+        } else {
+          alert('生成失败：' + (data.error || data.reason || '未知原因'));
+        }
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        alert('批量生成失败：' + e.message);
+      });
+    });
+  }
+
+  // 初始化：如果默认勾了就显示
+  updateBatchBar();
+
+  // ============ 删除配图（红色小叉 + summary 删除） ============
+  document.querySelectorAll('.exam-image-del-btn, .exam-image-delete').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var examId = btn.dataset.examId;
+      var questionKey = btn.dataset.questionKey;
+      var field = btn.dataset.field;
+      var label = field === 'stem_image' ? '题干图' : '答案图';
+
+      if (!confirm('确定删除此题的' + label + '吗？')) return;
+
+      fetch('/exam/' + examId + '/scope/delete-image', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_key: questionKey, field: field})
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '请求失败'); return d; });
+      }).then(function () {
+        // 从 DOM 上移除这一组 image details
+        var details = btn.closest('.exam-image-details');
+        if (details) details.remove();
+      }).catch(function (e) {
+        alert('删除失败：' + e.message);
       });
     });
   });

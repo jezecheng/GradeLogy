@@ -81,6 +81,8 @@ td .role-badge.role-student { background: #e6f6ec; color: #18794e; }
 
 .container { max-width: 1240px; margin: 24px auto; padding: 0 24px; }
 h1 { font-size: 24px; margin-bottom: 12px; }
+.exam-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.exam-header h1 { margin-bottom: 0; }
 h2 { font-size: 17px; margin-bottom: 10px; }
 .muted { color: #8a8f99; font-size: 14px; }
 .small { font-size: 13px; }
@@ -469,8 +471,23 @@ details summary { cursor: pointer; color: #1456f0; }
 .exam-image-details { margin: 8px 0; }
 .exam-image-details summary { cursor: pointer; user-select: none; }
 .exam-image-details[open] summary { margin-bottom: 6px; }
-.exam-image-preview { margin: 0; }
-.exam-image-preview img { max-width: 100%; max-height: 200px; border: 1px solid #e5e7eb; border-radius: 6px; }
+.exam-image-preview { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.exam-image-wrapper { position: relative; display: inline-block; }
+.exam-image-preview img { max-width: 100%; max-height: 200px; border: 1px solid #e5e7eb; border-radius: 6px; display: block; }
+.exam-image-del-btn {
+  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px;
+  background: rgba(239,68,68,0.92); color: #fff; border: none; border-radius: 50%;
+  font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity 0.15s;
+  display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,0.2);
+}
+.exam-image-wrapper:hover .exam-image-del-btn { opacity: 1; }
+.exam-image-del-btn:hover { background: #dc2626; }
+.exam-image-delete { font-size: 11px; margin-left: 8px; }
+.scope-batch-bar { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 8px 12px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; }
+.scope-checkbox-cell { width: 32px; text-align: center; }
+.scope-checkbox-cell input { cursor: pointer; }
+.scope-parent-row td.scope-checkbox-cell input { margin-left: -6px; }
+.scope-child-row td.scope-checkbox-cell input { margin-left: -2px; }
 .exam-image-upload { margin-top: 4px; position: relative; }
 .exam-image-upload .upload-link { cursor: pointer; color: #6b7280; display: inline-block; }
 .exam-image-upload .upload-link:hover { color: #3182f6; }

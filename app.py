@@ -4962,10 +4962,61 @@ def exam_scope_regenerate(eid):
         return jsonify({"error": "题干文字缺失"}), 400
     if not str(question.get("answer") or "").strip():
         return jsonify({"error": "标准答案文字缺失"}), 400
-    queued = _queue_exam_analysis(eid, force_keys=(question_key,))
+    # 支持批量 key（前端复选框多选）
+    question_keys = data.get("question_keys")
+    if question_keys and isinstance(question_keys, list) and len(question_keys) > 0:
+        force = tuple(str(k).strip() for k in question_keys if str(k).strip())
+    else:
+        force = (question_key,)
+    queued = _queue_exam_analysis(eid, force_keys=force)
     if not queued.get("queued"):
         return jsonify({"error": queued.get("error") or queued.get("reason")}), 409
     return jsonify({"ok": True, **queued})
+
+
+@_routes.route("/exam/<int:eid>/scope/delete-image", methods=["POST"])
+@role_required("teacher")
+def exam_scope_delete_image(eid):
+    """删除题目上已附着的配图（清空 stem_images / answer_images 字段）。"""
+    import json as _json
+    exam = own_exam(eid)
+    data = request.get_json(silent=True) or {}
+    question_key = str(data.get("question_key") or "").strip()
+    field = str(data.get("field") or "").strip()
+    if not question_key or field not in ("stem_image", "answer_image"):
+        return jsonify({"error": "参数错误"}), 400
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+    target = None
+    for parent in candidates:
+        parts = parent.get("subquestions") or []
+        pk = str(parent.get("key") or parent.get("no") or "")
+        if pk == question_key:
+            target = parent
+            break
+        for i, part in enumerate(parts):
+            if not isinstance(part, dict):
+                continue
+            if str(part.get("key") or f"{pk}.{i+1}") == question_key:
+                target = part
+                break
+        if target:
+            break
+    if not target:
+        return jsonify({"error": "未找到题目"}), 404
+    # 清空图片字段：复数形式优先（列表），单数形式兜底
+    target.pop(field + "s", None)
+    target.pop(field, None)
+    # 重置 meta 和 source
+    meta_field = field + "_meta"
+    target.pop(meta_field, None)
+    target.pop(field + "_source", None)
+    db = get_db()
+    db.execute("UPDATE exams SET scope_candidates=? WHERE id=?", (_json.dumps(candidates, ensure_ascii=False), eid))
+    db.commit()
+    return jsonify({"ok": True})
 
 
 @_routes.route("/exam/<int:eid>/scope/upload-image", methods=["POST"])
