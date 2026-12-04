@@ -66,6 +66,54 @@ ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提供的�
 "confidence":95,"answer_consistent":true,"issues":[]}
 """
 
+# ---------------------------------------------------------------------------
+# auto_answer 模式专用 prompt（没有标准答案，AI 独立生成完整答案）
+# ---------------------------------------------------------------------------
+
+ANALYSIS_PROMPT_AUTO_ANSWER = """你是资深学科老师。下面是考试 scope 解构后的 JSON 数据：
+题干附图 + 试卷题干文字；**没有提供教师标准答案**。请你作为老师，
+在不知道学生答案的情况下，独立生成完整的参考答案（含解题步骤、评分细则、知识点标签）。
+
+输出严格 JSON：
+
+规则：
+1. 只分析当前 key。母题条件与共用图可用于本小问，不要编造未提供的条件或答案。
+2. difficulty 为 1-5 整数：
+   1=直接应用基础概念，2=简单变换，3=数步推理，4=多知识点综合，5=复杂迁移/压轴。
+   difficulty_reason 用纯文字说明关键推理跨度、知识综合，不要用 LaTeX。
+3. solution 是给学生看的完整解题步骤。用编号逐步说明条件、推导、结论、答案检查。
+   难度 4-5 尽量详细，解释方法选择、关键中间量、分情况条件和易错点。
+   难度 1-3 可精炼但须完整。
+4. **你必须独立推导标准答案**。verified_answer 是你推导出的最终正确答案，必填。
+   - 客观题（选择/判断）：直接写答案字母或对错
+   - 填空：直接写应填内容（注意单位）
+   - 主观题/作文：给出参考要点/范文
+   - 数学/物理推导题：给出完整推导结果和最终数值（含单位）
+   - 英语写作：给出范文或写作要点清单
+5. tags 为 1-6 个具体考察知识点（不用"数学""综合能力"等泛标签）。
+   method_tags 为 1-5 个核心方法论标签（如：证据定位、词义辨析、时态一致、
+   固定搭配识记、上下文推断、守恒建模、等效变换、分类讨论、图像信息提取、
+   控制变量、三段式写作、审题列要点）。method 用一句话概括核心方法及用途。
+6. answer_consistent 固定填 true（因为是你自己独立推导出的答案）。
+7. scoring_points 每项含 point（得分描述）、score（分值）、keywords（批阅检测关键词）。
+   grading_rules 含 partial_credit（部分给分条件）、common_errors（常见错误）、
+   equivalent_answers（等价答案）。
+   - 客观题：通常 scoring_points=[{point:"选对答案",score:1,keywords:["正确选项"]}]
+   - 主观题：按要点拆 2-4 个评分点
+   - 英语写作：按四项评分（Task Achievement / Coherence / Lexical Resource / Grammar Accuracy）
+8. confidence 0-100 整数。主观题生成答案后自动降 10 分（因为是独立推导非教师答案）。
+9. 数学式、化学式、英语词汇使用 $ 包裹轻量 LaTeX。
+
+只输出合法 JSON，不要 markdown，不要前后解释：
+{"key":"输入key","difficulty":3,"difficulty_reason":"...",
+"solution":"1. ...\\n2. ...",
+"tags":["知识点1","知识点2"],"method":"核心方法说明","method_tags":["方法论1"],
+"verified_answer":"你独立推导的答案（必填）",
+"scoring_points":[{"point":"...","score":1,"keywords":["..."]}],
+"grading_rules":{"partial_credit":"...","common_errors":["..."],"equivalent_answers":["..."]},
+"confidence":85,"answer_consistent":true,"issues":[]}
+"""
+
 # 批量分析 prompt（一次分析母题下所有小题）
 BATCH_ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提供的母题公共条件、各小问题干、
 题干附图、教师标准答案及答案附图，**批量评估一道母题下的所有小问**并生成可公开的教学讲解。
@@ -229,21 +277,25 @@ def _tags(value, limit):
     return list(dict.fromkeys(item.strip()[:80] for item in value if isinstance(item, str) and item.strip()))[:limit]
 
 
-def analyze_question(key, question, parent, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None):
+def analyze_question(key, question, parent, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False):
     ok, reason = readiness(question, parent, storage_dir)
     if not ok:
         return None, reason
     data = {"key": key, "subject": subject, "source_no": question.get("source_no") or question.get("no"),
             "parent_stem": (parent or {}).get("stem", ""), "stem": question.get("stem", ""),
             "answer": question.get("answer", "")}
-    # 包含现有的评分信息以便 AI 优化
+    # auto_answer 模式：显式告诉 AI 没有标准答案，减少误导
+    if auto_answer:
+        data["answer_note"] = "（无教师标准答案，你需要独立推导完整答案 verified_answer）"
     if question.get("full_score"):
         data["full_score"] = question["full_score"]
-    if question.get("scoring_points"):
+    if question.get("scoring_points") and not auto_answer:
         data["scoring_points"] = question["scoring_points"]
-    if question.get("grading_rules"):
+    if question.get("grading_rules") and not auto_answer:
         data["grading_rules"] = question["grading_rules"]
-    content = [{"type": "text", "text": ANALYSIS_PROMPT},
+
+    prompt = ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else ANALYSIS_PROMPT
+    content = [{"type": "text", "text": prompt},
                {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     # 尝试加载配图，但配图缺失不阻塞分析
     missing_images = []
@@ -285,9 +337,32 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
         output["missing_images"] = missing_images
         output["issues"] = output["issues"] + [f"配图缺失：{', '.join(missing_images)}"]
     # 处理答案审视结果
-    answer_review = _parse_answer_review(result.get("answer_review"))
-    if answer_review:
-        output["answer_review"] = answer_review
+    if auto_answer:
+        # auto_answer：AI 独立生成 verified_answer，包装成 answer_review 等价结构
+        va = (result.get("verified_answer") or "").strip()
+        if not va:
+            return None, "auto_answer 模式下 AI 未生成 verified_answer（必填）"
+        output["answer_review"] = {
+            "status": "correct",
+            "verified_answer": va,
+            "discrepancy": "",
+            "reasoning": "auto_answer 模式独立推导，无教师标准答案对比",
+            "suggestion": "",
+        }
+        output["verified_answer"] = va
+        # AI 直接给的评分信息（不是 refined），同时写 refined 和非 refined 字段保证下游兼容
+        sp = result.get("scoring_points")
+        gr = result.get("grading_rules")
+        if sp:
+            output["scoring_points"] = sp
+            output["scoring_points_refined"] = sp
+        if gr:
+            output["grading_rules"] = gr
+            output["grading_rules_refined"] = gr
+    else:
+        answer_review = _parse_answer_review(result.get("answer_review"))
+        if answer_review:
+            output["answer_review"] = answer_review
         # 如果答案存疑，自动添加到 issues 并降低一致性标记
         if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
             if not output["answer_consistent"]:
@@ -306,12 +381,13 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     return output, ""
 
 
-def analyze_question_batch(parent, children, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None):
+def analyze_question_batch(parent, children, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False):
     """批量分析母题下的所有小题，一次 API 调用返回所有结果。
     
     Args:
         parent: 母题数据（含 stem, stem_image 等）
         children: [(key, question), ...] 小题列表
+        auto_answer: 无标准答案模式，AI 独立推导
         其他参数同 analyze_question
     
     Returns:
@@ -326,7 +402,8 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
         # 检查基本条件
         if not str(question.get("stem") or "").strip():
             continue
-        if not str(question.get("answer") or "").strip():
+        # auto_answer 模式下 answer 本来就是空，跳过这个检查
+        if not auto_answer and not str(question.get("answer") or "").strip():
             continue
         q_data = {
             "key": key,
@@ -334,6 +411,8 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
             "stem": question.get("stem", ""),
             "answer": question.get("answer", ""),
         }
+        if auto_answer:
+            q_data["answer_note"] = "（无教师标准答案，你需要独立推导完整答案 verified_answer）"
         if question.get("full_score"):
             q_data["full_score"] = question["full_score"]
         questions_data.append(q_data)
@@ -348,7 +427,9 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
         "questions": questions_data,
     }
     
-    content = [{"type": "text", "text": BATCH_ANALYSIS_PROMPT},
+    # auto_answer 模式用专用 prompt
+    batch_prompt_src = ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else BATCH_ANALYSIS_PROMPT
+    content = [{"type": "text", "text": batch_prompt_src},
                {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     
     # 加载母题共用图片
@@ -429,14 +510,33 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
                   "issues": _tags(result.get("issues"), 6)}
         
         # 处理答案审视结果
-        answer_review = _parse_answer_review(result.get("answer_review"))
-        if answer_review:
-            output["answer_review"] = answer_review
-            if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
-                if answer_review["status"] in ("likely_wrong", "wrong"):
-                    output["answer_consistent"] = False
-                if answer_review.get("discrepancy"):
-                    output["issues"] = output["issues"] + [f"答案存疑：{answer_review['discrepancy']}"]
+        if auto_answer:
+            va = (result.get("verified_answer") or "").strip()
+            if not va:
+                results[key] = (None, f"小问 {key} auto_answer 模式未生成 verified_answer")
+                continue
+            output["answer_review"] = {
+                "status": "correct", "verified_answer": va,
+                "discrepancy": "", "reasoning": "auto_answer 独立推导", "suggestion": "",
+            }
+            output["verified_answer"] = va
+            sp = result.get("scoring_points")
+            gr = result.get("grading_rules")
+            if sp:
+                output["scoring_points"] = sp
+                output["scoring_points_refined"] = sp
+            if gr:
+                output["grading_rules"] = gr
+                output["grading_rules_refined"] = gr
+        else:
+            answer_review = _parse_answer_review(result.get("answer_review"))
+            if answer_review:
+                output["answer_review"] = answer_review
+                if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
+                    if answer_review["status"] in ("likely_wrong", "wrong"):
+                        output["answer_consistent"] = False
+                    if answer_review.get("discrepancy"):
+                        output["issues"] = output["issues"] + [f"答案存疑：{answer_review['discrepancy']}"]
         
         results[key] = (output, "")
     

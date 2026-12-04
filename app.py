@@ -3669,8 +3669,10 @@ def _exam_update_scope(database, operation, eid, exam_name, answer_name, updater
 
 
 def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoint, subject="", tracker=None,
-                        force_keys=(), max_parallel=4):
-    """批量分析题目：同一母题下的小题一次 API 调用，独立题目单独调用。"""
+                        force_keys=(), max_parallel=4, auto_answer=False):
+    """批量分析题目：同一母题下的小题一次 API 调用，独立题目单独调用。
+    auto_answer=True 时表示没有教师标准答案，AI 独立生成完整答案。
+    """
     from utilities import exam_analysis as analysis
     from utilities.exam_images import question_index
 
@@ -3710,7 +3712,8 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
             try:
                 result, error = analysis.analyze_question(key, question, None, api_url, api_key, model,
                                                          _upload_dir(), subject=subject,
-                                                         usage_hook=operation.get("usage_hook"))
+                                                         usage_hook=operation.get("usage_hook"),
+                                                         auto_answer=auto_answer)
             except Exception:
                 log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
                 result, error = None, "题目分析异常"
@@ -3729,7 +3732,8 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
             batch_results = analysis.analyze_question_batch(
                 parent, [(k, q) for k, q, _ in children],
                 api_url, api_key, model, _upload_dir(),
-                subject=subject, usage_hook=operation.get("usage_hook")
+                subject=subject, usage_hook=operation.get("usage_hook"),
+                auto_answer=auto_answer
             )
         except Exception:
             log.exception("考试批量分析异常 exam=%s parent=%s", eid, parent_key)
@@ -4075,7 +4079,8 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
 
     analysis_summary = _exam_analyze_ready(database, operation, eid, exam_pdf_name, answer_pdf_name,
                                           (api_url, api_key, model), subject, tracker,
-                                          max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4))
+                                          max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4),
+                                          auto_answer=(mode == "auto_answer"))
     if analysis_summary is None or not _exam_source_current(database, operation, eid, exam_pdf_name, answer_pdf_name):
         _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
         return
