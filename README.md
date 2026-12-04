@@ -14,7 +14,7 @@ AI 批改是入口，GradeLogy 更重要的价值是把批改结果变成可追�
 
 | 延展能力 | 说明 |
 | --- | --- |
-| **学科知识图谱** | 教材 / 考纲 / 讲义自动沉淀为概念与前置关系；所有教师可浏览并关联到有权限的课程，图谱编辑仍按协作权限控制。支持防环、体检、治理建议和运营指标。 |
+| **学科知识图谱** | 教材 / 考纲 / 讲义自动沉淀为概念与前置关系；所有教师可浏览并关联到有权限的课程，图谱编辑仍按协作权限控制。支持防环、体检、治理建议和运营指标。内置 11 学科 K12 知识图谱（[cn-math-taxonomy](#第三方知识图谱集成)）。 |
 | **根因分析底座** | 知识点标签的横向 / 纵向分析与图谱前置关系结合，目标是从「这题错了」走到「哪个前置概念没掌握」。 |
 | **全角色数字助手** | 管理员、老师、学生有各自的只读助手与工具；老师课程数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制（默认开启全局访问，生产隔离部署应设为 `0`）。 |
 | **MCP 只读工具集** | 内置 17 个教师 MCP 工具，可查询课程、讲次、成绩、批阅状态、AI 用量和操作手册；服务用固定教师账号启动，不含写操作。 |
@@ -175,9 +175,60 @@ OCR 文本、逐题判定与评语保存在数据库 `questions` 表；`question
 - 首次登录后必须修改默认 admin 密码
 - 备份包含敏感信息，请按机密文件保管
 
+## 第三方知识图谱集成
+
+GradeLogy 内置了从 [cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy)
+集成的 K12 知识图谱——该项目由 xiaoyang111222 维护，按国家课程标准逐条核对，覆盖
+11 个学科、4,234 个知识点、6,671 条先修关系。
+
+**接入方式**：GradeLogy 提供转换工具 `utilities/cn_taxonomy_import.py`，读取
+cn-math-taxonomy 的 `topics.json`（知识点）和 `dependencies.json`（先修关系），
+按学科拆分后为每个学科生成独立的 GradeLogy 迁移包，通过 `import_graph` 一键导入
+为 11 张独立图谱（数学、语文、英语、物理、化学、生物、历史、地理、道德与法治、
+科学、思想政治）。
+
+**原始数据快照**：`third_party/cn-math-taxonomy/` 下保存了 cn-math-taxonomy
+v2026.11.27 的 topics.json 和 dependencies.json 供离线使用；完整授权条款见
+该目录下的 LICENSE.txt。
+
+**使用方法**：
+
+```bash
+# 1. 拉取 cn-math-taxonomy 最新数据（或使用仓库自带快照）
+curl -L -o topics.json https://github.com/xiaoyang111222/cn-math-taxonomy/raw/main/data/topics.json
+curl -L -o deps.json   https://github.com/xiaoyang111222/cn-math-taxonomy/raw/main/data/dependencies.json
+
+# 2. 转换为 GradeLogy 迁移包（每个学科一个 ZIP）
+python3 utilities/cn_taxonomy_import.py \
+  --topics topics.json --deps deps.json \
+  --output ./kg-import-zips --source-version "v2026.11.27"
+
+# 3. GradeLogy 启动后，在知识图谱页面逐个上传导入
+```
+
+更多细节见 [知识图谱模块说明：外部图谱接入](docs/knowledge_graph.md#外部图谱接入)。
+
+**授权**：cn-math-taxonomy 数据遵循 CC BY-NC 4.0（非商业免费、需署名），
+商业使用需单独授权。转换脚本本身是 GradeLogy 自主代码，遵循 MIT。
+详见 [LICENSE 附录](#许可证)。
+
 ## 许可证
 
 本项目以 [MIT License](LICENSE) 发布，可自由使用、修改与再分发，保留版权声明即可。
+
+### 第三方知识图谱数据（CC BY-NC 4.0）
+
+GradeLogy 内置/导入的 cn-math-taxonomy 知识图谱数据及从其派生的数据库记录
+**不适用 MIT**，而是遵循 [Creative Commons Attribution-NonCommercial 4.0
+International](https://creativecommons.org/licenses/by-nc/4.0/)。
+
+署名示例：
+
+> 知识图谱数据来源：[cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy)
+> by xiaoyang111222, licensed under CC BY-NC 4.0
+
+完整许可证文本见 [third_party/cn-math-taxonomy/LICENSE.txt](third_party/cn-math-taxonomy/LICENSE.txt)。
+GradeLogy 代码和 cn-math-taxonomy 数据的授权边界说明见根目录 [LICENSE](LICENSE)。
 
 ### 数据合规
 

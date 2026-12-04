@@ -1,0 +1,9 @@
+{
+  "version": "v2026.11.27",
+  "snapshot_at": "2026-12-04T22:40:00+08:00",
+  "source": "https://github.com/xiaoyang111222/cn-math-taxonomy",
+  "topics_count": 4234,
+  "deps_count": 6671,
+  "license": "CC BY-NC 4.0",
+  "notes": "首次引入 cn-math-taxonomy 作为 GradeLogy 内置种子数据。topics.json + dependencies.json 原始快照；转换脚本见 utilities/cn_taxonomy_import.py；启动自动灌入见 utilities/kg_seed.py。"
+}

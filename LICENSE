@@ -1,5 +1,4 @@
-MIT License
-
+MIT License — GradeLogy 源代码
 Copyright (c) 2026 jezecheng
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -19,3 +18,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+## 第三方知识图谱数据授权
+
+GradeLogy 集成了 [cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy)
+项目的数据（知识点、先修关系、题库），覆盖 11 个学科、4,234 个知识点、6,671 条先修边。
+**这部分数据及其派生作品（包括 GradeLogy 数据库中从其转换导入的知识图谱）
+不适用上述 MIT 许可证，而是遵循 Creative Commons Attribution-NonCommercial 4.0
+International（CC BY-NC 4.0）。**
+
+- 原始项目：https://github.com/xiaoyang111222/cn-math-taxonomy
+- 在线站点：https://xiaoyang111222.github.io/cn-math-taxonomy/
+- 数据版本：v2026.11.27
+- 完整许可证文本：见 `third_party/cn-math-taxonomy/LICENSE.txt`
+
+**授权要点**：
+
+1. **非商业免费使用并署名**：个人学习、教学、研究可免费使用 GradeLogy 中集成的 cn-math-taxonomy 知识图谱数据，但须保留署名：
+   > 知识图谱数据来源：[cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy) by xiaoyang111222, licensed under CC BY-NC 4.0
+
+2. **商业使用需单独授权**：付费课程、付费 App、机构收费服务等商业场景使用这些数据（或 GradeLogy 数据库中其派生图谱）需联系原作者 xiaoyang111222 单独取得授权。
+
+3. **转换脚本是 GradeLogy 自主代码**：`utilities/cn_taxonomy_import.py` 是 GradeLogy 自主编写的转换工具，属于 GradeLogy 源代码的一部分，遵循 MIT 许可证。它的作用是把 cn-math-taxonomy 的 topics.json + dependencies.json 转成 GradeLogy 可导入的迁移包格式，本身不包含 cn-math-taxonomy 的原始数据。
+
+4. **数据快照**：`third_party/cn-math-taxonomy/` 下的 topics.json、dependencies.json 是 cn-math-taxonomy 原始数据快照，继承 CC BY-NC 4.0，不随 GradeLogy 的 MIT 一起分发。
+
+5. **GradeLogy 自行生成的知识图谱**（由用户上传教材/考纲/讲义后 AI 抽取的节点和边）属于 GradeLogy 独立产出，仍遵循 MIT。
+
+简言之：**GradeLogy 源代码 = MIT；第三方知识图谱数据 = CC BY-NC 4.0。请在分发或部署 GradeLogy 时一并保留本许可证和 third_party/cn-math-taxonomy/LICENSE.txt。**

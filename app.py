@@ -65,6 +65,7 @@ from utilities import kg_transfer
 from utilities import kg_archive
 from utilities import kg_dedup as kg_dedup_utils
 from utilities import kg_relevance as kg_relevance_utils
+from utilities import kg_seed
 from utilities import tags as tag_utils
 from utilities.time_utils import BEIJING_TZ, beijing_wall_now, now_beijing
 from utilities.teacher_views import workload
@@ -12227,6 +12228,19 @@ def initialize_app(application, start_workers=True):
     """显式运行迁移与后台启动；读取 app 模块不迁移数据库或启动任务。"""
     with application.app_context():
         init_db(recover_interrupted=start_workers)
+        # 首次启动自动灌入 cn-math-taxonomy 11 学科内置知识图谱（幂等）
+        try:
+            from db import get_db
+            seed_result = kg_seed.seed_cn_taxonomy_graphs(
+                db=get_db(),
+                upload_dir=_upload_dir(),
+            )
+            if not seed_result["skipped"]:
+                print(f"  ✓ 内置知识图谱已灌入 {seed_result['imported']}/11 张"
+                      f"  (owner_id={seed_result['owner_id']})")
+        except Exception:
+            # 种子失败不阻塞启动，kg_seed 内部已打详细日志
+            log.exception("内置知识图谱种子执行异常（不阻塞启动）")
         if start_workers:
             start_kg_recovery()
             start_exam_recovery()

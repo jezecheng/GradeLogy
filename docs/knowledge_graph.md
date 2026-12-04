@@ -617,3 +617,125 @@ Content-Type: application/json
 详情页默认打开浏览：搜索全部概念的名称、分类与别名，结果可直接进入概念页；星团仍按分类逐层下钻。资料、治理、协作与存储独立分区，构建失败和成环保留可见入口。图形库加载失败时保留搜索与服务端概念列表。快速切换概念不会用旧请求覆盖新详情，关闭抽屉后恢复焦点。
 
 搜索复用一次全量图谱数据请求，新增概念页链接；当前仍有全量传输成本。scope/neighbor 的局部请求不等于按需加载整图，后续优化应分别度量传输、布局和详情延迟。
+
+## 10. 外部知识图谱接入（cn-math-taxonomy）
+
+GradeLogy 可以直接导入外部构建好的知识图谱——只要外部数据能被转换为 GradeLogy 的迁移包格式（`scope=graph` 的 ZIP，含 `data.json` + `manifest.json` + `metadata.json`）。这让 GradeLogy 不必从零开始收集资料建图，就能快速获得一张结构完整的学科知识图谱。
+
+### 10.1 cn-math-taxonomy 项目简介
+
+[cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy) 是 xiaoyang111222 维护的
+中小学·高中知识图谱，按国家课程标准逐条核对，覆盖 11 个学科、4,234 个知识点、
+6,671 条先修关系、17,104 道题。原始数据以 `topics.json`（知识点）+
+`dependencies.json`（先修关系）+ `questions/*.json`（题库）的形式发布，
+`data/` 目录即原始数据，`scripts/` 是数据生成与校验工具链。
+
+数据格式参考 [Marble os-taxonomy](https://github.com/withmarbleapp/os-taxonomy)，
+采用「topic → dependencies」的 DAG 模式，每条边有 `hard`/`soft` 强度。
+
+**授权**：CC BY-NC 4.0（非商业免费使用并署名；商业使用需单独授权）。
+完整授权文本见仓库 `LICENSE` 文件。
+
+### 10.2 转换为 GradeLogy 迁移包
+
+GradeLogy 提供转换工具 `utilities/cn_taxonomy_import.py`，读取 cn-math-taxonomy
+的 topics.json 和 dependencies.json，按学科 id 前缀（如 `cnm_`=数学、`cne_`=英语、
+`cnk_`=化学等，共 11 个学科）拆分，为每个学科生成一个独立的 GradeLogy 迁移包。
+
+核心转换逻辑：
+
+| cn-math-taxonomy 字段 | GradeLogy 目标字段 | 处理方式 |
+|---|---|---|
+| `topics[].name` | `kg_nodes.name` / `normalized` | 直接取；normalized 去空白后统一小写 |
+| `topics[].domain + grade + semester + chapter` | `kg_nodes.category` | 用 ` · ` 拼接保留完整分层 |
+| `topics[].description + mastery_criteria + diagnostic_question` | `kg_nodes.definition` | 三段合并 |
+| `topics[].standards[].confidence` | `kg_nodes.confidence` | `exact`→1.0, `partial`→0.6, 无 standards→0.8 |
+| `dependencies[].prerequisiteId → topicId` | `kg_edges.src_id → dst_id` | 先分配整数 id 再替换引用 |
+| `dependencies[].strength` | `kg_edges.confidence` | `hard`→1.0, `soft`→0.6 |
+| `dependencies[].reason` | `kg_edges.evidence` | 直接取 |
+
+转换脚本自动处理的边界情况：
+
+- **跨学科边过滤**：cn-math-taxonomy 的 dependencies.json 共 6,671 条边，
+  其中 10 条跨学科（两端 topic id 前缀不同）。转换时按学科分组后，只保留
+  两端都在本科目内的边，避免跨学科图谱。
+- **normalized 去重**：同一图谱内 `UNIQUE(graph_id, normalized)` 约束严格。
+  转换时自动检测重复，第二个重复节点加 `#序号` 后缀消歧。
+- **原始 topic id 到整数 id 的映射**：cn-math-taxonomy 用字符串 id
+  （如 `cnm_221`），GradeLogy 用自增整数。转换脚本先分配整数 id，
+  再替换所有 dependencies 引用。
+
+### 10.3 11 学科迁移包产出
+
+| 学科 | 原始前缀 | 节点 | 边 | ZIP 大小 |
+|---|---|---|---|---|
+| 数学 | cnm | 883 | 1,484 | 149.6 KB |
+| 语文 | cnc | 827 | 1,148 | 134.5 KB |
+| 英语 | cne | 791 | 1,028 | 99.4 KB |
+| 物理 | cnp | 269 | 637 | 70.3 KB |
+| 化学 | cnk | 147 | 285 | 32.6 KB |
+| 生物 | cnb | 201 | 342 | 61.1 KB |
+| 历史 | cnh | 254 | 513 | 70.5 KB |
+| 地理 | cng | 178 | 302 | 49.4 KB |
+| 道德与法治 | cnd | 269 | 386 | 72.6 KB |
+| 科学 | cns | 262 | 294 | 34.4 KB |
+| 思想政治 | cnz | 153 | 242 | 48.2 KB |
+
+每个 ZIP 内部结构：
+
+```
+<学科>-CN-Math-Taxonomy.zip
+├── data.json        # graph + materials + nodes + edges + audits + members + governance + usage
+├── manifest.json    # format=gradelogy-kg, version=2, scope=graph
+├── metadata.json    # 面向 LLM 的元数据（学科、来源、关系语义、字段映射）
+└── README.md        # 面向人的说明（转换说明、授权、导入注意事项）
+```
+
+`scope=graph` 表示只导出节点和边，不含原始资料（cn-math-taxonomy 本身没有资料文件）。
+所有节点的 `source_materials` 字段为空字符串。
+
+### 10.4 导入到 GradeLogy
+
+GradeLogy 已有成熟的迁移包导入链路（`utilities/kg_transfer.py` 的
+`import_graph` 函数，对应 HTTP 路由 `POST /knowledge-graphs/import`），
+转换后的 11 个 ZIP 可以：
+
+1. 直接在 GradeLogy 知识图谱页面逐个上传导入；
+2. 或用 Python 批量调 `import_graph`（传入 SQLite 连接、ZIP 路径、upload_dir、
+   owner_id 和图谱名称）。
+
+`import_graph` 的流程是：校验包结构 → 建 `knowledge_graphs` 记录 →
+重映射 id 写入 `kg_nodes` / `kg_edges` → 落盘。整包事务，失败自动回滚。
+
+### 10.5 导入后在 GradeLogy 中的消费
+
+导入后的 cn-math-taxonomy 图谱和 GradeLogy 自行生成的图谱在消费链路上**完全一致**，
+可以直接用于：
+
+- **课程关联**：课程 → 关联学科知识图谱（同课程同图谱约束满足）
+- **知识点标签匹配**：批改后标签精确匹配到节点 → 沿先修边追溯前置
+- **薄弱点写入**：教师保存作业时，标签匹配到节点后写入 `student_weak_points`
+- **星图渲染**：知识星系直接可视化，按 `category` 分层星团聚合首屏渲染
+
+### 10.6 版本更新策略
+
+cn-math-taxonomy 按日期发布版本（`v2026.11.27` 即打包日期）。更新步骤：
+
+1. 拉取最新的 topics.json 和 dependencies.json
+2. 运行 `python3 utilities/cn_taxonomy_import.py --topics ... --deps ... --output ... --source-version "<新版本号>"`
+3. 在 GradeLogy 中删除旧图谱，上传导入新迁移包（当前 `import_graph` 不支持增量更新，
+   只能全量替换）
+
+项目内保留的原始数据快照位于 `third_party/cn-math-taxonomy/`，
+随转换脚本一起纳入 git 管理。版本信息记录在该目录的 `SNAPSHOT.json`。
+
+### 10.7 边界与风险
+
+| 事项 | 说明 |
+|---|---|
+| **source_materials 为空** | cn-math-taxonomy 没有原始 PDF 材料，导入后 `kg_nodes.source_materials` 全为空。GradeLogy 的「图谱体检」中涉及材料溯源的入口不可用 |
+| **题库未接入** | cn-math-taxonomy 有 17,104 道题库，但 GradeLogy 当前没有对应的表结构。可后续新增 `kg_questions` 表存储；转换脚本已预留扩展点 |
+| **跨学科边已过滤** | 原始 10 条跨学科边（6,671 条中）在转换时被跳过，不会出现在任何图谱里 |
+| **知识点匹配率** | GradeLogy 作业批改后知识点标签与 cn-math-taxonomy 节点的匹配，取决于标签命名风格与图谱节点名是否一致。匹配规则是「精确同名 + 双向子串包含」，无同义词/相似度匹配。导入后建议先手动抽检几门课的匹配率 |
+| **数据准确性** | cn-math-taxonomy 的知识点拆分粒度、先修关系（hard/soft）由作者按课标与教材构建，未经过 GradeLogy 侧教师审核。首次用于批量薄弱点诊断前，建议教师逐科目抽查关键链 |
+| **授权继承** | 导入后的数据库记录（`kg_nodes` / `kg_edges` 及其快照）继承 CC BY-NC 4.0，商业使用需联系原作者。GradeLogy 代码本身不受影响 |
