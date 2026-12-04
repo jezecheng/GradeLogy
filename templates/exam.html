@@ -150,7 +150,7 @@
   {% set image_label = '题干' if is_stem else '答案' %}
   {% if images %}
   <details class="exam-image-details" open data-image-field="{{ field }}">
-    <summary class="small muted">🖼️ {{ image_label }}图片{% if q.get(field ~ '_source') == 'auto' and meta.status == 'attached' %}<span data-auto-image-badge> · 自动匹配 {{ meta.confidence }}%</span>{% endif %}<button type="button" class="small danger ghost exam-image-delete" style="float:right" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}" title="删除这一组配图">✕ 删除</button></summary>
+    <summary class="small muted">🖼️ {{ image_label }}图片{% if q.get(field ~ '_source') == 'auto' and meta.status == 'attached' %}<span data-auto-image-badge> · 自动匹配 {{ meta.confidence }}%</span>{% endif %}</summary>
     <div class="exam-image-preview">{% for path in images %}<div class="exam-image-wrapper"><img src="{{ url_for('uploaded_file', filename=path) }}" alt="{{ image_label }}图片"><button type="button" class="exam-image-del-btn" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}" data-path="{{ path }}" title="删除这张图片" aria-label="删除图片">✕</button></div>{% endfor %}</div>
   </details>
   {% elif inherited %}
@@ -1567,8 +1567,8 @@
   // 初始化：如果默认勾了就显示
   updateBatchBar();
 
-  // ============ 删除配图（红色小叉 + summary 删除） ============
-  document.querySelectorAll('.exam-image-del-btn, .exam-image-delete').forEach(function (btn) {
+  // ============ 删除配图（红色小叉） ============
+  document.querySelectorAll('.exam-image-del-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var examId = btn.dataset.examId;
       var questionKey = btn.dataset.questionKey;
