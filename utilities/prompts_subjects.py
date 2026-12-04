@@ -474,7 +474,7 @@ _BIO_EXAM_GRADING_RULES = (
 
 SUBJECT_VARIANTS = {
     # 已完成调教的学科
-    "初中物理": {
+    "物理": {
         "grade_rule_3": _PHYS_GRADE_RULE_3,
         "grade_rule_9": _PHYS_GRADE_RULE_9,
         "grade_rule_10": _PHYS_GRADE_RULE_10,
@@ -487,7 +487,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _PHYS_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _PHYS_EXAM_GRADING_RULES,
     },
-    "初中化学": {
+    "化学": {
         "grade_rule_3": _CHEM_GRADE_RULE_3,
         "grade_rule_9": _CHEM_GRADE_RULE_9,
         "grade_rule_10": _CHEM_GRADE_RULE_10,
@@ -501,7 +501,7 @@ SUBJECT_VARIANTS = {
         "exam_grading_rules": _CHEM_EXAM_GRADING_RULES,
     },
     # 理科类（使用各自的变体）
-    "初中数学": {
+    "数学": {
         "grade_rule_3": _MATH_GRADE_RULE_3,
         "grade_rule_9": _MATH_GRADE_RULE_9,
         "grade_rule_10": _MATH_GRADE_RULE_10,
@@ -514,7 +514,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _MATH_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _MATH_EXAM_GRADING_RULES,
     },
-    "初中生物": {
+    "生物": {
         "grade_rule_3": _BIO_GRADE_RULE_3,
         "grade_rule_9": _BIO_GRADE_RULE_9,
         "grade_rule_10": _BIO_GRADE_RULE_10,
@@ -528,7 +528,7 @@ SUBJECT_VARIANTS = {
         "exam_grading_rules": _BIO_EXAM_GRADING_RULES,
     },
     # 文科类（使用各自的变体）
-    "初中语文": {
+    "语文": {
         "grade_rule_3": _CHINESE_GRADE_RULE_3,
         "grade_rule_9": _CHINESE_GRADE_RULE_9,
         "grade_rule_10": _CHINESE_GRADE_RULE_10,
@@ -541,7 +541,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _CHINESE_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _CHINESE_EXAM_GRADING_RULES,
     },
-    "初中英语": {
+    "英语": {
         "grade_rule_3": _ENGLISH_GRADE_RULE_3,
         "grade_rule_9": _ENGLISH_GRADE_RULE_9,
         "grade_rule_10": _ENGLISH_GRADE_RULE_10,
@@ -554,7 +554,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _ENGLISH_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _ENGLISH_EXAM_GRADING_RULES,
     },
-    "初中道法": {
+    "道法": {
         "grade_rule_3": _POLITICS_GRADE_RULE_3,
         "grade_rule_9": _POLITICS_GRADE_RULE_9,
         "grade_rule_10": _POLITICS_GRADE_RULE_10,
@@ -567,7 +567,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _POLITICS_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _POLITICS_EXAM_GRADING_RULES,
     },
-    "初中历史": {
+    "历史": {
         "grade_rule_3": _HISTORY_GRADE_RULE_3,
         "grade_rule_9": _HISTORY_GRADE_RULE_9,
         "grade_rule_10": _HISTORY_GRADE_RULE_10,
@@ -580,7 +580,7 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _HISTORY_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _HISTORY_EXAM_GRADING_RULES,
     },
-    "初中地理": {
+    "地理": {
         "grade_rule_3": _GEO_GRADE_RULE_3,
         "grade_rule_9": _GEO_GRADE_RULE_9,
         "grade_rule_10": _GEO_GRADE_RULE_10,
@@ -595,11 +595,12 @@ SUBJECT_VARIANTS = {
     },
 }
 
-# 兼容旧数据：化学 -> 初中化学
-SUBJECT_VARIANTS["化学"] = SUBJECT_VARIANTS["初中化学"]
+# 兼容旧数据：初中化学 -> 化学
+SUBJECT_VARIANTS["初中化学"] = SUBJECT_VARIANTS["化学"]
+SUBJECT_VARIANTS["初中物理"] = SUBJECT_VARIANTS["物理"]
 
 # 默认学科（当 subject 参数缺失或未注册时回退到此）
-DEFAULT_SUBJECT = "初中物理"
+DEFAULT_SUBJECT = "物理"
 
 
 def get_subject_variant(subject):
@@ -611,5 +612,6 @@ def get_subject_variant(subject):
 
 def supported_subjects():
     """返回所有已注册学科的名称列表（排除兼容别名）。"""
-    # 返回正式学科名，排除 "化学" 这个兼容别名
-    return [s for s in SUBJECT_VARIANTS.keys() if s != "化学"]
+    # 返回正式学科名，排除兼容别名
+    exclude = {"初中化学", "初中物理"}
+    return [s for s in SUBJECT_VARIANTS.keys() if s not in exclude]
