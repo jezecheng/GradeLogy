@@ -4301,7 +4301,9 @@ def exam_scorecard_upload(eid):
 
     # 解析
     try:
-        from utilities.exam_import import parse_scorecard, match_or_create_students, parse_scorecard_image
+        from utilities.exam_import import (parse_scorecard, match_or_create_students,
+                                            parse_scorecard_image, check_structure_match,
+                                            scope_question_options)
 
         if is_image:
             api_url, api_key, model, err = _ai_endpoint(g.user["id"])
@@ -4315,14 +4317,24 @@ def exam_scorecard_upload(eid):
         else:
             notes_html = "解析完成"
 
-        # 学生匹配预览
+        # 学生匹配预览（commit=False）
         match_result = match_or_create_students(db, exam["course_id"], parsed.rows, commit=False)
 
-        # 读取 source_no_map 方便前端展示题号→key 映射
+        # 读取 source_no_map 和 scope_candidates
         try:
             sn_map = _json.loads(exam.get("source_no_map") or "{}")
         except (TypeError, ValueError):
             sn_map = {}
+        try:
+            candidates = _json.loads(exam.get("scope_candidates") or "[]")
+        except (TypeError, ValueError):
+            candidates = []
+
+        # 结构一致性检查
+        struct_match = check_structure_match(sn_map, parsed.question_columns, candidates)
+
+        # scope 题目下拉（给手动 mapping 用）
+        scope_opts = scope_question_options(candidates)
 
         return jsonify({
             "ok": True,
@@ -4341,6 +4353,17 @@ def exam_scorecard_upload(eid):
             ],
             "match": match_result,
             "source_no_map": sn_map,
+            "structure": {
+                "status": struct_match.status,
+                "coverage": struct_match.coverage,
+                "total_scope_questions": struct_match.total_scope_questions,
+                "total_scorecard_cols": struct_match.total_scorecard_cols,
+                "matched": struct_match.matched,
+                "missing_in_scorecard": struct_match.missing_in_scorecard,
+                "extra_in_scorecard": struct_match.extra_in_scorecard,
+                "manual_mapping_available": struct_match.manual_mapping_available,
+            },
+            "scope_options": scope_opts,
             "exam": {
                 "id": exam["id"],
                 "title": exam["title"],
@@ -4371,10 +4394,15 @@ def exam_scorecard_commit(eid):
 
     payload = request.get_json(force=True)
     rows_in = payload.get("rows", [])
+    include_rows = set(payload.get("include_rows") or [])
     match_items = payload.get("match_items", [])
 
     if not rows_in:
         return jsonify({"ok": False, "error": "没有可导入的学生行"})
+
+    # 按 include_rows 过滤：如果没传 include_rows，默认全导入
+    if include_rows:
+        rows_in = [r for i, r in enumerate(rows_in) if i in include_rows]
 
     # --- 读取 scope 数据 ---
     try:
@@ -4385,6 +4413,18 @@ def exam_scorecard_commit(eid):
         sn_map = _json.loads(exam.get("source_no_map") or "{}")
     except (TypeError, ValueError):
         sn_map = {}
+
+    # --- 手动题号 mapping 覆盖（前端传来的 question_mapping_overrides 优先）---
+    question_overrides = payload.get("question_mapping_overrides") or {}
+    if question_overrides:
+        for qnum_str, scope_key in question_overrides.items():
+            if not scope_key:
+                # 空字符串 = 跳过这道题
+                sn_map.pop(int(qnum_str), None)
+                continue
+            # 覆盖：保留其他 info，替换 key
+            existing = sn_map.get(int(qnum_str), {})
+            sn_map[int(qnum_str)] = {**existing, "key": scope_key}
 
     exam_full_score = exam.get("full_score") or 100.0
     subject = course.get("subject") or ""

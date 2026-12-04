@@ -506,22 +506,35 @@
   <div id="scorecard-notes" style="margin-top:10px"></div>
 
   <div id="scorecard-preview" style="display:none; margin-top:15px">
-    <h3>✅ 解析结果（确认后写入数据库）</h3>
-    <div id="scorecard-summary" class="muted small"></div>
-    <div style="overflow-x:auto; margin-top:8px">
-      <table id="scorecard-preview-table" class="data-table" style="font-size:13px">
-        <thead></thead>
-        <tbody></tbody>
-      </table>
+    <h3>📋 解析结果 — 请确认以下两项后再导入</h3>
+
+    <!-- 面板 1：结构匹配（题号一致性） -->
+    <div id="scorecard-structure-panel" style="margin-top:10px; border:1px solid #eee; padding:12px; border-radius:6px">
+      <h4 style="margin:0 0 8px 0">📐 题号结构匹配</h4>
+      <div id="scorecard-structure-summary" class="muted small"></div>
+      <div id="scorecard-manual-mapping" style="margin-top:8px; display:none"></div>
     </div>
 
-    <div id="scorecard-fuzzy-panel" style="margin-top:12px; display:none">
-      <p style="color:#e67e22">⚠️ 存在模糊匹配，点击单元格选择正确的学生：</p>
-      <div id="scorecard-fuzzy-list"></div>
+    <!-- 面板 2：学生名单 -->
+    <div id="scorecard-student-panel" style="margin-top:12px; border:1px solid #eee; padding:12px; border-radius:6px">
+      <h4 style="margin:0 0 8px 0">👥 学生名单</h4>
+      <div id="scorecard-student-summary" class="muted small"></div>
+      <div id="scorecard-student-grid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:8px; margin-top:8px"></div>
     </div>
+
+    <!-- 面板 3：逐题小分预览（折叠） -->
+    <details style="margin-top:12px">
+      <summary class="muted small" style="cursor:pointer">📊 查看逐题小分明细（{{ '{count}人 × {qcols}题' }}）</summary>
+      <div style="overflow-x:auto; margin-top:8px">
+        <table id="scorecard-preview-table" class="data-table" style="font-size:13px">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
 
     <div style="margin-top:15px; display:flex; gap:10px">
-      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入</button>
+      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入并生成错题本</button>
       <button type="button" class="btn" onclick="document.getElementById('scorecard-preview').style.display='none'">取消</button>
     </div>
   </div>
@@ -531,7 +544,7 @@
 (function(){
   const examId = {{ exam.id }};
   let _parsedData = null;
-  let _fuzzyOverwrites = {};  // row_index → user_id（教师手动覆盖）
+  let _studentOverrides = {};  // row_index → user_id（fuzzy 手动选的）或 undefined
 
   const fileInput = document.getElementById('scorecard-file');
   const fileName = document.getElementById('scorecard-file-name');
@@ -582,105 +595,159 @@
 
   function renderPreview(data){
     const preview = document.getElementById('scorecard-preview');
-    const summary = document.getElementById('scorecard-summary');
-    const table = document.getElementById('scorecard-preview-table');
-    const thead = table.querySelector('thead');
-    const tbody = table.querySelector('tbody');
 
-    // summary
-    const s = data.match.summary;
-    summary.innerHTML = `
-      共 <b>${s.total}</b> 人 |
-      已匹配 <span style="color:#27ae60">${s.matched}</span> |
-      模糊待确认 <span style="color:#e67e22">${s.fuzzy}</span> |
-      自动创建 <span style="color:#2980b9">${s.new}</span> |
-      已缺考 ${data.rows.filter(r=>r.is_absent).length}
+    // ========== 面板 1：结构匹配 ==========
+    const struct = data.structure || {};
+    const structSummary = document.getElementById('scorecard-structure-summary');
+    const statusIcons = {exact:'✅', partial:'⚠️', no_match:'❌'};
+    const statusColors = {exact:'#27ae60', partial:'#e67e22', no_match:'#c0392b'};
+    const statusText = {
+      exact: `<b>题号完全匹配</b>（覆盖度 100%）`,
+      partial: `<b>题号部分匹配</b>（覆盖度 ${(struct.coverage*100).toFixed(0)}%）`,
+      no_match: `<b>题号结构不匹配</b>（覆盖度 ${(struct.coverage*100).toFixed(0)}%）`,
+    };
+    structSummary.innerHTML = `
+      <span style="color:${statusColors[struct.status]||'#666'}">
+        ${statusIcons[struct.status]||'📊'} ${statusText[struct.status]||''}
+      </span> |
+      scope 题目 ${struct.total_scope_questions||0} 个 vs 小分表题号列 ${struct.total_scorecard_cols||0} 个
+      ${struct.missing_in_scorecard?.length ? ` | <span style="color:#e67e22">小分表缺: ${struct.missing_in_scorecard.join(',')}</span>` : ''}
+      ${struct.extra_in_scorecard?.length ? ` | <span style="color:#c0392b">小分表多: ${struct.extra_in_scorecard.join(',')}</span>` : ''}
     `;
 
-    // 表头
-    const qCols = data.question_columns.map(c=>c.num);
-    const maxQ = Math.max(...qCols, 0);
-    // 限制只显示前 15 个题号列，避免表太宽；总分数在姓名后面
-    const showCols = qCols.slice(0, 15);
-    const more = maxQ > 15 ? ` +${maxQ-15} 题省略` : '';
+    // 手动 mapping 区域
+    const manualMap = document.getElementById('scorecard-manual-mapping');
+    if (struct.status !== 'exact' && struct.manual_mapping_available) {
+      manualMap.style.display = 'block';
+      manualMap.innerHTML = `
+        <p class="muted small" style="color:#2980b9">
+          💡 题号结构不完全一致。<b>左侧</b>是小分表里的题号，<b>右侧下拉</b>选择对应的 scope 题目。
+          自动匹配的已预填，不匹配的需要你手动选。无法对应就选「跳过」。
+        </p>
+        <div id="manual-map-grid" style="display:grid; grid-template-columns:auto 1fr; gap:4px 12px; max-height:300px; overflow-y:auto; border:1px solid #eee; padding:8px">
+          ${renderManualMappingRows(data)}
+        </div>
+      `;
+    } else {
+      manualMap.style.display = 'none';
+    }
 
-    thead.innerHTML = `<tr>
-      <th>姓名</th><th>准考证号</th><th>总分</th><th>匹配</th>
-      ${showCols.map(n=>`<th style="min-width:30px">${n}</th>`).join('')}
-      ${more ? `<th class="muted small">${more}</th>` : ''}
-    </tr>`;
-
-    // 表体
-    tbody.innerHTML = '';
+    // ========== 面板 2：学生名单（grid 卡片） ==========
+    const studentGrid = document.getElementById('scorecard-student-grid');
+    const studentSummary = document.getElementById('scorecard-student-summary');
     const itemsByRow = {};
     data.match.items.forEach(it => itemsByRow[it.row_index] = it);
 
+    const s = data.match.summary;
+    const absentCount = data.rows.filter(r=>r.is_absent).length;
+    studentSummary.innerHTML = `
+      共 <b>${s.total}</b> 人 |
+      ✅ 已匹配 <span style="color:#27ae60">${s.matched}</span> |
+      ⚠️ 模糊待确认 <span style="color:#e67e22">${s.fuzzy}</span> |
+      🆕 自动创建 <span style="color:#2980b9">${s.new}</span> |
+      📋 缺考 ${absentCount}
+    `;
+
+    studentGrid.innerHTML = '';
     data.rows.forEach((row, i) => {
       const item = itemsByRow[i] || {};
-      let statusBadge = '';
+      const card = document.createElement('div');
+      card.style.cssText = `border:1px solid ${row.is_absent ? '#ddd' : (item.status==='matched'?'#27ae60':item.status==='fuzzy'?'#e67e22':item.status==='new'?'#2980b9':'#888')}; border-radius:6px; padding:8px; font-size:13px; opacity:${row.is_absent?0.55:1}`;
+      card.dataset.rowIndex = i;
+
+      let headerBadge = '';
       if (item.status === 'matched') {
-        statusBadge = `<span style="color:#27ae60">✅ 匹配</span>`;
+        headerBadge = `<span style="color:#27ae60">✅</span> 已匹配`;
       } else if (item.status === 'fuzzy') {
-        statusBadge = `<span style="color:#e67e22;cursor:pointer" onclick="showFuzzy(${i})">⚠️ 模糊(${item.fuzzy_candidates.length})</span>`;
+        headerBadge = `<span style="color:#e67e22">⚠️</span> 模糊匹配`;
       } else if (item.status === 'new') {
-        statusBadge = `<span style="color:#2980b9">🆕 新建 ${item.created_username}</span>`;
+        headerBadge = `<span style="color:#2980b9">🆕</span> 自动创建`;
       } else {
-        statusBadge = `<span style="color:#c0392b">❌ ${item.status || '未知'}</span>`;
+        headerBadge = `<span style="color:#888">❓</span> ${item.status||'未知'}`;
       }
 
-      const qCells = showCols.map(n => {
-        const v = row.per_question[String(n)];
-        if (v === undefined) return `<td class="muted">-</td>`;
-        return `<td>${v}</td>`;
-      }).join('');
+      let fuzzySelect = '';
+      if (item.status === 'fuzzy' && item.fuzzy_candidates?.length) {
+        fuzzySelect = `<select onchange="_studentOverrides[${i}] = parseInt(this.value)" style="margin-top:4px; padding:2px">
+          ${item.fuzzy_candidates.map(c => `<option value="${c.user_id}">${c.name} (${c.student_no||''})</option>`).join('')}
+        </select>`;
+      }
 
-      const tr = document.createElement('tr');
-      tr.className = row.is_absent ? 'muted' : '';
-      tr.innerHTML = `<td>${row.name}</td>
-        <td>${row.student_no || '-'}</td>
-        <td>${row.total_score ?? '-'}${row.is_absent?' (缺考)':''}</td>
-        <td>${statusBadge}</td>
-        ${qCells}`;
-      tbody.appendChild(tr);
+      let newUsername = '';
+      if (item.status === 'new') {
+        newUsername = `<small class="muted">username: ${item.created_username || '自动生成'}</small>`;
+      }
+
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <b>${row.name}</b>
+          <label style="font-size:12px"><input type="checkbox" class="student-include" data-ri="${i}" checked> 导入</label>
+        </div>
+        <div class="muted small">${row.student_no || '-'} | 总分 ${row.total_score ?? '-'}${row.is_absent?' | 缺考':''}</div>
+        <div style="margin-top:4px">${headerBadge}</div>
+        ${fuzzySelect}
+        ${newUsername}
+      `;
+      studentGrid.appendChild(card);
     });
 
-    // 渲染 fuzzy 列表面板
-    const fuzzyPanel = document.getElementById('scorecard-fuzzy-panel');
-    const fuzzyList = document.getElementById('scorecard-fuzzy-list');
-    const fuzzyItems = data.match.items.filter(it => it.status === 'fuzzy');
-    if (fuzzyItems.length) {
-      fuzzyPanel.style.display = 'block';
-      fuzzyList.innerHTML = fuzzyItems.map(it => {
-        const opts = it.fuzzy_candidates.map(c =>
-          `<label style="margin-right:10px"><input type="radio" name="fuzzy_${it.row_index}" value="${c.user_id}"> ${c.name} <small>(${c.student_no||''} score=${c.score})</small></label>`
-        ).join('');
-        return `<div style="margin:6px 0">
-          <b>${it.row_index+1}. ${it.name}</b>：${opts}
-          <button type="button" class="btn" style="padding:2px 8px;font-size:12px;margin-left:6px" onclick="confirmFuzzy(${it.row_index})">确认</button>
-        </div>`;
+    // ========== 面板 3：逐题小分明细（折叠表） ==========
+    const qCols = data.question_columns.map(c=>c.num);
+    const showCols = qCols.slice(0, 15);
+    const more = qCols.length > 15 ? ` +${qCols.length-15} 题省略` : '';
+    const table = document.getElementById('scorecard-preview-table');
+    table.querySelector('thead').innerHTML = `<tr>
+      <th>姓名</th><th>准考证</th><th>总分</th>
+      ${showCols.map(n=>`<th style="min-width:28px">${n}</th>`).join('')}
+      ${more ? `<th class="muted small">${more}</th>` : ''}
+    </tr>`;
+    const tbody = table.querySelector('tbody');
+    tbody.innerHTML = '';
+    data.rows.forEach((row, i) => {
+      const tr = document.createElement('tr');
+      tr.className = row.is_absent ? 'muted' : '';
+      const qCells = showCols.map(n => {
+        const v = row.per_question[String(n)];
+        return `<td>${v===undefined?'—':v}</td>`;
       }).join('');
-    } else {
-      fuzzyPanel.style.display = 'none';
-    }
+      tr.innerHTML = `<td>${row.name}</td><td>${row.student_no||'-'}</td><td>${row.total_score??'-'}${row.is_absent?'(缺考)':''}</td>${qCells}`;
+      tbody.appendChild(tr);
+    });
 
     preview.style.display = 'block';
   }
 
-  window.showFuzzy = function(rowIdx){
-    document.querySelectorAll('input[name^="fuzzy_"]').forEach(()=>{});
-    const el = document.querySelector(`input[name="fuzzy_${rowIdx}"]`);
-    if (el) el.focus();
-  };
+  function renderManualMappingRows(data){
+    const opts = data.scope_options || [];
+    const optsHtml = `<option value="">跳过（不关联此题）</option>` + opts.map(o =>
+      `<option value="${o.key}" data-parent="${o.parent_hint}">${o.label}</option>`
+    ).join('');
 
-  window.confirmFuzzy = function(rowIdx){
-    const sel = document.querySelector(`input[name="fuzzy_${rowIdx}"]:checked`);
-    if (!sel) { alert('请选择一个学生'); return; }
-    _fuzzyOverwrites[rowIdx] = parseInt(sel.value);
-    // 给行打个绿色勾
-    const fuzzyPanel = document.getElementById('scorecard-fuzzy-panel');
-    const label = document.querySelector(`input[name="fuzzy_${rowIdx}"]`).closest('div');
-    label.innerHTML += ' ✅ 已确认';
-  };
+    // 为每个小分表题号生成一行
+    const snMap = data.source_no_map || {};
+    const scCols = data.question_columns || [];
+    return scCols.map(({num: qNum}) => {
+      const snInfo = snMap[qNum];
+      const autoKey = snInfo?.key || '';
+      const autoLabel = snInfo ? `[自动匹配] ${snInfo.parent_hint}` : '[无自动匹配]';
+      return `
+        <div style="font-size:12px; padding:2px 4px; background:#f8f8f8; border-radius:3px">
+          小分表题号 <b>${qNum}</b>
+        </div>
+        <div>
+          <select data-qnum="${qNum}" class="manual-scope-select" style="width:100%; padding:2px">
+            <option value="">跳过</option>
+            <optgroup label="${autoLabel}">
+              ${autoKey ? `<option value="${autoKey}" selected>✅ ${snInfo.parent_hint} (${snInfo.sub_hint})</option>` : ''}
+            </optgroup>
+            <optgroup label="全部 scope 题目">
+              ${optsHtml}
+            </optgroup>
+          </select>
+        </div>
+      `;
+    }).join('');
+  }
 
   document.getElementById('scorecard-commit-btn').addEventListener('click', async function(){
     if (!_parsedData) return;
@@ -688,24 +755,44 @@
     btn.disabled = true;
     btn.textContent = '⏳ 写入中...';
 
-    // 构建 match_items（包含 fuzzy 的覆盖）
+    // 收集：哪些学生行被勾选要导入
+    const includeRows = new Set();
+    document.querySelectorAll('.student-include').forEach(cb => {
+      if (cb.checked) includeRows.add(parseInt(cb.dataset.ri));
+    });
+
+    // 收集：fuzzy 手动覆盖（select change 时写入 _studentOverrides）
     const matchItems = [];
     _parsedData.match.items.forEach(it => {
       const ri = it.row_index;
-      if (_fuzzyOverwrites[ri]) {
-        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: _fuzzyOverwrites[ri] });
-      } else if (it.status === 'fuzzy') {
-        // 模糊但没手动确认 → 用最高分候选（commit 端会自动按 fuzzy_candidates[0] 匹配）
-        if (it.fuzzy_candidates && it.fuzzy_candidates[0]) {
-          matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: it.fuzzy_candidates[0].user_id });
-        }
+      if (!includeRows.has(ri)) return;  // 没勾选的直接跳过
+      if (_studentOverrides[ri]) {
+        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: _studentOverrides[ri] });
+      } else if (it.status === 'fuzzy' && it.fuzzy_candidates?.length) {
+        // 模糊但没手动选 → 用最高分候选
+        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: it.fuzzy_candidates[0].user_id });
       }
     });
+
+    // 收集：手动题号 mapping
+    const questionOverrides = {};  // {qnumStr: "scope_key" or ""}
+    document.querySelectorAll('.manual-scope-select').forEach(sel => {
+      const qnum = sel.dataset.qnum;
+      const key = sel.value;
+      if (key) questionOverrides[qnum] = key;
+      // 空字符串表示"跳过"
+    });
+
+    // 不过滤 rows，而是传 include_rows（原始 index 列表），后端按此过滤
+    const includeRowList = Array.from(includeRows);
 
     const payload = {
       filename: _parsedData.filename,
       rows: _parsedData.rows,
+      include_rows: includeRowList,  // 哪些 row_index 要导入
       match_items: matchItems,
+      question_mapping_overrides: questionOverrides,
+      student_overrides: _studentOverrides,
     };
 
     try {

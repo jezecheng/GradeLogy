@@ -569,3 +569,151 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
 
     result.notes.append(f"✅ VLM 识别 {len(result.rows)} 位学生，{len(result.question_columns)} 个题号列")
     return result
+
+
+# ---------------------------------------------------------------------------
+# 2. 结构一致性检查 — 小分表题号 vs 试卷 scope 结构
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StructureMatchResult:
+    """小分表题号列 ↔ 试卷 scope source_no_map 的匹配结果。"""
+    status: str = "exact"          # exact | partial | no_match
+    total_scope_questions: int = 0  # scope 里的题目总数
+    total_scorecard_cols: int = 0   # 小分表里的题号列数
+    matched: list = field(default_factory=list)     # [{q_num, scope_key, parent_hint, ok, reason}]
+    missing_in_scorecard: list = field(default_factory=list)  # scope 有但小分表没的题号
+    extra_in_scorecard: list = field(default_factory=list)    # 小分表有但 scope 没的题号
+    coverage: float = 0.0          # 匹配率 = matched / scope_total
+    manual_mapping_available: bool = True  # 是否允许手动 mapping（scope 里有题目就能 map）
+
+
+def check_structure_match(
+    source_no_map: dict,
+    scorecard_question_cols: list,
+    scope_candidates: list = None,
+) -> StructureMatchResult:
+    """比对小分表的题号列和试卷 scope 的 source_no_map。
+
+    Args:
+        source_no_map: exams.source_no_map 解析后的 dict
+        scorecard_question_cols: question_columns [(col_idx, q_num), ...]
+        scope_candidates: 可选，传进来可以列出母题结构帮助教师理解
+
+    Returns:
+        StructureMatchResult — 前端据此决定是自动关联、提示手动映射还是整体取消
+    """
+    result = StructureMatchResult()
+    sn_map = source_no_map or {}
+
+    # scope 侧的题号集合
+    scope_q_nums = set(sn_map.keys())
+    # 小分表侧的题号集合
+    sc_q_nums = {q for _, q in scorecard_question_cols}
+
+    result.total_scope_questions = len(scope_q_nums)
+    result.total_scorecard_cols = len(sc_q_nums)
+
+    if not scope_q_nums and not sc_q_nums:
+        result.status = "exact"
+        result.coverage = 1.0
+        return result
+    if not scope_q_nums:
+        result.status = "no_match"
+        result.coverage = 0.0
+        return result
+    if not sc_q_nums:
+        # 小分表没识别到题号列 → 允许手动 mapping
+        result.status = "no_match"
+        result.coverage = 0.0
+        return result
+
+    # 找交集/差集
+    common = scope_q_nums & sc_q_nums
+    missing = scope_q_nums - sc_q_nums  # scope 有，小分表没
+    extra = sc_q_nums - scope_q_nums      # 小分表有，scope 没
+
+    result.missing_in_scorecard = sorted(missing)
+    result.extra_in_scorecard = sorted(extra)
+
+    for q_num in sorted(common):
+        info = sn_map[q_num]
+        result.matched.append({
+            "q_num": q_num,
+            "scope_key": info["key"],
+            "parent_hint": info.get("parent_hint", ""),
+            "is_listening": info.get("is_listening", False),
+            "ok": True,
+            "reason": "",
+        })
+
+    result.coverage = round(len(common) / max(len(scope_q_nums), 1), 3)
+
+    # 三档判定
+    if not missing and not extra:
+        result.status = "exact"
+    elif len(common) >= len(scope_q_nums) * 0.5:
+        result.status = "partial"
+    else:
+        result.status = "no_match"
+
+    # 手动 mapping：scope 里有题目就允许 map（不管小分表是什么结构）
+    result.manual_mapping_available = bool(scope_q_nums)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 3. scope 题目下拉选项（给前端手动 mapping 用）
+# ---------------------------------------------------------------------------
+
+
+def scope_question_options(scope_candidates: list) -> list:
+    """把 scope_candidates 扁平化成 [{"key":"q0.1", "label":"1.1 [小问hint]", "parent_hint":"母题hint", "source_no":1}, ...]。
+
+    前端手动 mapping 时，每道小分表题目从这个列表里选 scope 题目。
+    """
+    options = []
+    if not scope_candidates:
+        return options
+    for parent in scope_candidates:
+        p_hint = parent.get("hint", "")
+        p_no = parent.get("no", "")
+        subs = parent.get("subquestions") or []
+        if subs:
+            for sub in subs:
+                key = sub.get("key", "")
+                if not key:
+                    continue
+                source_no = int(sub.get("source_no")) if sub.get("source_no", "").isdigit() else None
+                label_parts = [f"{p_no}.{len([s for s in subs[:subs.index(sub)] if s.get('key')])+1}"]
+                if source_no:
+                    label_parts.append(f"题号{source_no}")
+                label_parts.append(f"[{sub.get('hint','') or p_hint}]")
+                options.append({
+                    "key": key,
+                    "label": " ".join(label_parts),
+                    "parent_hint": p_hint,
+                    "parent_no": p_no,
+                    "source_no": source_no,
+                    "hint": sub.get("hint", ""),
+                })
+        else:
+            key = parent.get("key", "")
+            if not key:
+                continue
+            source_no = int(parent.get("source_no")) if parent.get("source_no", "").isdigit() else None
+            label = f"{key} [{p_hint}]"
+            if source_no:
+                label = f"题号{source_no} " + label
+            options.append({
+                "key": key,
+                "label": label,
+                "parent_hint": p_hint,
+                "parent_no": p_no,
+                "source_no": source_no,
+                "hint": "",
+            })
+    # 按 source_no 排序（有 source_no 的优先，无的放最后）
+    options.sort(key=lambda o: (o["source_no"] is None, o["source_no"] or 99999))
+    return options
