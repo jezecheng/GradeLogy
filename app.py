@@ -4946,28 +4946,25 @@ def exam_scope_regenerate(eid):
     exam = own_exam(eid)
     from utilities.exam_images import question_index
     data = request.get_json(silent=True) or {}
-    question_key = str(data.get("question_key") or "").strip()
-    if not question_key:
-        return jsonify({"error": "参数错误"}), 400
+    # 优先批量 question_keys 数组，否则回退单 question_key
+    question_keys_raw = data.get("question_keys")
+    if question_keys_raw and isinstance(question_keys_raw, list) and len(question_keys_raw) > 0:
+        force = tuple(str(k).strip() for k in question_keys_raw if str(k).strip())
+    else:
+        question_key = str(data.get("question_key") or "").strip()
+        if not question_key:
+            return jsonify({"error": "参数错误"}), 400
+        force = (question_key,)
     try:
         candidates = _json.loads(exam["scope_candidates"] or "[]")
     except (TypeError, ValueError):
         return jsonify({"error": "题目数据异常"}), 500
-    target = question_index(candidates).get(question_key)
-    if not target or target[0].get("subquestions"):
-        return jsonify({"error": "未找到题目"}), 404
-    # 只检查题干和答案是否存在
-    question = target[0]
-    if not str(question.get("stem") or "").strip():
-        return jsonify({"error": "题干文字缺失"}), 400
-    if not str(question.get("answer") or "").strip():
-        return jsonify({"error": "标准答案文字缺失"}), 400
-    # 支持批量 key（前端复选框多选）
-    question_keys = data.get("question_keys")
-    if question_keys and isinstance(question_keys, list) and len(question_keys) > 0:
-        force = tuple(str(k).strip() for k in question_keys if str(k).strip())
-    else:
-        force = (question_key,)
+    # 校验所有 key 都存在
+    idx = question_index(candidates)
+    for qk in force:
+        target = idx.get(qk)
+        if not target:
+            return jsonify({"error": f"未找到题目 {qk}"}), 404
     queued = _queue_exam_analysis(eid, force_keys=force)
     if not queued.get("queued"):
         return jsonify({"error": queued.get("error") or queued.get("reason")}), 409
