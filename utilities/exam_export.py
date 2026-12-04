@@ -82,23 +82,32 @@ def get_subject_format(subject):
 
 
 def _escape_md(text):
-    """转义 Markdown 特殊字符，但保留 LaTeX 公式。"""
+    """转义 Markdown 特殊字符，但保留 LaTeX 公式。
+
+    策略：占位符用 NUL + 大写十六进制序号 + NUL，不含任何 Markdown 特殊字符，
+    转义循环（处理 _ * ` { } 等）不会破坏占位符，恢复时能精确匹配。
+    """
     if not text:
         return ""
-    # 保护 LaTeX 公式
+    _PH_HEAD = "\x00LX"  # 头标记（避免被 _ 转义：不用下划线）
+    _PH_TAIL = "XL\x00"  # 尾标记
     latex_blocks = []
+
     def save_latex(m):
+        idx = len(latex_blocks)
         latex_blocks.append(m.group(0))
-        return f"__LATEX_{len(latex_blocks) - 1}__"
+        return f"{_PH_HEAD}{idx:04X}{_PH_TAIL}"  # idx 用十六进制，纯数字+字母
+
     text = re.sub(r'\$\$.*?\$\$|\$[^$]+\$', save_latex, text, flags=re.DOTALL)
     # 转义 Markdown 特殊字符
     for char in ['\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|']:
         if char == '\\':
             continue  # 保留反斜杠用于 LaTeX
         text = text.replace(char, '\\' + char)
-    # 恢复 LaTeX 公式
+    # 恢复 LaTeX 公式（占位符不含任何 Markdown 特殊字符，不会被破坏）
     for i, latex in enumerate(latex_blocks):
-        text = text.replace(f"__LATEX_{i}__", latex)
+        ph = f"{_PH_HEAD}{i:04X}{_PH_TAIL}"
+        text = text.replace(ph, latex)
     return text
 
 
@@ -377,7 +386,11 @@ def _render_single_answer(question, prefix, fmt, base_url, include_solutions, in
 
 def generate_exam_html(exam, questions, subject="", base_url="", include_answers=True,
                        include_solutions=True, include_scoring=False):
-    """生成考试试卷的 HTML（用于 PNG 导出）。"""
+    """生成考试试卷的 HTML（用于 PNG 导出和预览）。
+
+    KaTeX 使用本地 vendor 路径 /static/vendor/katex/，避免 CDN 延迟，
+    确保预览 iframe 和 PNG 导出 iframe 快速加载。
+    """
     fmt = get_subject_format(subject)
     
     html_parts = ["""<!DOCTYPE html>
@@ -385,10 +398,10 @@ def generate_exam_html(exam, questions, subject="", base_url="", include_answers
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<!-- KaTeX for LaTeX rendering -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+<!-- KaTeX 本地托管，避免 CDN 延迟 -->
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+<script defer src="/static/vendor/katex/katex.min.js"></script>
+<script defer src="/static/vendor/katex/contrib/auto-render.min.js"
     onload="renderMathInElement(document.body, {
         delimiters: [
             {left: '$$', right: '$$', display: true},
@@ -478,16 +491,39 @@ hr { border: none; border-top: 2px solid #333; margin: 30px 0; }
 
 
 def _escape_html(text):
-    """转义 HTML 特殊字符，保留 LaTeX 公式。"""
+    """转义 HTML 特殊字符，保护 LaTeX 公式不被破坏。
+
+    策略：先提取所有 LaTeX 公式占位，再转义剩余文本的 HTML 特殊字符，
+    最后恢复 LaTeX 原文（KaTeX auto-render 会扫描 $...$ / $$...$$ 并渲染）。
+    """
     if not text:
         return ""
-    # 先转义基本 HTML 字符
+
+    # 保护 LaTeX 公式（$$...$$ 块级，$...$ 行内）
+    latex_blocks = []
+    _LATEX_PLACEHOLDER = "\x00LATEX_{0}\x00"
+
+    def _save_latex(m):
+        latex_blocks.append(m.group(0))
+        return _LATEX_PLACEHOLDER.format(len(latex_blocks) - 1)
+
+    # 先保护 $$...$$（块级），再保护 $...$（行内），避免嵌套冲突
+    text = re.sub(r'\$\$.*?\$\$', _save_latex, text, flags=re.DOTALL)
+    text = re.sub(r'(?<!\$)\$(?!\$)[^$\n]+\$', _save_latex, text)
+
+    # 转义基本 HTML 字符（LaTeX 占位符中的特殊字符不会被转义）
     text = (text.replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace('"', "&quot;"))
-    # 保留换行（转为 <br>）
+
+    # 换行转 <br>（仅在非 LaTeX 区域，LaTeX 占位符本身不含换行）
     text = text.replace("\n", "<br>\n")
+
+    # 恢复 LaTeX 原文
+    for i, latex in enumerate(latex_blocks):
+        text = text.replace(_LATEX_PLACEHOLDER.format(i), latex)
+
     return text
 
 

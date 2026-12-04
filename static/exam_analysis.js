@@ -63,7 +63,27 @@
             details.append(summary, solution); add.replaceWith(details);
           }
         }
-        if (solution) solution.textContent = item.solution || '';
+        if (solution) {
+          solution.textContent = item.solution || '';
+          // 触发 KaTeX 重新渲染（base.html 暴露 window.renderKatexIn）
+          if (typeof window.renderKatexIn === 'function') {
+            window.renderKatexIn(solution);
+          }
+        }
+        var answer = row.querySelector('.exam-answer-editable');
+        if (answer && item.answer) {
+          answer.textContent = item.answer;
+          if (typeof window.renderKatexIn === 'function') {
+            window.renderKatexIn(answer);
+          }
+        }
+        var stem = row.querySelector('.exam-stem-editable');
+        if (stem && item.stem && row.dataset.hasChildren !== 'true') {
+          stem.textContent = item.stem;
+          if (typeof window.renderKatexIn === 'function') {
+            window.renderKatexIn(stem);
+          }
+        }
         row.querySelectorAll('.exam-analysis-draft').forEach(function (draft) { draft.remove(); });
       } else if (item.status === 'needs_review' && item.suggestion && item.suggestion.solution) {
         var answer = row.querySelector('.exam-answer-editable');
