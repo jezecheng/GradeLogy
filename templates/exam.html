@@ -469,6 +469,250 @@
 </div>
 {% endif %}
 
+{# ---------- 批量导入小分表（新增） ---------- #}
+<div class="card" id="scorecard-section">
+  <h2>📥 批量导入小分表</h2>
+  <p class="muted small">上传 Excel/CSV 小分表（含姓名、准考证号、题号 1,2,3...N 的逐题分），系统自动匹配学生账号、入班，并为每位学生写入逐题小分和生成错题本（分数低于满分的知识点记为薄弱点）。</p>
+
+  <div id="scorecard-upload-area">
+    <input type="file" id="scorecard-file" accept=".xlsx,.xls,.csv" style="display:none">
+    <button type="button" class="btn" onclick="document.getElementById('scorecard-file').click()">📂 选择小分表文件</button>
+    <span id="scorecard-file-name" class="muted small" style="margin-left:10px"></span>
+    <button type="button" class="btn btn-primary" id="scorecard-parse-btn" disabled>🔍 开始解析</button>
+  </div>
+
+  <div id="scorecard-notes" style="margin-top:10px"></div>
+
+  <div id="scorecard-preview" style="display:none; margin-top:15px">
+    <h3>✅ 解析结果（确认后写入数据库）</h3>
+    <div id="scorecard-summary" class="muted small"></div>
+    <div style="overflow-x:auto; margin-top:8px">
+      <table id="scorecard-preview-table" class="data-table" style="font-size:13px">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div id="scorecard-fuzzy-panel" style="margin-top:12px; display:none">
+      <p style="color:#e67e22">⚠️ 存在模糊匹配，点击单元格选择正确的学生：</p>
+      <div id="scorecard-fuzzy-list"></div>
+    </div>
+
+    <div style="margin-top:15px; display:flex; gap:10px">
+      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入</button>
+      <button type="button" class="btn" onclick="document.getElementById('scorecard-preview').style.display='none'">取消</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const examId = {{ exam.id }};
+  let _parsedData = null;
+  let _fuzzyOverwrites = {};  // row_index → user_id（教师手动覆盖）
+
+  const fileInput = document.getElementById('scorecard-file');
+  const fileName = document.getElementById('scorecard-file-name');
+  const parseBtn = document.getElementById('scorecard-parse-btn');
+  const notesEl = document.getElementById('scorecard-notes');
+
+  fileInput.addEventListener('change', function(){
+    if (this.files.length) {
+      fileName.textContent = this.files[0].name;
+      parseBtn.disabled = false;
+    } else {
+      fileName.textContent = '';
+      parseBtn.disabled = true;
+    }
+  });
+
+  parseBtn.addEventListener('click', async function(){
+    const f = fileInput.files[0];
+    if (!f) return;
+    parseBtn.disabled = true;
+    parseBtn.textContent = '⏳ 解析中...';
+    notesEl.innerHTML = '';
+
+    const fd = new FormData();
+    fd.append('file', f);
+
+    try {
+      const resp = await fetch(`/exam/${examId}/scorecard/upload`, { method:'POST', body:fd });
+      const data = await resp.json();
+      if (!data.ok) {
+        notesEl.innerHTML = `<span style="color:#c0392b">❌ ${data.error || '解析失败'}</span>`;
+        return;
+      }
+
+      _parsedData = data;
+      // 显示 notes
+      notesEl.innerHTML = data.notes.map(n => `<div class="muted small">${n}</div>`).join('');
+
+      // 渲染预览表
+      renderPreview(data);
+    } catch(e) {
+      notesEl.innerHTML = `<span style="color:#c0392b">❌ 请求异常：${e.message}</span>`;
+    } finally {
+      parseBtn.disabled = false;
+      parseBtn.textContent = '🔍 开始解析';
+    }
+  });
+
+  function renderPreview(data){
+    const preview = document.getElementById('scorecard-preview');
+    const summary = document.getElementById('scorecard-summary');
+    const table = document.getElementById('scorecard-preview-table');
+    const thead = table.querySelector('thead');
+    const tbody = table.querySelector('tbody');
+
+    // summary
+    const s = data.match.summary;
+    summary.innerHTML = `
+      共 <b>${s.total}</b> 人 |
+      已匹配 <span style="color:#27ae60">${s.matched}</span> |
+      模糊待确认 <span style="color:#e67e22">${s.fuzzy}</span> |
+      自动创建 <span style="color:#2980b9">${s.new}</span> |
+      已缺考 ${data.rows.filter(r=>r.is_absent).length}
+    `;
+
+    // 表头
+    const qCols = data.question_columns.map(c=>c.num);
+    const maxQ = Math.max(...qCols, 0);
+    // 限制只显示前 15 个题号列，避免表太宽；总分数在姓名后面
+    const showCols = qCols.slice(0, 15);
+    const more = maxQ > 15 ? ` +${maxQ-15} 题省略` : '';
+
+    thead.innerHTML = `<tr>
+      <th>姓名</th><th>准考证号</th><th>总分</th><th>匹配</th>
+      ${showCols.map(n=>`<th style="min-width:30px">${n}</th>`).join('')}
+      ${more ? `<th class="muted small">${more}</th>` : ''}
+    </tr>`;
+
+    // 表体
+    tbody.innerHTML = '';
+    const itemsByRow = {};
+    data.match.items.forEach(it => itemsByRow[it.row_index] = it);
+
+    data.rows.forEach((row, i) => {
+      const item = itemsByRow[i] || {};
+      let statusBadge = '';
+      if (item.status === 'matched') {
+        statusBadge = `<span style="color:#27ae60">✅ 匹配</span>`;
+      } else if (item.status === 'fuzzy') {
+        statusBadge = `<span style="color:#e67e22;cursor:pointer" onclick="showFuzzy(${i})">⚠️ 模糊(${item.fuzzy_candidates.length})</span>`;
+      } else if (item.status === 'new') {
+        statusBadge = `<span style="color:#2980b9">🆕 新建 ${item.created_username}</span>`;
+      } else {
+        statusBadge = `<span style="color:#c0392b">❌ ${item.status || '未知'}</span>`;
+      }
+
+      const qCells = showCols.map(n => {
+        const v = row.per_question[String(n)];
+        if (v === undefined) return `<td class="muted">-</td>`;
+        return `<td>${v}</td>`;
+      }).join('');
+
+      const tr = document.createElement('tr');
+      tr.className = row.is_absent ? 'muted' : '';
+      tr.innerHTML = `<td>${row.name}</td>
+        <td>${row.student_no || '-'}</td>
+        <td>${row.total_score ?? '-'}${row.is_absent?' (缺考)':''}</td>
+        <td>${statusBadge}</td>
+        ${qCells}`;
+      tbody.appendChild(tr);
+    });
+
+    // 渲染 fuzzy 列表面板
+    const fuzzyPanel = document.getElementById('scorecard-fuzzy-panel');
+    const fuzzyList = document.getElementById('scorecard-fuzzy-list');
+    const fuzzyItems = data.match.items.filter(it => it.status === 'fuzzy');
+    if (fuzzyItems.length) {
+      fuzzyPanel.style.display = 'block';
+      fuzzyList.innerHTML = fuzzyItems.map(it => {
+        const opts = it.fuzzy_candidates.map(c =>
+          `<label style="margin-right:10px"><input type="radio" name="fuzzy_${it.row_index}" value="${c.user_id}"> ${c.name} <small>(${c.student_no||''} score=${c.score})</small></label>`
+        ).join('');
+        return `<div style="margin:6px 0">
+          <b>${it.row_index+1}. ${it.name}</b>：${opts}
+          <button type="button" class="btn" style="padding:2px 8px;font-size:12px;margin-left:6px" onclick="confirmFuzzy(${it.row_index})">确认</button>
+        </div>`;
+      }).join('');
+    } else {
+      fuzzyPanel.style.display = 'none';
+    }
+
+    preview.style.display = 'block';
+  }
+
+  window.showFuzzy = function(rowIdx){
+    document.querySelectorAll('input[name^="fuzzy_"]').forEach(()=>{});
+    const el = document.querySelector(`input[name="fuzzy_${rowIdx}"]`);
+    if (el) el.focus();
+  };
+
+  window.confirmFuzzy = function(rowIdx){
+    const sel = document.querySelector(`input[name="fuzzy_${rowIdx}"]:checked`);
+    if (!sel) { alert('请选择一个学生'); return; }
+    _fuzzyOverwrites[rowIdx] = parseInt(sel.value);
+    // 给行打个绿色勾
+    const fuzzyPanel = document.getElementById('scorecard-fuzzy-panel');
+    const label = document.querySelector(`input[name="fuzzy_${rowIdx}"]`).closest('div');
+    label.innerHTML += ' ✅ 已确认';
+  };
+
+  document.getElementById('scorecard-commit-btn').addEventListener('click', async function(){
+    if (!_parsedData) return;
+    const btn = this;
+    btn.disabled = true;
+    btn.textContent = '⏳ 写入中...';
+
+    // 构建 match_items（包含 fuzzy 的覆盖）
+    const matchItems = [];
+    _parsedData.match.items.forEach(it => {
+      const ri = it.row_index;
+      if (_fuzzyOverwrites[ri]) {
+        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: _fuzzyOverwrites[ri] });
+      } else if (it.status === 'fuzzy') {
+        // 模糊但没手动确认 → 用最高分候选（commit 端会自动按 fuzzy_candidates[0] 匹配）
+        if (it.fuzzy_candidates && it.fuzzy_candidates[0]) {
+          matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: it.fuzzy_candidates[0].user_id });
+        }
+      }
+    });
+
+    const payload = {
+      filename: _parsedData.filename,
+      rows: _parsedData.rows,
+      match_items: matchItems,
+    };
+
+    try {
+      const resp = await fetch(`/exam/${examId}/scorecard/commit`, {
+        method:'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        alert('导入失败: ' + (data.error || '未知错误'));
+        btn.disabled = false; btn.textContent = '✅ 确认导入';
+        return;
+      }
+
+      let msg = `✅ 成功导入 ${data.written} 名学生成绩`;
+      if (data.wrong_points > 0) msg += `，其中 ${data.wrong_points} 人已自动写入错题本`;
+      alert(msg + '\n\n页面即将刷新...');
+      location.reload();
+    } catch(e) {
+      alert('请求异常: ' + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✅ 确认导入';
+    }
+  });
+})();
+</script>
+
 {# ---------- 成绩录入（原有功能） ---------- #}
 <div class="card">
   <h2>成绩录入（{{ rows|length }} 名学生）</h2>

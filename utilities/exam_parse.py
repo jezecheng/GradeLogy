@@ -539,6 +539,60 @@ def merge_answers_to_questions(questions, answers_dict):
     return questions
 
 
+def build_source_no_map(questions):
+    """从 scope_candidates 构建「小分表题号 → scope key」的一一映射。
+
+    小分表的题号列通常是 1,2,3,...67 的连续数字，对应每道小题的 source_no 字段。
+    此函数遍历 scope 中的所有母题和子题，把 source_no（题号）→ key 的映射关系
+    整理成扁平字典，供后续小分表导入时直接查表。
+
+    Args:
+        questions: exam_scope_parse 返回的 scope_candidates 列表
+
+    Returns:
+        dict: {题号(int): {"key": str, "parent_no": str, "parent_hint": str,
+                           "sub_hint": str, "needs_image": bool, "is_listening": bool}}
+    """
+    import json as _json
+
+    def _is_listening(parent_hint, parent_stem=""):
+        text = f"{parent_hint} {parent_stem}"
+        return "听" in text or "listen" in text.lower() or "listening" in text.lower()
+
+    mapping = {}
+    for parent in questions or []:
+        p_no = str(parent.get("no", ""))
+        p_hint = parent.get("hint", "")
+        p_stem = parent.get("stem", "")
+        listening = _is_listening(p_hint, p_stem)
+
+        subs = parent.get("subquestions") or []
+        if subs:
+            for sub in subs:
+                sn = sub.get("source_no")
+                if sn and str(sn).isdigit():
+                    mapping[int(sn)] = {
+                        "key": sub["key"],
+                        "parent_no": p_no,
+                        "parent_hint": p_hint,
+                        "sub_hint": sub.get("hint", ""),
+                        "needs_image": bool(sub.get("needs_image", False)),
+                        "is_listening": listening,
+                    }
+        else:
+            sn = parent.get("source_no")
+            if sn and str(sn).isdigit():
+                mapping[int(sn)] = {
+                    "key": parent["key"],
+                    "parent_no": p_no,
+                    "parent_hint": p_hint,
+                    "sub_hint": "(独立题)",
+                    "needs_image": bool(parent.get("needs_image", False)),
+                    "is_listening": listening,
+                }
+    return mapping
+
+
 # ---------------------------------------------------------------------------
 # 单题重新生成元数据 prompt
 # ---------------------------------------------------------------------------

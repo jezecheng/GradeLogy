@@ -38,6 +38,7 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from markupsafe import Markup
 from werkzeug.routing import BaseConverter, ValidationError
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename as _secure_filename
 from werkzeug.local import LocalProxy
 
 import ai_routes
@@ -3914,6 +3915,16 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         return
     tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项；文字已可查看，继续并行提取答案与配图")
 
+    # 保存 source_no_map（小分表题号 → scope key 映射），用于后续小分表导入
+    try:
+        from utilities.exam_parse import build_source_no_map
+        _sn_map = build_source_no_map(questions)
+        database.execute("UPDATE exams SET source_no_map=? WHERE id=?",
+                         (json.dumps(_sn_map, ensure_ascii=False), eid))
+        database.commit()
+    except Exception:
+        pass  # 非关键路径，失败不影响主流程
+
     # scope 完成后，answers / stem_images / answer_images 三者互不依赖，并行执行
     # --------------------------------------------------------------------------
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -4250,6 +4261,242 @@ def exam_detail(eid):
                            candidates=candidates, scope_items=scope_items, parse_operation=parse_operation,
                            image_stats=_exam_image_counts(candidates),
                            image_threshold=cfg.get("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE"))
+
+
+# ---------------------------------------------------------------------------
+# 考试小分表导入（上传 → 预览 → commit）
+# ---------------------------------------------------------------------------
+
+@_routes.route("/exam/<int:eid>/scorecard/upload", methods=["POST"])
+@role_required("teacher")
+def exam_scorecard_upload(eid):
+    """上传小分表文件，解析后返回预览（不写库）。"""
+    db = get_db()
+    exam = own_exam(eid)
+
+    file = request.files.get("file")
+    if not file or not file.filename:
+        return jsonify({"ok": False, "error": "未选择文件"})
+
+    filename = _secure_filename(file.filename)
+    allowed = (".xlsx", ".xls", ".csv")
+    if not filename.lower().endswith(allowed):
+        return jsonify({"ok": False, "error": f"仅支持 {allowed}"})
+
+    # 保存到上传目录（临时）
+    import os as _os, time as _time
+    safe_name = f"scorecard_{eid}_{_time.strftime('%Y%m%d_%H%M%S')}_{filename}"
+    save_path = _os.path.join(_upload_dir(), safe_name)
+    file.save(save_path)
+
+    # 解析
+    try:
+        from utilities.exam_import import parse_scorecard, match_or_create_students
+        parsed = parse_scorecard(save_path)
+        if parsed.notes:
+            notes_html = "; ".join(parsed.notes)
+        else:
+            notes_html = "解析完成"
+
+        # 学生匹配预览
+        match_result = match_or_create_students(db, exam["course_id"], parsed.rows, commit=False)
+
+        # 读取 source_no_map 方便前端展示题号→key 映射
+        try:
+            sn_map = _json.loads(exam.get("source_no_map") or "{}")
+        except (TypeError, ValueError):
+            sn_map = {}
+
+        return jsonify({
+            "ok": True,
+            "filename": safe_name,
+            "notes": parsed.notes,
+            "question_columns": [{"col": c, "num": n} for c, n in parsed.question_columns],
+            "rows": [
+                {
+                    "name": r.student_name,
+                    "student_no": r.student_no,
+                    "total_score": r.total_score,
+                    "is_absent": r.is_absent,
+                    "per_question": r.per_question,
+                }
+                for r in parsed.rows
+            ],
+            "match": match_result,
+            "source_no_map": sn_map,
+            "exam": {
+                "id": exam["id"],
+                "title": exam["title"],
+                "course_id": exam["course_id"],
+                "full_score": exam.get("full_score") or 100,
+            },
+        })
+    except Exception as exc:
+        log.exception("小分表解析失败")
+        return jsonify({"ok": False, "error": f"解析失败：{exc}"})
+
+
+@_routes.route("/exam/<int:eid>/scorecard/commit", methods=["POST"])
+@role_required("teacher")
+def exam_scorecard_commit(eid):
+    """确认导入：写 exam_scores + 入班 + 生成错题本。
+
+    前端 POST JSON:
+      {
+        "filename": "scorecard_xxx.xlsx",
+        "rows": [{name, student_no, total_score, is_absent, per_question}],
+        "match_items": [{row_index, status, user_id, new_user_id?, created_username?}]
+      }
+    """
+    db = get_db()
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+
+    payload = request.get_json(force=True)
+    rows_in = payload.get("rows", [])
+    match_items = payload.get("match_items", [])
+
+    if not rows_in:
+        return jsonify({"ok": False, "error": "没有可导入的学生行"})
+
+    # --- 读取 scope 数据 ---
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    try:
+        sn_map = _json.loads(exam.get("source_no_map") or "{}")
+    except (TypeError, ValueError):
+        sn_map = {}
+
+    exam_full_score = exam.get("full_score") or 100.0
+    subject = course.get("subject") or ""
+
+    # --- 处理 fuzzy 确认 & 自动创建 ---
+    from utilities.exam_import import match_or_create_students as _match_or_create
+
+    # 先把前端传来的 rows 转为 ScoreRow 对象列表再调用 match_or_create
+    # 但更简单的方式：前端确认后直接传最终结果，我们只需要处理 "new" 状态的自动创建
+    from utilities.exam_import import ScoreRow
+    score_rows = [ScoreRow(
+        student_name=r.get("name", ""),
+        student_no=r.get("student_no", ""),
+        total_score=r.get("total_score"),
+        is_absent=r.get("is_absent", False),
+        per_question=r.get("per_question", {}),
+    ) for r in rows_in]
+
+    # 只对需要 commit 的行执行 match_or_create（新学生创建 + 入班）
+    match_result = _match_or_create(db, exam["course_id"], score_rows, commit=True)
+
+    # 构建 row_index → user_id 的映射
+    row_user_map = {}
+    for item in match_result["items"]:
+        row_user_map[item["row_index"]] = item.get("user_id")
+
+    # 对前端传来的 fuzzy overwrite 做覆盖（如果教师手动选了不同的候选）
+    for mi in match_items:
+        ri = mi.get("row_index")
+        if mi.get("status") == "fuzzy_confirmed" and mi.get("user_id"):
+            row_user_map[ri] = mi["user_id"]
+
+    # --- 写 exam_scores ---
+    written_count = 0
+    wrong_points_summary = []
+
+    for ri, row in enumerate(score_rows):
+        user_id = row_user_map.get(ri)
+        if not user_id:
+            continue  # 没匹配到，跳过
+
+        status = "absent" if row.is_absent else "recorded"
+        score_total = row.total_score
+        score_json = _json.dumps({
+            "total": score_total,
+            "per": row.per_question,
+        }, ensure_ascii=False)
+
+        comment_text = f"小分表导入: 总分 {score_total}" if score_total is not None else "小分表导入"
+
+        db.execute(
+            "INSERT INTO exam_scores(exam_id, student_id, score, comment, status, "
+            "per_question_scores, scorecard_file) VALUES(?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(exam_id, student_id) DO UPDATE SET "
+            "score=excluded.score, comment=excluded.comment, status=excluded.status, "
+            "per_question_scores=excluded.per_question_scores, updated_at=CURRENT_TIMESTAMP",
+            (eid, user_id, str(score_total) if score_total is not None else "",
+             comment_text, status, score_json, payload.get("filename", "")),
+        )
+
+        # --- 生成错题本（仅非缺考）---
+        if not row.is_absent and row.per_question:
+            try:
+                from utilities.exam_wrong import generate_wrong_points_from_scorecard
+                wp = generate_wrong_points_from_scorecard(
+                    database=db,
+                    exam_id=eid,
+                    course_id=exam["course_id"],
+                    student_id=user_id,
+                    per_question_scores=row.per_question,
+                    source_no_map=sn_map,
+                    scope_candidates=candidates,
+                    exam_full_score=exam_full_score,
+                    subject=subject,
+                )
+                if wp["wrong"] + wp["partial"] > 0:
+                    wrong_points_summary.append({
+                        "student_id": user_id,
+                        "wrong": wp["wrong"],
+                        "partial": wp["partial"],
+                        "tags": list(set(wp["tags_written"])),
+                    })
+            except Exception as exc:
+                log.warning("错题本生成失败 student=%s: %s", user_id, exc)
+
+        written_count += 1
+
+    db.commit()
+
+    return jsonify({
+        "ok": True,
+        "written": written_count,
+        "summary": match_result["summary"],
+        "wrong_points": len(wrong_points_summary),
+        "details": wrong_points_summary[:50],  # 最多 50 条，避免返回太大
+    })
+
+
+@_routes.route("/exam/<int:eid>/scorecard/check", methods=["GET"])
+@role_required("teacher")
+def exam_scorecard_check(eid):
+    """获取当前考试已有的 exam_scores 摘要（用于前端展示哪些学生已有成绩）。"""
+    db = get_db()
+    exam = own_exam(eid)
+
+    rows = db.execute("""
+        SELECT es.student_id, es.score, es.status, es.per_question_scores,
+               u.display_name, u.student_no
+        FROM exam_scores es JOIN users u ON es.student_id = u.id
+        WHERE es.exam_id = ?
+        ORDER BY u.display_name
+    """, (eid,)).fetchall()
+
+    return jsonify({
+        "ok": True,
+        "count": len(rows),
+        "rows": [
+            {
+                "student_id": r["student_id"],
+                "name": r["display_name"],
+                "student_no": r["student_no"],
+                "score": r["score"],
+                "status": r["status"],
+                "per_question_scores": _json.loads(r["per_question_scores"] or "{}"),
+            }
+            for r in rows
+        ],
+    })
+
 
 
 @_routes.route("/exam/<int:eid>/scores", methods=["POST"])

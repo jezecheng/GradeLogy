@@ -611,6 +611,16 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.execute("ALTER TABLE exam_scores ADD COLUMN grading_report TEXT DEFAULT ''")
     if "grading_status" not in exam_score_cols:
         con.execute("ALTER TABLE exam_scores ADD COLUMN grading_status TEXT DEFAULT ''")
+    # 轻量迁移：考试题目 scope 结构里的题号映射（source_no → key），用于小分表导入
+    exam_cols = {r[1] for r in con.execute("PRAGMA table_info(exams)")}
+    if "source_no_map" not in exam_cols:
+        con.execute("ALTER TABLE exams ADD COLUMN source_no_map TEXT DEFAULT ''")
+    # 轻量迁移：考试级逐题小分（小分表导入后写入，JSON：{"total":134, "per":{"1":1, "2":1, ...}}）
+    if "per_question_scores" not in exam_score_cols:
+        con.execute("ALTER TABLE exam_scores ADD COLUMN per_question_scores TEXT DEFAULT ''")
+    # 轻量迁移：小分表文件名，记录这次导入的来源，方便追溯
+    if "scorecard_file" not in exam_score_cols:
+        con.execute("ALTER TABLE exam_scores ADD COLUMN scorecard_file TEXT DEFAULT ''")
     # 轻量迁移：早期版本没有 page_no 列
     qcols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
     if "page_no" not in qcols:
