@@ -6,7 +6,15 @@
   <h2>新建课程</h2>
   <form method="post" action="{{ url_for('course_create') }}" class="stack-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>课程名称<input name="name" placeholder="如：高二（1）班化学" required></label>
+    <label>课程名称<input name="name" placeholder="如：九年级（1）班物理" required></label>
+    <label>学科 <span class="required">*</span>
+      <select name="subject" required>
+        <option value="">-- 请选择学科 --</option>
+        {% for subj in available_subjects %}
+        <option value="{{ subj }}">{{ subj }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <label>简介（可选）<textarea name="description" rows="3"></textarea></label>
     <div class="modal-actions"><button type="button" class="ghost" data-ui-close>取消</button><button type="submit">创建课程</button></div>
   </form>
@@ -17,7 +25,7 @@
   {% for c in courses %}
   <div class="card course-card">
     <h3><a href="{{ url_for('course_detail', cid=c.id) }}#course-lectures">{{ c.name }}</a></h3>
-    <p class="muted">{{ c.description or '暂无简介' }}</p>
+    <p class="muted"><span class="subject-tag">{{ c.subject or '未设置学科' }}</span> · {{ c.description or '暂无简介' }}</p>
     <p class="muted">{{ c.n_students }} 名学生 · {{ c.n_lectures }} 个讲次 · {{ c.n_exams }} 场考试{% if c.n_teachers > 1 %} · {{ c.n_teachers }} 位老师共同管理{% endif %}</p>
     {% set todo = work.get(c.id, {}) %}
     <a class="course-todo" href="{{ url_for('course_detail', cid=c.id) }}#course-lectures">待批阅 {{ todo.get('pending', 0) }} 份 · 待人工复核 {{ todo.get('review', 0) }} 份{% if todo.get('running') %} · 处理中 {{ todo.running }} 份{% endif %}</a>

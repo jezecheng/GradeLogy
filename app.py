@@ -1505,6 +1505,7 @@ def is_course_owner(course):
 @_routes.route("/courses")
 @role_required("teacher")
 def courses():
+    from utilities.prompts_subjects import supported_subjects
     scope = "" if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else (
         "JOIN course_teachers ct ON ct.course_id=c.id AND ct.teacher_id=?")
     params = () if not scope else (g.user["id"],)
@@ -1519,21 +1520,28 @@ def courses():
         FROM courses c {scope}
         ORDER BY c.id DESC""", (g.user["id"], *params)).fetchall()
     work = workload(get_db(), [row["id"] for row in rows])
-    return render_template("courses.html", courses=rows, work=work)
+    return render_template("courses.html", courses=rows, work=work,
+                           available_subjects=supported_subjects())
 
 
 @_routes.route("/course/create", methods=["POST"])
 @role_required("teacher")
 def course_create():
     name = request.form.get("name", "").strip()
-    if name:
-        db = get_db()
-        cid = db.execute("INSERT INTO courses(name,description,teacher_id) VALUES(?,?,?)",
-                         (name, request.form.get("description", "").strip(),
-                          g.user["id"])).lastrowid
-        db.execute("INSERT OR IGNORE INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
-                   (cid, g.user["id"]))
-        db.commit()
+    subject = request.form.get("subject", "").strip()
+    if not name:
+        flash("课程名称不能为空")
+        return redirect(url_for("courses"))
+    if not subject:
+        flash("请选择学科")
+        return redirect(url_for("courses"))
+    db = get_db()
+    cid = db.execute("INSERT INTO courses(name,subject,description,teacher_id) VALUES(?,?,?,?)",
+                     (name, subject, request.form.get("description", "").strip(),
+                      g.user["id"])).lastrowid
+    db.execute("INSERT OR IGNORE INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
+               (cid, g.user["id"]))
+    db.commit()
     return redirect(url_for("courses"))
 
 

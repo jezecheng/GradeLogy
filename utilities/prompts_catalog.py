@@ -100,6 +100,62 @@ def _get_grading_prompt(name):
         return f"[提示词加载失败: {e}]"
 
 
+def _get_exam_prompt_with_subject(name, subject=None):
+    """获取考试提示词，附加学科特定规则。"""
+    try:
+        # 获取基础提示词
+        base_prompt = _get_exam_prompt(name)
+        if base_prompt.startswith("["):
+            return base_prompt  # 加载失败
+        
+        # 获取学科特定规则
+        from .prompts_subjects import get_subject_variant, DEFAULT_SUBJECT
+        actual_subject = subject or DEFAULT_SUBJECT
+        variant = get_subject_variant(actual_subject)
+        
+        # 附加学科规则（如果有）
+        exam_rules = variant.get("exam_analysis_rules", "")
+        if exam_rules and name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
+            # 在规则 8 之前插入学科规则
+            if "8. 数学式" in base_prompt:
+                base_prompt = base_prompt.replace(
+                    "8. 数学式",
+                    f"{exam_rules}\n\n8. 数学式"
+                )
+            elif "数学式、化学式使用" in base_prompt:
+                base_prompt = base_prompt.replace(
+                    "数学式、化学式使用",
+                    f"{exam_rules}\n\n数学式、化学式使用"
+                )
+        
+        return base_prompt
+    except Exception as e:
+        return f"[提示词加载失败: {e}]"
+
+
+def _get_grading_prompt_with_subject(name, subject=None):
+    """获取考试批改提示词，附加学科特定规则。"""
+    try:
+        base_prompt = _get_grading_prompt(name)
+        if base_prompt.startswith("["):
+            return base_prompt  # 加载失败
+        
+        # 获取学科特定规则
+        from .prompts_subjects import get_subject_variant, DEFAULT_SUBJECT
+        actual_subject = subject or DEFAULT_SUBJECT
+        variant = get_subject_variant(actual_subject)
+        
+        # 附加学科规则（如果有）
+        grading_rules = variant.get("exam_grading_rules", "")
+        if grading_rules and name in ("GRADE_QUESTION_PROMPT", "BATCH_GRADE_PROMPT"):
+            # 在提示词末尾添加学科专项检查
+            base_prompt = base_prompt.rstrip() + f"\n\n{grading_rules}"
+        
+        return base_prompt
+    except Exception as e:
+        return f"[提示词加载失败: {e}]"
+
+
 # ---------------------------------------------------------------------------
 # 提示词目录定义
 # ---------------------------------------------------------------------------
@@ -176,8 +232,8 @@ PROMPT_CATALOG = [
         "name": "题目分析提示词",
         "description": "分析题目难度、生成解题步骤、知识点标签、审视标准答案时使用",
         "category": "考试",
-        "has_subject_variant": False,
-        "builder": lambda subject=None: _get_exam_prompt("ANALYSIS_PROMPT"),
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_exam_prompt_with_subject("ANALYSIS_PROMPT", subject),
     },
     {
         "key": "image_match_prompt",
@@ -316,16 +372,16 @@ PROMPT_CATALOG = [
         "name": "单题批改提示词",
         "description": "对照标准答案批改单道题目并生成详细点评",
         "category": "考试",
-        "has_subject_variant": False,
-        "builder": lambda subject=None: _get_grading_prompt("GRADE_QUESTION_PROMPT"),
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_grading_prompt_with_subject("GRADE_QUESTION_PROMPT", subject),
     },
     {
         "key": "exam_grading_batch_grade",
         "name": "批量批改提示词",
         "description": "一次批改多道题目，生成评分和整体评价",
         "category": "考试",
-        "has_subject_variant": False,
-        "builder": lambda subject=None: _get_grading_prompt("BATCH_GRADE_PROMPT"),
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_grading_prompt_with_subject("BATCH_GRADE_PROMPT", subject),
     },
     # 考试分析（批量版本）
     {
@@ -333,8 +389,8 @@ PROMPT_CATALOG = [
         "name": "批量分析提示词",
         "description": "一次分析母题下所有小题的难度、解题步骤和知识点",
         "category": "考试",
-        "has_subject_variant": False,
-        "builder": lambda subject=None: _get_exam_prompt("BATCH_ANALYSIS_PROMPT"),
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_exam_prompt_with_subject("BATCH_ANALYSIS_PROMPT", subject),
     },
 ]
 

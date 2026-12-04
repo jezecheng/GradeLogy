@@ -36,6 +36,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
 CREATE TABLE IF NOT EXISTS courses(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '初中物理',
   description TEXT DEFAULT '',
   teacher_id INTEGER NOT NULL REFERENCES users(id),
   grade_prompt_id INTEGER DEFAULT 0,
@@ -672,6 +673,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 轻量迁移：课程默认的化学计算题合理误差百分比（0 表示使用系统默认 2%）
     if "calc_tolerance" not in ccols:
         con.execute("ALTER TABLE courses ADD COLUMN calc_tolerance REAL DEFAULT 0")
+    # 轻量迁移：课程必须指定学科，默认为初中物理（向后兼容）
+    if "subject" not in ccols:
+        con.execute("ALTER TABLE courses ADD COLUMN subject TEXT NOT NULL DEFAULT '初中物理'")
     # 轻量迁移：薄弱点记录「状态设定时所在的讲次」，用于区分同一讲重批与后续新讲次
     wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
     if wcols and "status_lecture_id" not in wcols:
