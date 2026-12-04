@@ -173,7 +173,10 @@
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('course_detail', cid=course.id) }}">← 返回 {{ course.name }}</a>
 </nav>
-<h1>{{ exam.title }}</h1>
+<div class="exam-header">
+  <h1>{{ exam.title }}</h1>
+  <button type="button" class="btn small ghost" data-dialog-open="exam-edit-dialog" title="编辑考试信息">✏️ 编辑</button>
+</div>
 <p class="muted">
   {{ course.name }}
   {% if exam.exam_date %} · {{ exam.exam_date }}{% endif %}
@@ -1630,4 +1633,47 @@
   })();
 })();
 </script>
+
+{# exam-header 里的"编辑"按钮打开弹窗 #}
+<script>
+(function () {
+  var btn = document.querySelector('[data-dialog-open="exam-edit-dialog"]');
+  var dlg = document.getElementById('exam-edit-dialog');
+  if (btn && dlg) {
+    btn.addEventListener('click', function () {
+      dlg.showModal();
+      var first = dlg.querySelector('input:not([type=hidden])');
+      if (first) first.focus();
+    });
+    dlg.querySelectorAll('[data-dialog-close]').forEach(function (b) {
+      b.addEventListener('click', function () { dlg.close(); });
+    });
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+  }
+})();
+</script>
+
+{# ---------- 编辑考试主数据弹窗 ---------- #}
+<dialog id="exam-edit-dialog" class="modal">
+  <form method="post" action="{{ url_for('exam_edit', eid=exam.id) }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <h2>编辑考试信息</h2>
+    <label>考试名称
+      <input name="title" value="{{ exam.title }}" required autofocus>
+    </label>
+    <label>考试日期
+      <input name="exam_date" type="date" value="{{ exam.exam_date or '' }}">
+    </label>
+    <label>满分
+      <input name="full_score" type="number" step="0.5" min="0" value="{{ exam.full_score }}">
+    </label>
+    <label>说明
+      <textarea name="description" rows="2" placeholder="范围、形式等">{{ exam.description or '' }}</textarea>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-dialog-close>取消</button>
+      <button type="submit">保存</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

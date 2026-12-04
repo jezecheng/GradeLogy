@@ -2,22 +2,79 @@
 {% block title %}学科知识图谱{% endblock %}
 {% block content %}
 <style>
-.kg-group { margin-bottom: 18px; }
-.kg-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 12px 2px; border-bottom: 1px solid #eef0f3; }
-.kg-row:last-child { border-bottom: 0; }
-.kg-name { font-weight: 600; font-size: 15px; }
-.kg-name a { color: inherit; text-decoration: none; }
-.kg-name a:hover { color: #1456f0; }
-.kg-meta { color: #6b7280; font-size: 13px; }
-.kg-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.subject-badge { background: #eef2ff; color: #1456f0; border-radius: 999px;
-  padding: 2px 10px; font-size: 12px; }
+.card-head h1 { font-size: 20px; }
+
+/* Tile 网格 */
+.kg-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  margin-top: 8px;
+}
+.kg-tile {
+  padding: 16px;
+  border: 1px solid #e6e8ec;
+  border-radius: 10px;
+  background: #fff;
+  transition: box-shadow .15s, transform .15s, border-color .15s;
+  text-decoration: none;
+  color: inherit;
+  display: block;
+}
+.kg-tile:hover {
+  box-shadow: 0 2px 10px rgba(20,86,240,.10);
+  border-color: #c5d5f7;
+  transform: translateY(-1px);
+}
+.kg-tile-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+}
+.kg-tile-title {
+  font-weight: 600; font-size: 15px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1; min-width: 0;
+}
+.kg-tile-subject {
+  background: #eef2ff; color: #1456f0; border-radius: 999px;
+  padding: 1px 9px; font-size: 11px; font-weight: 500; white-space: nowrap;
+  flex-shrink: 0;
+}
+.kg-tile-grade {
+  color: #6b7280; font-size: 12px; margin-bottom: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.kg-tile-desc {
+  color: #6b7280; font-size: 12.5px; line-height: 1.55;
+  margin-bottom: 10px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 39px;
+}
+.kg-tile-stats {
+  display: flex; flex-wrap: wrap; gap: 4px 10px;
+  color: #6b7280; font-size: 11.5px;
+}
+.kg-tile-stats span { white-space: nowrap; }
+.kg-tile-footer {
+  margin-top: 10px; padding-top: 8px;
+  border-top: 1px dashed #eef0f3;
+  color: #9ca3af; font-size: 11px;
+}
+
+/* 按学科分组的章节标题 */
+.kg-section-title {
+  margin: 18px 0 4px;
+  font-size: 13px; font-weight: 600; color: #374151;
+  display: flex; align-items: center; gap: 8px;
+}
+.kg-section-title::before {
+  content: ''; width: 3px; height: 14px; background: #1456f0; border-radius: 2px;
+}
 </style>
 
 <div class="card-head">
   <h1>学科知识图谱</h1>
-  <div class="kg-actions">
+  <div style="display:flex;gap:8px;">
     <button type="button" class="ghost small" data-dialog-open="kg-import">导入迁移包</button>
     <button type="button" class="small" data-dialog-open="kg-create">＋ 新建图谱</button>
   </div>
@@ -27,8 +84,7 @@
   图谱按学科共享：所有老师可查看，创建者与管理员可上传资料或删除。
 </p>
 <p class="muted small">
-  原始资料保存在 <code>uploads/kg/</code>，图谱数据保存在数据库内，二者都会进入系统备份包。
-  也可以通过完整迁移包在不同 GradeLogy 实例之间单独迁移。
+  也可以通过完整迁移包在不同 GradeLogy 实例之间单独迁移；系统内置了 11 学科的 K12 知识图谱。
 </p>
 
 <dialog id="kg-import" class="modal">
@@ -84,19 +140,23 @@
 {% endif %}
 
 {% for subject, items in graphs|groupby('subject') %}
-<div class="card">
-  <div class="card-head">
-    <h2><span class="subject-badge">{{ subject }}</span></h2>
-  </div>
+<div class="kg-section-title">{{ subject }}</div>
+<div class="kg-tiles">
   {% for g in items %}
-  <div class="kg-row">
-    <span class="kg-name">
-      <a href="{{ url_for('knowledge_graph_detail', gid=g.id) }}">{{ g.name }}</a>
-    </span>
-    {% if g.grade_level %}<span class="kg-meta">{{ g.grade_level }}</span>{% endif %}
-    <span class="kg-meta">{{ g.n_materials }} 份资料 · {{ g.n_nodes }} 个概念 · {{ g.n_edges }} 条关系</span>
-    <span class="kg-meta">更新于 {{ g.updated_at|localtime }}</span>
-  </div>
+  <a class="kg-tile" href="{{ url_for('knowledge_graph_detail', gid=g.id) }}">
+    <div class="kg-tile-head">
+      <div class="kg-tile-title">{{ g.name }}</div>
+      <span class="kg-tile-subject">{{ subject }}</span>
+    </div>
+    {% if g.grade_level %}<div class="kg-tile-grade">{{ g.grade_level }}</div>{% endif %}
+    <div class="kg-tile-desc">{{ (g.description or '点击进入图谱详情，查看概念、关系与资料') }}</div>
+    <div class="kg-tile-stats">
+      <span>📘 {{ g.n_materials }} 资料</span>
+      <span>🔬 {{ g.n_nodes }} 概念</span>
+      <span>🔗 {{ g.n_edges }} 关系</span>
+    </div>
+    <div class="kg-tile-footer">更新于 {{ g.updated_at|localtime }}</div>
+  </a>
   {% endfor %}
 </div>
 {% endfor %}
@@ -116,7 +176,6 @@
     dlg.querySelectorAll('[data-dialog-close]').forEach(function (btn) {
       btn.addEventListener('click', function () { dlg.close(); });
     });
-    // 点击遮罩区域关闭：命中 dialog 本身而非其内部表单
     dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
   });
 })();
