@@ -13,9 +13,14 @@ import io
 import json
 import os
 import hashlib
+import logging
 from PIL import Image, ImageFilter, ImageEnhance
 
+import numpy as np
+
 from utilities import llm
+
+logger = logging.getLogger(__name__)
 
 
 # —— 图像预处理：消除批改痕迹 ——
@@ -80,6 +85,341 @@ def enhance_handwriting(images):
         result.append(img)
     
     return result
+
+
+# —— 答卷版面预扫描 + 切分 ——
+
+def _detect_center_column(gray_arr):
+    """在灰度图上找"左右栏中缝"（白色竖直通道）。
+
+    原理：整张答卷的黑色像素密度分布沿 x 轴有明显的双峰
+    （左栏内容区 + 右栏内容区），中间夹着一段密度极低的白色通道。
+
+    关键修正：先锁定"有效内容区"（排除左右装订边的大片空白），
+    然后在内容范围内找白色通道，选最宽的那个。
+
+    Returns:
+        tuple|None: (mid_x, content_left_end, content_right_start)
+        找不到中缝时返回 None
+    """
+    h, w = gray_arr.shape
+    mask = gray_arr < 90  # 黑色印刷体阈值
+    col_density = mask.sum(axis=0) / h
+
+    # 1. 找有效内容区边界（装订边空白 → 有实际内容的过渡点）
+    # 内容左边界：从左往右，密度首次连续超过 threshold 的位置
+    # 内容右边界：从右往左，密度首次连续超过 threshold 的位置
+    threshold = 0.008
+    run_len = 10  # 连续 N 列都超过才确认
+
+    content_left = None
+    for x in range(w):
+        if col_density[x] > threshold:
+            # 检查接下来 run_len 列都 > threshold
+            if x + run_len < w and all(col_density[x:x+run_len] > threshold):
+                content_left = x
+                break
+
+    content_right = None
+    for x in range(w - 1, -1, -1):
+        if col_density[x] > threshold:
+            if x - run_len >= 0 and all(col_density[x-run_len+1:x+1] > threshold):
+                content_right = x
+                break
+
+    if content_left is None or content_right is None or content_right - content_left < 100:
+        return None  # 内容区太窄或没找到
+
+    # 2. 在内容区内部找白色通道（连续低密度列）
+    #    排除掉内容区的左右边界各 10px，避免边界噪声
+    search_start = content_left + 20
+    search_end = content_right - 20
+
+    in_white = False
+    white_start = 0
+    white_channels = []
+
+    for x in range(search_start, search_end):
+        if col_density[x] < 0.005:
+            if not in_white:
+                in_white = True
+                white_start = x
+        else:
+            if in_white:
+                in_white = False
+                width = x - white_start
+                if width > 20:
+                    white_channels.append((white_start, x, width))
+    if in_white:
+        width = search_end - white_start
+        if width > 20:
+            white_channels.append((white_start, search_end, width))
+
+    if not white_channels:
+        return None
+
+    # 3. 选在内容区中间位置的最宽白色通道
+    #    过滤：中心位置必须在内容区的 25%-75% 范围内
+    mid_content = (content_left + content_right) / 2
+    best = None
+    best_score = -1
+
+    for ws, we, ww in white_channels:
+        channel_mid = (ws + we) / 2
+        # 位置分数：越靠近内容中心越好，越宽越好
+        position_penalty = abs(channel_mid - mid_content) / (content_right - content_left)
+        width_score = ww / (content_right - content_left)
+        score = width_score - position_penalty * 0.5
+        if score > best_score:
+            best_score = score
+            best = (ws, we)
+
+    if not best:
+        return None
+
+    mid_x = (best[0] + best[1]) // 2
+    logger.info(f"[prescan] 中缝检测: mid_x={mid_x}, 通道={best}, 内容区=[{content_left},{content_right}]")
+    return mid_x, best[0], best[1]
+
+
+def _find_score_bars(gray_arr):
+    """扫描灰度图上所有分数栏位置（空心正方形特征）。
+
+    分数栏特征：
+    1. 一行里有 >=6 个规则宽度的黑色竖线段（正方形的左右边框）
+    2. 连续 >=2 行都有此特征（正方形有上下边框）
+    3. 黑色段宽度变异系数 <0.5（印刷体特征，手写宽度差异大）
+
+    Returns:
+        list: [{"center_y", "start_y", "end_y", "x_min", "x_max", "center_x", "segments"}, ...]
+    """
+    h, w = gray_arr.shape
+    mask = gray_arr < 90
+    bars = []
+    y = 0
+
+    while y < h:
+        row = mask[y]
+
+        # 提取这一行所有黑色段（宽度 2-20px = 空心正方形的边框粗细）
+        segs = []
+        in_seg = False
+        seg_start = 0
+        for x in range(w):
+            if row[x] and not in_seg:
+                in_seg = True
+                seg_start = x
+            elif not row[x] and in_seg:
+                in_seg = False
+                sw = x - seg_start
+                if 2 <= sw <= 20:
+                    segs.append((seg_start, sw))
+        if in_seg:
+            sw = w - seg_start
+            if 2 <= sw <= 20:
+                segs.append((seg_start, sw))
+
+        # 分数栏行的最低条件
+        if len(segs) >= 6:
+            widths = [s[1] for s in segs]
+            mean_w = np.mean(widths)
+            cv = np.std(widths) / mean_w if mean_w > 0 else 999
+
+            # 连续行验证
+            match_rows = 1
+            for dy in range(1, 5):
+                if y + dy >= h:
+                    break
+                row2 = mask[y + dy]
+                segs2 = []
+                in_s2 = False
+                for x in range(w):
+                    if row2[x] and not in_s2:
+                        in_s2 = True
+                        ss = x
+                    elif not row2[x] and in_s2:
+                        in_s2 = False
+                        sw2 = x - ss
+                        if 2 <= sw2 <= 20:
+                            segs2.append((ss, sw2))
+                if len(segs2) >= 6:
+                    match_rows += 1
+                else:
+                    break
+
+            if match_rows >= 2 and cv < 0.5:
+                if not bars or y - bars[-1]["center_y"] > 15:
+                    seg_xs = [s[0] for s in segs]
+                    end_y = y + match_rows - 1
+                    bars.append({
+                        "start_y": y,
+                        "end_y": end_y,
+                        "center_y": (y + end_y) // 2,
+                        "x_min": min(seg_xs),
+                        "x_max": max(seg_xs),
+                        "center_x": (min(seg_xs) + max(seg_xs)) // 2,
+                        "segments": len(segs),
+                    })
+                y += match_rows
+                continue
+        y += 1
+
+    return bars
+
+
+def _derive_boxes_from_bars(bars, top_start, bottom_end):
+    """从一排分数栏位置推导大题框边界。
+
+    逻辑：每道大题框的顶边 = 上一个分数栏的中心y（或top_start），
+    底边 = 下一个分数栏的中心y（或bottom_end）- 间隙。
+
+    过滤：框高 < 40px 的视为噪声丢弃。
+
+    Returns:
+        list: [{"y", "h", "top_bar_y", "bottom_bar_y"}, ...]
+    """
+    ys = sorted([b["center_y"] for b in bars])
+    if not ys:
+        return []
+
+    # 构建 y 序列：顶部起点 + 所有分数栏中心 + 底部终点
+    box_ys = [top_start] + ys + [bottom_end]
+
+    boxes = []
+    for i in range(len(box_ys) - 1):
+        top = box_ys[i] - 2
+        bot = box_ys[i + 1] - 5
+        h_px = bot - top
+        if h_px >= 40:
+            boxes.append({
+                "y": top,
+                "h": h_px,
+                "top_bar_y": box_ys[i],
+                "bottom_bar_y": box_ys[i + 1],
+            })
+    return boxes
+
+
+def prescan_and_split(images, upscale=3):
+    """对答卷图像做版面预扫描 + 自动切分。
+
+    处理流程：
+    1. 用 scale=upscale 把原图放大（让分数栏在检测时有足够像素）
+    2. 在放大图上找左右栏中缝（白色竖直通道）
+    3. 在每栏内独立扫描分数栏（空心正方形特征）
+    4. 从分数栏位置推导大题框边界
+    5. 把放大图切分成多张子图（左栏、右栏等）
+    6. 坐标映射回原图尺寸
+
+    Args:
+        images: PIL Image 列表（原图，RGB）
+        upscale: 放大倍数（默认3，让分数栏在检测时有足够像素）
+
+    Returns:
+        list|None: 切分后的子图列表，每项是：
+        {
+            "image": PIL Image (放大后的子图),
+            "orig_bbox": [x, y, w, h],  # 子图在原图上的位置
+            "local_bboxes": [...]  # 预扫描找到的大题框（局部坐标）
+        }
+        预扫描失败时返回 None（让调用方 fallback 到原图模式）
+    """
+    all_splits = []
+    success = True
+
+    for page_idx, img in enumerate(images):
+        w_orig, h_orig = img.size
+
+        # 放大
+        scale = upscale
+        big = img.resize((w_orig * scale, h_orig * scale), Image.LANCZOS)
+        gray = np.array(big.convert("L"))
+        H, W = gray.shape
+
+        # 1. 找左右栏中缝
+        mid_info = _detect_center_column(gray)
+
+        if mid_info:
+            mid_x, col_left_end, col_right_start = mid_info
+
+            # 分左右栏独立扫描
+            left_arr = gray[:, :mid_x]
+            right_arr = gray[:, mid_x:]
+
+            left_bars = _find_score_bars(left_arr)
+            # 右栏的分数栏 x 需要加 mid_x 偏移
+            right_bars = _find_score_bars(right_arr)
+            for b in right_bars:
+                b["x_min"] += mid_x
+                b["x_max"] += mid_x
+                b["center_x"] += mid_x
+
+            logger.info(f"[prescan] 第{page_idx}页双栏: 中缝x={mid_x}, "
+                        f"左栏{len(left_bars)}个分数栏, 右栏{len(right_bars)}个分数栏")
+
+            # 推导左栏大题框
+            # 左栏 x 范围：去掉左边装订边
+            left_x1 = 80  # scale=3 下装订边大约 80px
+            left_x2 = col_left_end + 10
+            if left_bars:
+                left_boxes = _derive_boxes_from_bars(left_bars, top_start=240, bottom_end=H - 10)
+                all_splits.append({
+                    "page_index": page_idx,
+                    "image": big.crop((left_x1, 0, left_x2, H)),
+                    "orig_bbox": [
+                        int(left_x1 / scale), 0,
+                        int((left_x2 - left_x1) / scale),
+                        int(H / scale),
+                    ],
+                    "offset_x": left_x1,
+                    "offset_y": 0,
+                    "scale": scale,
+                    "column": "left",
+                    "boxes": left_boxes,
+                })
+
+            # 右栏 x 范围
+            right_x1 = col_right_start - 5
+            right_x2 = W - 80
+            if right_bars:
+                right_boxes = _derive_boxes_from_bars(right_bars, top_start=240, bottom_end=H - 10)
+                # 右栏 boxes 的 y 坐标已经是大图全局坐标，不用再改
+                all_splits.append({
+                    "page_index": page_idx,
+                    "image": big.crop((right_x1, 0, right_x2, H)),
+                    "orig_bbox": [
+                        int(right_x1 / scale), 0,
+                        int((right_x2 - right_x1) / scale),
+                        int(H / scale),
+                    ],
+                    "offset_x": right_x1,
+                    "offset_y": 0,
+                    "scale": scale,
+                    "column": "right",
+                    "boxes": right_boxes,
+                })
+
+        else:
+            # 单栏模式：整张图作为一个子图
+            bars = _find_score_bars(gray)
+            logger.info(f"[prescan] 第{page_idx}页单栏: {len(bars)}个分数栏")
+            boxes = _derive_boxes_from_bars(bars, top_start=240, bottom_end=H - 10)
+            all_splits.append({
+                "page_index": page_idx,
+                "image": big,
+                "orig_bbox": [0, 0, w_orig, h_orig],
+                "offset_x": 0,
+                "offset_y": 0,
+                "scale": scale,
+                "column": "single",
+                "boxes": boxes,
+            })
+
+    # 如果没切出任何有效子图，返回 None 让上层 fallback
+    if not all_splits:
+        return None
+
+    return all_splits
 
 
 # —— Prompt ——
@@ -299,13 +639,58 @@ def detect_grading_marks(images, api_url, api_key, model, usage_hook=None):
 # 第一层：大题框定位 —— 只找位置，不识别内容
 LOCATE_BOXES_PROMPT = """你是答卷版面分析专家。任务：在答卷页面上，找到每道**大题**的答题区域。
 
-答卷上可能有印刷体的"大题标题/题号"和一个或多个答题框。
-你需要找到这些大题框的边界（bounding box），格式为 [x, y, w, h]：
-- x, y: 大题框左上角坐标（像素，相对于单页图像）
-- w, h: 大题框的宽度和高度（像素）
+═══════════════════════════════════════════════════════════════
+【大题框的视觉识别锚点 —— 必须同时满足至少2个】
+═══════════════════════════════════════════════════════════════
+
+【锚点1 —— 顶部分数栏】（90%的大题都有，最稳定）
+  • 位置：大题框的最顶部，紧贴框的上边框
+  • 形状：横向排列的**空心正方形**（黑印刷体描边，内部留白）
+  • 数字规则：正方形**上方印刷着从右向左递减的整数**——
+    最右侧永远是「0」，往左依次是「1」「2」...「N」
+    N是本题满分（可能是6、8、10等，看数字的最大值）
+  • 批改痕迹：红笔的「-N」减分标记，写在最右侧「0」的上方
+
+【锚点2 —— 左上角印刷体题号】（所有大题都有）
+  • 位置：框的左上角，紧贴左侧和顶部边框
+  • 格式：`[阿拉伯数字].([小阿拉伯数字])` 如「4.(1)」；
+    只有1小问时就是 `[阿拉伯数字].` 如「6.」
+  • 特征：黑印刷体、规整宋体/黑体、无连笔、笔画粗细均匀
+
+【锚点3 —— 黑色实线边框】（所有大题都有）
+  • 整个大题区域被 1-2px 粗的黑印刷体实线矩形包围
+  • 相邻大题框之间有白色间隙，不会直接贴合
+
+【反例 —— 约10%的大题没有分数栏！】
+  • 这些大题通常**紧邻上一道大题的正下方**，顶边就是上一题的底边
+  • 此时只能靠「左上角题号 + 黑色实线边框」两个锚点来识别
+  • 绝对不能漏！因为题号列表里仍然有这道题
+
+═══════════════════════════════════════════════════════════════
+【布局模式检测】
+═══════════════════════════════════════════════════════════════
+
+答卷可能是以下任何一种布局，先扫描全图判断：
+  • 单栏：所有大题上下排列，贯穿页面全宽
+  • 双栏：左栏有N道题，右栏有N道题，左右两栏同时从上往下开始
+  • 拼接图：多张答题卡页面竖向拼成一张长图（如4页→1张），页面之间有明显的分数栏数字重置
+
+═══════════════════════════════════════════════════════════════
+【输出要求】
+═══════════════════════════════════════════════════════════════
 
 已知本题卷的大题列表：
 {major_questions}
+
+你需要找到每道大题框的边界 (bounding box)，格式为 [x, y, w, h]：
+  • x, y: 大题框左上角坐标（像素，相对于整张图像）
+  • w, h: 大题框的宽度和高度（像素）
+
+边界判定规则：
+  • 顶边：分数栏顶边 → 没有分数栏时用印刷体题号的顶边
+  • 左边：黑色实线框的左边 → 一般紧贴答题卡的左边缘或双栏分界
+  • 右边：黑色实线框的右边
+  • 底边：下一道大题框的顶边 → 没有下一题时看黑色实线框的底边或分数栏底边
 
 请返回 JSON：
 {{
@@ -313,20 +698,23 @@ LOCATE_BOXES_PROMPT = """你是答卷版面分析专家。任务：在答卷页�
     {{
       "page_index": 0,
       "image_size": [宽, 高],
+      "layout_mode": "单栏/双栏/拼接图",
       "boxes": [
         {{
           "question_no": "4",
           "question_title": "计算题（共8分）",
           "bbox": [x, y, w, h],
-          "notes": "该区域包含第4题全部作答"
+          "has_score_bar": true,
+          "notes": "锚点来源：分数栏+题号+边框"
         }}
       ]
     }}
   ],
-  "layout_notes": "整体布局描述（如：'1张拼接图含4页'、'正常单页'）"
+  "layout_notes": "整体布局描述（如：'双栏各5题，拼接图含2页'、'单栏10题正常单页'）"
 }}
 
-如果某道大题找不到明确的框，bbox 返回 null。答题卡上的"选择题填涂区"如果是表格形式，也视为一个大题框。"""
+如果某道大题找不到明确的框，bbox 返回 null，notes 里说明原因。
+答题卡上的「选择题填涂区」如果是表格形式，也视为一个大题框。"""
 
 # 第二层：大题框内识别 —— 只看裁好的局部图
 IDENTIFY_IN_BOX_PROMPT = """你是答卷手写文字识别专家。这张图片是从答卷上**裁切**下来的某道大题的答题区域。
@@ -449,34 +837,107 @@ def identify_answer_regions(images, questions, api_url, api_key, model, usage_ho
         major_questions=json.dumps(major_summary, ensure_ascii=False, indent=2)
     )
 
-    locate_content = [{"type": "text", "text": locate_prompt}]
-    for i, img in enumerate(images):
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="JPEG", quality=85)
-        locate_content.append({"type": "text", "text": f"答卷第 {i+1} 页（{img.width}×{img.height}）："})
-        locate_content.append(_image_part("image/jpeg", buf.getvalue()))
+    # --- 分支 A：预扫描切分 + 多张小图分别定位 ---
+    splits = None
+    try:
+        splits = prescan_and_split(images, upscale=3)
+    except Exception as e:
+        logger.warning(f"[prescan] 预扫描异常，走原图模式: {e}")
 
-    reply, finish, error = llm.chat(api_url, api_key, model, locate_content, max_tokens=16384,
-                                    usage_hook=usage_hook, stage="grading.locate_boxes")
-    if error:
-        return {"regions": [], "error": f"大题框定位失败：{error}"}
-
-    locate_result = llm.extract_json(reply)
-    if not isinstance(locate_result, dict):
-        return {"regions": [], "error": "大题框定位解析失败"}
-
-    # 收集所有大题框
     all_boxes = []
-    page_boxes = locate_result.get("pages", [])
-    for page in page_boxes:
-        page_idx = page.get("page_index", 0)
-        for box in page.get("boxes", []):
-            all_boxes.append({
-                "question_key": box.get("question_key") or box.get("question_no"),
-                "question_no": box.get("question_no"),
-                "bbox": box.get("bbox"),
-                "page_index": page_idx,
-            })
+
+    if splits:
+        logger.info(f"[prescan] 切分成功: {len(splits)} 张子图，开始分别定位")
+
+        for split_idx, split in enumerate(splits):
+            sub_img = split["image"]
+            offset_x = split["offset_x"]
+            offset_y = split["offset_y"]
+            scale = split["scale"]
+            page_idx = split["page_index"]
+            column = split["column"]
+            page_img = images[page_idx]
+            orig_w, orig_h = page_img.size
+
+            sub_content = [{"type": "text", "text": locate_prompt}]
+            buf = io.BytesIO()
+            sub_img.convert("RGB").save(buf, format="JPEG", quality=90)
+            hint = (
+                f"答卷第 {page_idx+1} 页 · "
+                f"{'左栏' if column=='left' else ('右栏' if column=='right' else '整页')}"
+                f"（子图尺寸 {sub_img.width}×{sub_img.height}，"
+                f"原图 {orig_w}×{orig_h}，"
+                f"全局偏移 (+{offset_x//scale}, +{offset_y//scale})px）："
+            )
+            sub_content.append({"type": "text", "text": hint})
+            sub_content.append(_image_part("image/jpeg", buf.getvalue()))
+
+            sub_usage_hook = usage_hook
+            reply, finish, error = llm.chat(
+                api_url, api_key, model, sub_content, max_tokens=65536,
+                usage_hook=sub_usage_hook,
+                stage=f"grading.locate_boxes.split_{split_idx}",
+            )
+
+            if error:
+                logger.warning(f"[prescan] 子图{split_idx}定位失败: {error}")
+                continue
+
+            sub_result = llm.extract_json(reply)
+            if not isinstance(sub_result, dict):
+                continue
+
+            for page in sub_result.get("pages", []):
+                for box in page.get("boxes", []):
+                    box_local = box.get("bbox")
+                    if not box_local:
+                        continue
+                    lx, ly, lw, lh = box_local
+                    # 子图局部坐标 → 大图全局坐标 → 原图坐标
+                    gx_big = lx + offset_x
+                    gy_big = ly + offset_y
+                    gx_orig = gx_big // scale
+                    gy_orig = gy_big // scale
+                    gw_orig = lw // scale
+                    gh_orig = lh // scale
+
+                    all_boxes.append({
+                        "question_key": box.get("question_key") or box.get("question_no"),
+                        "question_no": box.get("question_no"),
+                        "bbox": [gx_orig, gy_orig, gw_orig, gh_orig],
+                        "page_index": page_idx,
+                    })
+
+    else:
+        # --- 分支 B：原图模式（预扫描未启用或失败）---
+        logger.info("[prescan] 未切分，走原图定位模式")
+
+        locate_content = [{"type": "text", "text": locate_prompt}]
+        for i, img in enumerate(images):
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=85)
+            locate_content.append({"type": "text", "text": f"答卷第 {i+1} 页（{img.width}×{img.height}）："})
+            locate_content.append(_image_part("image/jpeg", buf.getvalue()))
+
+        reply, finish, error = llm.chat(api_url, api_key, model, locate_content, max_tokens=65536,
+                                        usage_hook=usage_hook, stage="grading.locate_boxes")
+        if error:
+            return {"regions": [], "error": f"大题框定位失败：{error}"}
+
+        locate_result = llm.extract_json(reply)
+        if not isinstance(locate_result, dict):
+            return {"regions": [], "error": "大题框定位解析失败"}
+
+        page_boxes = locate_result.get("pages", [])
+        for page in page_boxes:
+            page_idx = page.get("page_index", 0)
+            for box in page.get("boxes", []):
+                all_boxes.append({
+                    "question_key": box.get("question_key") or box.get("question_no"),
+                    "question_no": box.get("question_no"),
+                    "bbox": box.get("bbox"),
+                    "page_index": page_idx,
+                })
 
     if not all_boxes:
         # 兜底：如果没定位到大题框，退回到单页多题模式
