@@ -413,3 +413,159 @@ def _name_similarity(a: str, b: str) -> float:
     inter = sa & sb
     union = sa | sb
     return len(inter) / len(union)
+
+
+# ---------------------------------------------------------------------------
+# 图片 OCR：小分表拍屏 / 纸质小分表扫描 → VLM 识别表格
+# ---------------------------------------------------------------------------
+
+SCORECARD_IMAGE_PROMPT = """你是阅卷助理。附件是一张小分表的照片或扫描图。
+
+请识别表格中的每一行学生成绩，输出严格的 JSON：
+
+```json
+{
+  "notes": ["识别出的情况说明"],
+  "columns": {
+    "name_col": 0,       // 姓名所在列（0 起索引）
+    "student_no_col": 1, // 准考证/学号列（-1 表示无）
+    "total_col": 2,      // 总分列（-1 表示无）
+    "question_cols": [    // 逐题分数列 [{col: 3, num: 1}, {col: 4, num: 2}, ...]
+      {"col": 3, "num": 1},
+      {"col": 4, "num": 2}
+    ]
+  },
+  "rows": [
+    {
+      "name": "曹佳凌",
+      "student_no": "41230999",
+      "total_score": 134.0,
+      "is_absent": false,
+      "per_question": {"1": 1, "2": 1, "3": 0.5, ..., "67": 2}
+    }
+  ]
+}
+```
+
+严格要求：
+1. **只认数字**：分数是整数或小数（如 1, 0.5, 2, 1.5）
+2. **缺考**：总分栏写"缺考"的行 → is_absent=true，per_question 可以留空
+3. **模糊/无法识别**：分数写 null，不要编造
+4. **空行跳过**：姓名列为空的行不要输出
+5. **逐题分数列**：表头是连续数字 1,2,3...N 的列；非数字表头（如"总分"、"语法词汇"）的列不要放 question_cols
+6. 输出严格 JSON，不要 markdown，不要多余解释
+"""
+
+
+def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
+                          model: str = "") -> ScorecardParseResult:
+    """用 VLM 识别小分表图片。
+
+    Args:
+        filepath: 图片路径 (.png/.jpg/.jpeg/.webp)
+        api_url, api_key, model: VLM 配置。为空时从环境变量或 config 读取。
+
+    Returns:
+        ScorecardParseResult — 与 parse_scorecard 同构，可直接喂给 match_or_create_students
+    """
+    import base64 as _b64
+    import json as _json
+
+    result = ScorecardParseResult()
+
+    # 1. 读图片 → base64 → image_url part
+    try:
+        with open(filepath, "rb") as f:
+            img_data = f.read()
+    except Exception as e:
+        result.notes.append(f"❌ 无法读取图片：{e}")
+        return result
+
+    if not img_data:
+        result.notes.append("❌ 图片文件为空")
+        return result
+
+    ext = filepath.rsplit(".", 1)[-1].lower()
+    mime_map = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                "webp": "image/webp", "bmp": "image/bmp"}
+    mime = mime_map.get(ext, "image/jpeg")
+    b64 = _b64.b64encode(img_data).decode()
+    img_part = {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
+
+    # 2. 确认 API 配置
+    if not api_url or not api_key or not model:
+        try:
+            from utilities.llm_config import get_vlm_config
+            cfg = get_vlm_config()
+            api_url = api_url or cfg.get("api_url", "")
+            api_key = api_key or cfg.get("api_key", "")
+            model = model or cfg.get("model", "")
+        except ImportError:
+            pass
+    if not api_url or not api_key or not model:
+        result.notes.append("❌ 未配置 VLM API，无法识别图片小分表")
+        return result
+
+    # 3. 调用 VLM
+    from . import llm as _llm
+    content = [{"type": "text", "text": SCORECARD_IMAGE_PROMPT}, img_part]
+    reply, finish, error = _llm.chat(
+        api_url, api_key, model, content,
+        max_tokens=16384, timeout=180, retries=1,
+        stage="scorecard_image_ocr",
+    )
+
+    if error:
+        result.notes.append(f"❌ VLM 调用失败：{error}")
+        return result
+    if not reply:
+        result.notes.append("❌ VLM 返回为空")
+        return result
+
+    # 4. 解析 JSON
+    try:
+        # 去掉可能的 markdown code fence
+        cleaned = reply.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```[a-z]*\n?", "", cleaned)
+            cleaned = re.sub(r"\n?```$", "", cleaned)
+        data = _json.loads(cleaned)
+    except Exception as e:
+        result.notes.append(f"❌ JSON 解析失败：{e}\n原始回复前200字：{reply[:200]}")
+        return result
+
+    # 5. 转成 ScorecardParseResult
+    cols = data.get("columns", {})
+    result.name_col = cols.get("name_col", 0)
+    result.student_no_col = cols.get("student_no_col", -1)
+    result.total_col = cols.get("total_col", -1)
+    result.question_columns = [(c["col"], c["num"]) for c in cols.get("question_cols", [])
+                               if isinstance(c, dict) and "col" in c and "num" in c]
+
+    for note in data.get("notes", []):
+        result.notes.append(f"ℹ️ {note}")
+
+    for raw in data.get("rows", []):
+        per = {}
+        for k, v in (raw.get("per_question") or {}).items():
+            if v is not None:
+                try:
+                    per[str(k)] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        total = raw.get("total_score")
+        try:
+            total = float(total) if total is not None else None
+        except (TypeError, ValueError):
+            total = None
+
+        result.rows.append(ScoreRow(
+            student_name=str(raw.get("name", "") or "").strip(),
+            student_no=str(raw.get("student_no", "") or "").strip(),
+            total_score=total,
+            is_absent=bool(raw.get("is_absent", False)),
+            per_question=per,
+        ))
+
+    result.notes.append(f"✅ VLM 识别 {len(result.rows)} 位学生，{len(result.question_columns)} 个题号列")
+    return result

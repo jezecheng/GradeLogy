@@ -529,6 +529,9 @@ def apply_analysis(questions, key, reference, signature, result, error, storage_
     # 保存答案审视结果
     if result.get("answer_review"):
         question["answer_review"] = result["answer_review"]
+        # auto_answer 模式下 scope 里没 answer，把 AI 独立推导的 verified_answer 写回
+        if not question.get("answer") and result["answer_review"].get("verified_answer"):
+            question["answer"] = result["answer_review"]["verified_answer"].strip()
     # 判断是否需要人工复核
     needs_review = result["confidence"] < threshold() or not result["answer_consistent"]
     # 答案存疑时也需要复核

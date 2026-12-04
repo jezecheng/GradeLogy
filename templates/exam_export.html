@@ -226,8 +226,28 @@
       pngProgress.hidden = false;
       
       // 3. 等待图片加载和渲染
-      await new Promise(resolve => setTimeout(resolve, 500));
-      
+      await new Promise(resolve => setTimeout(resolve, 300));
+
+      // KaTeX 渲染：把 HTML 里的 $...$ / $$...$$ 交给 KaTeX 处理
+      // 因为从 preview 提取的 HTML 里含 LaTeX，但 exportContent 自身没有 KaTeX script
+      if (typeof window.renderMathInElement === 'function') {
+        try {
+          window.renderMathInElement(exportContent, {
+            delimiters: [
+              {left: '$$', right: '$$', display: true},
+              {left: '$', right: '$', display: false},
+              {left: '\\[', right: '\\]', display: true},
+              {left: '\\(', right: '\\)', display: false}
+            ],
+            throwOnError: false
+          });
+          // 等 KaTeX 渲染完（DOM 更新是同步的，但保险）
+          await new Promise(resolve => setTimeout(resolve, 200));
+        } catch(e) {
+          console.warn('KaTeX render failed:', e);
+        }
+      }
+
       // 等待图片加载完成
       const images = exportContent.querySelectorAll('img');
       await Promise.all(Array.from(images).map(img => {
@@ -335,4 +355,12 @@
   };
 })();
 </script>
+
+{# KaTeX for PNG 导出时渲染 LaTeX #}
+{% block scripts %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+{{ super() }}
+{% endblock %}
 {% endblock %}

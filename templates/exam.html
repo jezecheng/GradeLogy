@@ -255,7 +255,7 @@
         enctype="multipart/form-data" data-exam-upload data-existing-materials="{{ '1' if exam.exam_pdf or exam.answer_pdf else '0' }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
-    {# 两种上传模式 tab —— 默认分开 #}
+    {# 三种上传模式 tab —— 默认分开 #}
     <div class="upload-mode-tabs">
       <label class="upload-mode-tab active" data-mode="split">
         <input type="radio" name="mode" value="split" checked> 分开上传
@@ -264,6 +264,10 @@
       <label class="upload-mode-tab" data-mode="combined">
         <input type="radio" name="mode" value="combined"> 一体上传
         <small class="muted">一份 PDF 同时含试卷和答案</small>
+      </label>
+      <label class="upload-mode-tab" data-mode="auto_answer">
+        <input type="radio" name="mode" value="auto_answer"> 单试卷 AI 生成答案
+        <small class="muted">只传试卷，AI 自动生成完整答案+解析+评分规则</small>
       </label>
     </div>
 
@@ -298,6 +302,24 @@
         <small class="muted">当前已上传（一体模式下就是这份 PDF）：{{ exam.exam_pdf }}</small>
         {% endif %}
       </div>
+    </div>
+
+    {# 单试卷 AI 生成答案：只传试卷，AI 自动出答案 #}
+    <div class="upload-fields hidden" id="mode-auto_answer" data-mode-fields="auto_answer">
+      <div class="upload-field">
+        <label>试卷 PDF <span class="required">*</span>
+          <small class="muted">纯试卷题干，无标准答案。AI 解析完 scope 后自动生成每题的答案、解析、评分规则、知识点标签</small>
+        </label>
+        <input type="file" name="exam_pdf" accept="application/pdf"
+               data-required="{{ '0' if exam.exam_pdf else '1' }}" disabled>
+        {% if exam.exam_pdf %}
+        <small class="muted">当前已上传：{{ exam.exam_pdf }}</small>
+        {% endif %}
+      </div>
+      <p class="muted small" style="color:#2980b9">
+        💡 此模式适合新学科初调（如英语），快速建立 scope + AI 参考答案 + 知识点标签。
+        后端会先跑 scope 识别 → 再逐题 AI 生成完整答案与解析。比正常流程多一轮 AI 调用，耗时稍长。
+      </p>
     </div>
 
     <div class="upload-submit-bar">
@@ -475,7 +497,7 @@
   <p class="muted small">上传 Excel/CSV 小分表（含姓名、准考证号、题号 1,2,3...N 的逐题分），系统自动匹配学生账号、入班，并为每位学生写入逐题小分和生成错题本（分数低于满分的知识点记为薄弱点）。</p>
 
   <div id="scorecard-upload-area">
-    <input type="file" id="scorecard-file" accept=".xlsx,.xls,.csv" style="display:none">
+    <input type="file" id="scorecard-file" accept=".xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp,.bmp" style="display:none">
     <button type="button" class="btn" onclick="document.getElementById('scorecard-file').click()">📂 选择小分表文件</button>
     <span id="scorecard-file-name" class="muted small" style="margin-left:10px"></span>
     <button type="button" class="btn btn-primary" id="scorecard-parse-btn" disabled>🔍 开始解析</button>

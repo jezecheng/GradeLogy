@@ -3551,8 +3551,8 @@ def exam_upload(eid):
     mode = request.form.get("mode", "split")
 
     try:
-        if mode not in {"split", "combined"}:
-            raise ValueError("请选择分开上传或一体上传")
+        if mode not in {"split", "combined", "auto_answer"}:
+            raise ValueError("请选择分开上传 / 一体上传 / 单试卷 AI 生成答案")
 
         # 同一考试的识别/配图未完成时，不先覆盖附件再被队列拒绝。
         if db.execute("SELECT 1 FROM ai_operations WHERE operation_type IN ('exam_scope','exam_analysis') "
@@ -3564,8 +3564,15 @@ def exam_upload(eid):
             raise ValueError("未配置 AI API Key，请先在 AI 设置中保存完整连接" if
                              config_error == "尚未配置 AI 接口" else config_error)
 
-        exam_file = request.files.get("combined_pdf" if mode == "combined" else "exam_pdf")
-        answer_file = request.files.get("answer_pdf") if mode == "split" else None
+        if mode == "auto_answer":
+            exam_file = request.files.get("exam_pdf")
+            answer_file = None  # 不传答案，AI 自动生成
+        elif mode == "combined":
+            exam_file = request.files.get("combined_pdf")
+            answer_file = None
+        else:
+            exam_file = request.files.get("exam_pdf")
+            answer_file = request.files.get("answer_pdf") if mode == "split" else None
 
         exam_name = exam["exam_pdf"] or ""
         answer_name = (exam["answer_pdf"] or "") if mode == "split" else ""
@@ -3883,7 +3890,8 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     subject = next((s for s in ("物理", "化学", "数学", "生物", "英语", "语文") if s in exam["course_name"]), "")
     exam_path = os.path.join(_upload_dir(), exam_pdf_name)
     answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
-    answer_source = answer_path if mode == "split" else exam_path
+    # auto_answer 模式：只传了试卷 PDF，没有标准答案，跳过从 PDF 提取答案（会在后面直接 AI 生成）
+    answer_source = "" if mode == "auto_answer" else (answer_path if mode == "split" else exam_path)
     exam_pages = pdf_page_count(exam_path)
     answer_pages = pdf_page_count(answer_path) if answer_path else 0
     stages = stage_plan(exam_pages, answer_pages, mode)
@@ -4279,9 +4287,11 @@ def exam_scorecard_upload(eid):
         return jsonify({"ok": False, "error": "未选择文件"})
 
     filename = _secure_filename(file.filename)
-    allowed = (".xlsx", ".xls", ".csv")
-    if not filename.lower().endswith(allowed):
-        return jsonify({"ok": False, "error": f"仅支持 {allowed}"})
+    allowed_excel = (".xlsx", ".xls", ".csv")
+    allowed_image = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+    is_image = filename.lower().endswith(allowed_image)
+    if not filename.lower().endswith(allowed_excel) and not is_image:
+        return jsonify({"ok": False, "error": f"仅支持 Excel/CSV ({allowed_excel}) 或图片 ({allowed_image})"})
 
     # 保存到上传目录（临时）
     import os as _os, time as _time
@@ -4291,8 +4301,15 @@ def exam_scorecard_upload(eid):
 
     # 解析
     try:
-        from utilities.exam_import import parse_scorecard, match_or_create_students
-        parsed = parse_scorecard(save_path)
+        from utilities.exam_import import parse_scorecard, match_or_create_students, parse_scorecard_image
+
+        if is_image:
+            api_url, api_key, model, err = _ai_endpoint(g.user["id"])
+            if err:
+                return jsonify({"ok": False, "error": f"VLM 未配置：{err}"})
+            parsed = parse_scorecard_image(save_path, api_url=api_url, api_key=api_key, model=model)
+        else:
+            parsed = parse_scorecard(save_path)
         if parsed.notes:
             notes_html = "; ".join(parsed.notes)
         else:
