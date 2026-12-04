@@ -415,57 +415,36 @@ body {
 .question-stem { margin-left: 0; }
 .sub-question { margin-left: 2em; margin-top: 8px; }
 .sub-no { font-weight: normal; color: #666; }
-.tag { display: inline-block; font-size: 12px; font-weight: bold; color: #1456f0; margin-left: 8px; }
-.tag-method { color: #9a3412; }
-.difficulty { display: inline-block; font-size: 12px; font-weight: bold; color: #047857; margin-left: 8px; }
 .question-image { max-width: 100%; margin: 10px 0; border: 1px solid #eee; border-radius: 4px; }
 
-/* 答案区新布局 */
-.answer-item { margin-top: 16px; margin-bottom: 8px; }
-.difficulty-row { font-size: 13px; color: #047857; font-weight: 500; margin-bottom: 4px; }
-.tags-row { font-size: 13px; color: #1456f0; font-weight: 500; margin-bottom: 8px; }
+/* 答案区布局 */
+.question-answer { margin-left: 1.5em; margin-bottom: 24px; }
+.answer-item { margin-top: 12px; }
+.difficulty-row { font-size: 13px; color: #047857; font-weight: 500; margin-bottom: 2px; }
+.tags-row { font-size: 13px; color: #1456f0; font-weight: 500; margin-bottom: 6px; }
 
-/* 双栏布局 */
-.answer-columns { display: flex; gap: 12px; align-items: stretch; margin-top: 8px; }
-.answer-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.answer-box-label { font-size: 11px; color: #666; margin-bottom: 4px; font-weight: 500; }
-
-/* 蓝色标准答案框 */
-.answer-standard { 
-    background: #eff6ff; border: 2px solid #3b82f6; border-radius: 6px; 
-    padding: 12px 16px; font-weight: 600; font-size: 15px; color: #1e40af;
-    flex: 1;
+/* 标准答案（红色字，无框） */
+.answer-text { 
+    color: #dc2626; font-weight: 600; font-size: 15px; 
+    margin: 8px 0; padding-left: 4px;
 }
 
-/* 绿色AI验证框 */
-.answer-ai { 
-    background: #f0fdf4; border: 2px solid #22c55e; border-radius: 6px; 
-    padding: 12px 16px; font-size: 13px; color: #166534;
-    flex: 1;
+/* AI 解析验证（放在答案下方） */
+.ai-analysis { 
+    margin-top: 12px; padding: 12px 16px; 
+    background: #f8fafc; border-left: 3px solid #22c55e; 
+    font-size: 13px; color: #166534;
 }
-.ai-section { margin-bottom: 8px; }
+.ai-section { margin-bottom: 10px; }
 .ai-section:last-child { margin-bottom: 0; }
 .ai-section strong { color: #15803d; }
 
-/* 旧样式保留兼容 */
-.answer-box { 
-    background: #f0f7ff; border: 2px solid #1456f0; border-radius: 6px; 
-    padding: 10px 16px; margin: 8px 0; font-weight: bold; font-size: 15px;
-}
-.solution-section { margin-top: 12px; padding-left: 1em; border-left: 3px solid #e5e7eb; }
-.solution-label { font-weight: bold; font-size: 13px; color: #374151; margin-bottom: 4px; }
-.solution-content { font-size: 13px; white-space: pre-wrap; }
-.method-box { background: #fff7ed; padding: 8px 12px; border-radius: 4px; margin-top: 8px; font-size: 13px; }
-.method-label { font-weight: bold; color: #9a3412; }
+/* 评分信息 */
 .scoring-section { margin-top: 12px; padding: 10px; background: #f9fafb; border-radius: 4px; font-size: 12px; }
 .scoring-label { font-weight: bold; color: #374151; margin-bottom: 4px; }
 .scoring-item { margin-left: 1em; }
 .error-item { color: #dc2626; margin-left: 1em; }
 hr { border: none; border-top: 2px solid #333; margin: 30px 0; }
-
-@media (max-width: 600px) {
-    .answer-columns { flex-direction: column; }
-}
 </style>
 </head>
 <body>
@@ -484,18 +463,13 @@ hr { border: none; border-top: 2px solid #333; margin: 30px 0; }
     info_parts.append(f"生成日期：{datetime.now().strftime('%Y年%m月%d日')}")
     html_parts.append(f'<div class="info-bar">{" | ".join(info_parts)}</div>')
     
-    # 试题部分
-    html_parts.append('<div class="section-title">试 题</div>')
-    
+    # 试题和答案连续显示
     for idx, q in enumerate(questions, 1):
+        # 渲染题干
         html_parts.append(_render_question_stem_html(q, idx, fmt, base_url))
-    
-    # 答案部分
-    if include_answers:
-        html_parts.append('<hr>')
-        html_parts.append(f'<div class="section-title">{fmt["answer_label"]}</div>')
         
-        for idx, q in enumerate(questions, 1):
+        # 答案紧跟在题干后面
+        if include_answers:
             html_parts.append(_render_question_answer_html(q, idx, fmt, base_url,
                                                             include_solutions, include_scoring))
     
@@ -518,25 +492,21 @@ def _escape_html(text):
 
 
 def _render_question_stem_html(question, number, fmt, base_url):
-    """渲染题目题干的 HTML。"""
+    """渲染题目题干的 HTML（不含知识点/难度，这些在答案部分显示）。"""
     subs = question.get("subquestions") or []
     stem = _escape_html(question.get("stem", ""))
     
     html = f'<div class="question">'
     
-    if subs:
-        html += f'<span class="question-no">{number}.</span> <span class="question-stem">{stem}</span>'
-    else:
-        tags_html = _render_tags_html(question.get("tags"), fmt["tags_label"])
-        diff_html = _render_difficulty_html(question.get("difficulty"), fmt["difficulty_label"])
-        html += f'<span class="question-no">{number}.</span> <span class="question-stem">{stem}</span>{tags_html}{diff_html}'
+    # 题干（不显示知识点和难度）
+    html += f'<span class="question-no">{number}.</span> <span class="question-stem">{stem}</span>'
     
     # 题干图片
     stem_images = question.get("stem_images") or question.get("stem_image")
     if stem_images:
         html += _render_images_html(stem_images, base_url)
     
-    # 小问
+    # 小问（不显示知识点和难度）
     if subs:
         for sub_idx, sub in enumerate(subs, 1):
             sub_no = sub.get("source_no") or sub.get("no") or str(sub_idx)
@@ -544,10 +514,8 @@ def _render_question_stem_html(question, number, fmt, base_url):
             if sub_no.isdigit():
                 sub_no = f"({sub_no})"
             sub_stem = _escape_html(sub.get("stem", ""))
-            tags_html = _render_tags_html(sub.get("tags"), fmt["tags_label"])
-            diff_html = _render_difficulty_html(sub.get("difficulty"), fmt["difficulty_label"])
             
-            html += f'<div class="sub-question"><span class="sub-no">{sub_no}</span> {sub_stem}{tags_html}{diff_html}'
+            html += f'<div class="sub-question"><span class="sub-no">{sub_no}</span> {sub_stem}'
             
             sub_images = sub.get("stem_images") or sub.get("stem_image")
             if sub_images:
@@ -594,10 +562,10 @@ def _render_images_html(images, base_url):
 
 
 def _render_question_answer_html(question, number, fmt, base_url, include_solutions, include_scoring):
-    """渲染题目答案的 HTML。"""
+    """渲染题目答案的 HTML（紧跟在题干后面）。"""
     subs = question.get("subquestions") or []
     
-    html = f'<div class="question"><span class="question-no">{number}.</span>'
+    html = '<div class="question-answer">'
     
     if subs:
         for sub_idx, sub in enumerate(subs, 1):
@@ -616,14 +584,14 @@ def _render_question_answer_html(question, number, fmt, base_url, include_soluti
 
 
 def _render_single_answer_html(question, prefix, fmt, base_url, include_solutions, include_scoring):
-    """渲染单个答案的 HTML - 新布局：难度 → 知识点 → 蓝色标准答案框 | 绿色AI验证框。"""
+    """渲染单个答案的 HTML - 布局：难度 → 知识点 → 红色答案 → AI解析（下方）。"""
     answer = _escape_html(question.get("answer", "—"))
     
     html = ""
     if prefix:
         html += f'<div class="answer-item"><span class="sub-no">{prefix}</span></div>'
     
-    # 第一行：难度星级
+    # 第一行：难度星级（绿色）
     difficulty = question.get("difficulty")
     if difficulty:
         diff_text = DIFFICULTY_LABELS.get(difficulty, "")
@@ -641,26 +609,18 @@ def _render_single_answer_html(question, prefix, fmt, base_url, include_solution
             tag_text = str(tags)
         html += f'<div class="tags-row">{_escape_html(tag_text)}</div>'
     
-    # 答案图片（放在答案框上方）
+    # 答案图片
     answer_images = question.get("answer_images") or question.get("answer_image")
     if answer_images:
         html += _render_images_html(answer_images, base_url)
     
-    # 双栏布局：蓝色标准答案框 | 绿色AI验证框
-    html += '<div class="answer-columns">'
+    # 标准答案（红色字，无框）
+    html += f'<div class="answer-text">📋 {answer}</div>'
     
-    # 左侧：蓝色标准答案框
-    html += f'<div class="answer-col answer-col-standard">'
-    html += f'<div class="answer-box-label">标准答案</div>'
-    html += f'<div class="answer-box answer-standard">📋 {answer}</div>'
-    html += '</div>'
-    
-    # 右侧：绿色AI验证框（解题步骤 + 核心方法）
-    has_ai_content = include_solutions and (question.get("solution") or question.get("method"))
+    # AI解析验证（放在答案下方，不并排）
+    has_ai_content = include_solutions and (question.get("solution") or question.get("method") or question.get("method_tags"))
     if has_ai_content:
-        html += f'<div class="answer-col answer-col-ai">'
-        html += f'<div class="answer-box-label">AI 解析验证</div>'
-        html += f'<div class="answer-box answer-ai">'
+        html += '<div class="ai-analysis">'
         
         # 解题步骤
         if question.get("solution"):
@@ -680,11 +640,9 @@ def _render_single_answer_html(question, prefix, fmt, base_url, include_solution
                 method_tags = _escape_html(str(question["method_tags"]))
             html += f'<div class="ai-section"><strong>【方法论】</strong> {method_tags}</div>'
         
-        html += '</div></div>'
+        html += '</div>'
     
-    html += '</div>'  # end answer-columns
-    
-    # 评分信息（放在双栏下方）
+    # 评分信息
     if include_scoring:
         scoring = question.get("scoring_points")
         rules = question.get("grading_rules") or {}
