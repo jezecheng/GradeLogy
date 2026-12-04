@@ -5353,6 +5353,28 @@ def exam_publication_md(pub_id):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"})
 
 
+@_routes.route("/exam/<int:eid>/edit", methods=["POST"])
+@role_required("teacher")
+def exam_edit(eid):
+    """编辑考试主数据：标题、日期、满分、简介。"""
+    db = get_db()
+    exam = own_exam(eid)
+    title = request.form.get("title", "").strip()
+    if not title:
+        return redirect(url_for("exam_detail", eid=eid))
+    try:
+        full_score = float(request.form.get("full_score") or 100)
+    except ValueError:
+        full_score = 100.0
+    db.execute(
+        "UPDATE exams SET title=?, exam_date=?, full_score=?, description=? WHERE id=?",
+        (title, request.form.get("exam_date", ""), full_score,
+         request.form.get("description", "").strip(), eid),
+    )
+    db.commit()
+    return redirect(url_for("exam_detail", eid=eid))
+
+
 @_routes.route("/exam/<int:eid>/delete", methods=["POST"])
 @role_required("teacher")
 def exam_delete(eid):
