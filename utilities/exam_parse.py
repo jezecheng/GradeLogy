@@ -49,8 +49,12 @@ EXAM_SCOPE_SPLIT_PROMPT = (
     "9. 每个母题和小问都返回 stem_confidence（0-100 整数），只评估文字、公式、题号及条件提取的完整准确程度，"
     "不是解题能力或配图关联信心。看不清或遗漏条件时降低信心，不要默认给高分。"
     "needs_image 表示该母题/小问是否依赖真实的图形、照片或图表；母题共用图也须标记，不把公式碎片当图。\n"
-    "10. 必须逐页核对跨页续题：下一页页首只有（4）等小问号时，归入上一页尚未结束的母题，"
-    "不要漏掉，也不要归入其下方的新大题；以实际题号和题干内容共同确认。"
+    "10. 【重要】必须逐页核对跨页续题：\n"
+    "    - 从最后一页往回检查，确认每个大题的所有小问都已列全。\n"
+    "    - 下一页页首出现的数字题号（如 5.、6.）若属于上一大题的延续，必须归入上一大题。\n"
+    "    - 只有当页首出现新的大题标题（如 二 XXXX、三 XXXX）时，才开始新的 questions 条目。\n"
+    "    - 常见陷阱：第一大题的最后1-2小问可能挤在第二页开头，紧跟第二大题标题之前，必须完整收录。\n"
+    "    - 以实际题号编号连续性为依据：大题一的小问应从1连续到N，大题二的小问从N+1开始。"
 )
 
 EXAM_SCOPE_COMBINED_PROMPT = (
@@ -78,8 +82,11 @@ EXAM_SCOPE_COMBINED_PROMPT = (
     "9. 每个母题和小问都返回 stem_confidence（0-100 整数），只评估文字、公式、题号及条件提取的完整准确程度，"
     "不是解题能力或配图关联信心。看不清或遗漏条件时降低信心，不要默认给高分。"
     "needs_image 表示该母题/小问是否依赖真实的图形、照片或图表；母题共用图也须标记，不把公式碎片当图。\n"
-    "10. 必须逐页核对跨页续题：页首只有小问号时，归入上一页尚未结束的母题，不得漏问；"
-    "同时继续区分题干区和答案区。"
+    "10. 【重要】必须逐页核对跨页续题：\n"
+    "    - 从最后一页往回检查，确认每个大题的所有小问都已列全。\n"
+    "    - 下一页页首出现的数字题号若属于上一大题的延续，必须归入上一大题。\n"
+    "    - 只有当页首出现新的大题标题时，才开始新的 questions 条目。\n"
+    "    - 以实际题号编号连续性为依据：大题一的小问应连续不中断。"
 )
 
 
@@ -283,6 +290,32 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
 
     if not out:
         return None, "AI 没有识别出题目"
+
+    # 题号连续性校验：检查 source_no 是否有跳号或断裂，发出警告
+    source_numbers = []
+    for parent in out:
+        for sq in parent.get("subquestions") or []:
+            sn = str(sq.get("source_no") or "")
+            # 尝试提取 source_no 中的数字
+            match = re.search(r"(\d+)", sn)
+            if match:
+                source_numbers.append((int(match.group(1)), parent["key"], sq["key"]))
+        else:
+            # 没有 subquestions 的母题也检查
+            sn = str(parent.get("source_no") or "")
+            match = re.search(r"(\d+)", sn)
+            if match:
+                source_numbers.append((int(match.group(1)), parent["key"], parent["key"]))
+    if source_numbers:
+        source_numbers.sort(key=lambda x: x[0])
+        gaps = []
+        for i in range(1, len(source_numbers)):
+            expected = source_numbers[i - 1][0] + 1
+            actual = source_numbers[i][0]
+            if actual > expected:
+                gaps.append(f"{expected}-{actual - 1}")
+        if gaps:
+            log.warning("题号连续性校验：检测到可能漏题，缺失题号 %s", ", ".join(gaps))
 
     return out, ""
 
