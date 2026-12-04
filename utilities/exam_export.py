@@ -697,6 +697,62 @@ def _render_single_answer_html(question, prefix, fmt, base_url, include_solution
     return html
 
 
+def filter_candidates_by_keys(candidates, selected_keys):
+    """根据选中的母题 key 过滤 candidates 列表。
+
+    Args:
+        candidates: 完整的 scope_candidates 列表
+        selected_keys: 选中的母题 key 列表（空列表或 None 表示全部）
+
+    Returns:
+        过滤后的 candidates 列表
+    """
+    if not selected_keys:
+        return candidates or []
+
+    selected = {str(k).strip() for k in selected_keys if str(k).strip()}
+    if not selected:
+        return candidates or []
+
+    filtered = []
+    for parent in (candidates or []):
+        if not isinstance(parent, dict):
+            continue
+        parent_key = str(parent.get("key") or parent.get("no") or "").strip()
+        if parent_key in selected:
+            filtered.append(parent)
+    return filtered
+
+
+def extract_parent_items(candidates):
+    """提取所有母题的基本信息，用于在导出界面显示选择列表。
+
+    Args:
+        candidates: scope_candidates 列表
+
+    Returns:
+        list of dict, 每个元素包含: key, no, stem, has_subquestions, sub_count
+    """
+    items = []
+    for idx, parent in enumerate(candidates or [], 1):
+        if not isinstance(parent, dict):
+            continue
+        key = str(parent.get("key") or parent.get("no") or "").strip()
+        no = str(parent.get("no") or idx).strip()
+        stem = str(parent.get("stem") or "").strip()
+        subs = parent.get("subquestions") or []
+        has_sub = bool(subs) and isinstance(subs, list)
+        sub_count = len([s for s in subs if isinstance(s, dict)]) if has_sub else 0
+        items.append({
+            "key": key,
+            "no": no,
+            "stem": stem[:80] + ("..." if len(stem) > 80 else ""),
+            "has_subquestions": has_sub,
+            "sub_count": sub_count,
+        })
+    return items
+
+
 def save_exam_publication(db, exam_id, teacher_id, md_content, html_content,
                           visibility="teacher", include_answers=True, include_solutions=True):
     """保存考试发布记录。

@@ -5130,9 +5130,12 @@ def exam_export_page(eid):
         selected_keys = []
     scope_items = _scope_items(candidates, selected_keys) if candidates else []
     
-    # 检查试卷完整性
-    from utilities.exam_export import exam_completeness
+    # 检查试卷完整性（基于全部 candidates）
+    from utilities.exam_export import exam_completeness, extract_parent_items
     is_complete, complete_count, total_count, missing_items = exam_completeness(candidates)
+    
+    # 提取母题列表供导出选择
+    parent_items = extract_parent_items(candidates)
     
     # 获取已发布的版本
     publications = db.execute("""
@@ -5143,7 +5146,8 @@ def exam_export_page(eid):
     return render_template("exam_export.html", exam=exam, course=course,
                            scope_items=scope_items, is_complete=is_complete,
                            complete_count=complete_count, total_count=total_count,
-                           missing_items=missing_items[:10], publications=publications)
+                           missing_items=missing_items[:10], publications=publications,
+                           parent_items=parent_items)
 
 
 @_routes.route("/exam/<int:eid>/export/preview")
@@ -5163,6 +5167,12 @@ def exam_export_preview(eid):
     include_solutions = request.args.get("solutions", "1") == "1"
     include_scoring = request.args.get("scoring", "0") == "1"
     output_format = request.args.get("format", "html")
+    
+    # 处理选中的母题 key 列表
+    selected_parent_keys = request.args.getlist("selected_parents")
+    if selected_parent_keys:
+        from utilities.exam_export import filter_candidates_by_keys
+        candidates = filter_candidates_by_keys(candidates, selected_parent_keys)
     
     from utilities.exam_export import generate_exam_markdown, generate_exam_html
     subject = course["name"] if course else ""
@@ -5201,6 +5211,12 @@ def exam_export_download(eid):
     include_solutions = request.args.get("solutions", "1") == "1"
     include_scoring = request.args.get("scoring", "0") == "1"
     
+    # 处理选中的母题 key 列表
+    selected_parent_keys = request.args.getlist("selected_parents")
+    if selected_parent_keys:
+        from utilities.exam_export import filter_candidates_by_keys
+        candidates = filter_candidates_by_keys(candidates, selected_parent_keys)
+    
     from utilities.exam_export import generate_exam_markdown
     subject = course["name"] if course else ""
     base_url = request.host_url.rstrip("/")
@@ -5236,6 +5252,12 @@ def exam_export_publish(eid):
     include_answers = request.form.get("answers") == "1"
     include_solutions = request.form.get("solutions") == "1"
     include_scoring = request.form.get("scoring") == "1"
+    
+    # 处理选中的母题 key 列表
+    selected_parent_keys = request.form.getlist("selected_parents")
+    if selected_parent_keys:
+        from utilities.exam_export import filter_candidates_by_keys
+        candidates = filter_candidates_by_keys(candidates, selected_parent_keys)
     
     from utilities.exam_export import generate_exam_markdown, generate_exam_html, save_exam_publication
     subject = course["name"] if course else ""

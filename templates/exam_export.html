@@ -37,6 +37,31 @@
   </div>
   
   <form id="export-form" class="export-form">
+    {% if parent_items %}
+    <div class="form-group">
+      <label class="form-label">导出题目范围</label>
+      <div class="question-selector">
+        <div class="selector-toolbar">
+          <button type="button" class="ghost small" id="btn-select-all">全选</button>
+          <button type="button" class="ghost small" id="btn-deselect-all">取消全选</button>
+          <span class="muted small" id="selected-count">已选 {{ parent_items|length }}/{{ parent_items|length }} 题</span>
+        </div>
+        <div class="selector-list" id="parent-checkbox-list">
+          {% for item in parent_items %}
+          <label class="question-item">
+            <input type="checkbox" name="selected_parents" value="{{ item.key }}" checked>
+            <span class="q-no">{{ item.no }}.</span>
+            <span class="q-stem">{{ item.stem }}</span>
+            {% if item.has_subquestions %}
+            <span class="q-sub-badge">({{ item.sub_count }}小问)</span>
+            {% endif %}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
     <div class="form-group">
       <label class="form-label">包含内容</label>
       <div class="checkbox-group">
@@ -147,6 +172,68 @@
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 #btn-download-png[disabled] { opacity: 0.7; cursor: not-allowed; }
+
+/* 母题选择器样式 */
+.question-selector {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.selector-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f9fafb;
+  border-bottom: 1px solid #e5e7eb;
+}
+.selector-toolbar .muted { margin-left: auto; }
+.selector-list {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.question-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid #f3f4f6;
+  transition: background 0.15s;
+}
+.question-item:last-child { border-bottom: none; }
+.question-item:hover { background: #f9fafb; }
+.question-item input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.q-no {
+  font-weight: 600;
+  color: #374151;
+  min-width: 28px;
+  flex-shrink: 0;
+}
+.q-stem {
+  flex: 1;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.q-sub-badge {
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  align-self: center;
+}
 </style>
 
 <script src="{{ url_for('static', filename='vendor/html2canvas/html2canvas.min.js') }}"></script>
@@ -161,12 +248,40 @@
   const pngBtnLabel = document.getElementById('png-btn-label');
   const pngBtnSpinner = document.getElementById('png-btn-spinner');
   const pngProgress = document.getElementById('png-progress');
+
+  // === 母题选择器 ===
+  const parentCheckboxes = document.querySelectorAll('input[name="selected_parents"]');
+  const selectedCountEl = document.getElementById('selected-count');
+  const totalCount = parentCheckboxes.length;
+
+  function updateSelectedCount() {
+    const checked = document.querySelectorAll('input[name="selected_parents"]:checked').length;
+    if (selectedCountEl) selectedCountEl.textContent = `已选 ${checked}/${totalCount} 题`;
+  }
+
+  document.getElementById('btn-select-all').onclick = function() {
+    parentCheckboxes.forEach(cb => cb.checked = true);
+    updateSelectedCount();
+  };
+  document.getElementById('btn-deselect-all').onclick = function() {
+    parentCheckboxes.forEach(cb => cb.checked = false);
+    updateSelectedCount();
+  };
+  parentCheckboxes.forEach(cb => cb.addEventListener('change', updateSelectedCount));
+
+  function getSelectedParentKeys() {
+    const keys = [];
+    parentCheckboxes.forEach(cb => { if (cb.checked) keys.push(cb.value); });
+    return keys;
+  }
   
   function getParams() {
     const params = new URLSearchParams();
     params.set('answers', form.answers.checked ? '1' : '0');
     params.set('solutions', form.solutions.checked ? '1' : '0');
     params.set('scoring', form.scoring.checked ? '1' : '0');
+    // 选中的母题 keys
+    getSelectedParentKeys().forEach(k => params.append('selected_parents', k));
     return params;
   }
   
@@ -366,12 +481,21 @@
   
   form.onsubmit = function(e) {
     e.preventDefault();
+
+    // 校验至少选择一道题
+    if (parentCheckboxes.length > 0 && getSelectedParentKeys().length === 0) {
+      alert('请至少选择一道题目进行导出');
+      return;
+    }
+
     const data = new FormData();
     data.append('_csrf', '{{ csrf_token() }}');
     data.append('answers', form.answers.checked ? '1' : '0');
     data.append('solutions', form.solutions.checked ? '1' : '0');
     data.append('scoring', form.scoring.checked ? '1' : '0');
     data.append('visibility', form.visibility.value);
+    // 选中的母题 keys
+    getSelectedParentKeys().forEach(k => data.append('selected_parents', k));
     
     fetch(`/exam/${examId}/export/publish`, {
       method: 'POST',
