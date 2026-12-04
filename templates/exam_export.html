@@ -192,7 +192,7 @@
     window.location.href = `/exam/${examId}/export/download?${params}`;
   };
   
-  // PNG 导出功能（使用 html2canvas）
+  // PNG 导出功能（iframe + html2canvas，完整保留 <head>+<style>）
   pngBtn.onclick = async function() {
     if (pngBtn.disabled) return;
     
@@ -205,86 +205,70 @@
     pngBtnLabel.textContent = '生成中…';
     pngBtnSpinner.hidden = false;
     
+    let iframe = null;
     try {
-      // 1. 先获取 HTML 内容
+      // 1. 获取完整 HTML 文档（<head>+<style>+<body> 全部）
       const params = getParams();
       params.set('format', 'html');
       const response = await fetch(`/exam/${examId}/export/preview?${params}`);
       if (!response.ok) throw new Error('获取预览内容失败');
-      const html = await response.text();
+      const fullHtml = await response.text();
       
-      // 2. 提取 body 内容并渲染到页面
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, 'text/html');
-      const bodyContent = doc.body.innerHTML;
+      // 2. 创建隐藏 iframe，用 srcdoc 渲染完整独立文档（样式完整生效）
+      iframe = document.createElement('iframe');
+      iframe.style.cssText = 'position:fixed;left:-9999px;top:0;border:0;background:#fff;overflow:hidden';
+      iframe.setAttribute('sandbox', 'allow-same-origin');
+      document.body.appendChild(iframe);
       
-      // 创建一个临时容器
-      exportContent.innerHTML = bodyContent;
-      exportContent.style.display = 'block';
-      previewFrame.style.display = 'none';
-      previewCard.style.display = 'block';
-      pngProgress.hidden = false;
+      await new Promise((resolve, reject) => {
+        iframe.onload = resolve;
+        iframe.onerror = reject;
+        iframe.srcdoc = fullHtml;
+      });
       
-      // 3. 等待图片加载和渲染
-      await new Promise(resolve => setTimeout(resolve, 300));
+      const idoc = iframe.contentDocument || iframe.contentWindow.document;
+      const iw = iframe.contentWindow;
+      
+      // 3. 等待 iframe 内部 KaTeX defer script + 图片全部渲染完成
+      await new Promise(r => setTimeout(r, 800));
 
-      // KaTeX 渲染：把 HTML 里的 $...$ / $$...$$ 交给 KaTeX 处理
-      // 因为从 preview 提取的 HTML 里含 LaTeX，但 exportContent 自身没有 KaTeX script
-      if (typeof window.renderMathInElement === 'function') {
-        try {
-          window.renderMathInElement(exportContent, {
-            delimiters: [
-              {left: '$$', right: '$$', display: true},
-              {left: '$', right: '$', display: false},
-              {left: '\\[', right: '\\]', display: true},
-              {left: '\\(', right: '\\)', display: false}
-            ],
-            throwOnError: false
-          });
-          // 等 KaTeX 渲染完（DOM 更新是同步的，但保险）
-          await new Promise(resolve => setTimeout(resolve, 200));
-        } catch(e) {
-          console.warn('KaTeX render failed:', e);
-        }
-      }
-
-      // 等待图片加载完成
-      const images = exportContent.querySelectorAll('img');
-      await Promise.all(Array.from(images).map(img => {
+      const imgs = idoc.querySelectorAll('img');
+      await Promise.all(Array.from(imgs).map(img => {
         if (img.complete) return Promise.resolve();
-        return new Promise((resolve) => {
-          img.onload = resolve;
-          img.onerror = resolve;
-        });
+        return new Promise(r => { img.onload = r; img.onerror = r; });
       }));
+
+      // 4. 测量内容实际尺寸，撑大 iframe
+      const ibody = idoc.body;
+      const cw = Math.ceil(Math.max(ibody.scrollWidth, ibody.offsetWidth,
+        idoc.documentElement.scrollWidth, idoc.documentElement.offsetWidth));
+      const ch = Math.ceil(Math.max(ibody.scrollHeight, ibody.offsetHeight,
+        idoc.documentElement.scrollHeight, idoc.documentElement.offsetHeight));
+      iframe.style.width = cw + 'px';
+      iframe.style.height = ch + 'px';
+      await new Promise(r => setTimeout(r, 150));
       
-      // 4. 使用 html2canvas 生成 PNG
-      const bounds = exportContent.getBoundingClientRect();
-      const cssWidth = Math.ceil(Math.max(exportContent.scrollWidth, bounds.width, 1));
-      const cssHeight = Math.ceil(Math.max(exportContent.scrollHeight, bounds.height, 1));
-      
-      // 高 DPI 屏幕优先按 2~3 倍渲染；对超长内容动态降倍率
+      // 5. 用 html2canvas 截 iframe documentElement（完整样式已生效）
       const desiredScale = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
       const scale = Math.max(1, Math.min(
         desiredScale,
-        30000 / cssWidth,
-        30000 / cssHeight,
-        Math.sqrt(60000000 / (cssWidth * cssHeight))
+        30000 / cw, 30000 / ch,
+        Math.sqrt(60000000 / (cw * ch))
       ));
       
-      const canvas = await window.html2canvas(exportContent, {
+      const canvas = await window.html2canvas(idoc.documentElement, {
         backgroundColor: '#ffffff',
         scale: scale,
         useCORS: true,
+        allowTaint: true,
         logging: false,
-        windowWidth: document.documentElement.clientWidth,
+        windowWidth: cw,
+        windowHeight: ch,
       });
       
-      if (!canvas.width || !canvas.height) {
-        throw new Error('生成的图片为空');
-      }
+      if (!canvas.width || !canvas.height) throw new Error('生成的图片为空');
       
-      // 5. 转换为 PNG 并下载
+      // 6. 转换为 PNG 并下载
       const blob = await new Promise((resolve, reject) => {
         if (typeof canvas.toBlob === 'function') {
           canvas.toBlob(blob => {
@@ -320,12 +304,12 @@
       console.error('PNG 长图导出失败', error);
       alert('PNG 长图生成失败：' + error.message);
     } finally {
+      // 清理 iframe
+      if (iframe && iframe.parentNode) iframe.parentNode.removeChild(iframe);
       pngBtn.disabled = false;
       pngBtnLabel.textContent = '🖼️ 导出 PNG 长图';
       pngBtnSpinner.hidden = true;
       pngProgress.hidden = true;
-      exportContent.style.display = 'none';
-      previewFrame.style.display = 'block';
     }
   };
   
