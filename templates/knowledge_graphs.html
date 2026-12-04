@@ -61,15 +61,7 @@
   color: #9ca3af; font-size: 11px;
 }
 
-/* 按学科分组的章节标题 */
-.kg-section-title {
-  margin: 18px 0 4px;
-  font-size: 13px; font-weight: 600; color: #374151;
-  display: flex; align-items: center; gap: 8px;
-}
-.kg-section-title::before {
-  content: ''; width: 3px; height: 14px; background: #1456f0; border-radius: 2px;
-}
+
 </style>
 
 <div class="card-head">
@@ -139,14 +131,13 @@
 <p class="muted">还没有知识图谱，可点右上角「＋ 新建图谱」或「导入迁移包」开始。</p>
 {% endif %}
 
-{% for subject, items in graphs|groupby('subject') %}
-<div class="kg-section-title">{{ subject }}</div>
+{% if graphs %}
 <div class="kg-tiles">
-  {% for g in items %}
+  {% for g in graphs %}
   <a class="kg-tile" href="{{ url_for('knowledge_graph_detail', gid=g.id) }}">
     <div class="kg-tile-head">
       <div class="kg-tile-title">{{ g.name }}</div>
-      <span class="kg-tile-subject">{{ subject }}</span>
+      <span class="kg-tile-subject">{{ g.subject }}</span>
     </div>
     {% if g.grade_level %}<div class="kg-tile-grade">{{ g.grade_level }}</div>{% endif %}
     <div class="kg-tile-desc">{{ (g.description or '点击进入图谱详情，查看概念、关系与资料') }}</div>
@@ -159,7 +150,7 @@
   </a>
   {% endfor %}
 </div>
-{% endfor %}
+{% endif %}
 
 <script>
 (function () {
