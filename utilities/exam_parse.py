@@ -14,6 +14,7 @@
 
 import logging
 import math
+import re
 
 from . import llm
 from .exam_analysis import confidence
