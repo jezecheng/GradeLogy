@@ -5,6 +5,7 @@
 考试页「资料包 / AI 履历」或「导出数据包」进入选项页，默认下载轻量用量履历，勾选后才包含原始请求 / 响应。课程的考试区上传 ZIP，新建考试并恢复资料与来源履历。导出与导入本身不发起模型请求、不消耗模型 Token。
 
 - 新格式版本 `1.1`，支持原 `1.0` 包；旧包没有 AI 履历时保持空白，不猜测模型或用量。
+- 课程考试导入/导出仍是**单卷格式**，不接受多卷集合。系统题库 ZIP 入口另外支持 `format="gradelogy-exam-batch", version="1.0"` 的集合：根清单 `papers` 指向原样的 1.0/1.1 单卷 ZIP，逐卷独立建卷，不合并 questions。集合版本与内层资料包版本互不替代。
 - 本地历史仅查询当前导出教师的 `exam_scope` / `exam_analysis` 操作，包含其题干识别、答案、配图及教学分析请求。学生答卷 `exam_grading`、学生成绩、讲次记录不进资料包。
 - 导入履历保存在 `exams.ai_history`，不插入 `ai_operations` / `ai_usage_events`，因此不重复记账、不把外部来源 ID 当成本地 ID、不恢复源后台任务。处理中导出的题目仅作为快照导入。
 - 再次导出包含既有来源履历和当前教师在这份考试上新增的本地处理历史。保留原始载荷仍须勾选且有权限。
@@ -39,6 +40,8 @@ ai_payloads/         # 可选：有权限且仍可读取的请求/响应安全�
 ```
 
 完整考试信息、题目及 PDF/图片引用仍由 `utilities/exam_package.py` 定义；上面仅展示新增字段。
+
+系统题库集合可用 `.venv/bin/python scripts/build_exam_batch.py --output batch.zip one.zip two.zip` 制作；可附加已有 `--token-summary summary.csv`，不推算未知用量、不调用 AI、不重写单卷清单。仅把多个 ZIP 压在一起、没有集合根清单的普通总 ZIP 不能直接导入。集合共同安全预算、权限及逐卷失败规则见[系统题库](system-question-bank.md#多卷集合-zip)。
 
 ## AI 元数据
 

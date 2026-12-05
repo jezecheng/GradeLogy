@@ -15,9 +15,9 @@
 ## 2. ZIP 导入
 
 1. 教师或管理员登录并完成初始密码修改，进入「系统题库 → 导入 ZIP 试卷」。
-2. 选择一份 GradeLogy **1.0 / 1.1 考试资料 ZIP**，或下载示例 ZIP，修改根目录 `manifest.json` 后重新压缩。不是整站备份或图谱迁移包。
-3. 核对科目、年份、考试性质。表单留空采用包内字段，填写则覆盖包内分类；旧包缺少科目或考试性质时必须在表单补充。年份也可从 `exam.exam_date` 取得，不根据标题猜测。
-4. 点击「导入并建立母题索引」。成功后进入完整试卷；失败不保留本次数据库记录或解压附件。
+2. 选择 GradeLogy **1.0 / 1.1 单卷 ZIP**或 **gradelogy-exam-batch 1.0 集合 ZIP**。页面可下载两种示例，入口按根清单自动识别，不按卷数猜测。不是整站备份或图谱迁移包。
+3. 核对科目、年份、考试性质。单卷表单留空采用包内字段，填写则补充或覆盖。集合默认逐卷采用包内分类，只有明确勾选「覆盖整批分类」才应用表单非空字段。年份也可从各卷 `exam.exam_date` 取得，不根据标题猜测。
+4. 点击「导入并建立母题索引」。单卷成功仍跳转试卷详情；集合直接显示逐卷来源、分类、新增/重复/失败及母题汇总。业务坏卷可修复后重传整个集合，已成功卷由去重保护。
 
 包必须包含非空题目结构，不能只把 PDF 压成 ZIP。PDF、答案、解析、标签、难度均可选；题干或题干附图不可缺失。有小问的母题可以只在小问内提供题干。
 
@@ -74,9 +74,50 @@ images/figure.png   # 可选；题目引用必须可在 ZIP 内找到
 
 ### 校验与重复导入
 
-默认 ZIP ≤100MB、解压总量 ≤500MB；最多 4,096 个成员、1,000 道母题、5,000 个母题/小问对象，小问结构最多 4 层，manifest ≤5MB。拒绝路径穿越、绝对路径、重复成员/JSON 字段、符号链接、特殊文件、加密 ZIP、异常解压比例与非有限数字。
+默认 ZIP ≤100MB、解压总量 ≤500MB；最多 4,096 个成员、1,000 道母题、5,000 个母题/小问对象，小问结构最多 4 层，每份 manifest ≤5MB。拒绝路径穿越、绝对路径、反斜杠/控制字符、重复成员/JSON 字段、符号链接、特殊文件、加密 ZIP、异常解压比例、损坏 CRC 与非有限数字。仅支持 ZIP_STORED / ZIP_DEFLATED；所有成员（包括未引用来源资料）都流式扫描至 EOF。
 
 相同 ZIP 的 SHA-256，或相同分类、规范化题目/标签和附图内容的重打包，返回原有试卷与索引，不重复收录。原始导入摘要与当前编辑版本分开保存；**重复导入原始包不会撤销教师最新编辑**，重新填写分类也不会覆盖已收录试卷，重复导入不改变原导入者或原始 ZIP 权限。修改已有资料请使用编辑页面；不同来源内容（即使同名）仍新增试卷。
+
+### 多卷集合 ZIP
+
+```text
+physics-batch.zip
+├── manifest.json
+├── README.md              # 可选
+├── token-summary.csv      # 可选，只作为来源资料
+└── papers/
+    ├── one.zip            # 原样 GradeLogy 1.0 / 1.1 单卷包
+    └── two.zip
+```
+
+```json
+{
+  "format": "gradelogy-exam-batch",
+  "version": "1.0",
+  "title": "物理试卷集合",
+  "papers": [
+    {"path": "papers/one.zip"},
+    {"path": "papers/two.zip"}
+  ]
+}
+```
+
+- `papers` 非空；仅含一卷也属于集合。路径必须安全、唯一，指向真实普通 `.zip` 文件；可选 `sha256`（64 位十六进制）和 `size_bytes`（整数），提供时严格核对原字节。拒绝未知 format/集合版本与集合包含集合；不递归探测任意 ZIP。
+- **普通总 ZIP 只把多个文件压在一起，没有上述集合清单，不能直接导入。** 课程考试的资料包仍保持单卷格式，集合仅适用于系统题库入口。
+- 默认最多 20 卷，整批共同使用 500MB 展开、4,096 成员、1,000 母题和 5,000 节点预算；不能为每卷单独放大总限额。展开大小保守累计外层所有成员（包含内层 ZIP 原字节）及内层全部成员，并检查实际流读取大小；每卷自身深度/JSON 限制仍适用。
+- 写入前完成外层及所有内层安全扫描、附件类型和各卷业务预检。安全/容器错误拒绝整个集合（HTTP 400），不留数据库或附件；缺少科目、题干、合法年份或引用附件等业务问题仅该卷失败。批次完成（含部分失败）返回 HTTP 200 结果页，不把包或大结果放入 cookie session。
+- 每卷独占事务，数据库/文件提交失败只清理该卷本次新文件，不撤销其他成功卷。各卷 key、同名图片相互隔离，原卷题号、小问、答案、分析和评分扩展字段保持保留。
+- 去重摘要、私有 `source.zip` 均使用**内层原始 ZIP**。单卷直接导入、不同集合导入及批内同内容卷相互去重；拥有某卷原始包权限不代表可下载同批其他卷。外层不保留，Token 汇总不写入 AI 用量，不调用模型。
+
+已有单卷包可直接打包，不重新 OCR/生成题解：
+
+```bash
+.venv/bin/python scripts/build_exam_batch.py --output physics-batch.zip \
+  --title "物理试卷集合" one.zip two.zip
+# 可选 --token-summary existing-token-summary.csv
+```
+
+工具复用预检器，要求输入分类完整且结构/附件有效，不重写内层清单；序号前缀避免同名源文件覆盖。输出符合共同预算且不覆盖已有输出文件。暂存目录使用 `.import_*`，结束清理。
 
 ## 3. 浏览与索引
 
@@ -132,6 +173,6 @@ images/figure.png   # 可选；题目引用必须可在 ZIP 内找到
 
 删除课程或移出学生不影响系统题库与个人自主收录；删除学生账号会清理其个人收录。删除导入者账号时，题库转交给执行删除的管理员，不随账号删除。只要已经收录题库，系统就不再属于“全新空系统”，不会开放初始化覆盖向导。
 
-配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500），两份 Compose 均已传入；前置代理的上传上限须相应调整。详细配置见[配置参考](configuration.md)。
+配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500）、`SYSTEM_BANK_MAX_BATCH_PAPERS`（默认 20），两份 Compose 均已传入；前置代理的上传上限须相应调整。第一阶段同步处理，不提供异步批次、大事务或全站恢复。详细配置见[配置参考](configuration.md)。
 
-实现入口：`system_bank_routes.py`、`utilities/system_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、`templates/system_bank*.html`、`static/system_bank.css` / `system_bank_pipeline.js`。隔离回归见 `tests/test_system_bank.py`、`tests/test_system_bank_workflow.py`，完整测试入口见[测试指南](testing.md)。
+实现入口：`system_bank_routes.py`、`utilities/system_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、`templates/system_bank*.html`、`static/system_bank.css` / `system_bank_pipeline.js`。隔离回归见 `tests/test_system_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`，完整测试入口见[测试指南](testing.md)。

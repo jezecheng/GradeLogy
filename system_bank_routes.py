@@ -156,24 +156,31 @@ def register(registry, deps):
                 error = "请选择 ZIP 试卷包"
             else:
                 try:
-                    result = bank.import_package(
+                    result = bank.import_zip_package(
                         get_db(), cfg.get("STORAGE_DIR"), package.stream,
-                        package_name=package.filename, imported_by=g.user["id"], metadata=fields)
+                        package_name=package.filename, imported_by=g.user["id"], metadata=fields,
+                        override_batch_metadata=request.form.get("override_batch_metadata") == "1")
                 except bank.PackageError as exc:
                     error = str(exc)
                 except (OSError, sqlite3.Error):
                     log.exception("系统题库 ZIP 导入失败 user=%s", g.user["id"])
                     error = "导入失败，本次资料未收录；请检查存储空间或稍后重试"
                 else:
+                    if result.mode == "batch":
+                        log.info("系统题库集合导入 user=%s total=%s imported=%s duplicates=%s failed=%s",
+                                 g.user["id"], result.total, result.imported, result.duplicates, result.failed)
+                        return render_template("system_bank_import_result.html", result=result)
+                    item = result.items[0]
                     log.info("系统题库 ZIP 导入 user=%s paper=%s questions=%s duplicate=%s",
-                             g.user["id"], result.paper_id, result.question_count, result.duplicate)
-                    flash("该试卷已收录，未重复导入或覆盖原有内容" if result.duplicate else
-                          f"已导入试卷，建立 {result.question_count} 道母题索引")
-                    return redirect(url_for("system_bank_paper", pid=result.paper_id))
+                             g.user["id"], item.paper_id, item.question_count, item.status == "duplicate")
+                    flash("该试卷已收录，未重复导入或覆盖原有内容" if item.status == "duplicate" else
+                          f"已导入试卷，建立 {item.question_count} 道母题索引")
+                    return redirect(url_for("system_bank_paper", pid=item.paper_id))
             status = 400
         return render_template("system_bank_import.html", fields=fields, error=error,
                                subjects=bank.SUBJECTS, exam_types=bank.EXAM_TYPES,
-                               max_upload_mb=cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB"),
+                                max_upload_mb=cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB"),
+                                max_batch_papers=cfg.get("SYSTEM_BANK_MAX_BATCH_PAPERS"),
                                max_extract_mb=cfg.get("SYSTEM_BANK_MAX_EXTRACT_MB")), status
 
     @registry.route("/system-bank/template.zip")
@@ -181,6 +188,12 @@ def register(registry, deps):
     def system_bank_template():
         return Response(bank.example_package(), mimetype="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="system_bank_example.zip"'})
+
+    @registry.route("/system-bank/batch-template.zip")
+    @role_required("admin", "teacher")
+    def system_bank_batch_template():
+        return Response(bank.example_batch_package(), mimetype="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="system_bank_batch_example.zip"'})
 
     @registry.route("/system-bank/import/pdf", methods=["GET", "POST"])
     @role_required("admin", "teacher")

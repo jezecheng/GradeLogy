@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}集合导入结果 - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<nav class="back-navigation"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a><a href="{{ url_for('system_bank_import') }}">继续导入</a></nav>
+<div class="bank-heading"><h1>集合导入结果</h1>
+<p>共 {{ result.total }} 卷：新增 {{ result.imported }}、重复 {{ result.duplicates }}、失败 {{ result.failed }}；新增 {{ result.question_count }} 道母题。</p></div>
+{% if result.failed %}<p class="bank-import-warning">部分试卷未收录，请修复后重传整个集合；已成功的试卷由去重保护，不会覆盖最新编辑。</p>{% endif %}
+{% for item in result.items %}
+<section class="card">
+  <h2>{{ item.title }}</h2><p class="muted">来源：{{ item.source_path }}</p>
+  {% if item.subject %}<p>{{ item.subject }} · {{ item.year }} · {{ item.exam_type }}</p>{% endif %}
+  <p>{{ {'imported': '新增', 'duplicate': '重复', 'failed': '失败'}[item.status] }}{% if item.paper_id %} · {{ item.question_count }} 道母题 · <a href="{{ url_for('system_bank_paper', pid=item.paper_id) }}">查看试卷</a>{% endif %}</p>
+  {% if item.error %}<p class="bank-error" role="alert">{{ item.error }}（{{ item.error_code }}）</p>{% endif %}
+</section>
+{% endfor %}
+<p class="muted small">此页面不保存外层集合包；刷新可能重传表单，已收录卷不会重复建立索引。导入不调用 AI，不写入本地 AI 用量。</p>
+{% endblock %}

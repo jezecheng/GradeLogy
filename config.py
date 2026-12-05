@@ -50,6 +50,7 @@ MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "20"))
 # 系统题库 ZIP 单独限额；解压总量另限，不能只检查压缩包大小。
 SYSTEM_BANK_MAX_UPLOAD_MB = int(_env("SYSTEM_BANK_MAX_UPLOAD_MB", "100"))
 SYSTEM_BANK_MAX_EXTRACT_MB = int(_env("SYSTEM_BANK_MAX_EXTRACT_MB", "500"))
+SYSTEM_BANK_MAX_BATCH_PAPERS = int(_env("SYSTEM_BANK_MAX_BATCH_PAPERS", "20"))
 # 知识图谱资料通常是整本教材或考纲，单独放宽；仍保留上限防止磁盘被占满
 KG_MAX_UPLOAD_MB = int(_env("KG_MAX_UPLOAD_MB", "500"))
 # 智能去重候选组之间无依赖，可并发判定；受模型限流约束，默认 3，最高 8

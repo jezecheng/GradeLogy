@@ -26,7 +26,8 @@ Docker 的绑定端口由 Dockerfile/Gunicorn 和 Compose `ports:` 决定，不�
 |---|---|---|
 | `MAX_UPLOAD_MB` | 20 | 常规附件限制；讲次一次最多 20 个文件 |
 | `SYSTEM_BANK_MAX_UPLOAD_MB` | 100 | 系统题库 ZIP 与导入请求上限（MB） |
-| `SYSTEM_BANK_MAX_EXTRACT_MB` | 500 | 系统题库 ZIP 解压总量上限（MB） |
+| `SYSTEM_BANK_MAX_EXTRACT_MB` | 500 | 系统题库单卷/整批 ZIP 展开总量上限（MB）；集合累计外层及内层所有成员 |
+| `SYSTEM_BANK_MAX_BATCH_PAPERS` | 20 | 系统题库集合 ZIP 最大卷数；全批另共用 4,096 成员、1,000 母题、5,000 节点预算 |
 | `KG_MAX_UPLOAD_MB` | 500 | 单份图谱资料上限 |
 | `MAX_RESTORE_MB` | 2048 | 整站备份解压总量上限；不能当作所有导入格式都已实现的校验 |
 | `KG_DEDUP_CONCURRENCY` | 3 | 去重候选组并行度，限制为 1–8 |
@@ -68,7 +69,7 @@ Docker 的绑定端口由 Dockerfile/Gunicorn 和 Compose `ports:` 决定，不�
 
 ## Docker 自定义变量如何生效
 
-当前两份 Compose 直接传入的可配置变量为 `SECRET_KEY`、`COOKIE_SECURE`、`AI_API_URL`、`AI_API_KEY`、`AI_MODEL`、`LOG_LEVEL`、`TEMPORARY_GLOBAL_TEACHER_ACCESS`、`SYSTEM_BANK_MAX_UPLOAD_MB`、`SYSTEM_BANK_MAX_EXTRACT_MB`，另固定 `TZ` 和 `DATA_DIR`。
+当前两份 Compose 直接传入的可配置变量为 `SECRET_KEY`、`COOKIE_SECURE`、`AI_API_URL`、`AI_API_KEY`、`AI_MODEL`、`LOG_LEVEL`、`TEMPORARY_GLOBAL_TEACHER_ACCESS`、`SYSTEM_BANK_MAX_UPLOAD_MB`、`SYSTEM_BANK_MAX_EXTRACT_MB`、`SYSTEM_BANK_MAX_BATCH_PAPERS`，另固定 `TZ` 和 `DATA_DIR`。
 
 例如，仅把 `AUTO_GRADE=0` 写到 `.env` **不会传入当前容器**。需要在 Compose 的 `environment:` 添加，或在项目目录创建覆盖文件：
 

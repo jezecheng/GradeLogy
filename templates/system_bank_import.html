@@ -12,8 +12,9 @@
     {% if error %}<div class="bank-error" role="alert">{{ error }}</div>{% endif %}
     <label for="bank-package">ZIP 试卷包 <span class="muted small">必填</span></label>
     <input id="bank-package" type="file" name="package" accept=".zip,application/zip" required aria-describedby="bank-package-hint">
-    <p id="bank-package-hint" class="muted small">单包 ≤{{ max_upload_mb }}MB，解压后 ≤{{ max_extract_mb }}MB；一包一份试卷。</p>
-    <h2>分类信息</h2><p class="muted small">留空使用包内信息；旧包缺少科目或考试性质时，在这里补充。填写的分类将覆盖包内分类，标题仍取自 ZIP。</p>
+    <p id="bank-package-hint" class="muted small">上传 ≤{{ max_upload_mb }}MB，整批展开 ≤{{ max_extract_mb }}MB；自动识别单卷或集合，集合最多 {{ max_batch_papers }} 卷。</p>
+    <h2>分类信息</h2><p class="muted small">单卷：留空使用包内信息，填写则补充或覆盖。集合：默认逐卷使用包内分类，只有勾选下方选项才应用表单分类；标题仍取自各卷 ZIP。</p>
+    <label><input type="checkbox" name="override_batch_metadata" value="1" {% if request.form.get('override_batch_metadata') == '1' %}checked{% endif %}> 覆盖整批分类（仅覆盖下方非空字段）</label>
     <label for="bank-subject">科目</label><input id="bank-subject" name="subject" value="{{ fields.subject }}" maxlength="40" list="bank-subjects" placeholder="例如：数学（可自定义）">
     <datalist id="bank-subjects">{% for subject in subjects %}<option value="{{ subject }}">{% endfor %}</datalist>
     <label for="bank-year">年份</label><input id="bank-year" name="year" value="{{ fields.year }}" type="number" min="1900" max="2100" step="1" placeholder="例如：2026">
@@ -27,6 +28,11 @@
     <h2>支持什么 ZIP？</h2>
     <p>支持 GradeLogy 1.0 / 1.1 考试资料包（课程考试中的 ZIP 导出），也可按示例制作。不是整站备份包或知识图谱迁移包。</p>
     <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_template') }}">下载示例 ZIP</a>
+    <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_batch_template') }}">下载集合示例 ZIP</a>
+    <h3>多卷集合格式</h3><pre>manifest.json  # format=gradelogy-exam-batch, version=1.0
+papers/one.zip # 原样 1.0 / 1.1 单卷包
+papers/two.zip</pre>
+    <p class="muted small">集合清单的 papers 为非空列表，每项含 path。各卷独立建立索引；缺少分类或题干的卷逐卷报错，可修复后重传，已成功卷不会重复收录。仅把多个 ZIP 压在一起、没有集合清单的普通总 ZIP 不支持。</p>
     <h3>包结构</h3><pre>manifest.json  # 必须位于根目录
 exam.pdf       # 可选试卷
 answer.pdf     # 可选答案
