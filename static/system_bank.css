@@ -138,3 +138,4 @@
 .bank-inline-editor-row > td { background: #f7faff; border-top: 2px solid #c8d9fc; padding: 16px; }
 .bank-inline-editor-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .bank-inline-editor-row .bank-edit-part { box-shadow: none; }
+.bank-inline-editor-row[hidden] { display: none; }
