@@ -867,6 +867,8 @@ def test_question_editor_prefills_existing_content_and_saves_for_other_teachers(
     html = page.get_data(as_text=True)
     assert "已知电路电压 U 和电阻 R。" in html and "$I=U/R$" in html
     assert 'name="part_1_key" value="q1.1"' in html
+    assert 'data-upload-mode="defer"' in html and 'data-bank-image-pending' in html
+    assert 'id="exam-preview"' in html and "exam_workspace.js" in html
     response = teacher.post(url, data=question_form(bank_app, target["id"], {"q1.1": {"stem": "通过表单修订", "tags": ["新的知识点"]}}))
     assert response.status_code == 302
     assert "通过表单修订" in teacher.get(response.location).get_data(as_text=True)

@@ -367,7 +367,57 @@
         }
       });
     });
+    // 系统题库编辑页与考试页共用本脚本；题库表单统一保存，因此截图/粘贴先累计到文件输入框。
+    var deferred = new WeakMap();
+    function deferredState(slot) {
+      var state = deferred.get(slot);
+      if (!state) { state = { files: [] }; deferred.set(slot, state); }
+      return state;
+    }
+    function syncDeferredInput(slot, deferredFiles) {
+      var input = slot.querySelector('input[type="file"]');
+      if (!input) return;
+      var transfer = new DataTransfer();
+      deferredFiles.forEach(function (file) { transfer.items.add(file); });
+      input.files = transfer.files;
+    }
+    function renderDeferred(slot, deferredFiles) {
+      var box = slot.querySelector('[data-bank-image-pending]');
+      if (!box) return;
+      box.replaceChildren();
+      deferredFiles.forEach(function (file, index) {
+        var item = document.createElement('span');
+        item.className = 'bank-image-pending-item';
+        var image = document.createElement('img');
+        image.alt = file.name;
+        image.src = URL.createObjectURL(file);
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'ghost small';
+        remove.textContent = '移除';
+        remove.addEventListener('click', function () {
+          URL.revokeObjectURL(image.src);
+          deferredFiles.splice(index, 1);
+          syncDeferredInput(slot, deferredFiles);
+          renderDeferred(slot, deferredFiles);
+          imageMessage(slot, deferredFiles.length ? '待保存附图 ' + deferredFiles.length + ' 张' : '未添加新附图', false);
+        });
+        item.append(image, remove);
+        box.appendChild(item);
+      });
+    }
+    function deferAddFile(slot, file) {
+      if (!file || !/\.(png|jpe?g|webp)$/i.test(file.name)) throw new Error('请使用 PNG / JPG / WebP 图片');
+      var current = deferredState(slot);
+      current.files.push(file);
+      syncDeferredInput(slot, current.files);
+      renderDeferred(slot, current.files);
+      imageMessage(slot, '已加入，保存母题后写入题库（待提交 ' + current.files.length + ' 张）', false);
+      if (state.target === slot && !state.saving) cancelCapture();
+      return { ok: true, deferred: true };
+    }
     async function uploadImage(slot, file) {
+      if (slot.dataset.uploadMode === 'defer') return deferAddFile(slot, file);
       if (slot.dataset.uploading === '1') throw new Error('图片正在上传，请稍候');
       if (!file || !/\.(png|jpe?g|gif|webp)$/i.test(file.name)) throw new Error('请使用 PNG / JPG / GIF / WebP 图片');
       var input = slot.querySelector('input[type="file"]');
@@ -424,8 +474,18 @@
       var pasteBtn = slot.querySelector('.paste-btn');
       slot.setAttribute('tabindex', '0');
       slot.querySelector('.upload-link').addEventListener('click', function () { if (!input.disabled) input.click(); });
-      slot.querySelector('[data-exam-capture]').addEventListener('click', function () { startCapture(slot, false); });
-      input.addEventListener('change', function () { if (input.files.length) attachFile(slot, input.files[0]); });
+      var captureBtn = slot.querySelector('[data-exam-capture]');
+      if (captureBtn) captureBtn.addEventListener('click', function () { startCapture(slot, false); });
+      input.addEventListener('change', function () {
+        if (!input.files.length) return;
+        if (slot.dataset.uploadMode === 'defer') {
+          var chosen = Array.from(input.files);
+          input.value = '';
+          chosen.forEach(function (file) { attachFile(slot, file); });
+          return;
+        }
+        attachFile(slot, input.files[0]);
+      });
       pasteBtn.addEventListener('click', async function () {
         if (!navigator.clipboard || !navigator.clipboard.read) {
           imageMessage(slot, '当前浏览器无法读取剪贴板，请在此处用 Ctrl+V / ⌘V 粘贴，或拖入图片', true);
@@ -473,7 +533,8 @@
         if (!state.saving) openPreview(link.dataset.examPreview);
       });
     });
-    document.getElementById('exam-capture-open').addEventListener('click', function () {
+    var openButton = document.getElementById('exam-capture-open');
+    if (openButton) openButton.addEventListener('click', function () {
       openPreview(sourceSelect.value);
       message('请选择截图附加的题目及题干 / 答案。');
       targetSelect.focus();
@@ -593,7 +654,9 @@
         if (!blob) throw new Error('截图生成失败，请重新框选');
         await uploadImage(slot, new File([blob], 'exam-screenshot.png', { type: 'image/png' }));
         cancelCapture();
-        message('✓ 已附加到 ' + label + '，可继续为其他题目截图。');
+        message(slot.dataset.uploadMode === 'defer'
+          ? '✓ 已加入 ' + label + ' 的待保存附图，保存母题后写入题库。'
+          : '✓ 已附加到 ' + label + '，可继续为其他题目截图。');
         state.saving = false;
         if (!wide.matches) closePreview();
       } catch (error) {

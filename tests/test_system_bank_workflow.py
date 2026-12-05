@@ -144,42 +144,27 @@ def test_actual_deconstruction_discards_any_model_answers_and_does_not_chain_ana
     raw = parsed_questions()
     raw[0].update(answer="must drop", tags=["must drop"], difficulty=5, solution="must drop")
     monkeypatch.setattr(flow.exam_parse, "exam_scope_parse", lambda *args, **kwargs: (raw, ""))
-    monkeypatch.setattr(flow.exam_images, "locate_question_images", lambda *args, **kwargs: (None, "no figure candidates"))
     questions, assets, files, warnings = flow.deconstruct("synthetic.pdf", ("url", "key", "model"), None, str(tmp_path), lambda message: None)
     assert not any(field in questions[0] for field in ("answer", "solution", "tags", "difficulty"))
-    assert assets == files == [] and warnings
+    assert assets == files == [] and warnings == []
+    assert all(part["stem_images"] == [] for q in questions for part in bank.walk_parts(q))
 
 
-def test_automatic_pdf_figure_has_matching_format_and_survives_material_zip(workflow_app, deferred_queue, client_for, route_url, monkeypatch):
+def test_deconstruction_stops_without_auto_attaching_images(workflow_app, deferred_queue, client_for, route_url, monkeypatch):
     pdf = io.BytesIO()
     with Image.new("RGB", (100, 100), "blue") as image:
         image.save(pdf, format="PDF")
     monkeypatch.setattr(flow.exam_parse, "exam_scope_parse", lambda *args, **kwargs: (parsed_questions(), ""))
-    def locate(path, questions, *args, **kwargs):
-        return {"side": "stem", "source_sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(), "warnings": [],
-                "not_needed_keys": [], "matches": [{"key": "q0", "confidence": 98, "evidence": "合成图像关联",
-                "context_signature": flow.exam_images.context_signature(questions[0], None, "stem"),
-                "regions": [{"page": 1, "box": [.1, .1, .6, .6]}], "kind": "diagram", "candidate_ids": [], "status": "matched"}]}, ""
-    monkeypatch.setattr(flow.exam_images, "locate_question_images", locate)
     generate = mock.Mock(side_effect=AssertionError("figures must not bypass the pause"))
     monkeypatch.setattr(flow, "generate_mother", generate)
     assert upload_pdf(client_for(2), route_url, payload=pdf.getvalue()).status_code == 302
     deferred_queue.run()
     paper, questions = state(workflow_app)
-    assert paper["workflow_status"] == "review" and questions[0]["data"]["needs_image"] is True
-    assert questions[0]["data"]["stem_image_meta"]["confidence"] == 98
-    image_name = questions[0]["data"]["stem_images"][0]
-    response = client_for(6).get(route_url("system_bank_file", pid=paper["id"], filename=image_name))
-    assert response.status_code == 200 and response.data.startswith(b"\xff\xd8")
-    page = client_for(6).get(route_url("system_bank_paper", pid=paper["id"])).get_data(as_text=True)
-    assert image_name in page and "98%" in page
-    exported = client_for(6).get(route_url("system_bank_material_export", pid=paper["id"]))
-    assert exported.status_code == 200
-    with workflow_app.app_context():
-        imported = bank.import_package(a.get_db(), workflow_app.config["STORAGE_DIR"], exported.data,
-                                       package_name="current.zip", imported_by=6)
-        assert imported.question_count == 2
-    assert image_name.endswith(".jpg") and response.mimetype == "image/jpeg"
+    assert paper["workflow_status"] == "review" and paper["workflow_error"] in (None, "")
+    assert questions[0]["data"]["needs_image"] is False
+    for question in questions:
+        for part in bank.walk_parts(question["data"]):
+            assert part["stem_images"] == [] and not part["stem_image_meta"].get("confidence")
     generate.assert_not_called()
 
 
@@ -464,7 +449,7 @@ def test_cancelled_queued_job_releases_workflow_and_never_restarts(workflow_app,
         assert a.get_db().execute("SELECT status FROM ai_operations WHERE id=?", (operation["id"],)).fetchone()[0] == "canceled"
 
 
-def test_cancel_during_ocr_prevents_following_paid_image_stage(workflow_app, deferred_queue, client_for, route_url, monkeypatch):
+def test_cancel_during_ocr_stops_workflow_before_persisting(workflow_app, deferred_queue, client_for, route_url, monkeypatch):
     upload_pdf(client_for(2), route_url)
     operation = deferred_queue.jobs[0][0]
     def parse(*args, **kwargs):
@@ -472,10 +457,7 @@ def test_cancel_during_ocr_prevents_following_paid_image_stage(workflow_app, def
         assert response.status_code == 200
         return parsed_questions(), ""
     monkeypatch.setattr(flow.exam_parse, "exam_scope_parse", parse)
-    locate = mock.Mock(side_effect=AssertionError("must not charge for images after cancellation"))
-    monkeypatch.setattr(flow.exam_images, "locate_question_images", locate)
     deferred_queue.run()
-    locate.assert_not_called()
     paper, questions = state(workflow_app)
     assert paper["workflow_status"] == "parse_failed" and questions == []
 

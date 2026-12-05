@@ -212,7 +212,7 @@ def register(registry, deps):
                 else:
                     reservation = workflow.reserve(get_db(), result.paper_id, g.user["id"], "parse")
                     submit(reservation, endpoint)
-                    flash("PDF 已上传并进入解构队列；解构后停在人工核对，不自动生成答案")
+                    flash("PDF 已上传并进入解构队列；解构后停在人工核对，不自动配图、不自动生成答案")
                 return redirect(url_for("system_bank_paper", pid=result.paper_id))
             except (bank.PackageError, bank.EditConflict) as exc:
                 error, status = str(exc), 400

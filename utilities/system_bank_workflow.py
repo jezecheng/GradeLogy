@@ -16,7 +16,7 @@ import zipfile
 from PIL import Image
 
 import config as cfg
-from . import exam_images, exam_parse, llm, system_bank as bank
+from . import exam_parse, llm, system_bank as bank
 from .exam_analysis import confidence, _image_path
 from .pdfgrade import MAX_FILE_MB, MAX_PAGES, _image_part, pdf_page_count
 
@@ -338,36 +338,14 @@ def deconstruct(pdf_path, endpoint, usage_hook, staging, progress, check_current
     questions = [clean(q) for q in questions]
     if check_current:
         check_current()
-    progress("题干和母题/小问层级已识别，正在核对原卷附图；不会生成答案")
-    warnings = []
-    result, error = exam_images.locate_question_images(pdf_path, questions, *endpoint, side="stem", mode="auto_answer", usage_hook=usage_hook)
-    if error or not result:
-        warnings.append(str(error or "自动配图未完成，请核对原卷并手动补充"))
-    else:
-        reference = copy.deepcopy(questions)
-        summary = exam_images.apply_image_matches(questions, reference, result, pdf_path, staging, "figures")
-        warnings.extend(result.get("warnings") or [])
-        if summary["pending"] or summary["failed"]:
-            warnings.append("部分配图信心不足或未附加，请在停留点核对并补充")
-    assets, new_files, mapping = [], [], {}
+    # 按要求只停在解构结果：不调用 AI 自动配图，附图由教师进入编辑页手动补充。
+    progress("题干和母题/小问层级已识别；已停在人工核对，不会自动配图或生成答案")
     for q in questions:
         for part in bank.walk_parts(q):
-            for relative in exam_images.image_paths(part, "stem_image"):
-                if relative not in mapping:
-                    path = os.path.realpath(os.path.join(staging, relative))
-                    if os.path.commonpath((os.path.realpath(staging), path)) != os.path.realpath(staging):
-                        raise bank.PackageError("自动配图路径无效")
-                    # exam_images 裁图输出 JPEG；后缀须匹配内容，供附件显示及 ZIP 再导入。
-                    name = "image_parse_" + secrets.token_hex(16) + ".jpg"
-                    with open(path, "rb") as source:
-                        digest = bank._copy_and_hash(source, limit=MAX_FILE_MB * 1024 * 1024)
-                    mapping[relative] = name
-                    assets.append({"name": name, "kind": "image", "sha256": digest})
-                    new_files.append((path, name))
-            part["stem_images"] = [mapping[path] for path in exam_images.image_paths(part, "stem_image")]
+            part["stem_images"] = []
             part.pop("stem_image", None)
             part["stem_confidence"] = confidence(part.get("stem_confidence"))
-    return questions, assets, new_files, warnings
+    return questions, [], [], []
 
 
 def run_parse(db, operation, reservation, endpoint, finish, progress):
@@ -375,7 +353,7 @@ def run_parse(db, operation, reservation, endpoint, finish, progress):
         _start(db, reservation, operation)
         paper = _owns(db, reservation, operation)
         directory, assets, _ = bank._material_assets(paper, cfg.get("STORAGE_DIR"))
-        progress(operation, "开始单试卷解构：只提取题干、层级和原卷附图", {"bank_paper_id": paper["id"], "stage": "deconstruct"})
+        progress(operation, "开始单试卷解构：只提取题干和层级，附图停在原地由人工补充", {"bank_paper_id": paper["id"], "stage": "deconstruct"})
         with tempfile.TemporaryDirectory(prefix=".pipeline_", dir=os.path.dirname(directory)) as staging:
             raw, extra, files, warnings = deconstruct(os.path.join(directory, paper["exam_pdf"]), endpoint,
                                                      operation.get("usage_hook"), staging,

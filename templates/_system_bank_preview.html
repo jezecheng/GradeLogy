@@ -1,0 +1,51 @@
+{# 系统题库母题编辑：与课程-考试共用附件工作区，逐页展示原卷 PDF 并支持框选截图。 #}
+<dialog id="exam-preview" class="exam-preview" aria-labelledby="exam-preview-title">
+  <div class="exam-preview-bar">
+    <strong id="exam-preview-title">附件预览</strong>
+    <a id="exam-preview-external" href="#" target="_blank" rel="noopener">新标签打开</a>
+    <button type="button" class="ghost small" id="exam-preview-close">关闭 Esc</button>
+  </div>
+  <div class="exam-preview-toolbar">
+    <label>附件
+      <select id="exam-preview-source">
+        {% if paper.exam_pdf %}<option value="exam" data-url="{{ url_for('system_bank_file', pid=paper.id, filename=paper.exam_pdf) }}">试卷 PDF</option>{% endif %}
+        {% if paper.answer_pdf %}<option value="answer" data-url="{{ url_for('system_bank_file', pid=paper.id, filename=paper.answer_pdf) }}">答案 PDF</option>{% endif %}
+      </select>
+    </label>
+    <label>缩放
+      <select id="exam-preview-zoom">
+        <option value="1">适应宽度</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+      </select>
+    </label>
+    <div class="exam-preview-pager">
+      <button type="button" class="ghost small" id="exam-preview-prev" disabled>上一页</button>
+      <label>第 <input id="exam-preview-page" type="number" min="1" value="1" inputmode="numeric" disabled aria-label="跳转到 PDF 页码"> / <span id="exam-preview-total">—</span> 页</label>
+      <button type="button" class="ghost small" id="exam-preview-next" disabled>下一页</button>
+    </div>
+  </div>
+  <label class="exam-preview-target-label">截图附加到
+    <select id="exam-capture-target"><option value="">请选择题目及题干 / 答案</option></select>
+  </label>
+  <div id="exam-capture-bar" class="exam-capture-bar" hidden>
+    <strong id="exam-capture-label"></strong>
+    <p class="small">可滚动、翻页定位；开启框选后，在一页内拖动选择截图区域。确认后加入待保存附图，可重复截取多张。</p>
+    <div class="exam-capture-actions">
+      <button type="button" class="ghost small" id="exam-capture-select" aria-pressed="false">开始框选</button>
+      <button type="button" class="ghost small" id="exam-capture-full">截取当前整页</button>
+      <button type="button" class="small" id="exam-capture-save" disabled>确认附加</button>
+      <button type="button" class="ghost small" id="exam-capture-cancel">取消截图</button>
+    </div>
+    <div id="exam-capture-result" class="exam-capture-result" hidden>
+      <img id="exam-capture-thumbnail" alt="待附加的截图预览">
+      <span id="exam-capture-size" class="small"></span>
+    </div>
+  </div>
+  <div id="exam-preview-scroll" class="exam-preview-scroll" tabindex="0" role="region" aria-label="PDF 连续页面，可滚动翻页">
+    <p id="exam-preview-status" class="exam-preview-status" role="status">请选择附件。</p>
+    <div id="exam-preview-pages" class="exam-preview-pages"></div>
+  </div>
+  <p id="exam-preview-feedback" class="exam-preview-feedback small" role="status">滚动可连续翻页，也可输入页码跳转。</p>
+</dialog>
