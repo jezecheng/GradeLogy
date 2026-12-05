@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_system_bank_question.html" import mother_card %}
+{% block title %}{{ paper.title }} - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<nav class="bank-breadcrumb" aria-label="题库路径">
+  <a href="{{ url_for('system_bank') }}">系统题库</a><span>›</span><a href="{{ url_for('system_bank', subject=paper.subject) }}">{{ paper.subject }}</a><span>›</span><a href="{{ url_for('system_bank', subject=paper.subject, year=paper.year) }}">{{ paper.year }} 年</a><span>›</span><a href="{{ url_for('system_bank', subject=paper.subject, year=paper.year, exam_type=paper.exam_type) }}">{{ paper.exam_type }}</a>
+</nav>
+<section class="card bank-paper-summary">
+  <h1>{{ paper.title }}</h1><div class="bank-meta"><span>{{ paper.question_count }} 道母题</span><span>满分 {{ '%g'|format(paper.full_score) }}</span>{% if paper.exam_date %}<span>{{ paper.exam_date }}</span>{% endif %}<span class="muted small">ZIP 导入 · {{ paper.created_at|localtime }}</span></div>
+  {% if paper.description %}<p class="bank-text bank-description">{{ paper.description }}</p>{% endif %}
+  <div class="bank-file-links">
+    {% if paper.exam_pdf %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_file', pid=paper.id, filename=paper.exam_pdf) }}" target="_blank" rel="noopener">预览试卷 PDF ↗</a>{% endif %}
+    {% if paper.answer_pdf %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_file', pid=paper.id, filename=paper.answer_pdf) }}" target="_blank" rel="noopener">预览答案 PDF ↗</a>{% endif %}
+    {% if g.user.role == 'admin' %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_file', pid=paper.id, filename='source.zip') }}">下载原始 ZIP</a>{% endif %}
+  </div>
+  <p class="muted small">母题与小问完整保留；SBQ 编号是稳定母题索引，小问不单独建立索引。内容只读。</p>
+</section>
+<div class="bank-results-head"><h2>母题索引</h2><span class="muted">共 {{ questions.total }} 道 · 按原卷顺序</span></div>
+{% for question in questions.rows %}{{ mother_card(question, paper) }}{% endfor %}
+{% if questions.pages > 1 %}<nav class="bank-pagination" aria-label="母题分页">{% if questions.page > 1 %}<a href="{{ url_for('system_bank_paper', pid=paper.id, page=questions.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ questions.page }} / {{ questions.pages }} 页</span>{% if questions.page < questions.pages %}<a href="{{ url_for('system_bank_paper', pid=paper.id, page=questions.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
+{% endblock %}

@@ -2,8 +2,11 @@
 
 这份指南面向 **Fork 本项目后，希望部署到自己腾讯云服务器** 的使用者。完成后会得到：
 
+> 2026-12-05：原审计用例已修复/按教师全局、学生本人数据合同调整。部署仍须完成[完整发布验收](testing.md#4-发布验收与审计回归)并核对[最终工作区验证](documentation-audit-2026-12-05.md)，不能只以容器启动判断业务正确。
+
 - 一个可通过 `http://服务器IP:5000` 访问的 GradeLogy 实例
 - Push 到自己仓库的 `main` 分支后，GitHub Actions 自动更新服务器
+- `feat/multi-subject-phase1` 另有独立分支部署，映射 7000 端口和 `data-branch/`，见第 10 节
 - 账号、密码、AI 配置和上传文件在重新构建后仍然保留
 
 以下步骤以 **腾讯云轻量应用服务器 + Ubuntu 22.04 + Docker Compose** 为例。命令中的 `YOUR_NAME`、`YOUR_REPO` 和 `SERVER_IP` 需要替换成自己的值。
@@ -113,7 +116,7 @@ ssh -T git@github.com
 ```bash
 sudo mkdir -p /srv
 sudo chown "$USER":"$USER" /srv
-git clone git@github.com:YOUR_NAME/YOUR_REPO.git /srv/gradelogy
+git clone --branch main git@github.com:YOUR_NAME/YOUR_REPO.git /srv/gradelogy
 cd /srv/gradelogy
 ```
 
@@ -128,7 +131,7 @@ COOKIE_SECURE=0
 AI_API_URL=
 AI_API_KEY=
 AI_MODEL=
-TEMPORARY_GLOBAL_TEACHER_ACCESS=0
+TEMPORARY_GLOBAL_TEACHER_ACCESS=1
 LOG_LEVEL=INFO
 EOF
 chmod 600 .env
@@ -143,7 +146,9 @@ sudo chown -R 1000:1000 data
 
 `.env` 和 `data/` 都不会被 Git 跟踪，也不会被打进 Docker 镜像。
 
-`TEMPORARY_GLOBAL_TEACHER_ACCESS=0` 用于恢复老师按课程成员关系、图谱按协作角色授权的隔离模式。该开关在应用默认值中为 `1`，不要在生产实例中省略；设置后教师助手与 MCP 工具也按课程成员范围查询。若出于临时迁移目的需要全局教师访问，应显式设为 `1` 并限制账号和数据使用范围。
+当前教学策略为教师全局，应保持 `TEMPORARY_GLOBAL_TEACHER_ACCESS=1`；学生本人/选课范围过滤仍然有效。只有未来决定隔离教师课程时才设 `0`。已有 `.env` 若曾按旧文档设为 `0`，需要改为 `1` 并重启才采用当前策略；不要把教师权限交给不可信账号或 MCP 客户端。
+
+Compose `.env` 只为 `environment:` 列出的变量插值；自动批阅/备份、上传门槛等并未全部传入，不能只写 `.env` 就假定生效。自定义参数用覆盖文件或修改 environment，见[配置参考](configuration.md)。
 
 ## 5. 首次构建与启动
 
@@ -165,6 +170,8 @@ http://SERVER_IP:5000/login
 ```
 
 首次登录使用 `admin / admin123`，系统会要求立即修改密码。
+
+显式启动会离线尝试导入 11 学科内置图谱，不请求 AI；检查数量/日志，部分失败不阻断健康检查，也不自动补齐。内置数据遵循 CC BY-NC 4.0，商业使用须取得对应授权。
 
 > 当前地址是 HTTP，不是 HTTPS。测试可以使用临时数据；正式录入真实学生资料或 AI Key 前，应配置域名和 HTTPS，并将 `.env` 中的 `COOKIE_SECURE` 改为 `1`，再运行 `docker compose up -d --remove-orphans`。
 
@@ -224,9 +231,12 @@ sudo sshd -t && sudo systemctl reload ssh
 以后：
 
 - Push 到 `main`：自动拉取、构建、重启并检查 `/healthz`
-- Push 到其他功能分支：不部署
+- Push 到 `feat/multi-subject-phase1`：由 `deploy-branch.yml` 更新独立分支实例
+- Push 到未配置的其他分支：不自动部署（除手动运行 workflow）
 - 功能分支合并进 `main`：自动部署
 - 只添加 Secrets：不会自动补跑旧任务，需要手动运行一次或产生新 Push
+
+当前两个 workflow **没有测试 job**，`/healthz` 也只检查数据库连接和存储可写；自动发布成功不代表权限/业务测试通过。服务器脚本会把部署目录的已跟踪文件强制同步到远程，不能把未提交修复直接放在该目录；配置/数据放忽略目录。Fork 用户应在 PR/发布前手动跑隔离套件和 `--runxfail` 门槛，再配置必需检查或测试依赖。
 
 ## 7. 更新会不会清空账号和 AI Key？
 
@@ -237,6 +247,7 @@ sudo sshd -t && sudo systemctl reload ssh
 | 用户、密码哈希、课程、成绩、网页 AI 设置 | `data/data.sqlite` | 保留 |
 | 学生作业与标准答案、知识图谱源资料 | `data/uploads/`（含 `uploads/kg/`） | 保留 |
 | 已归档的知识图谱源资料 | `data/archives/kg/` | 保留；不进入网页导出与自动备份，需手动复制 `data/` 才带走 |
+| AI 调试载荷 | `data/ai_debug/` | 保留；含敏感业务内容，不进整站 ZIP，独立管理保留/迁移 |
 | 会话密钥及环境变量 AI 配置 | `.env` | 保留 |
 | 自动与手动备份 | `data/backups/` | 保留 |
 
@@ -306,6 +317,39 @@ sg docker -c "cd /srv/gradelogy && docker compose ps"
 ## 9. 数据备份
 
 管理员可以在网页 **系统维护** 中导出完整备份。也建议定期把服务器上的 `data/` 和 `.env` 复制到其他安全位置；两者包含敏感信息，应按机密文件保管。
+
+拷贝运行中的 SQLite 文件不能替代在线快照；停服后再整体复制数据目录。独立图谱完整包可以读取归档源资料，但整站 ZIP 不包含归档文件和 AI 调试载荷。恢复前先暂停写入并结束后台任务，当前还没有完整的自动排空/原子恢复。
+
+## 10. 功能分支独立部署
+
+现有 `deploy-branch.yml` 监听 `feat/multi-subject-phase1`，使用与主部署相同的服务器 SSH Secrets，但路径固定 `/srv/gradelogy-branch`，不读取主部署 `APP_DIR` Secret。
+
+| 项目 | main | 功能分支 |
+|---|---|---|
+| Compose | `docker-compose.yml` | `docker-compose.branch.yml` |
+| 宿主端口 | 5000 | 7000 |
+| 目录 | `/srv/gradelogy` 或 APP_DIR | `/srv/gradelogy-branch` |
+| 持久化目录 | `data/` | `data-branch/` |
+| 镜像 / 容器 | `gradelogy:latest` / `gradelogy` | `gradelogy-branch:latest` / `gradelogy-branch` |
+
+首次手动准备自己的 Fork：
+
+```bash
+git clone --branch feat/multi-subject-phase1 \
+  git@github.com:YOUR_NAME/YOUR_REPO.git /srv/gradelogy-branch
+cd /srv/gradelogy-branch
+mkdir -p data-branch
+sudo chown -R 1000:1000 data-branch
+# 按第 4 节创建独立 .env，使用不同 SECRET_KEY 和临时/脱敏数据
+docker compose -p gradelogy-branch -f docker-compose.branch.yml up -d --build --remove-orphans
+curl -fsS http://127.0.0.1:7000/healthz
+```
+
+- 不共享主库/上传目录，不把生产数据库拷到可公开访问的试验实例。
+- 不在同一 Compose project 中轮流用两个 `-f` 配置和 `--remove-orphans`，可能替换另一实例。保持不同克隆目录，或显式指定不同 `-p` project。
+- Fork 必须修改分支 workflow 中首次 clone 的硬编码 `jezecheng/GradeLogy` 与监听分支名，或预先 clone 自己的仓库并核对 origin；否则首次自动部署可能拉到原项目而非 Fork。
+- 分支使用显式 Compose 文件列表，自定义 override 也须在手动命令与 workflow 中显式加入。
+- 7000 端口只对测试人员开放；同样需要 HTTPS/权限评估和测试门槛，不因称作“分支环境”而免除数据合规。
 
 
 ## 运行入口与配置兼容

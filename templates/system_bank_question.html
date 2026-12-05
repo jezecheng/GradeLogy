@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "_system_bank_question.html" import mother_card %}
+{% block title %}{{ question.index_code }} - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank_paper', pid=paper.id, page=paper_page) }}#question-{{ question.id }}">← 返回完整试卷</a><a href="{{ url_for('system_bank') }}">系统题库</a></nav>
+<div class="bank-heading"><h1>{{ question.index_code }} · 母题详情</h1><p class="muted">来源：{{ paper.subject }} / {{ paper.year }} / {{ paper.exam_type }} · <a href="{{ url_for('system_bank_paper', pid=paper.id, page=paper_page) }}">{{ paper.title }}</a></p></div>
+{{ mother_card(question, paper) }}
+{% endblock %}

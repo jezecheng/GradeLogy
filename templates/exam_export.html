@@ -82,7 +82,7 @@
       <div class="radio-group">
         <label><input type="radio" name="visibility" value="teacher" checked> 仅教师可见</label>
         <label><input type="radio" name="visibility" value="students"> 本班学生可见</label>
-        <label><input type="radio" name="visibility" value="admin"> 仅管理员可见</label>
+        {% if not global_teacher_access %}<label><input type="radio" name="visibility" value="admin"> 仅管理员可见</label>{% endif %}
       </div>
     </div>
     
@@ -135,7 +135,7 @@
         <td class="mono small">{{ pub.created_at }}</td>
         <td>
           <span class="tag tag-{{ pub.visibility }}">
-            {{ {'students': '学生', 'teacher': '教师', 'admin': '管理员'}[pub.visibility] or pub.visibility }}
+            {{ {'students': '本班学生', 'teacher': '教师', 'admin': '教师（历史标记）' if global_teacher_access else '管理员'}[pub.visibility] or pub.visibility }}
           </span>
         </td>
         <td class="small">

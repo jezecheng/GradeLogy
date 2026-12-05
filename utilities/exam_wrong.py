@@ -1,13 +1,9 @@
-"""小分表导入后的错题本 / 薄弱点生成。
-
-逐题分数 → 查找 scope 里的 tags → 写入 student_weak_points。
-与 AI 批改链路解耦：小分表导入的分数是老师手动录入，不需要调 AI。
-"""
+"""考试逐题分数的可追溯标签判定与幂等薄弱点统计；不调用 AI。"""
 from __future__ import annotations
 
-import json
 import logging
-from typing import Optional
+from .exam_import import ScorecardError, normalize_source_no_map, question_number, score_value
+from . import tags as tag_utils
 
 log = logging.getLogger(__name__)
 
@@ -48,80 +44,79 @@ def generate_wrong_points_from_scorecard(
         "unmatched": [],
     }
 
-    if not per_question_scores:
-        return result
-
-    # --- 1. 构建 scope key → 题目元数据（tags, method_tags, full_score）的快速查表 ---
+    if not database.execute(
+            "SELECT 1 FROM exams e JOIN enrollments en ON en.course_id=e.course_id "
+            "JOIN users u ON u.id=en.student_id AND u.active=1 AND u.role='student' "
+            "WHERE e.id=? AND e.course_id=? AND u.id=?",
+            (exam_id, course_id, student_id)).fetchone():
+        raise ScorecardError("考试或学生选课关系无效")
+    source_no_map = normalize_source_no_map(source_no_map)
     key_meta = _build_key_meta(scope_candidates)
-
-    # --- 2. 构建小分表题号 → 目标满分的估算 ---
-    # 先用 scope 里每道题的 full_score，如果拿不到，按 67 题等权重摊分
-    num_questions = len(source_no_map) if source_no_map else max(len(per_question_scores), 1)
-    default_per_q_max = round(exam_full_score / max(num_questions, 1), 2)
-
-    # --- 3. 逐题判断对错并写薄弱点 ---
-    for q_num_str, score in per_question_scores.items():
-        q_num = int(q_num_str) if str(q_num_str).isdigit() else None
+    scores = per_question_scores or {}
+    num_questions = len(source_no_map) or max(len(scores), 1)
+    try:
+        full = score_value(exam_full_score) or 100.0
+    except ScorecardError:
+        full = 100.0
+    default_per_q_max = full / num_questions
+    rows, seen = [], set()
+    for q_num_str, raw_score in scores.items():
+        q_num = question_number(q_num_str)
         if q_num is None:
             result["skipped"] += 1
             continue
-
+        if q_num in seen:
+            result["skipped"] += 1
+            continue
+        seen.add(q_num)
         result["total_questions"] += 1
-
-        # 从 source_no_map 拿到 scope key 和题目元信息
-        sn_info = source_no_map.get(q_num) if source_no_map else None
-        if not sn_info:
+        sn_info = source_no_map.get(q_num)
+        if not sn_info or sn_info.get("is_listening"):
             result["skipped"] += 1
             continue
-
-        # 听力题跳过（is_listening=True）
-        if sn_info.get("is_listening"):
-            result["skipped"] += 1
-            continue
-
         scope_key = sn_info["key"]
-        meta = key_meta.get(scope_key, {})
-        q_full_score = meta.get("full_score") or default_per_q_max
-
-        # 判断：score == 0 → 全错；0 < score < full → 部分对；score == full → 全对
-        try:
-            score = float(score)
-            q_full_score = float(q_full_score)
-        except (TypeError, ValueError):
+        meta = key_meta.get(scope_key)
+        if meta is None:
             result["skipped"] += 1
             continue
-
-        if score >= q_full_score - 0.001:
-            # 全对 → right_count++
-            log.debug(f"  ✅ 题号 {q_num} ({scope_key}) 全对")
-            _increment_counts(database, student_id, course_id, meta.get("tags", []),
-                              right=1, graph_id=0)
+        try:
+            score = score_value(raw_score)
+        except ScorecardError:
+            result["skipped"] += 1
             continue
-
-        if score == 0:
-            # 全错 → wrong_count++
+        if score is None:
+            result["skipped"] += 1
+            continue
+        q_full_score = meta["full_score"] or default_per_q_max
+        if score >= q_full_score - 0.001:
+            verdict = "对"
+        elif score == 0:
+            verdict = "错"
             result["wrong"] += 1
-            _increment_counts(database, student_id, course_id, meta.get("tags", []),
-                              wrong=1, graph_id=0)
-            log.debug(f"  ❌ 题号 {q_num} ({scope_key}) 全错 score=0 tags={meta.get('tags', [])}")
         else:
-            # 部分对 → partial_count++
+            verdict = "半对"
             result["partial"] += 1
-            _increment_counts(database, student_id, course_id, meta.get("tags", []),
-                              partial=1, graph_id=0)
-            log.debug(f"  ⚠️ 题号 {q_num} ({scope_key}) 部分对 score={score}/{q_full_score}")
-
-        # 记录 method_tags 也一起作为薄弱点（方法层面的薄弱）
-        for mt in meta.get("method_tags", []):
-            _increment_counts(database, student_id, course_id, [mt],
-                              wrong=1, graph_id=0)
-
-        # 汇总 unmatched（scope 里没 tags 的题）
-        if not meta.get("tags") and not meta.get("method_tags"):
+        tags = list(dict.fromkeys(meta["tags"] + meta["method_tags"]))
+        if not tags:
             result["unmatched"].append(q_num)
-
-        result["tags_written"].extend(meta.get("tags", []))
-
+        rows.extend((exam_id, student_id, course_id, str(q_num), scope_key, tag, verdict) for tag in tags)
+        result["tags_written"].extend(tags)
+    old_tags = {row[0] for row in database.execute(
+        "SELECT DISTINCT tag FROM exam_tag_results WHERE exam_id=? AND student_id=?", (exam_id, student_id))}
+    if not database.in_transaction:
+        database.execute("BEGIN")
+    database.execute("SAVEPOINT exam_tag_import")
+    try:
+        database.execute("DELETE FROM exam_tag_results WHERE exam_id=? AND student_id=?", (exam_id, student_id))
+        database.executemany(
+            "INSERT INTO exam_tag_results(exam_id,student_id,course_id,question_no,question_key,tag,verdict) "
+            "VALUES(?,?,?,?,?,?,?)", rows)
+        refresh_exam_weak_points(database, course_id, student_id, old_tags | set(result["tags_written"]))
+        database.execute("RELEASE SAVEPOINT exam_tag_import")
+    except Exception:
+        database.execute("ROLLBACK TO SAVEPOINT exam_tag_import")
+        database.execute("RELEASE SAVEPOINT exam_tag_import")
+        raise
     return result
 
 
@@ -130,16 +125,21 @@ def _build_key_meta(scope_candidates: list) -> dict:
     meta = {}
 
     def _enter(key, item):
-        tags = item.get("tags") or item.get("analysis", {}).get("tags", [])
-        mts = item.get("method_tags") or item.get("analysis", {}).get("method_tags", [])
+        analysis = item.get("analysis") if isinstance(item.get("analysis"), dict) else {}
+        tags = item.get("tags") or analysis.get("tags", [])
+        mts = item.get("method_tags") or analysis.get("method_tags", [])
         full_score = (item.get("full_score")
-                      or item.get("analysis", {}).get("full_score")
+                      or analysis.get("full_score")
                       or item.get("max_score")
-                      or item.get("analysis", {}).get("max_score"))
+                      or analysis.get("max_score"))
+        try:
+            full_score = score_value(full_score)
+        except ScorecardError:
+            full_score = None
         meta[key] = {
-            "tags": [t for t in tags if t],
-            "method_tags": [t for t in mts if t],
-            "full_score": float(full_score) if full_score else None,
+            "tags": _clean_tags(tags),
+            "method_tags": _clean_tags(mts),
+            "full_score": full_score,
         }
 
     if not scope_candidates:
@@ -156,45 +156,60 @@ def _build_key_meta(scope_candidates: list) -> dict:
     return meta
 
 
-def _increment_counts(
-    database, student_id, course_id, tags,
-    wrong=0, partial=0, right=0, graph_id=0, node_id=0,
-):
-    """对每个 tag：UPSERT student_weak_points 并累加减。"""
-    if not tags:
-        return
+def _clean_tags(values):
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, (list, tuple)):
+        return []
+    return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
 
-    now = "CURRENT_TIMESTAMP"
 
+def refresh_exam_weak_points(database, course_id, student_id, tags=None):
+    """从讲次/考试来源重新统计，保留学生状态、备注和已有图谱绑定。"""
+    lectures = tag_utils.latest_published_attempts(database, student_id, course_id)
+    exams = tag_utils.exam_tag_attempts(database, student_id, course_id)
+    totals = tag_utils.verdict_tag_totals(lectures + exams)
+    if tags is None:
+        tags = {tag for attempt in exams for tag in attempt["tags"]}
+    latest_source = {}
+    for attempt in lectures:
+        for tag in attempt["tags"]:
+            latest_source[tag] = max(latest_source.get(tag, 0), attempt["submission_id"])
     for tag in tags:
-        tag_clean = str(tag).strip()
-        if not tag_clean:
-            continue
-
+        right, partial, wrong, total = totals.get(tag, [0, 0, 0, 0])
         existing = database.execute(
-            "SELECT id, wrong_count, partial_count, right_count, total_count, status "
+            "SELECT id,status,total_count "
             "FROM student_weak_points WHERE student_id=? AND course_id=? AND tag=?",
-            (student_id, course_id, tag_clean),
+            (student_id, course_id, tag),
         ).fetchone()
-
         if existing:
-            new_wrong = (existing["wrong_count"] or 0) + wrong
-            new_partial = (existing["partial_count"] or 0) + partial
-            new_right = (existing["right_count"] or 0) + right
-            new_total = (existing["total_count"] or 0) + wrong + partial + right
-            # 状态保持 "weak" 除非 right_streak >= 3 被自动收敛（AI 批改链路里处理）
+            status = existing["status"] if total else "removed"
+            if (wrong or partial) and status == "removed" and not existing["total_count"]:
+                # 无来源被自动隐藏后，新失分可重新建档；同一次重导不重置手动移除。
+                status = "weak"
             database.execute(
-                "UPDATE student_weak_points SET wrong_count=?, partial_count=?, "
-                "right_count=?, total_count=?, last_seen_at=CURRENT_TIMESTAMP "
-                "WHERE id=?",
-                (new_wrong, new_partial, new_right, new_total, existing["id"]),
+                "UPDATE student_weak_points SET wrong_count=?,partial_count=?,right_count=?,total_count=?, "
+                "source_submission_id=?,status=?,last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (wrong, partial, right, total, latest_source.get(tag, 0),
+                 status, existing["id"]),
             )
-        else:
+        elif wrong or partial:
             database.execute(
-                "INSERT INTO student_weak_points"
-                "(student_id, course_id, graph_id, node_id, tag, node_name, status,"
-                " wrong_count, partial_count, right_count, total_count, created_at, updated_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, 'weak', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-                (student_id, course_id, graph_id, node_id, tag_clean, tag_clean,
-                 wrong, partial, right, wrong + partial + right),
+                "INSERT INTO student_weak_points(student_id,course_id,tag,node_name,status,wrong_count, "
+                "partial_count,right_count,total_count,source_submission_id) VALUES(?,?,?,?,'weak',?,?,?,?,?)",
+                (student_id, course_id, tag, tag, wrong, partial, right, total, latest_source.get(tag, 0)),
             )
+
+
+def clear_exam_results(database, exam_id, student_id=None):
+    """缺考/待录入/删除时撤销该考试贡献，不动其他考试或讲次。"""
+    where, params = "exam_id=?", [exam_id]
+    if student_id is not None:
+        where += " AND student_id=?"
+        params.append(student_id)
+    affected = {}
+    for row in database.execute(f"SELECT course_id,student_id,tag FROM exam_tag_results WHERE {where}", params):
+        affected.setdefault((row["course_id"], row["student_id"]), set()).add(row["tag"])
+    database.execute(f"DELETE FROM exam_tag_results WHERE {where}", params)
+    for (course_id, uid), tags in affected.items():
+        refresh_exam_weak_points(database, course_id, uid, tags)

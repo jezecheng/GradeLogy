@@ -13,6 +13,7 @@
       <td>{{ stats.exams }}</td><td>{{ stats.submissions }}</td><td>{{ stats.questions }}</td>
     </tr>
   </table>
+  <p class="muted small">系统题库：{{ stats.system_bank_papers }} 份试卷 · {{ stats.system_bank_questions }} 道母题（独立于课程考试与批改题目记录）。</p>
   <p class="muted small">数据目录：<code>{{ data_dir }}</code><br>数据库：<code>{{ db_path }}</code></p>
   <p><a class="btn" href="{{ url_for('admin_export') }}">导出全部数据（zip）</a>
     <span class="muted small">包含数据库快照与全部附件，可用于备份或迁移。</span></p>

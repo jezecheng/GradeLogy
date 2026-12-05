@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}{{ exam.title }} · 资料包 / AI 履历{% endblock %}
+{% macro tokens(value) %}{{ '{:,}'.format(value) if value is not none else '未知' }}{% endmacro %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('exam_detail', eid=exam.id) }}">← 返回 {{ exam.title }}</a>
+</nav>
+<h1>资料包 / AI 履历</h1>
+
+<section class="card">
+  <h2>导出考试 ZIP</h2>
+  <p>包含考试信息、题目、试卷 / 答案 PDF、附图，以及 AI 操作、逐次请求、模型和 Token 用量。兼容旧版 1.0 包；导入后履历单独保存，不重复计入本地 AI 消耗。</p>
+  <form method="get" action="{{ url_for('exam_package_export', eid=exam.id) }}">
+    <label><input type="checkbox" name="include_ai_payloads" value="1"> 同时携带原始 AI 请求与响应（较大、含敏感资料）</label>
+    <p class="muted small">默认只带轻量用量元数据。原始载荷可能包含提示词、答案和整页图片 base64，只发给可信接收方；仅导出本人有权限的载荷，缺失内容不会补造。</p>
+    <button type="submit">📦 下载考试 ZIP</button>
+  </form>
+  <p class="muted small">新增元数据未压缩约 {{ '%.1f'|format(size_estimate.metadata_bytes / 1024) }} KiB；可访问的原始载荷未压缩约 {{ '%.2f'|format(size_estimate.payload_bytes / 1024 / 1024) }} MiB。ZIP 实际增量取决于压缩率。</p>
+  <p class="muted small">只迁移试卷识别、配图和题目分析的履历，不包含学生成绩、学生答卷及答卷批改记录。导出 / 导入本身不调用模型。ZIP 上限为 512 MB，且受部署恢复上传上限限制。</p>
+</section>
+
+<section class="card">
+  <h2>AI 用量来源汇总</h2>
+  <p>{{ history.summary.operation_count }} 次操作 · {{ history.summary.request_count }} 次请求（含重试） · 输入 {{ tokens(history.summary.prompt_tokens) }} / 输出 {{ tokens(history.summary.completion_tokens) }} / 已知合计 {{ tokens(history.summary.total_tokens) }} Token。</p>
+  {% if history.summary.unknown_usage_count %}<p class="muted">另有 {{ history.summary.unknown_usage_count }} 次请求的总 Token 未知，不按 0 计算。</p>{% endif %}
+  <p class="muted small">本地记录仅包含当前教师的试卷处理调用；导入履历仅反映源包提供的信息，未经服务商复核，不进入本地「AI 用量」消费总表。源操作 / 请求 ID 只是来源标识，不会映射为本地调用。</p>
+  {% if history.summary.models %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>请求模型</th><th>请求次数</th><th>输入 Token</th><th>输出 Token</th><th>已知合计 Token</th><th>用量未知次数</th></tr></thead>
+    <tbody>{% for model in history.summary.models %}<tr><td>{{ model.model }}</td><td>{{ model.request_count }}</td><td>{{ tokens(model.prompt_tokens) }}</td><td>{{ tokens(model.completion_tokens) }}</td><td>{{ tokens(model.total_tokens) }}</td><td>{{ model.unknown_usage_count }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">没有可迁移的 AI 请求记录。旧包或外部处理未提供模型 / 用量时，不猜测或补造。</p>{% endif %}
+</section>
+
+{% for operation in history.operations %}
+{% set operation_index = loop.index0 %}
+<section class="card">
+  <details>
+    <summary><strong>{{ '导入履历' if operation.origin == 'imported' else '本地调用' }}</strong> · {{ ai_operation_label(operation.operation_type) or operation.operation_type }} · {{ operation.model or '模型未知' }} · {{ operation.summary.request_count }} 次请求 / 已知 {{ tokens(operation.summary.total_tokens) }} Token</summary>
+    <p class="small muted">来源 {{ operation.source_label or operation.source or '未提供' }} · 源操作 ID {{ operation.source_operation_id if operation.source_operation_id is not none else '未知' }} · {{ operation.started_at or '时间未知' }} · {{ ai_status_label(operation.status) or operation.status or '状态未知' }}</p>
+    {% if operation.origin == 'local' %}<p><a href="{{ url_for('teacher_ai_operation_debug', operation_id=operation.source_operation_id) }}" target="_blank" rel="noopener">查看本地操作调试日志</a></p>{% endif %}
+    {% if operation.error %}<p class="danger-text">{{ operation.error }}</p>{% endif %}
+    <div class="table-scroll"><table>
+      <thead><tr><th>请求 / 尝试</th><th>阶段 / 状态</th><th>请求模型</th><th>服务商请求 ID</th><th>输入 / 输出 / 合计 Token</th><th>原始载荷</th></tr></thead>
+      <tbody>
+      {% for event in operation.events %}
+        {% set event_index = loop.index0 %}
+        <tr>
+          <td>{{ event.call_index if event.call_index is not none else '未知' }} / {{ event.attempt if event.attempt is not none else '未知' }}</td>
+          <td>{{ event.stage or '未标注' }}<div class="small muted">{{ event.status or '未知' }}{% if event.http_status is not none %} · HTTP {{ event.http_status }}{% endif %}</div></td>
+          <td>{{ event.model or operation.model or '未知' }}</td>
+          <td>{{ event.provider_request_id or '未返回' }}</td>
+          <td>{{ tokens(event.prompt_tokens) }} / {{ tokens(event.completion_tokens) }} / {{ tokens(event.total_tokens) }}</td>
+          <td>
+            {% if operation.origin == 'local' %}
+              <a href="{{ url_for('teacher_ai_operation_debug', operation_id=operation.source_operation_id) }}" target="_blank" rel="noopener">本地调试日志</a>
+            {% else %}
+              {% for kind, label in [('request', '请求'), ('response', '响应')] %}
+                {% set source = payload_sources.get((operation_index, event_index, kind)) %}
+                {% if source and source.allowed and source.available %}<div><a href="{{ url_for('exam_package_payload', eid=exam.id, operation_index=operation_index, event_index=event_index, kind=kind) }}">下载{{ label }}安全副本</a></div>
+                {% elif source and not source.allowed %}<div class="small muted">{{ label }}：仅导入教师可下载</div>
+                {% elif source %}<div class="small muted">{{ label }}：载荷文件缺失，不补造</div>
+                {% else %}<div class="small muted">{{ label }}：未随包携带或未保存</div>{% endif %}
+              {% endfor %}
+            {% endif %}
+          </td>
+        </tr>
+        {% if event.error %}<tr><td colspan="6" class="danger-text">{{ event.error }}</td></tr>{% endif %}
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </details>
+</section>
+{% endfor %}
+{% endblock %}

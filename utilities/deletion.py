@@ -5,10 +5,19 @@ def delete_submissions(db, where, params):
     """where 仅来自内部固定 SQL，不接收用户 SQL。"""
     selection = f"SELECT id FROM submissions WHERE {where}"
     questions = f"SELECT id FROM questions WHERE submission_id IN ({selection})"
+    affected = db.execute(
+        f"SELECT DISTINCT s.student_id,l.course_id FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
+        f"WHERE s.id IN ({selection})", params).fetchall()
+    db.execute(f"DELETE FROM question_corrections WHERE question_id IN ({questions})", params)
     db.execute(f"DELETE FROM student_question_reviews WHERE question_id IN ({questions})", params)
-    db.execute(f"DELETE FROM student_weak_points WHERE source_submission_id IN ({selection})", params)
+    db.execute(f"DELETE FROM student_weak_points WHERE source_submission_id IN ({selection}) AND NOT EXISTS "
+               "(SELECT 1 FROM exam_tag_results r WHERE r.student_id=student_weak_points.student_id "
+               "AND r.course_id=student_weak_points.course_id AND r.tag=student_weak_points.tag)", params)
     nq = db.execute(f"DELETE FROM questions WHERE submission_id IN ({selection})", params).rowcount
     ns = db.execute(f"DELETE FROM submissions WHERE {where}", params).rowcount
+    from .exam_wrong import refresh_exam_weak_points
+    for student_id, course_id in affected:
+        refresh_exam_weak_points(db, course_id, student_id)
     return ns, nq
 
 
@@ -24,7 +33,7 @@ def delete_course(db, course_id):
     for row in db.execute("SELECT id FROM lectures WHERE course_id=?", (course_id,)).fetchall():
         delete_lecture(db, row[0])
     db.execute("DELETE FROM exam_scores WHERE exam_id IN (SELECT id FROM exams WHERE course_id=?)", (course_id,))
-    for table in ("exams", "enrollments", "lesson_plans", "course_teachers",
+    for table in ("exam_tag_results", "exams", "enrollments", "lesson_plans", "course_teachers",
                   "course_knowledge_graphs", "student_weak_points", "tag_analyses"):
         db.execute(f"DELETE FROM {table} WHERE course_id=?", (course_id,))
     db.execute("DELETE FROM courses WHERE id=?", (course_id,))
@@ -36,7 +45,7 @@ def unenroll(db, course_id, student_id):
         (student_id, course_id))
     ne = db.execute("DELETE FROM exam_scores WHERE student_id=? AND exam_id IN "
                     "(SELECT id FROM exams WHERE course_id=?)", (student_id, course_id)).rowcount
-    for table in ("student_weak_points", "tag_analyses", "enrollments"):
+    for table in ("exam_tag_results", "student_weak_points", "tag_analyses", "enrollments"):
         db.execute(f"DELETE FROM {table} WHERE course_id=? AND student_id=?", (course_id, student_id))
     return ns, nq, ne
 
@@ -51,7 +60,7 @@ def delete_user(db, user_id, administrator_id):
             db.execute("UPDATE courses SET teacher_id=? WHERE id=?", (heir[0], course[0]))
         else:
             delete_course(db, course[0])
-    for table in ("enrollments", "exam_scores", "student_question_reviews", "student_weak_points"):
+    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_weak_points", "question_corrections"):
         db.execute(f"DELETE FROM {table} WHERE student_id=?", (user_id,))
     db.execute("DELETE FROM tag_analyses WHERE student_id=?", (user_id,))
     for table in ("settings", "ai_api_keys", "model_sync", "model_sync_state"):
@@ -62,4 +71,5 @@ def delete_user(db, user_id, administrator_id):
     db.execute("DELETE FROM prompts WHERE teacher_id=? AND is_default=0", (user_id,))
     db.execute("DELETE FROM kg_members WHERE user_id=?", (user_id,))
     db.execute("UPDATE knowledge_graphs SET created_by=? WHERE created_by=?", (administrator_id, user_id))
+    db.execute("UPDATE system_bank_papers SET imported_by=? WHERE imported_by=?", (administrator_id, user_id))
     db.execute("DELETE FROM users WHERE id=?", (user_id,))

@@ -845,6 +845,7 @@ def identify_answer_regions(images, questions, api_url, api_key, model, usage_ho
         logger.warning(f"[prescan] 预扫描异常，走原图模式: {e}")
 
     all_boxes = []
+    layout_notes = []
 
     if splits:
         logger.info(f"[prescan] 切分成功: {len(splits)} 张子图，开始分别定位")
@@ -886,6 +887,8 @@ def identify_answer_regions(images, questions, api_url, api_key, model, usage_ho
             sub_result = llm.extract_json(reply)
             if not isinstance(sub_result, dict):
                 continue
+            if sub_result.get("layout_notes"):
+                layout_notes.append(str(sub_result["layout_notes"]))
 
             for page in sub_result.get("pages", []):
                 for box in page.get("boxes", []):
@@ -927,6 +930,8 @@ def identify_answer_regions(images, questions, api_url, api_key, model, usage_ho
         locate_result = llm.extract_json(reply)
         if not isinstance(locate_result, dict):
             return {"regions": [], "error": "大题框定位解析失败"}
+        if locate_result.get("layout_notes"):
+            layout_notes.append(str(locate_result["layout_notes"]))
 
         page_boxes = locate_result.get("pages", [])
         for page in page_boxes:
@@ -1028,7 +1033,7 @@ def identify_answer_regions(images, questions, api_url, api_key, model, usage_ho
 
     return {
         "regions": all_regions,
-        "overall_notes": locate_result.get("layout_notes", "两层定位完成"),
+        "overall_notes": "；".join(dict.fromkeys(layout_notes)) or "两层定位完成",
         "boxes_located": len(all_boxes),
         "total_questions": len(flat_questions),
     }

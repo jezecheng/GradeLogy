@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}导入 ZIP 试卷 - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a></nav>
+<div class="bank-heading"><h1>导入 ZIP 试卷</h1><p class="muted">只新增试卷，不覆盖现有母题。没有手动建题、直接上传 PDF 或 AI 生成入口。</p></div>
+<div class="bank-import-layout">
+  <form class="card bank-import-form" method="post" enctype="multipart/form-data" action="{{ url_for('system_bank_import') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% if error %}<div class="bank-error" role="alert">{{ error }}</div>{% endif %}
+    <label for="bank-package">ZIP 试卷包 <span class="muted small">必填</span></label>
+    <input id="bank-package" type="file" name="package" accept=".zip,application/zip" required aria-describedby="bank-package-hint">
+    <p id="bank-package-hint" class="muted small">单包 ≤{{ max_upload_mb }}MB，解压后 ≤{{ max_extract_mb }}MB；一包一份试卷。</p>
+    <h2>分类信息</h2><p class="muted small">留空使用包内信息；旧包缺少科目或考试性质时，在这里补充。填写的分类将覆盖包内分类，标题仍取自 ZIP。</p>
+    <label for="bank-subject">科目</label><input id="bank-subject" name="subject" value="{{ fields.subject }}" maxlength="40" list="bank-subjects" placeholder="例如：数学（可自定义）">
+    <datalist id="bank-subjects">{% for subject in subjects %}<option value="{{ subject }}">{% endfor %}</datalist>
+    <label for="bank-year">年份</label><input id="bank-year" name="year" value="{{ fields.year }}" type="number" min="1900" max="2100" step="1" placeholder="例如：2026">
+    <p class="muted small">也可由包内 exam.year 或考试日期自动取得；不会从试卷名称猜测。</p>
+    <label for="bank-kind">考试性质</label><input id="bank-kind" name="exam_type" value="{{ fields.exam_type }}" maxlength="40" list="bank-types" placeholder="例如：高考、一模、期末考试（可自定义）">
+    <datalist id="bank-types">{% for kind in exam_types %}<option value="{{ kind }}">{% endfor %}</datalist>
+    <p class="bank-import-warning">导入的题干、答案和附图会对所有教师开放。原始 ZIP 仅管理员可下载；请确认资源授权，勿混入学生个人资料。</p>
+    <button type="submit">导入并建立母题索引</button>
+  </form>
+  <aside class="card bank-import-help">
+    <h2>支持什么 ZIP？</h2>
+    <p>支持 GradeLogy 1.0 / 1.1 考试资料包（课程考试中的 ZIP 导出），也可按示例制作。不是整站备份包或知识图谱迁移包。</p>
+    <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_template') }}">下载示例 ZIP</a>
+    <h3>包结构</h3><pre>manifest.json  # 必须位于根目录
+exam.pdf       # 可选试卷
+answer.pdf     # 可选答案
+images/        # 可选附图</pre>
+    <ul>
+      <li>manifest.json 包含 version、exam 和非空 questions。</li>
+      <li>questions 的每个顶层对象是一道母题；小问放在 subquestions 内。</li>
+      <li>tags、difficulty（1～5）、答案与解析可选；不自动补写缺失内容。</li>
+      <li>包内声明的 PDF 和附图必须存在；附图支持 PNG、JPEG、WebP。</li>
+      <li>同一 ZIP 或相同分类/题目/附图的重打包不会重复收录；不同内容不会覆盖旧题。</li>
+      <li>AI 历史、调试载荷不进入题库索引，也不计入本系统 AI 用量。</li>
+    </ul>
+    <p class="muted small">ZIP 内只放 PDF 但没有题目结构时无法建立索引。请先在课程考试中整理并导出，或编辑示例的 manifest.json。</p>
+  </aside>
+</div>
+{% endblock %}

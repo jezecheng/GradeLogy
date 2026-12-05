@@ -4,6 +4,8 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import secrets
 import shutil
 import tempfile
 import zipfile
@@ -129,6 +131,60 @@ def iter_payload(operation_id, relative_path, chunk_size=64 * 1024):
             if not chunk:
                 break
             yield chunk
+
+
+def new_exam_namespace(exam_id):
+    return f"exam_{int(exam_id)}_{secrets.token_hex(8)}"
+
+
+def _exam_package_dir(namespace, create=False):
+    if not isinstance(namespace, str) or not re.fullmatch(r"exam_[0-9]+_[0-9a-f]{16}", namespace):
+        raise FileNotFoundError("无效的考试载荷目录")
+    parent = os.path.join(_root(), "exam_packages")
+    directory = os.path.join(parent, namespace)
+    if os.path.islink(parent) or os.path.islink(directory):
+        raise FileNotFoundError("考试载荷目录不能是符号链接")
+    if create:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(parent, 0o700)
+        os.chmod(directory, 0o700)
+    return directory
+
+
+def save_exam_payload(namespace, operation_index, event_index, kind, data, extension=".json"):
+    """Store already-redacted imported bytes outside the public uploads tree."""
+    if kind not in ("request", "response") or extension not in (".json", ".bin"):
+        raise ValueError("无效的考试载荷类型")
+    directory = _exam_package_dir(namespace, create=True)
+    filename = f"event_{int(operation_index)}_{int(event_index)}_{kind}{extension}.gz"
+    path = os.path.join(directory, filename)
+    with open(path, "xb") as target:
+        with gzip.GzipFile(fileobj=target, mode="wb") as compressed:
+            compressed.write(data)
+    os.chmod(path, 0o600)
+    return os.path.relpath(path, _root())
+
+
+def resolve_exam_payload(namespace, relative_path):
+    directory = _exam_package_dir(namespace)
+    if not isinstance(relative_path, str) or not relative_path or os.path.isabs(relative_path):
+        raise FileNotFoundError("无效的考试载荷路径")
+    candidate = os.path.abspath(os.path.join(_root(), relative_path))
+    if os.path.commonpath((directory, candidate)) != directory or os.path.islink(candidate):
+        raise FileNotFoundError(relative_path)
+    if os.path.commonpath((os.path.realpath(directory), os.path.realpath(candidate))) != os.path.realpath(directory):
+        raise FileNotFoundError(relative_path)
+    if not os.path.isfile(candidate):
+        raise FileNotFoundError(relative_path)
+    return candidate
+
+
+def discard_exam_payloads(namespace):
+    """Only used to roll back a newly created, random import namespace."""
+    directory = _exam_package_dir(namespace)
+    if os.path.isdir(directory):
+        shutil.rmtree(directory)
 
 
 def _json_bytes(value):

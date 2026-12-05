@@ -1,0 +1,122 @@
+# 测试流程与补测指南
+
+## 1. 标准入口：pytest，而不是只跑 unittest
+
+现有测试混合使用 `unittest.TestCase`、pytest fixture/函数，以及 Node 执行的 JavaScript 回归。**pytest 是完整验收入口**；`unittest discover` 会漏掉 pytest 用例。基线 `d270173` 的 604 个测试中，`test_page_errors.py` 的 28 个测试不会被 unittest 执行。
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip check
+.venv/bin/python scripts/run_tests.py -q -ra
+```
+
+`requirements.txt` 是运行依赖，`requirements-dev.txt` 在其上增加 pytest。`pip check` 只检查已安装包之间的依赖，不证明项目依赖已全部安装；更新代码后必须先安装依赖。本轮在新增考试测试收集时就发现本地漏装 `numpy`。
+
+测试结果必须同时记录 passed、failed、skipped、xfail 和 subtests。`133 subtests passed` 等子测试数量不是新增的 133 个独立测试；不要与主测试数混加。
+
+## 2. 数据与网络隔离
+
+`scripts/run_tests.py` 用当前 Python 启动 pytest，切到仓库根目录，创建/清理临时目录，覆盖数据路径、密钥与 AI 配置并关闭三个周期任务。不改变实际教学数据库或服务。
+
+- `tests/_env_bootstrap.py` 在首次导入 config/app 前覆盖数据根目录，清除继承的单项文件路径和 AI 连接，关闭自动备份/模型同步/定时批阅。
+- `tests/conftest.py` 默认阻断 Python socket 连接；模型/网络请求必须 mock。子进程中的网络不受该 fixture 拦截，新增子进程测试仍需单独隔离。
+- 新路由测试使用 `create_app()` 的独立目录并显式覆盖 `ARCHIVE_DIR`，`initialize_app(..., start_workers=False)` 不启动后台任务。
+- 初始化仍尝试灌入离线图谱种子。通用新 fixture 仅在无关测试中 mock 种子；转换/种子测试单独验证实际转换与导入。
+- `AUTO_GRADE=0` 只关闭定时扫描；不要用它代替 AI mock，因为上传/保存范围/标签完成仍会即时尝试入队。
+- 不把 `DATA_DIR` 指向生产备份，不读取真实 Key，不用真实学生答卷或成绩当作 fixture。
+
+旧测试仍有模块全局 app、手工 patch DB_PATH 的兼容 fixture。补测试优先使用独立工厂，不扩大共享全局状态；单文件通过后必须合跑。当前未验证 pytest-xdist 并行，**不要直接加 `-n auto`**。
+
+## 3. 快速定位与专项回归
+
+```bash
+# 检查收集范围；pytest.ini 默认只收集 tests/
+.venv/bin/python scripts/run_tests.py --collect-only -q
+
+# 只跑一个模块 / 用例
+.venv/bin/python scripts/run_tests.py tests/test_exam_scorecard.py -q -ra
+.venv/bin/python scripts/run_tests.py tests/test_exam_status.py::ExamStatusTest::test_pending_save_clears_prior_result_and_absent_is_not_zero -v
+
+# 作业准入、复核、公开状态
+.venv/bin/python scripts/run_tests.py tests/test_auto_grade_flow.py tests/test_lecture_preparation.py tests/test_review_regressions.py -q
+
+# 图谱转换/种子与教学可视化
+.venv/bin/python scripts/run_tests.py tests/test_cn_taxonomy_import.py tests/test_kg_seed.py tests/test_learning_extensions.py -q -ra
+
+# 文档本地链接、锚点及助手检索
+.venv/bin/python scripts/run_tests.py tests/test_documentation.py -q
+
+# 只选旧测试类也可保留隔离入口
+.venv/bin/python scripts/run_tests.py tests/test_exam_status.py -v
+```
+
+`python -m unittest discover -s tests` 仅兼容旧测试类，不运行 pytest fixture/函数，也没有 socket 防护；需要自行隔离继承环境，不推荐作为开发或发布入口。
+
+`test_exam_workspace.py`、`test_exam_uploads.py`、`test_exam_images.py` 中有使用 Node 的脚本回归。没有 Node 时相关用例可能跳过；建议开发/CI 安装 Node 22 或更高 LTS，并查看 skip 原因。这些测试不是完整真实浏览器 E2E。
+
+<a id="4-已知缺陷与发布门槛"></a>
+
+## 4. 发布验收与审计回归
+
+第一轮用严格 xfail 记录 16 个缺陷场景；第二轮已修复生产逻辑并按用户确认的教师全局/学生本人数据策略调整用例，**全部移除 xfail**。当前 `audit_regression("AUD-xx")` 是正常测试，不是失败豁免，来源见[修复记录](documentation-audit-2026-12-05.md)。
+
+```bash
+# 完整套件：即使将来误加 xfail，也按正常断言执行
+.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short
+
+# 原审计场景：教师全局、学生/匿名隔离、导入与评分正确性
+.venv/bin/python scripts/run_tests.py -m audit_regression -q
+```
+
+发布要求全部用例通过，无失败/xfail/意外跳过；不能继续采用历史计划的“失败降到个位数”。教师全局互访是当前允许行为，不该被当成失败；但学生不能读他人成绩/作业/错题，批量修改也不能脱离 URL 的讲次/题号目标。`-m known_bug` 是第一轮历史命令，不再作为当前入口。
+
+## 5. 覆盖现状与补充优先级
+
+| 领域 | 现有验证 | 本轮补充 / 后续需求 |
+|---|---|---|
+| 登录、空闲会话、CSRF、账号/选课 | sessions、login、roster、admin、enrollment 测试 | 新鲜进程环境隔离；继续补账号状态变化和跨角色矩阵 |
+| 讲次准备、自动批阅、复核/发布 | preparation、auto_grade、review、tag_routes | 已有较完整回归；新增批量复核跨课程 ID 攻击复现 |
+| 考试 OCR、配图、分析、录分 | exam_uploads/images/analysis/workspace/status/export | 新增答卷预处理/管线、缺框回退、快速完成竞态；仍需评分数值、漏题、低信心、重传中断和真实浏览器测试 |
+| 小分表 | 原套件未覆盖新导入链路 | 新增 CSV 编码/零分/缺考、学生匹配、JSON 题号、Excel 数值、路由异常、重复薄弱点复现 |
+| 试卷发布/资料包 | export/publications；`test_exam_package.py` 覆盖 AI 模型/Token 履历、旧包、私有载荷、限额/路径/哈希、同名与重复引用、失败回滚及不重复记账 | 补共同教师全链路、真实大包/断电恢复及浏览器下载/导入 E2E；发布权限仍须独立验收 |
+| 图谱建图/治理/迁移 | knowledge_graph 大量单元与路由测试 | 新增 11 学科真实离线快照转换、节点/边计数、来源授权、种子幂等/失败降级 |
+| 学情/学生订正 | 原套件有薄弱点/错题/附件基础测试 | 新增趋势、热力图口径、前置推荐、私人订正、订正清理；雷达和近期新增时间边界仍需补充 |
+| 文档/助手 | 原 suite 检索手动/自动批阅前置条件 | 新增本地链接/锚点、考试/小分表/种子检索、缺陷追踪标记一致性 |
+
+**已补齐的关键边界**——HTML/MD 共用授权，教师全局/学生按选课与本人过滤；拒绝伪造学生 ID、他人报告/附件/订正和教师写入口。小分表只匹配启用学生，候选由服务端重算，歧义须明确确认，批量复核限定请求目标。
+
+**已补齐的数据正确性**——统一 JSON/Excel 数值与题号，拒绝负数/非有限分数；空选择不再导入所有人，保留原始行号与显式跳过；考试来源替换并与讲次重算，事务失败回滚账号/成绩/统计。评分先预留 queued，跨教师也防重复，失败保留旧分数并标失败，运行中禁止重传。
+
+**P2：工程验收**——版本化迁移、考试资料包真实大包/断电恢复、恢复前任务排空、Node/浏览器交互、Linux/Docker 冒烟和脱敏后的真实 VLM 样本集。考试 ZIP 1.1 已增加独立限额、可选原始载荷和来源履历回归；体积测量可运行 `scripts/measure_exam_package.py`，不调用真实 AI。
+
+Excel 读取库 `openpyxl`（xlsx）和 `xlrd`（xls）现已列入运行依赖；读取失败明确反馈。真实 xlsx 用例覆盖数字单元格和文本学号前导零；旧 xls 的更多真实工作簿、版式和编码仍需专项样本。图片 VLM 输出同样校验结构、数字题号和有限非负分数，不信任模型给出的 HTML/任意字段。
+
+## 6. 服务与真实模型验证
+
+### 独立服务冒烟
+
+使用临时数据，不使用日常本地实例：
+
+```bash
+TEST_DATA_DIR="$(mktemp -d)"
+DATA_DIR="$TEST_DATA_DIR" AUTO_BACKUP=0 AUTO_MODEL_SYNC=0 AUTO_GRADE=0 \
+  AI_API_URL= AI_API_KEY= AI_MODEL= \
+  .venv/bin/gunicorn -w 1 --threads 8 --timeout 600 -b 127.0.0.1:5010 wsgi:app
+```
+
+另开终端检查 `/healthz` 与 `/login` 返回 200。完成后在服务终端 `Ctrl+C`；只清理自己创建的临时目录。健康检查仅验证数据库连接和存储可写，不证明 Schema、AI 配置、全角色权限和业务闭环都正常。
+
+### 模型质量验证必须单独授权
+
+离线 mock 只能证明程序控制流，不能证明 OCR 准确率、定位质量、评分一致性或 token 费用。真实 VLM 评估应在独立实例用脱敏样本，记录模型/提示词版本、印刷体与手写区分、彩笔假设、遮挡、跨页/双栏、漏题、总分与逐题一致性；先约定样本数和费用。
+
+根目录 `test_exam_grading_vlm.py` 是历史手工探针，不属于自动套件。其数据库表/路径、白色覆盖预处理和 `/v1` URL 拼接已与当前实现不一致，不能直接作为现版本验收入口；需先修订，不能无意读取真实配置发起收费请求。
+
+## 7. CI 与发布流程现状
+
+当前 `.github/workflows/` 只有主分支和功能分支部署 workflow，**部署前没有测试 job，也没有自动测试门禁**。新增 `pytest.ini` 不会改变它们。
+
+建议单独增加测试 workflow：Python 3.12 + Node LTS，安装开发依赖，运行完整 `--runxfail` 套件、审计专项、`pip check` 和 `git diff --check`，保存失败日志/JUnit；把测试设为 PR 必需检查并让部署依赖它。本轮未修改部署 workflow、未推送或部署。
+
+当前实测数量、环境和未执行项目集中记录在[审计记录](documentation-audit-2026-12-05.md)，不在各手册重复写固定测试数。当前尚未测量覆盖率；若要量化可单独安装 coverage，运行 `coverage run -m pytest tests/`、`coverage report -m`，并同样使用临时环境。覆盖率不能代替关键业务与权限断言。

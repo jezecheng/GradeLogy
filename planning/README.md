@@ -19,3 +19,4 @@ Do not mark a plan completed merely because code changes are present. Update the
 | [UX improvement plan](ux-improvement-plan.md) | analysis | Uploaded source copied verbatim; validate every claim against the current checkout before implementation. |
 | [Code and UX assessment](ux-improvement-assessment.md) | completed | Current-code audit, local/preproduction reproduction notes, sub-agent review, and implementation status. |
 | [Implementation plan](implementation-plan-2026-11-22.md) | completed | Workstreams, parallel sub-agent integration, test results, and delivery record. |
+| [Test failure repair plan](test-failures-fix-plan-2026-12-05.md) | historical baseline | Earlier `0756c33` failures; not the current suite result. See the [2026-12-05 documentation and test audit](../docs/documentation-audit-2026-12-05.md). |

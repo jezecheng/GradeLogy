@@ -1,0 +1,83 @@
+/* 系统题库沿用各角色的导航；分类树与试卷内容在小屏上下排列。 */
+.bank-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin: 16px 0 20px; }
+.bank-heading h1 { margin-bottom: 4px; overflow-wrap: anywhere; }
+.bank-heading p { margin: 0; }
+.bank-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; border: 1px solid #1456f0; background: #1456f0; color: #fff; border-radius: 8px; font-weight: 600; font-size: 14px; }
+.bank-button:hover { text-decoration: none; background: #1049ce; }
+.bank-button-secondary { color: #1456f0; background: #f0f5ff; border-color: #c8d9fc; }
+.bank-button-secondary:hover { background: #e5eeff; }
+.bank-stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.bank-stats > span { padding: 10px 16px; background: #eaf1ff; border-radius: 9px; color: #45546b; }
+.bank-stats strong { color: #1456f0; font-size: 20px; padding-right: 4px; }
+.bank-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.bank-catalog { position: sticky; top: 90px; max-height: calc(100dvh - 120px); overflow: auto; }
+.bank-catalog > p { margin-bottom: 12px; }
+.bank-catalog details { margin: 3px 0; }
+.bank-catalog summary { display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 42px; font-size: 14px; }
+.bank-catalog summary::before { content: '▸'; color: #8a8f99; }
+.bank-catalog details[open] > summary::before { content: '▾'; }
+.bank-catalog summary::-webkit-details-marker { display: none; }
+.bank-catalog summary a { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #45546b; }
+.bank-catalog summary > span, .bank-tree-link > span { margin-left: auto; color: #7a8799; font-size: 12px; }
+.bank-tree-year { margin-left: 16px !important; }
+.bank-tree-link { display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 6px 9px; border-radius: 6px; color: #45546b; font-size: 14px; overflow-wrap: anywhere; }
+.bank-tree-type { margin-left: 20px; }
+.bank-tree-link[aria-current] { color: #1456f0; background: #edf3ff; font-weight: 600; }
+.bank-results { min-width: 0; }
+.bank-search { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.bank-search label { display: block; color: #45546b; font-size: 13px; }
+.bank-search input, .bank-search select { display: block; width: 100%; margin-top: 4px; min-height: 44px; }
+.bank-search-query { grid-column: 1 / -1; }
+.bank-search-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; }
+.bank-results-head, .bank-paper-head, .bank-paper-foot, .bank-question-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.bank-results-head { margin: 14px 0; }
+.bank-results-head h2, .bank-question-head h2 { margin: 0; }
+.bank-paper h3 { font-size: 17px; min-width: 0; overflow-wrap: anywhere; }
+.bank-paper-count { color: #526078; background: #f0f4fa; border-radius: 6px; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+.bank-meta { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 10px 0; font-size: 13px; color: #526078; }
+.bank-description { margin: 12px 0; overflow-wrap: anywhere; }
+.bank-paper-foot { padding-top: 10px; border-top: 1px solid #edf0f5; font-size: 13px; }
+.bank-empty { padding: 36px 20px; text-align: center; }
+.bank-empty p { margin-bottom: 20px; }
+.bank-empty-note, .bank-future-note { margin-top: 20px; }
+.bank-pagination { display: flex; justify-content: center; align-items: center; gap: 20px; margin: 20px 0; font-size: 14px; }
+.bank-pagination a { padding: 8px; }
+.bank-import-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.bank-import-form { display: grid; gap: 10px; }
+.bank-import-form h2 { margin: 10px 0 0; }
+.bank-import-form input { width: 100%; min-height: 44px; }
+.bank-import-form input[type=file] { background: #f4f7fc; padding: 14px; border-radius: 8px; }
+.bank-error { background: #fff0f0; border: 1px solid #f0c6c6; border-radius: 8px; color: #b42318; padding: 12px; overflow-wrap: anywhere; }
+.bank-import-warning { padding: 12px; color: #8a5b11; background: #fff7e6; border-radius: 8px; font-size: 13px; }
+.bank-import-help p, .bank-import-help h3 { margin-bottom: 12px; }
+.bank-import-help h3 { margin-top: 20px; font-size: 15px; }
+.bank-import-help pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #f4f7fc; border-radius: 8px; font-size: 13px; }
+.bank-import-help ul { margin: 14px 0 14px 20px; font-size: 14px; }
+.bank-import-help li { margin-bottom: 8px; }
+.bank-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 18px; font-size: 14px; }
+.bank-file-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.bank-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.bank-question { scroll-margin-top: 90px; }
+.bank-index { font-family: ui-monospace, monospace; font-size: 12px; background: #edf3ff; border-radius: 6px; padding: 4px 8px; }
+.bank-image { display: block; max-width: 100%; max-height: 680px; object-fit: contain; margin: 12px 0; border: 1px solid #e1e7f0; border-radius: 8px; }
+.bank-answer { margin: 14px 0; padding: 10px 14px; background: #f6f8fc; border: 1px solid #e1e7f0; border-radius: 8px; }
+.bank-answer summary { cursor: pointer; color: #1456f0; font-size: 14px; min-height: 28px; }
+.bank-answer h4 { font-size: 13px; margin: 12px 0 4px; color: #66758a; }
+.bank-subquestion { margin-top: 18px; padding: 14px 0 0 16px; border-top: 1px solid #edf0f5; border-left: 3px solid #e7eefb; }
+.bank-subquestion h3 { font-size: 14px; margin-bottom: 8px; }
+.bank-workspace a:focus-visible, .bank-workspace summary:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
+@media (max-width: 1000px) {
+  .bank-layout, .bank-import-layout { grid-template-columns: 1fr; }
+  .bank-catalog { position: static; max-height: 320px; }
+}
+@media (max-width: 600px) {
+  .bank-search { grid-template-columns: 1fr; }
+  .bank-search input, .bank-search select, .bank-import-form input { font-size: 16px; }
+  .bank-stats { gap: 8px; }
+  .bank-stats > span { flex: 1; text-align: center; padding: 8px; font-size: 12px; }
+  .bank-stats strong { display: block; padding: 0; }
+  .bank-heading .bank-button { width: 100%; }
+  .bank-catalog { max-height: 260px; }
+  .bank-subquestion { padding-left: 10px; }
+  .bank-pagination { gap: 8px; }
+}

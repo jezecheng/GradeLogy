@@ -176,6 +176,7 @@
 <div class="exam-header">
   <h1>{{ exam.title }}</h1>
   <button type="button" class="btn small ghost" data-dialog-open="exam-edit-dialog" title="编辑考试信息">✏️ 编辑</button>
+  <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small">📦 资料包 / AI 履历</a>
 </div>
 <p class="muted">
   {{ course.name }}
@@ -349,7 +350,7 @@
     <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
     {% if is_processing %}<span class="processing-hint">⏳ 分析进行中，编辑已暂时锁定</span>{% endif %}
     <div class="btn-group">
-      <a href="{{ url_for('exam_package_export', eid=exam.id) }}" class="btn secondary small" title="导出为 ZIP 数据包，包含 PDF、题目数据和附图">📦 导出数据包</a>
+      <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small" title="导出 PDF、题目、附图与 AI 用量履历；原始请求和响应可选">📦 导出数据包</a>
       <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
     </div>
   </div>
@@ -552,15 +553,17 @@
     </details>
 
     <div style="margin-top:15px; display:flex; gap:10px">
-      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入并生成错题本</button>
+      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入并更新薄弱点</button>
       <button type="button" class="btn" onclick="document.getElementById('scorecard-preview').style.display='none'">取消</button>
     </div>
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='exam_scorecard.js') }}"></script>
 <script>
 (function(){
   const examId = {{ exam.id }};
+  const {escapeHtml, buildCommitPayload} = window.GradeLogyScorecard;
   let _parsedData = null;
   let _studentOverrides = {};  // row_index → user_id（fuzzy 手动选的）或 undefined
 
@@ -585,6 +588,9 @@
     parseBtn.disabled = true;
     parseBtn.textContent = '⏳ 解析中...';
     notesEl.innerHTML = '';
+    _parsedData = null;
+    _studentOverrides = {};
+    document.getElementById('scorecard-preview').style.display = 'none';
 
     const fd = new FormData();
     fd.append('file', f);
@@ -593,18 +599,18 @@
       const resp = await fetch(`/exam/${examId}/scorecard/upload`, { method:'POST', body:fd });
       const data = await resp.json();
       if (!data.ok) {
-        notesEl.innerHTML = `<span style="color:#c0392b">❌ ${data.error || '解析失败'}</span>`;
+        notesEl.innerHTML = `<span style="color:#c0392b">❌ ${escapeHtml(data.error || '解析失败')}</span>`;
         return;
       }
 
       _parsedData = data;
       // 显示 notes
-      notesEl.innerHTML = data.notes.map(n => `<div class="muted small">${n}</div>`).join('');
+      notesEl.innerHTML = data.notes.map(n => `<div class="muted small">${escapeHtml(n)}</div>`).join('');
 
       // 渲染预览表
       renderPreview(data);
     } catch(e) {
-      notesEl.innerHTML = `<span style="color:#c0392b">❌ 请求异常：${e.message}</span>`;
+      notesEl.innerHTML = `<span style="color:#c0392b">❌ 请求异常：${escapeHtml(e.message)}</span>`;
     } finally {
       parseBtn.disabled = false;
       parseBtn.textContent = '🔍 开始解析';
@@ -681,32 +687,38 @@
       } else if (item.status === 'new') {
         headerBadge = `<span style="color:#2980b9">🆕</span> 自动创建`;
       } else {
-        headerBadge = `<span style="color:#888">❓</span> ${item.status||'未知'}`;
+        headerBadge = `<span style="color:#888">❓</span> ${escapeHtml(item.status||'未知')}`;
       }
 
       let fuzzySelect = '';
       if (item.status === 'fuzzy' && item.fuzzy_candidates?.length) {
-        fuzzySelect = `<select onchange="_studentOverrides[${i}] = parseInt(this.value)" style="margin-top:4px; padding:2px">
-          ${item.fuzzy_candidates.map(c => `<option value="${c.user_id}">${c.name} (${c.student_no||''})</option>`).join('')}
+        fuzzySelect = `<select class="student-match-select" style="margin-top:4px; padding:2px">
+          <option value="">请选择学生（不自动采用首个候选）</option>
+          ${item.fuzzy_candidates.map(c => `<option value="${c.user_id}">${escapeHtml(c.name)} (${escapeHtml(c.student_no||'')})</option>`).join('')}
         </select>`;
       }
 
       let newUsername = '';
       if (item.status === 'new') {
-        newUsername = `<small class="muted">username: ${item.created_username || '自动生成'}</small>`;
+        newUsername = `<small class="muted">username: ${escapeHtml(item.created_username || '自动生成')}</small>`;
       }
 
       card.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center">
-          <b>${row.name}</b>
+          <b>${escapeHtml(row.name)}</b>
           <label style="font-size:12px"><input type="checkbox" class="student-include" data-ri="${i}" checked> 导入</label>
         </div>
-        <div class="muted small">${row.student_no || '-'} | 总分 ${row.total_score ?? '-'}${row.is_absent?' | 缺考':''}</div>
+        <div class="muted small">${escapeHtml(row.student_no || '-')} | 总分 ${escapeHtml(row.total_score ?? '-')}${row.is_absent?' | 缺考':''}</div>
         <div style="margin-top:4px">${headerBadge}</div>
         ${fuzzySelect}
         ${newUsername}
       `;
       studentGrid.appendChild(card);
+      const choice = card.querySelector('.student-match-select');
+      if (choice) choice.addEventListener('change', function(){
+        if (this.value) _studentOverrides[i] = Number(this.value);
+        else delete _studentOverrides[i];
+      });
     });
 
     // ========== 面板 3：逐题小分明细（折叠表） ==========
@@ -728,7 +740,7 @@
         const v = row.per_question[String(n)];
         return `<td>${v===undefined?'—':v}</td>`;
       }).join('');
-      tr.innerHTML = `<td>${row.name}</td><td>${row.student_no||'-'}</td><td>${row.total_score??'-'}${row.is_absent?'(缺考)':''}</td>${qCells}`;
+      tr.innerHTML = `<td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.student_no||'-')}</td><td>${escapeHtml(row.total_score??'-')}${row.is_absent?'(缺考)':''}</td>${qCells}`;
       tbody.appendChild(tr);
     });
 
@@ -738,7 +750,7 @@
   function renderManualMappingRows(data){
     const opts = data.scope_options || [];
     const optsHtml = `<option value="">跳过（不关联此题）</option>` + opts.map(o =>
-      `<option value="${o.key}" data-parent="${o.parent_hint}">${o.label}</option>`
+      `<option value="${escapeHtml(o.key)}" data-parent="${escapeHtml(o.parent_hint)}">${escapeHtml(o.label)}</option>`
     ).join('');
 
     // 为每个小分表题号生成一行
@@ -755,8 +767,8 @@
         <div>
           <select data-qnum="${qNum}" class="manual-scope-select" style="width:100%; padding:2px">
             <option value="">跳过</option>
-            <optgroup label="${autoLabel}">
-              ${autoKey ? `<option value="${autoKey}" selected>✅ ${snInfo.parent_hint} (${snInfo.sub_hint})</option>` : ''}
+            <optgroup label="${escapeHtml(autoLabel)}">
+              ${autoKey ? `<option value="${escapeHtml(autoKey)}" selected>✅ ${escapeHtml(snInfo.parent_hint)} (${escapeHtml(snInfo.sub_hint)})</option>` : ''}
             </optgroup>
             <optgroup label="全部 scope 题目">
               ${optsHtml}
@@ -770,8 +782,7 @@
   document.getElementById('scorecard-commit-btn').addEventListener('click', async function(){
     if (!_parsedData) return;
     const btn = this;
-    btn.disabled = true;
-    btn.textContent = '⏳ 写入中...';
+    let retainCredentials = false;
 
     // 收集：哪些学生行被勾选要导入
     const includeRows = new Set();
@@ -779,39 +790,23 @@
       if (cb.checked) includeRows.add(parseInt(cb.dataset.ri));
     });
 
-    // 收集：fuzzy 手动覆盖（select change 时写入 _studentOverrides）
-    const matchItems = [];
-    _parsedData.match.items.forEach(it => {
-      const ri = it.row_index;
-      if (!includeRows.has(ri)) return;  // 没勾选的直接跳过
-      if (_studentOverrides[ri]) {
-        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: _studentOverrides[ri] });
-      } else if (it.status === 'fuzzy' && it.fuzzy_candidates?.length) {
-        // 模糊但没手动选 → 用最高分候选
-        matchItems.push({ row_index: ri, status: 'fuzzy_confirmed', user_id: it.fuzzy_candidates[0].user_id });
-      }
-    });
-
     // 收集：手动题号 mapping
     const questionOverrides = {};  // {qnumStr: "scope_key" or ""}
     document.querySelectorAll('.manual-scope-select').forEach(sel => {
       const qnum = sel.dataset.qnum;
       const key = sel.value;
-      if (key) questionOverrides[qnum] = key;
+      questionOverrides[qnum] = key;
       // 空字符串表示"跳过"
     });
 
     // 不过滤 rows，而是传 include_rows（原始 index 列表），后端按此过滤
     const includeRowList = Array.from(includeRows);
 
-    const payload = {
-      filename: _parsedData.filename,
-      rows: _parsedData.rows,
-      include_rows: includeRowList,  // 哪些 row_index 要导入
-      match_items: matchItems,
-      question_mapping_overrides: questionOverrides,
-      student_overrides: _studentOverrides,
-    };
+    const prepared = buildCommitPayload(_parsedData, includeRowList, _studentOverrides, questionOverrides);
+    if (prepared.error) { alert(prepared.error); return; }
+    const payload = prepared.payload;
+    btn.disabled = true;
+    btn.textContent = '⏳ 写入中...';
 
     try {
       const resp = await fetch(`/exam/${examId}/scorecard/commit`, {
@@ -827,14 +822,36 @@
       }
 
       let msg = `✅ 成功导入 ${data.written} 名学生成绩`;
-      if (data.wrong_points > 0) msg += `，其中 ${data.wrong_points} 人已自动写入错题本`;
-      alert(msg + '\n\n页面即将刷新...');
-      location.reload();
+      if (data.wrong_points > 0) msg += `，其中 ${data.wrong_points} 人已更新薄弱点统计`;
+      if (data.created_accounts?.length) {
+        retainCredentials = true;
+        const panel = document.createElement('div');
+        const notice = document.createElement('p');
+        notice.textContent = '新账号信息仅在本次创建后展示。请安全复制并分发，首次登录必须改密。';
+        const credentials = document.createElement('textarea');
+        credentials.readOnly = true;
+        credentials.rows = Math.min(12, data.created_accounts.length + 1);
+        credentials.style.width = '100%';
+        credentials.value = '姓名\t账号\t初始密码\n' + data.created_accounts.map(account =>
+          [account.name, account.username, account.temporary_password].join('\t')).join('\n');
+        const refresh = document.createElement('button');
+        refresh.type = 'button';
+        refresh.textContent = '已保存账号信息，刷新成绩';
+        refresh.addEventListener('click', function(){ location.reload(); });
+        panel.append(notice, credentials, refresh);
+        document.getElementById('scorecard-preview').appendChild(panel);
+        credentials.focus();
+        credentials.select();
+        alert(msg + '\n请先保存页面中显示的新账号信息，再刷新。');
+      } else {
+        alert(msg + '\n\n页面即将刷新...');
+        location.reload();
+      }
     } catch(e) {
       alert('请求异常: ' + e.message);
     } finally {
-      btn.disabled = false;
-      btn.textContent = '✅ 确认导入';
+      btn.disabled = retainCredentials;
+      btn.textContent = retainCredentials ? '已导入，请先保存账号信息' : '✅ 确认导入并更新薄弱点';
     }
   });
 })();

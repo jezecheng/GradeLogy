@@ -1,0 +1,50 @@
+{% macro part_content(part, paper, level=0) %}
+<div class="bank-part">
+  {% if part.stem %}<div class="question-stem bank-text">{{ part.stem }}</div>{% endif %}
+  {% for image in part.stem_images %}
+  <a href="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" target="_blank" rel="noopener">
+    <img class="bank-image" src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="第 {{ part.source_no }} 题题干附图 {{ loop.index }}" loading="lazy">
+  </a>
+  {% endfor %}
+  {% if level > 0 and (part.tags or part.difficulty) %}
+  <div class="bank-meta">
+    {% for tag in part.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
+    {% if part.difficulty %}<span class="muted small">难度 {{ part.difficulty }} / 5</span>{% endif %}
+  </div>
+  {% endif %}
+  {% if part.answer or part.answer_images or part.solution or part.method %}
+  <details class="bank-answer">
+    <summary>查看答案与解析</summary>
+    {% if part.answer %}<h4>参考答案</h4><div class="question-stem bank-text">{{ part.answer }}</div>{% endif %}
+    {% for image in part.answer_images %}
+    <img class="bank-image" src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="第 {{ part.source_no }} 题答案附图 {{ loop.index }}" loading="lazy">
+    {% endfor %}
+    {% if part.solution %}<h4>解析</h4><div class="question-stem bank-text">{{ part.solution }}</div>{% endif %}
+    {% if part.method %}<h4>解题方法</h4><div class="question-stem bank-text">{{ part.method }}</div>{% endif %}
+  </details>
+  {% endif %}
+  {% for child in part.subquestions %}
+  <section class="bank-subquestion" aria-label="小问 {{ child.source_no }}">
+    <h3>小问 {{ child.source_no }}</h3>
+    {{ part_content(child, paper, level + 1) }}
+  </section>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro mother_card(question, paper) %}
+<article class="card bank-question" id="question-{{ question.id }}">
+  <header class="bank-question-head">
+    <h2>第 {{ question.question_no }} 题</h2>
+    <a class="bank-index" href="{{ url_for('system_bank_question', qid=question.id) }}" title="打开完整母题与稳定索引">{{ question.index_code }} ↗</a>
+  </header>
+  <div class="bank-meta">
+    {% for tag in question.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
+    <span class="muted small">
+      {% if question.difficulty %}难度 {{ '%g'|format(question.difficulty) }} / 5{% if question.difficulty_source == 'subquestions' %}（最高小问难度）{% endif %}{% else %}难度未标注{% endif %}
+    </span>
+    {% if question.data.subquestions %}<span class="muted small">含 {{ question.data.subquestions|length }} 个小问 · 共用一个母题索引</span>{% endif %}
+  </div>
+  {{ part_content(question.data, paper) }}
+</article>
+{% endmacro %}

@@ -1,8 +1,18 @@
 # 本地开发环境
 
-此工作副本已配置 Python 3.12.16 和项目运行依赖，虚拟环境位于 `.venv/`。系统 Python 不受影响。
+建议使用 Python 3.12，项目虚拟环境位于 `.venv/`，不修改系统 Python。本轮本地验证使用 3.12.16；这不是所有新克隆都已经安装好的环境，也不是必须锁定的补丁版本。
 
-启动脚本通过 `python app.py` 显式初始化数据库与后台服务。正式部署入口已改为 `wsgi:app`；单纯导入 `app` 不再建库或启动任务。详见 [开发与维护指南](ai-development.md) 和 [本地修复记录](maintenance-progress.md)。
+启动脚本通过 `python app.py` 显式初始化数据库、尝试导入离线图谱种子，并启动已启用的后台服务。正式部署入口为 `wsgi:app`；单纯导入 `app` 不建库或启动任务，但会准备目录、日志和密钥。详见[代码结构](architecture.md)。
+
+## 首次安装与代码更新
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip check
+```
+
+已有虚拟环境更新代码后，也要重新执行安装依赖命令；`pip check` 无法发现尚未安装的项目直接依赖。开发依赖包含 pytest，生产只需 `requirements.txt`。`.env` 不会被 Python 自动加载，需要显式导出环境变量，见[配置参考](configuration.md)。
 
 ## 启动
 
@@ -24,7 +34,7 @@ PORT=5001 sh run-local.sh
 
 ## 本地数据与自动任务
 
-启动脚本默认只监听本机，数据库、上传文件和日志保存在 `data/local/`。Python 安装与下载缓存保存在 `data/runtime/`。这两个目录和 `.venv/` 都已被 Git 忽略。
+启动脚本默认只监听本机，数据库、上传文件、备份与日志保存在 `data/local/`，可用 `DATA_DIR` 覆盖。`.venv/` 和 `data/` 已被 Git 忽略。`data/runtime/` 是部分工作副本自行保存的工具/缓存记录，不是脚本保证生成的环境。
 
 本地启动脚本默认关闭定时自动备份、自动模型同步和定时自动批阅扫描。注意 `AUTO_GRADE=0` 只关闭周期扫描；学生提交、保存范围或标签生成成功时仍可能触发即时自动批阅（还须满足完整数据准备、标签、AI 配置及次数限制）。需要测试定时任务时可显式开启：
 
@@ -34,12 +44,15 @@ AUTO_BACKUP=1 AUTO_MODEL_SYNC=1 AUTO_GRADE=1 sh run-local.sh
 
 AI 批阅需要在应用中配置自己的模型服务和 API Key；环境验证未调用真实 AI 服务。
 
+启动会离线尝试导入 11 学科图谱，即使三个周期开关关闭也一样；不自动补齐/升级，见[图谱说明](knowledge_graph.md#101-首次启动的内置种子)。当前教师全局策略保持开关 `1`，学生始终本人/选课范围隔离。日常/测试数据不混用，模型质量与修复进度见审计。
+
 ## 测试与依赖
 
-运行项目现有的隔离测试：
+完整隔离测试以 pytest 为准：
 
 ```bash
-AUTO_BACKUP=0 AUTO_MODEL_SYNC=0 AUTO_GRADE=0 .venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python scripts/run_tests.py -q -ra
+.venv/bin/python scripts/run_tests.py tests/test_documentation.py -q
 ```
 
 检查依赖，或按项目需求安装依赖：
@@ -49,8 +62,13 @@ AUTO_BACKUP=0 AUTO_MODEL_SYNC=0 AUTO_GRADE=0 .venv/bin/python -m unittest discov
 .venv/bin/python -m pip install --no-cache-dir -r requirements.txt
 ```
 
-本次安装的具体版本记录在 `data/runtime/requirements-installed.txt`，可用于重现当前环境：
+`unittest discover` 会漏掉 pytest 用例，不是全量验收。Node 脚本回归建议安装 Node LTS；真实浏览器、Docker 和 VLM 另行验收。已知失败与发布检查见[测试指南](testing.md)。
+
+需要记录当前安装版本时，可自行保存本地快照：
 
 ```bash
-.venv/bin/python -m pip install --no-cache-dir -r data/runtime/requirements-installed.txt
+mkdir -p data/runtime
+.venv/bin/python -m pip freeze > data/runtime/requirements-installed.txt
 ```
+
+快照不应提交敏感路径，也不代替仓库的运行/开发依赖清单。实际本轮验证见[文档与测试审计](documentation-audit-2026-12-05.md)；历史维护记录不代表当前状态。

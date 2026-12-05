@@ -77,6 +77,62 @@ def lecture_tags_by_key(db, lecture_id):
     return out
 
 
+def latest_published_attempts(db, student_id, course_id=None):
+    """讲次薄弱点的共同来源：每讲每题取最近已发布判定，标签去重。"""
+    sql = ("SELECT s.id AS submission_id,s.lecture_id,l.course_id,l.title AS lecture_title,qt.tag,q.no,q.verdict "
+           "FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
+           "JOIN question_tags qt ON qt.lecture_id=l.id "
+           "JOIN questions q ON q.submission_id=s.id AND q.no=qt.question_no "
+           "WHERE s.student_id=? AND s.report_published=1 AND q.verdict<>''")
+    params = [student_id]
+    if course_id is not None:
+        sql += " AND l.course_id=?"
+        params.append(course_id)
+    latest = {}
+    for row in db.execute(sql + " ORDER BY s.id", params):
+        item = latest.setdefault((row["lecture_id"], row["no"]), {
+            "submission_id": row["submission_id"], "course_id": row["course_id"],
+            "lecture_id": row["lecture_id"], "lecture_title": row["lecture_title"],
+            "verdict": row["verdict"], "tags": set()})
+        item.update(verdict=row["verdict"], lecture_title=row["lecture_title"], submission_id=row["submission_id"])
+        item["tags"].add(row["tag"])
+    return list(latest.values())
+
+
+def exam_tag_attempts(db, student_id, course_id=None):
+    """考试逐题来源；只能落在该学生仍加入的课程，不混入其他人的数据。"""
+    sql = ("SELECT r.* FROM exam_tag_results r "
+           "JOIN exams e ON e.id=r.exam_id AND e.course_id=r.course_id "
+           "JOIN enrollments en ON en.course_id=r.course_id AND en.student_id=r.student_id "
+           "JOIN users u ON u.id=r.student_id AND u.role='student' AND u.active=1 "
+           "LEFT JOIN exam_scores s ON s.exam_id=r.exam_id AND s.student_id=r.student_id "
+           "WHERE r.student_id=? AND (s.exam_id IS NULL OR s.status='recorded')")
+    params = [student_id]
+    if course_id is not None:
+        sql += " AND r.course_id=?"
+        params.append(course_id)
+    attempts = {}
+    for row in db.execute(sql + " ORDER BY r.exam_id,r.question_no", params):
+        item = attempts.setdefault((row["exam_id"], row["question_no"]), {
+            "exam_id": row["exam_id"], "course_id": row["course_id"],
+            "question_no": row["question_no"], "verdict": row["verdict"], "tags": set()})
+        item["tags"].add(row["tag"])
+    return list(attempts.values())
+
+
+def verdict_tag_totals(attempts):
+    """{tag: [对, 半对, 错, 总数]}，供讲次、考试及显示复用。"""
+    totals = {}
+    indices = {"对": 0, "半对": 1, "错": 2}
+    for attempt in attempts:
+        for tag in attempt["tags"]:
+            counts = totals.setdefault(tag, [0, 0, 0, 0])
+            counts[3] += 1
+            if attempt["verdict"] in indices:
+                counts[indices[attempt["verdict"]]] += 1
+    return totals
+
+
 def question_difficulty_map(db, lecture_id):
     """Return effective per-question ratings indexed by scope key and question number."""
     rows = db.execute(

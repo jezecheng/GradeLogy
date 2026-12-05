@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<div class="page-heading bank-heading">
+  <div><h1>系统题库</h1><p class="muted">独立于课程的试卷资源库 · 仅通过 ZIP 导入 · 以母题建立索引</p></div>
+  {% if g.user.role == 'admin' %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a>{% endif %}
+</div>
+<div class="bank-stats" aria-label="题库概览">
+  <span><strong>{{ stats.subjects }}</strong> 个科目</span>
+  <span><strong>{{ stats.papers }}</strong> 份试卷</span>
+  <span><strong>{{ stats.questions }}</strong> 道母题</span>
+</div>
+<div class="bank-layout">
+  <aside class="card bank-catalog" aria-label="试卷分类导航">
+    <h2>试卷目录</h2><p class="muted small">科目 → 年份 → 考试性质</p>
+    <a class="bank-tree-link" href="{{ url_for('system_bank') }}" {% if not filters.subject and not filters.year and not filters.exam_type %}aria-current="page"{% endif %}>全部试卷 <span>{{ stats.papers }}</span></a>
+    {% for subject in catalog %}
+    <details {% if filters.subject == subject.name %}open{% endif %}>
+      <summary><a href="{{ bank_url(subject=subject.name, year=None, exam_type=None) }}">{{ subject.name }}</a><span>{{ subject.count }}</span></summary>
+      {% for year in subject.years %}
+      <details class="bank-tree-year" {% if filters.subject == subject.name and filters.year == year.year|string %}open{% endif %}>
+        <summary><a href="{{ bank_url(subject=subject.name, year=year.year, exam_type=None) }}">{{ year.year }} 年</a><span>{{ year.count }}</span></summary>
+        {% for kind in year.types %}
+        <a class="bank-tree-link bank-tree-type" href="{{ bank_url(subject=subject.name, year=year.year, exam_type=kind.name) }}"
+           {% if filters.subject == subject.name and filters.year == year.year|string and filters.exam_type == kind.name %}aria-current="page"{% endif %}>{{ kind.name }} <span>{{ kind.count }}</span></a>
+        {% endfor %}
+      </details>
+      {% endfor %}
+    </details>
+    {% else %}<p class="muted small bank-empty-note">导入第一份试卷后自动生成目录。</p>{% endfor %}
+  </aside>
+  <section class="bank-results" aria-label="试卷搜索结果">
+    <form class="card bank-search" method="get" action="{{ url_for('system_bank') }}" role="search">
+      <label class="bank-search-query" for="bank-search">搜索试卷
+        <input id="bank-search" type="search" name="q" value="{{ filters.q }}" maxlength="200" placeholder="试卷名称或说明，例如：2026 高考">
+      </label>
+      <label>科目<select name="subject"><option value="">全部科目</option>{% for subject in catalog %}<option value="{{ subject.name }}" {% if filters.subject == subject.name %}selected{% endif %}>{{ subject.name }}</option>{% endfor %}{% if filters.subject and filters.subject not in catalog|map(attribute='name')|list %}<option selected>{{ filters.subject }}</option>{% endif %}</select></label>
+      <label>年份<select name="year"><option value="">全部年份</option>{% for year in years %}<option value="{{ year }}" {% if filters.year == year|string %}selected{% endif %}>{{ year }}</option>{% endfor %}{% if filters.year and filters.year|int not in years %}<option selected>{{ filters.year }}</option>{% endif %}</select></label>
+      <label>考试性质<select name="exam_type"><option value="">全部性质</option>{% for kind in exam_types %}<option value="{{ kind }}" {% if filters.exam_type == kind %}selected{% endif %}>{{ kind }}</option>{% endfor %}{% if filters.exam_type and filters.exam_type not in exam_types %}<option selected>{{ filters.exam_type }}</option>{% endif %}</select></label>
+      <div class="bank-search-actions"><button type="submit">搜索</button><a href="{{ url_for('system_bank') }}">清除筛选</a></div>
+    </form>
+    <div class="bank-results-head"><h2>试卷</h2><span class="muted">共 {{ result.total }} 份{% if filters.subject or filters.year or filters.exam_type %} · {{ filters.subject }} {{ filters.year }} {{ filters.exam_type }}{% endif %}</span></div>
+    {% for paper in result.rows %}
+    <article class="card bank-paper">
+      <div class="bank-paper-head"><h3><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">{{ paper.title }}</a></h3><span class="bank-paper-count">{{ paper.question_count }} 道母题</span></div>
+      <div class="bank-meta"><span>{{ paper.subject }}</span><span>{{ paper.year }} 年</span><span>{{ paper.exam_type }}</span>{% if paper.exam_date %}<span class="muted small">考试日期 {{ paper.exam_date }}</span>{% endif %}</div>
+      {% if paper.description %}<p class="muted bank-description">{{ paper.description|truncate(200) }}</p>{% endif %}
+      <div class="bank-paper-foot"><span class="muted small">导入于 {{ paper.created_at|localtime }}</span><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">浏览试卷与母题 →</a></div>
+    </article>
+    {% else %}
+    <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员导入 ZIP 试卷包后，所有教师均可浏览。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers and g.user.role == 'admin' %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入第一份试卷</a>{% endif %}</div>
+    {% endfor %}
+    {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="试卷分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ result.page }} / {{ result.pages }} 页</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
+    <p class="muted small bank-future-note">已保留知识点标签和难度；学生检索、勾选加入个人待复习错题本将在后续开放。</p>
+  </section>
+</div>
+{% endblock %}

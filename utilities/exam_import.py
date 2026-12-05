@@ -4,22 +4,149 @@
     from utilities.exam_import import parse_scorecard, match_or_create_students
 
     # 解析文件 → 学生逐题分数列表 + 列信息
-    rows, col_info = parse_scorecard(filepath)
-    # rows: [{"姓名":"曹佳凌", "准考证号":"41230999", "总分":134.0, "per": {"1":1, "2":1, ..., "67":2}}]
+    parsed = parse_scorecard(filepath)
+    # parsed.rows: ScoreRow 列表；parsed.question_columns: [(列索引, 原卷题号)]
 
     # 学生匹配（fuzzy mapping + 自动创建）
-    result = match_or_create_students(database, course_id, rows)
-    # result: {"matched": [...], "fuzzy": [...], "new": [...]}
+    result = match_or_create_students(database, course_id, parsed.rows)
+    # result: {"items": [...], "summary": {...}}；预览不写库或生成密码
 """
 from __future__ import annotations
 
 import csv
 import io
 import json
+import math
 import re
 import secrets
 from dataclasses import dataclass, field, asdict
 from typing import Optional
+
+
+class ScorecardError(ValueError):
+    """输入无法安全解析、匹配或提交。"""
+
+
+def cell_text(value):
+    """保留文本学号的前导零；Excel 整数浮点值不带 .0 后缀。"""
+    if value is None:
+        return ""
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def question_number(value):
+    if isinstance(value, bool):
+        return None
+    text = cell_text(value)
+    if not text.isdecimal():
+        return None
+    number = int(text)
+    return number if number > 0 else None
+
+
+def score_value(value):
+    """空值是未知，不是零；分数必须有限、非负。"""
+    if value is None or cell_text(value) in ("", "—", "-"):
+        return None
+    if isinstance(value, bool):
+        raise ScorecardError("分数必须是数字")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ScorecardError("分数必须是数字") from exc
+    if not math.isfinite(number) or number < 0:
+        raise ScorecardError("分数必须是有限的非负数字")
+    return number
+
+
+def normalize_source_no_map(value):
+    """数据库 JSON 和内存中的题号统一为正整数，忽略无效映射。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key, info in value.items():
+        number = question_number(key)
+        if number is not None and isinstance(info, dict) and isinstance(info.get("key"), str) and info["key"]:
+            result[number] = dict(info)
+    return result
+
+
+def normalize_score_row(raw):
+    """统一 CSV/Excel/VLM/确认请求的值类型；不相信前端分数或缺考字段。"""
+    if not isinstance(raw, dict):
+        raise ScorecardError("学生成绩行必须是对象")
+    name = cell_text(raw.get("name"))
+    student_no = cell_text(raw.get("student_no"))
+    if not name:
+        raise ScorecardError("学生姓名不能为空")
+    if len(name) > 100 or len(student_no) > 32:
+        raise ScorecardError("姓名或学号过长")
+    absent = raw.get("is_absent", False)
+    if not isinstance(absent, bool):
+        raise ScorecardError("缺考状态必须是布尔值")
+    scores = raw.get("per_question") or {}
+    if not isinstance(scores, dict):
+        raise ScorecardError("逐题分数必须是对象")
+    per = {}
+    for key, value in scores.items():
+        number = question_number(key)
+        if number is None:
+            raise ScorecardError("逐题题号必须是正整数")
+        score = score_value(value)
+        if score is not None:
+            per[str(number)] = score
+    return ScoreRow(student_name=name, student_no=student_no,
+                    total_score=None if absent else score_value(raw.get("total_score")),
+                    per_question={} if absent else per, is_absent=absent)
+
+
+def prepare_import_rows(payload):
+    """保留过滤前的行号，空勾选不能降级为全部导入。"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list) or not payload["rows"]:
+        raise ScorecardError("没有可导入的学生行")
+    raw_rows = payload["rows"]
+
+    def index_value(value):
+        text = cell_text(value)
+        if isinstance(value, bool) or not text.isdecimal() or not 0 <= int(text) < len(raw_rows):
+            raise ScorecardError("学生匹配行号无效")
+        return int(text)
+
+    selected = payload.get("include_rows", list(range(len(raw_rows))))
+    if not isinstance(selected, list):
+        raise ScorecardError("导入行选择必须是列表")
+    indices = sorted({index_value(value) for value in selected})
+    if not indices:
+        raise ScorecardError("请至少勾选一位学生")
+    local_indices = {original: local for local, original in enumerate(indices)}
+    rows = [normalize_score_row(raw_rows[index]) for index in indices]
+    match_items = payload.get("match_items", [])
+    if not isinstance(match_items, list):
+        raise ScorecardError("学生匹配信息必须是列表")
+    choices = {}
+    for item in match_items:
+        if not isinstance(item, dict):
+            raise ScorecardError("学生匹配信息无效")
+        index = index_value(item.get("row_index"))
+        if index not in local_indices:
+            continue
+        if item.get("status") not in ("fuzzy_confirmed", "matched"):
+            continue
+        uid = question_number(item.get("user_id"))
+        if uid is None:
+            raise ScorecardError("学生账号编号无效")
+        local = local_indices[index]
+        if local in choices and choices[local] != uid:
+            raise ScorecardError("同一行有冲突的学生选择")
+        choices[local] = uid
+    return rows, indices, choices
 
 # ---------------------------------------------------------------------------
 # 1. 解析小分表文件（Excel / CSV）
@@ -41,7 +168,7 @@ class ScorecardParseResult:
     rows: list = field(default_factory=list)          # List[ScoreRow]
     question_columns: list = field(default_factory=list)  # ["1", "2", ..., "67"]
     name_col: int = 0
-    student_no_col: int = 0
+    student_no_col: int = -1
     total_col: int = -1
     notes: list = field(default_factory=list)
 
@@ -58,7 +185,11 @@ def parse_scorecard(filepath: str) -> ScorecardParseResult:
     result = ScorecardParseResult()
 
     # --- 1. 读取原始行 ---
-    raw_rows = _read_file(filepath)
+    try:
+        raw_rows = _read_file(str(filepath))
+    except (OSError, ValueError, ImportError) as exc:
+        result.notes.append(f"❌ 读取失败：{exc}")
+        return result
     if not raw_rows:
         result.notes.append("❌ 文件为空或无法读取")
         return result
@@ -69,7 +200,7 @@ def parse_scorecard(filepath: str) -> ScorecardParseResult:
         result.notes.append("❌ 未识别到表头行（需要包含「姓名」列）")
         return result
 
-    headers = [str(c).strip() if c is not None else "" for c in raw_rows[header_idx]]
+    headers = [cell_text(c) for c in raw_rows[header_idx]]
 
     # --- 3. 定位关键列 ---
     result.name_col = _find_col(headers, ["姓名", "name", "学生姓名"])
@@ -83,8 +214,12 @@ def parse_scorecard(filepath: str) -> ScorecardParseResult:
     # --- 4. 定位题号列（1,2,3...67 的连续数字列） ---
     for i, h in enumerate(headers):
         h_clean = re.sub(r"\s+", "", h)
-        if h_clean.isdigit() and int(h_clean) >= 1:
-            result.question_columns.append((i, int(h_clean)))
+        number = question_number(h_clean)
+        if number is not None:
+            if any(q == number for _, q in result.question_columns):
+                result.notes.append("❌ 小分表存在重复题号列")
+                return result
+            result.question_columns.append((i, number))
     result.question_columns.sort(key=lambda x: x[1])  # 按题号排序
 
     if not result.question_columns:
@@ -100,57 +235,26 @@ def parse_scorecard(filepath: str) -> ScorecardParseResult:
     # --- 5. 逐行解析数据 ---
     for row_idx in range(header_idx + 1, len(raw_rows)):
         raw = raw_rows[row_idx]
-        name = _cell(raw, result.name_col)
+        name = cell_text(_cell(raw, result.name_col))
         if not name:
             continue  # 空行跳过
 
-        no_str = _cell(raw, result.student_no_col) if result.student_no_col >= 0 else ""
+        no_str = cell_text(_cell(raw, result.student_no_col))
         total_val = _cell(raw, result.total_col) if result.total_col >= 0 else None
 
-        # 处理总分列里可能混着「缺考」
-        is_absent = False
-        total_score = None
-        if total_val is not None:
-            t = str(total_val).strip()
-            if t in ("缺考", "0", "—", "-", ""):
-                if t == "缺考":
-                    is_absent = True
-                total_score = 0.0 if is_absent else (float(t) if _is_number(t) else None)
-            else:
-                try:
-                    total_score = float(t)
-                except ValueError:
-                    total_score = None
-
-        # 逐题分数
-        per_q = {}
-        for col_idx, q_num in result.question_columns:
-            val = _cell(raw, col_idx)
-            if val is None:
-                continue
-            v_str = str(val).strip()
-            if v_str == "" or v_str in ("—", "-"):
-                continue
-            try:
-                # 处理 "1.5", "2", "0.5" 等
-                per_q[str(q_num)] = float(v_str)
-            except ValueError:
-                # 可能是 "2 2" 或者奇怪格式
-                # 取第一个数字部分
-                m = re.search(r"[-]?\d+(?:\.\d+)?", v_str)
-                if m:
-                    try:
-                        per_q[str(q_num)] = float(m.group())
-                    except ValueError:
-                        pass
-
-        result.rows.append(ScoreRow(
-            student_name=name.strip(),
-            student_no=no_str.strip() if no_str else "",
-            total_score=total_score,
-            per_question=per_q,
-            is_absent=is_absent,
-        ))
+        is_absent = cell_text(total_val) == "缺考"
+        try:
+            result.rows.append(normalize_score_row({
+                "name": name, "student_no": no_str,
+                "total_score": None if is_absent else total_val,
+                "is_absent": is_absent,
+                "per_question": {} if is_absent else {
+                    str(q_num): _cell(raw, col_idx) for col_idx, q_num in result.question_columns},
+            }))
+        except ScorecardError as exc:
+            result.rows.clear()
+            result.notes.append(f"❌ 第 {row_idx + 1} 行：{exc}")
+            return result
 
     result.notes.append(f"✅ 解析 {len(result.rows)} 位学生成绩")
     return result
@@ -159,50 +263,50 @@ def parse_scorecard(filepath: str) -> ScorecardParseResult:
 # --- 解析辅助 ---
 
 def _read_file(filepath: str) -> list:
-    """读取 Excel 或 CSV，返回二维列表（字符串）。"""
-    rows = []
+    """读取 Excel/CSV；读取失败必须反馈，不能伪装成空文件。"""
     lower = filepath.lower()
     try:
         if lower.endswith((".xlsx", ".xlsm")):
             import openpyxl
             wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
-            ws = wb.active
-            for row in ws.iter_rows(values_only=True):
-                rows.append(list(row))
-            wb.close()
+            try:
+                return [list(row) for row in wb.active.iter_rows(values_only=True)]
+            finally:
+                wb.close()
         elif lower.endswith(".xls"):
             # 老格式，openpyxl 不支持 .xls；尝试用 xlrd
             try:
                 import xlrd
                 wb = xlrd.open_workbook(filepath)
-                ws = wb.sheet_by_index(0)
-                for i in range(ws.nrows):
-                    rows.append([ws.cell_value(i, j) for j in range(ws.ncols)])
+                try:
+                    ws = wb.sheet_by_index(0)
+                    return [[ws.cell_value(i, j) for j in range(ws.ncols)] for i in range(ws.nrows)]
+                finally:
+                    wb.release_resources()
             except ImportError:
                 # 降级方案：openpyxl 不支持 .xls，告诉用户
                 raise ImportError("需要安装 xlrd 才能读取 .xls 文件: pip install xlrd")
         else:
             # 按 CSV 处理
-            encodings = ["utf-8-sig", "gbk", "utf-8"]
+            encodings = ["utf-8-sig", "gb18030"]
             for enc in encodings:
                 try:
                     with open(filepath, encoding=enc) as f:
-                        reader = csv.reader(f)
-                        for row in reader:
-                            rows.append(list(row))
-                    break
+                        return list(csv.reader(f))
                 except UnicodeDecodeError:
                     continue
-    except Exception:
-        pass
-    return rows
+    except ImportError as exc:
+        raise ScorecardError("Excel 读取依赖缺失，请安装 requirements.txt") from exc
+    except Exception as exc:
+        raise ScorecardError("无法读取文件，请检查格式、编码或文件是否损坏") from exc
+    raise ScorecardError("CSV 编码无法识别，请使用 UTF-8 或 GB18030")
 
 
 def _find_header_row(raw_rows: list, max_scan: int = 5) -> Optional[int]:
     """从前 N 行里找包含「姓名」的行作为表头。"""
     keywords = ("姓名", "name", "学生姓名")
     for i, row in enumerate(raw_rows[:max_scan]):
-        cells = [str(c or "").strip() for c in row]
+        cells = [cell_text(c) for c in row]
         for kw in keywords:
             if any(kw.lower() in c.lower() for c in cells):
                 return i
@@ -257,141 +361,119 @@ def match_or_create_students(
     course_id: int,
     rows: list[ScoreRow],
     commit: bool = False,
+    student_choices: dict | None = None,
 ) -> dict:
-    """匹配小分表学生行到系统 users 表。
+    """匹配启用的学生；提交时校验候选、建号/入班，事务由调用方提交。
 
-    Args:
-        database: sqlite3 Connection（已开启 row_factory=sqlite3.Row）
-        course_id: 课程 ID，用于检查 enrollments
-        rows: parse_scorecard 返回的 ScoreRow 列表
-        commit: True = 直接写库（创建学生 + 入班）；False = 只返回预览
-
-    Returns:
-        dict: {"items": [StudentMatchResult (as dict)], "summary": {...}}
+    student_choices 的 key 是本次 rows 的索引，不是过滤前的原始索引。
+    预览不生成密码；密码仅随成功创建的结果返回，不写进说明或日志。
     """
     from werkzeug.security import generate_password_hash
-
-    # 先把现有学生查出来
     existing_users = database.execute(
-        "SELECT id, username, display_name, student_no, role FROM users WHERE active=1"
+        "SELECT id, username, display_name, student_no, role FROM users "
+        "WHERE active=1 AND role='student' ORDER BY id"
     ).fetchall()
+    users_by_id = {u["id"]: u for u in existing_users}
+    # 唯一用户名必须考虑所有角色及停用账号，而不仅是匹配候选。
+    usernames = {r[0] for r in database.execute("SELECT username FROM users")}
     existing_enrollments = set(
         r["student_id"] for r in database.execute(
             "SELECT student_id FROM enrollments WHERE course_id=?", (course_id,)
         ).fetchall()
     )
 
+    prepared = [normalize_score_row({
+        "name": row.student_name, "student_no": row.student_no,
+        "total_score": row.total_score, "per_question": row.per_question,
+        "is_absent": row.is_absent,
+    }) for row in rows]
     items = []
-    fuzzy_scores_cache = {}  # 避免同一行重复计算
-
-    for idx, row in enumerate(rows):
+    for idx, row in enumerate(prepared):
         result = StudentMatchResult(row_index=idx, name=row.student_name, student_no=row.student_no)
-
-        # --- 策略 1：student_no 精确匹配 ---
-        if row.student_no:
-            hit = None
-            for u in existing_users:
-                if u["student_no"] and str(u["student_no"]) == str(row.student_no):
-                    hit = u
-                    break
-            if hit:
-                result.status = "matched"
-                result.user_id = hit["id"]
-                result.existing_course_enrolled = hit["id"] in existing_enrollments
-                result.note = f"准考证号匹配：{hit['display_name']}"
-                items.append(asdict(result))
-                continue
-
-        # --- 策略 2：display_name 完全一致 ---
-        if row.student_name:
-            hit = None
-            for u in existing_users:
-                if u["display_name"] == row.student_name:
-                    hit = u
-                    break
-            if hit:
-                result.status = "matched"
-                result.user_id = hit["id"]
-                result.existing_course_enrolled = hit["id"] in existing_enrollments
-                result.note = f"姓名精确匹配"
-                items.append(asdict(result))
-                continue
-
-        # --- 策略 3：fuzzy 模糊匹配（字符重合度 >= 0.6） ---
-        if row.student_name:
-            candidates = []
-            for u in existing_users:
-                score = _name_similarity(row.student_name, u["display_name"])
-                if score >= 0.6:
-                    candidates.append({"user_id": u["id"], "name": u["display_name"],
-                                       "student_no": u["student_no"], "score": round(score, 3)})
-            candidates.sort(key=lambda x: -x["score"])
-            if candidates and candidates[0]["score"] >= 0.85:
-                # 高置信度自动匹配
-                c = candidates[0]
-                result.status = "matched"
-                result.user_id = c["user_id"]
-                result.existing_course_enrolled = c["user_id"] in existing_enrollments
-                result.note = f"高置信度模糊匹配（{c['score']}）"
-                items.append(asdict(result))
-                continue
-            elif candidates:
-                result.status = "fuzzy"
-                result.fuzzy_candidates = candidates[:3]  # 最多给 3 个候选
-                result.note = f"模糊匹配到 {len(candidates)} 个候选，待教师确认"
-                items.append(asdict(result))
-                continue
-
-        # --- 策略 4：无匹配 → 自动创建（仅 commit=True 时真正执行） ---
-        result.status = "new"
-        # 生成 username：优先 student_no，否则用姓名拼音（简易方案：用数字后缀避免冲突）
-        if row.student_no:
-            username = f"s_{row.student_no}"
+        exact = [u for u in existing_users if row.student_no and cell_text(u["student_no"]) == row.student_no]
+        by_number = bool(exact)
+        if not exact:
+            exact = [u for u in existing_users if u["display_name"] == row.student_name]
+        conflict = bool(exact and not by_number and row.student_no and any(
+            u["student_no"] and cell_text(u["student_no"]) != row.student_no for u in exact))
+        candidates = [{"user_id": u["id"], "name": u["display_name"], "student_no": u["student_no"],
+                       "score": 1.0} for u in exact]
+        automatic = len(exact) == 1 and not conflict
+        if not exact:
+            candidates = [{"user_id": u["id"], "name": u["display_name"], "student_no": u["student_no"],
+                           "score": round(_name_similarity(row.student_name, u["display_name"]), 3)}
+                          for u in existing_users
+                          if _name_similarity(row.student_name, u["display_name"]) >= 0.6]
+            candidates.sort(key=lambda c: (-c["score"], c["user_id"]))
+            automatic = bool(candidates and candidates[0]["score"] >= 0.85 and
+                             (len(candidates) == 1 or candidates[0]["score"] - candidates[1]["score"] >= 0.1))
+        if automatic:
+            result.status = "matched"
+            result.user_id = candidates[0]["user_id"]
+            result.existing_course_enrolled = result.user_id in existing_enrollments
+            result.note = "学号匹配" if by_number else "姓名匹配"
+        elif candidates:
+            result.status = "fuzzy"
+            result.fuzzy_candidates = candidates[:3]
+            result.note = "姓名/学号有歧义，请明确选择学生"
         else:
-            # 用 "s_" + 姓名 + 随机后缀
+            result.status = "new"
             import hashlib
-            suffix = hashlib.md5(row.student_name.encode()).hexdigest()[:4]
-            username = f"s_{suffix}"
-
-        # 确保 username 唯一
-        existing_names = {r["username"] for r in existing_users}
-        base = username
-        i = 1
-        while username in existing_names:
-            username = f"{base}_{i}"
-            i += 1
-
-        temp_pw = secrets.token_urlsafe(10)
-        result.created_username = username
-        result.created_temp_password = temp_pw
-
-        if commit:
-            try:
-                database.execute(
-                    "INSERT INTO users(username,password_hash,display_name,role,student_no,must_change_password)"
-                    "VALUES(?,?,?, 'student', ?, 1)",
-                    (username, generate_password_hash(temp_pw), row.student_name, row.student_no),
-                )
-                new_id = database.execute("SELECT last_insert_rowid()").fetchone()[0]
-                result.user_id = new_id
-                result.status = "new_created"
-                # 入班
-                database.execute(
-                    "INSERT OR IGNORE INTO enrollments(course_id, student_id) VALUES(?, ?)",
-                    (course_id, new_id),
-                )
-                existing_enrollments.add(new_id)
-                existing_users.append({"id": new_id, "username": username,
-                                       "display_name": row.student_name,
-                                       "student_no": row.student_no, "role": "student"})
-                result.note = f"自动创建学生账号 {username}，初始密码 {temp_pw}（首次登录强制修改）"
-            except Exception as e:
-                result.status = "error"
-                result.note = f"创建失败：{e}"
-        else:
-            result.note = f"将创建账号 {username}（预览模式，未写库）"
-
+            base = f"s_{row.student_no}" if row.student_no else f"s_{hashlib.md5(row.student_name.encode()).hexdigest()[:4]}"
+            username, suffix = base, 1
+            while username in usernames:
+                username = f"{base}_{suffix}"
+                suffix += 1
+            usernames.add(username)
+            result.created_username = username
+            result.note = f"将创建账号 {username}（预览未写库）"
         items.append(asdict(result))
+
+    choices = student_choices or {}
+    if not isinstance(choices, dict):
+        raise ScorecardError("学生匹配选择无效")
+    for index, user_id in choices.items():
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(items):
+            raise ScorecardError("学生匹配行号无效")
+        uid = question_number(user_id)
+        item = items[index]
+        allowed = {c["user_id"] for c in item["fuzzy_candidates"]}
+        if item["status"] == "matched":
+            allowed.add(item["user_id"])
+        if uid not in users_by_id or uid not in allowed:
+            raise ScorecardError("所选账号不是当前行的有效学生候选")
+        item.update(status="matched", user_id=uid,
+                    existing_course_enrolled=uid in existing_enrollments, note="教师已确认匹配")
+
+    if commit:
+        if any(item["status"] == "fuzzy" for item in items):
+            raise ScorecardError("存在尚未确认的学生匹配，请选择候选或取消该行")
+        identities = [("id", item["user_id"]) if item["user_id"] else
+                      ("new", item["student_no"] or item["name"]) for item in items]
+        if len(set(identities)) != len(identities):
+            raise ScorecardError("同一学生重复出现，请只保留一行")
+        if not database.execute("SELECT 1 FROM courses WHERE id=?", (course_id,)).fetchone():
+            raise ScorecardError("课程不存在")
+        if not database.in_transaction:
+            database.execute("BEGIN")
+        database.execute("SAVEPOINT scorecard_students")
+        try:
+            for item in items:
+                if item["status"] == "new":
+                    password = secrets.token_urlsafe(10)
+                    cursor = database.execute(
+                        "INSERT INTO users(username,password_hash,display_name,role,student_no,must_change_password) "
+                        "VALUES(?,?,?,'student',?,1)",
+                        (item["created_username"], generate_password_hash(password), item["name"], item["student_no"]))
+                    item.update(status="new_created", user_id=cursor.lastrowid,
+                                created_temp_password=password, note="已创建学生账号，首次登录需修改密码")
+                database.execute("INSERT OR IGNORE INTO enrollments(course_id,student_id) VALUES(?,?)",
+                                 (course_id, item["user_id"]))
+            database.execute("RELEASE SAVEPOINT scorecard_students")
+        except Exception:
+            database.execute("ROLLBACK TO SAVEPOINT scorecard_students")
+            database.execute("RELEASE SAVEPOINT scorecard_students")
+            raise
 
     summary = {
         "total": len(items),
@@ -463,7 +545,7 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
 
     Args:
         filepath: 图片路径 (.png/.jpg/.jpeg/.webp)
-        api_url, api_key, model: VLM 配置。为空时从环境变量或 config 读取。
+        api_url, api_key, model: 必须显式传入；页面路由负责解析当前教师配置。
 
     Returns:
         ScorecardParseResult — 与 parse_scorecard 同构，可直接喂给 match_or_create_students
@@ -493,15 +575,6 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
     img_part = {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
 
     # 2. 确认 API 配置
-    if not api_url or not api_key or not model:
-        try:
-            from utilities.llm_config import get_vlm_config
-            cfg = get_vlm_config()
-            api_url = api_url or cfg.get("api_url", "")
-            api_key = api_key or cfg.get("api_key", "")
-            model = model or cfg.get("model", "")
-        except ImportError:
-            pass
     if not api_url or not api_key or not model:
         result.notes.append("❌ 未配置 VLM API，无法识别图片小分表")
         return result
@@ -534,38 +607,40 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
         result.notes.append(f"❌ JSON 解析失败：{e}\n原始回复前200字：{reply[:200]}")
         return result
 
-    # 5. 转成 ScorecardParseResult
-    cols = data.get("columns", {})
-    result.name_col = cols.get("name_col", 0)
-    result.student_no_col = cols.get("student_no_col", -1)
-    result.total_col = cols.get("total_col", -1)
-    result.question_columns = [(c["col"], c["num"]) for c in cols.get("question_cols", [])
-                               if isinstance(c, dict) and "col" in c and "num" in c]
-
-    for note in data.get("notes", []):
-        result.notes.append(f"ℹ️ {note}")
-
-    for raw in data.get("rows", []):
-        per = {}
-        for k, v in (raw.get("per_question") or {}).items():
-            if v is not None:
-                try:
-                    per[str(k)] = float(v)
-                except (TypeError, ValueError):
-                    pass
-        total = raw.get("total_score")
-        try:
-            total = float(total) if total is not None else None
-        except (TypeError, ValueError):
-            total = None
-
-        result.rows.append(ScoreRow(
-            student_name=str(raw.get("name", "") or "").strip(),
-            student_no=str(raw.get("student_no", "") or "").strip(),
-            total_score=total,
-            is_absent=bool(raw.get("is_absent", False)),
-            per_question=per,
-        ))
+    # 模型输出与人工确认请求使用相同数值校验，不把 HTML/任意字符串当题号。
+    try:
+        if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+            raise ScorecardError("VLM 表格结果格式无效")
+        cols = data.get("columns") or {}
+        if not isinstance(cols, dict) or not isinstance(cols.get("question_cols", []), list):
+            raise ScorecardError("VLM 列信息格式无效")
+        for field, default in (("name_col", 0), ("student_no_col", -1), ("total_col", -1)):
+            index = cell_text(cols.get(field, default))
+            if index != "-1" and not index.isdecimal():
+                raise ScorecardError("VLM 列索引无效")
+            setattr(result, field, int(index))
+        for column in cols.get("question_cols", []):
+            if not isinstance(column, dict):
+                raise ScorecardError("VLM 题号列无效")
+            number = question_number(column.get("num"))
+            index = cell_text(column.get("col"))
+            if number is None or not index.isdecimal():
+                raise ScorecardError("VLM 题号列必须使用数字")
+            result.question_columns.append((int(index), number))
+        if len({num for _, num in result.question_columns}) != len(result.question_columns):
+            raise ScorecardError("VLM 返回重复题号列")
+        for raw in data["rows"]:
+            if not isinstance(raw, dict):
+                raise ScorecardError("VLM 学生成绩行无效")
+            if cell_text(raw.get("name")):
+                result.rows.append(normalize_score_row(raw))
+        for note in data.get("notes") or []:
+            if isinstance(note, str):
+                result.notes.append(f"ℹ️ {note}")
+    except (ScorecardError, TypeError) as exc:
+        result.rows.clear()
+        result.notes.append(f"❌ VLM 结果无效：{exc}")
+        return result
 
     result.notes.append(f"✅ VLM 识别 {len(result.rows)} 位学生，{len(result.question_columns)} 个题号列")
     return result
@@ -605,12 +680,12 @@ def check_structure_match(
         StructureMatchResult — 前端据此决定是自动关联、提示手动映射还是整体取消
     """
     result = StructureMatchResult()
-    sn_map = source_no_map or {}
+    sn_map = normalize_source_no_map(source_no_map)
 
     # scope 侧的题号集合
     scope_q_nums = set(sn_map.keys())
     # 小分表侧的题号集合
-    sc_q_nums = {q for _, q in scorecard_question_cols}
+    sc_q_nums = {number for _, q in scorecard_question_cols if (number := question_number(q)) is not None}
 
     result.total_scope_questions = len(scope_q_nums)
     result.total_scorecard_cols = len(sc_q_nums)
@@ -681,12 +756,12 @@ def scope_question_options(scope_candidates: list) -> list:
         p_no = parent.get("no", "")
         subs = parent.get("subquestions") or []
         if subs:
-            for sub in subs:
+            for index, sub in enumerate(subs, 1):
                 key = sub.get("key", "")
                 if not key:
                     continue
-                source_no = int(sub.get("source_no")) if sub.get("source_no", "").isdigit() else None
-                label_parts = [f"{p_no}.{len([s for s in subs[:subs.index(sub)] if s.get('key')])+1}"]
+                source_no = question_number(sub.get("source_no"))
+                label_parts = [f"{p_no}.{index}"]
                 if source_no:
                     label_parts.append(f"题号{source_no}")
                 label_parts.append(f"[{sub.get('hint','') or p_hint}]")
@@ -702,7 +777,7 @@ def scope_question_options(scope_candidates: list) -> list:
             key = parent.get("key", "")
             if not key:
                 continue
-            source_no = int(parent.get("source_no")) if parent.get("source_no", "").isdigit() else None
+            source_no = question_number(parent.get("source_no"))
             label = f"{key} [{p_hint}]"
             if source_no:
                 label = f"题号{source_no} " + label

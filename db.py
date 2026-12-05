@@ -97,6 +97,64 @@ CREATE TABLE IF NOT EXISTS exam_publications(
   include_solutions INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_exam_publications_exam ON exam_publications(exam_id);
+-- 系统题库独立于课程考试；只接收 ZIP，导入后内容不可原地编辑。
+CREATE TABLE IF NOT EXISTS system_bank_papers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  year INTEGER NOT NULL CHECK(year BETWEEN 1900 AND 2100),
+  exam_type TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  exam_date TEXT NOT NULL DEFAULT '',
+  full_score REAL NOT NULL DEFAULT 100 CHECK(full_score >= 0),
+  question_count INTEGER NOT NULL CHECK(question_count > 0),
+  source_type TEXT NOT NULL DEFAULT 'zip' CHECK(source_type='zip'),
+  storage_key TEXT NOT NULL UNIQUE,
+  exam_pdf TEXT NOT NULL DEFAULT '',
+  answer_pdf TEXT NOT NULL DEFAULT '',
+  assets_json TEXT NOT NULL DEFAULT '[]',
+  package_name TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL UNIQUE,
+  content_hash TEXT NOT NULL UNIQUE,
+  imported_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_system_bank_tree ON system_bank_papers(subject, year, exam_type);
+-- 一个索引记录对应一个母题；小问及其答案/配图完整保存在 question_json 内。
+CREATE TABLE IF NOT EXISTS system_bank_questions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  paper_id INTEGER NOT NULL REFERENCES system_bank_papers(id) ON DELETE CASCADE,
+  source_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  question_no TEXT NOT NULL,
+  stem TEXT NOT NULL DEFAULT '',
+  answer TEXT NOT NULL DEFAULT '',
+  question_json TEXT NOT NULL,
+  difficulty REAL CHECK(difficulty BETWEEN 1 AND 5),
+  difficulty_source TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(difficulty_source IN ('package','subquestions','unknown')),
+  search_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(paper_id, source_key),
+  UNIQUE(paper_id, ordinal));
+CREATE INDEX IF NOT EXISTS idx_system_bank_difficulty ON system_bank_questions(difficulty, paper_id);
+-- 标签检索返回母题，但保留标签来自哪个小问，避免丢失知识点来源。
+CREATE TABLE IF NOT EXISTS system_bank_question_tags(
+  question_id INTEGER NOT NULL REFERENCES system_bank_questions(id) ON DELETE CASCADE,
+  part_key TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(question_id, part_key, tag));
+CREATE INDEX IF NOT EXISTS idx_system_bank_tag ON system_bank_question_tags(tag, question_id);
+-- 为未来学生自主选题预留：与讲次批改题目的复习标记分开，首次收录为待复习。
+CREATE TABLE IF NOT EXISTS student_bank_question_reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES system_bank_questions(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(student_id, question_id));
+CREATE INDEX IF NOT EXISTS idx_student_bank_review ON student_bank_question_reviews(student_id, status);
 CREATE TABLE IF NOT EXISTS submissions(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   lecture_id INTEGER NOT NULL REFERENCES lectures(id),
@@ -296,6 +354,17 @@ CREATE TABLE IF NOT EXISTS student_weak_points(
   UNIQUE(student_id, course_id, tag));
 CREATE INDEX IF NOT EXISTS idx_swp_student_course ON student_weak_points(student_id, course_id);
 CREATE INDEX IF NOT EXISTS idx_swp_student_status ON student_weak_points(student_id, status);
+-- 考试逐题标签判定：按考试/学生/题号追踪来源，重复导入替换而不是累加。
+CREATE TABLE IF NOT EXISTS exam_tag_results(
+  exam_id INTEGER NOT NULL REFERENCES exams(id),
+  student_id INTEGER NOT NULL REFERENCES users(id),
+  course_id INTEGER NOT NULL REFERENCES courses(id),
+  question_no TEXT NOT NULL,
+  question_key TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK(verdict IN ('对','半对','错')),
+  PRIMARY KEY(exam_id, student_id, question_no, tag));
+CREATE INDEX IF NOT EXISTS idx_exam_tag_student_course ON exam_tag_results(student_id, course_id);
 -- 老师手动把课程知识点标签绑定到图谱节点；命中后优先于自动匹配
 CREATE TABLE IF NOT EXISTS tag_node_links(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -890,6 +959,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.execute("ALTER TABLE exams ADD COLUMN parse_status TEXT DEFAULT ''")
     if "parse_error" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN parse_error TEXT DEFAULT ''")
+    # 外部试卷 AI 履历只作来源快照，不写入本地用量表或恢复后台任务。
+    if "ai_history" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN ai_history TEXT NOT NULL DEFAULT ''")
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(

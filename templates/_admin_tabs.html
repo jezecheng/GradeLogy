@@ -1,4 +1,6 @@
 <nav class="admin-tabs" aria-label="系统管理">
+  <a href="{{ url_for('system_bank') }}"
+     {% if (request.endpoint or '').startswith('system_bank') %}class="active" aria-current="page"{% endif %}>系统题库</a>
   <a href="{{ url_for('admin_users') }}"
      {% if request.endpoint == 'admin_users' %}class="active" aria-current="page"{% endif %}>用户管理</a>
   <a href="{{ url_for('admin_ai_usage') }}"

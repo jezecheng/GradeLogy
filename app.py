@@ -32,7 +32,7 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-from flask import (Flask, Response, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
+from flask import (Flask, Request as FlaskRequest, Response, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
                    render_template, request, send_file, send_from_directory, session, url_for)
 from itsdangerous import BadSignature, URLSafeSerializer
 from markupsafe import Markup
@@ -42,6 +42,7 @@ from werkzeug.utils import secure_filename as _secure_filename
 from werkzeug.local import LocalProxy
 
 import ai_routes
+import system_bank_routes
 import config as cfg
 import db as database
 from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
@@ -73,7 +74,7 @@ from utilities.report import active_weak_points, build_report_md, render_markdow
 from utilities.sessions import (
     IDLE_TIMEOUT_SECONDS, auth_session_activity, create_auth_session,
     revoke_auth_session, revoke_sessions, session_epoch, touch_auth_session)
-from utilities.uploads import (_student_files, _validate_upload, allowed_file, file_list,
+from utilities.uploads import (_student_files, _validate_upload, _safe_upload_name, allowed_file, file_list,
                                save_upload, can_read_file, save_correction_image)
 from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 DEFAULT_TAG_HORIZONTAL_PROMPT,
@@ -157,6 +158,19 @@ def _backup_dir():
 
 def _setup_tmp_root():
     return os.path.join(cfg.get("DATA_DIR"), "tmp_setup")
+
+
+class GradeLogyRequest(FlaskRequest):
+    """端点级上限兼容 Flask 3.0/3.1，不用扩大所有请求的全局配置。"""
+
+    @property
+    def max_content_length(self):
+        limit = getattr(self, "_gradelogy_max_content_length", None)
+        return limit if limit is not None else super().max_content_length
+
+    @max_content_length.setter
+    def max_content_length(self, value):
+        self._gradelogy_max_content_length = value
 
 
 class AppRoutes:
@@ -849,16 +863,23 @@ def load_user():
 
 @_routes.before_request
 def limit_body_size():
-    """按端点限制请求体大小：恢复备份与知识图谱资料走大上限，其余用 MAX_UPLOAD_MB。
+    """按端点限制请求体大小：恢复、考试包、系统题库与图谱资料走各自上限。
 
     必须排在 CSRF 校验之前：CSRF 会解析表单，超大请求应在解析前就拒绝。
     """
-    if request.endpoint in ("admin_restore", "knowledge_graph_import"):
+    if request.endpoint == "exam_package_import":
+        from utilities.exam_package import MAX_PACKAGE_BYTES
+        cap = min(cfg.get("MAX_RESTORE_MB"), MAX_PACKAGE_BYTES // (1024 * 1024))
+    elif request.endpoint in ("admin_restore", "knowledge_graph_import"):
         cap = cfg.get("MAX_RESTORE_MB")
     elif request.endpoint == "knowledge_graph_upload":
         cap = cfg.get("KG_MAX_UPLOAD_MB")
+    elif request.endpoint == "system_bank_import":
+        cap = cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB")
     else:
         cap = cfg.get("MAX_UPLOAD_MB")
+    # 包括没有 Content-Length 的流式请求：限制要在解析 CSRF/表单前生效。
+    request.max_content_length = cap * 1024 * 1024
     if (request.content_length or 0) > cap * 1024 * 1024:
         abort(413, description=f"上传内容超过 {cap}MB 限制。")
 
@@ -2343,20 +2364,32 @@ def lecture_batch_review_update(hid):
         return {"ok": False, "error": "缺少题号"}
     if verdict not in ("", "对", "半对", "错", "无法判定"):
         return {"ok": False, "error": "无效的判定值"}
+    if not isinstance(question_ids, list):
+        return {"ok": False, "error": "题目记录必须是列表"}, 400
     if question_ids:
-        # 仅更新指定的记录
-        placeholders = ",".join("?" * len(question_ids))
-        if mark_reviewed:
-            db.execute(f"""
-                UPDATE questions SET verdict = ?, reviewed = 1
-                WHERE id IN ({placeholders})
-            """, (verdict, *question_ids))
-        else:
-            db.execute(f"""
-                UPDATE questions SET verdict = ?
-                WHERE id IN ({placeholders})
-            """, (verdict, *question_ids))
-        affected = len(question_ids)
+        try:
+            if any(isinstance(value, bool) or not isinstance(value, (int, str))
+                   or not str(value).strip().isdecimal() for value in question_ids):
+                raise ValueError
+            ids = sorted({int(value) for value in question_ids})
+            if not ids or ids[0] <= 0 or len(ids) > 500:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "题目记录编号无效"}, 400
+        placeholders = ",".join("?" * len(ids))
+        # 教师可以全局操作，但一次请求仍只能修改 URL 指定讲次/题号的记录。
+        scoped = db.execute(
+            f"SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+            f"WHERE s.lecture_id=? AND q.no=? AND q.id IN ({placeholders})",
+            (hid, qno, *ids)).fetchall()
+        if len(scoped) != len(ids):
+            return {"ok": False, "error": "所选记录不属于本讲次的当前题目"}, 400
+        reviewed_sql = ", reviewed=1" if mark_reviewed else ""
+        affected = db.execute(
+            f"UPDATE questions SET verdict=?{reviewed_sql} WHERE id IN "
+            f"(SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+            f"WHERE s.lecture_id=? AND q.no=? AND q.id IN ({placeholders}))",
+            (verdict, hid, qno, *ids)).rowcount
     else:
         # 更新该题所有记录
         if mark_reviewed:
@@ -4341,13 +4374,13 @@ def exam_detail(eid):
 def exam_scorecard_upload(eid):
     """上传小分表文件，解析后返回预览（不写库）。"""
     db = get_db()
-    exam = own_exam(eid)
+    exam = dict(own_exam(eid))
 
     file = request.files.get("file")
     if not file or not file.filename:
         return jsonify({"ok": False, "error": "未选择文件"})
 
-    filename = _secure_filename(file.filename)
+    filename, _ = _safe_upload_name(file.filename)
     allowed_excel = (".xlsx", ".xls", ".csv")
     allowed_image = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     is_image = filename.lower().endswith(allowed_image)
@@ -4355,39 +4388,43 @@ def exam_scorecard_upload(eid):
         return jsonify({"ok": False, "error": f"仅支持 Excel/CSV ({allowed_excel}) 或图片 ({allowed_image})"})
 
     # 保存到上传目录（临时）
-    import os as _os, time as _time
-    safe_name = f"scorecard_{eid}_{_time.strftime('%Y%m%d_%H%M%S')}_{filename}"
-    save_path = _os.path.join(_upload_dir(), safe_name)
+    file.stream.seek(0, os.SEEK_END)
+    size = file.stream.tell()
+    file.stream.seek(0)
+    if size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
+        return jsonify({"ok": False, "error": "小分表文件超过上传上限"}), 400
+    safe_name = f"scorecard_{eid}_{secrets.token_hex(8)}_{filename}"
+    save_path = os.path.join(_upload_dir(), safe_name)
     file.save(save_path)
 
     # 解析
     try:
         from utilities.exam_import import (parse_scorecard, match_or_create_students,
                                             parse_scorecard_image, check_structure_match,
-                                            scope_question_options)
+                                            scope_question_options, normalize_source_no_map)
 
         if is_image:
+            from PIL import Image
+            with Image.open(save_path) as image:
+                image.verify()
             api_url, api_key, model, err = _ai_endpoint(g.user["id"])
             if err:
+                os.remove(save_path)
                 return jsonify({"ok": False, "error": f"VLM 未配置：{err}"})
             parsed = parse_scorecard_image(save_path, api_url=api_url, api_key=api_key, model=model)
         else:
             parsed = parse_scorecard(save_path)
-        if parsed.notes:
-            notes_html = "; ".join(parsed.notes)
-        else:
-            notes_html = "解析完成"
+        if not parsed.rows:
+            os.remove(save_path)
+            return jsonify({"ok": False, "error": "; ".join(parsed.notes) or "小分表没有有效成绩行"}), 400
 
         # 学生匹配预览（commit=False）
         match_result = match_or_create_students(db, exam["course_id"], parsed.rows, commit=False)
 
         # 读取 source_no_map 和 scope_candidates
+        sn_map = normalize_source_no_map(exam.get("source_no_map"))
         try:
-            sn_map = _json.loads(exam.get("source_no_map") or "{}")
-        except (TypeError, ValueError):
-            sn_map = {}
-        try:
-            candidates = _json.loads(exam.get("scope_candidates") or "[]")
+            candidates = json.loads(exam.get("scope_candidates") or "[]")
         except (TypeError, ValueError):
             candidates = []
 
@@ -4434,7 +4471,9 @@ def exam_scorecard_upload(eid):
         })
     except Exception as exc:
         log.exception("小分表解析失败")
-        return jsonify({"ok": False, "error": f"解析失败：{exc}"})
+        if os.path.exists(save_path):
+            os.remove(save_path)
+        return jsonify({"ok": False, "error": f"解析失败：{exc}"}), 400
 
 
 @_routes.route("/exam/<int:eid>/scorecard/commit", methods=["POST"])
@@ -4450,137 +4489,84 @@ def exam_scorecard_commit(eid):
       }
     """
     db = get_db()
-    exam = own_exam(eid)
-    course = own_course(exam["course_id"])
-
-    payload = request.get_json(force=True)
-    rows_in = payload.get("rows", [])
-    include_rows = set(payload.get("include_rows") or [])
-    match_items = payload.get("match_items", [])
-
-    if not rows_in:
-        return jsonify({"ok": False, "error": "没有可导入的学生行"})
-
-    # 按 include_rows 过滤：如果没传 include_rows，默认全导入
-    if include_rows:
-        rows_in = [r for i, r in enumerate(rows_in) if i in include_rows]
-
-    # --- 读取 scope 数据 ---
+    exam = dict(own_exam(eid))
+    course = dict(own_course(exam["course_id"]))
+    payload = request.get_json(silent=True)
+    from utilities.exam_import import (ScorecardError, prepare_import_rows, match_or_create_students,
+                                       normalize_source_no_map, question_number, scope_question_options)
+    from utilities.exam_wrong import generate_wrong_points_from_scorecard
+    savepoint_active = False
     try:
-        candidates = _json.loads(exam["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        candidates = []
-    try:
-        sn_map = _json.loads(exam.get("source_no_map") or "{}")
-    except (TypeError, ValueError):
-        sn_map = {}
-
-    # --- 手动题号 mapping 覆盖（前端传来的 question_mapping_overrides 优先）---
-    question_overrides = payload.get("question_mapping_overrides") or {}
-    if question_overrides:
-        for qnum_str, scope_key in question_overrides.items():
+        score_rows, original_indices, choices = prepare_import_rows(payload)
+        candidates = _json_or_none(exam["scope_candidates"]) or []
+        if not isinstance(candidates, list):
+            raise ScorecardError("考试题目结构无效")
+        sn_map = normalize_source_no_map(exam.get("source_no_map"))
+        overrides = payload.get("question_mapping_overrides", {})
+        if not isinstance(overrides, dict):
+            raise ScorecardError("题号映射必须是对象")
+        valid_keys = {item["key"] for item in scope_question_options(candidates)}
+        for raw_number, scope_key in overrides.items():
+            number = question_number(raw_number)
+            if number is None or not isinstance(scope_key, str) or (scope_key and scope_key not in valid_keys):
+                raise ScorecardError("题号映射不属于当前考试题目")
             if not scope_key:
-                # 空字符串 = 跳过这道题
-                sn_map.pop(int(qnum_str), None)
-                continue
-            # 覆盖：保留其他 info，替换 key
-            existing = sn_map.get(int(qnum_str), {})
-            sn_map[int(qnum_str)] = {**existing, "key": scope_key}
-
-    exam_full_score = exam.get("full_score") or 100.0
-    subject = course.get("subject") or ""
-
-    # --- 处理 fuzzy 确认 & 自动创建 ---
-    from utilities.exam_import import match_or_create_students as _match_or_create
-
-    # 先把前端传来的 rows 转为 ScoreRow 对象列表再调用 match_or_create
-    # 但更简单的方式：前端确认后直接传最终结果，我们只需要处理 "new" 状态的自动创建
-    from utilities.exam_import import ScoreRow
-    score_rows = [ScoreRow(
-        student_name=r.get("name", ""),
-        student_no=r.get("student_no", ""),
-        total_score=r.get("total_score"),
-        is_absent=r.get("is_absent", False),
-        per_question=r.get("per_question", {}),
-    ) for r in rows_in]
-
-    # 只对需要 commit 的行执行 match_or_create（新学生创建 + 入班）
-    match_result = _match_or_create(db, exam["course_id"], score_rows, commit=True)
-
-    # 构建 row_index → user_id 的映射
-    row_user_map = {}
-    for item in match_result["items"]:
-        row_user_map[item["row_index"]] = item.get("user_id")
-
-    # 对前端传来的 fuzzy overwrite 做覆盖（如果教师手动选了不同的候选）
-    for mi in match_items:
-        ri = mi.get("row_index")
-        if mi.get("status") == "fuzzy_confirmed" and mi.get("user_id"):
-            row_user_map[ri] = mi["user_id"]
-
-    # --- 写 exam_scores ---
-    written_count = 0
-    wrong_points_summary = []
-
-    for ri, row in enumerate(score_rows):
-        user_id = row_user_map.get(ri)
-        if not user_id:
-            continue  # 没匹配到，跳过
-
-        status = "absent" if row.is_absent else "recorded"
-        score_total = row.total_score
-        score_json = _json.dumps({
-            "total": score_total,
-            "per": row.per_question,
-        }, ensure_ascii=False)
-
-        comment_text = f"小分表导入: 总分 {score_total}" if score_total is not None else "小分表导入"
-
-        db.execute(
-            "INSERT INTO exam_scores(exam_id, student_id, score, comment, status, "
-            "per_question_scores, scorecard_file) VALUES(?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(exam_id, student_id) DO UPDATE SET "
-            "score=excluded.score, comment=excluded.comment, status=excluded.status, "
-            "per_question_scores=excluded.per_question_scores, updated_at=CURRENT_TIMESTAMP",
-            (eid, user_id, str(score_total) if score_total is not None else "",
-             comment_text, status, score_json, payload.get("filename", "")),
-        )
-
-        # --- 生成错题本（仅非缺考）---
-        if not row.is_absent and row.per_question:
-            try:
-                from utilities.exam_wrong import generate_wrong_points_from_scorecard
-                wp = generate_wrong_points_from_scorecard(
-                    database=db,
-                    exam_id=eid,
-                    course_id=exam["course_id"],
-                    student_id=user_id,
-                    per_question_scores=row.per_question,
-                    source_no_map=sn_map,
-                    scope_candidates=candidates,
-                    exam_full_score=exam_full_score,
-                    subject=subject,
-                )
-                if wp["wrong"] + wp["partial"] > 0:
-                    wrong_points_summary.append({
-                        "student_id": user_id,
-                        "wrong": wp["wrong"],
-                        "partial": wp["partial"],
-                        "tags": list(set(wp["tags_written"])),
-                    })
-            except Exception as exc:
-                log.warning("错题本生成失败 student=%s: %s", user_id, exc)
-
-        written_count += 1
-
-    db.commit()
+                sn_map.pop(number, None)
+            else:
+                sn_map[number] = {**sn_map.get(number, {}), "key": scope_key}
+        filename = payload.get("filename", "")
+        if not isinstance(filename, str) or (filename and (not filename.startswith(f"scorecard_{eid}_") or
+                os.path.basename(filename) != filename or "\\" in filename)):
+            raise ScorecardError("小分表来源文件无效")
+        db.execute("SAVEPOINT scorecard_import")
+        savepoint_active = True
+        match_result = match_or_create_students(db, exam["course_id"], score_rows,
+                                               commit=True, student_choices=choices)
+        wrong_points_summary = []
+        created_accounts = []
+        for index, (row, item) in enumerate(zip(score_rows, match_result["items"])):
+            user_id = item["user_id"]
+            status = "absent" if row.is_absent else "recorded"
+            score = format(row.total_score, ".15g") if row.total_score is not None else ""
+            comment = ("小分表导入（缺考）" if row.is_absent else
+                       f"小分表导入: 总分 {score}" if score else "小分表导入")
+            db.execute(
+                "INSERT INTO exam_scores(exam_id,student_id,score,comment,status,per_question_scores,scorecard_file) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(exam_id,student_id) DO UPDATE SET "
+                "score=excluded.score,comment=excluded.comment,status=excluded.status, "
+                "per_question_scores=excluded.per_question_scores,scorecard_file=excluded.scorecard_file, "
+                "updated_at=CURRENT_TIMESTAMP",
+                (eid, user_id, score, comment, status,
+                 json.dumps({"total": row.total_score, "per": row.per_question}, ensure_ascii=False), filename))
+            wp = generate_wrong_points_from_scorecard(
+                db, eid, exam["course_id"], user_id, row.per_question,
+                sn_map, candidates, exam_full_score=exam.get("full_score") or 100,
+                subject=course.get("subject") or "")
+            if wp["wrong"] + wp["partial"]:
+                wrong_points_summary.append({"student_id": user_id, "wrong": wp["wrong"],
+                                             "partial": wp["partial"], "tags": sorted(set(wp["tags_written"]))})
+            if item["status"] == "new_created":
+                created_accounts.append({"row_index": original_indices[index], "name": item["name"],
+                                         "username": item["created_username"],
+                                         "temporary_password": item["created_temp_password"]})
+        db.commit()
+        savepoint_active = False
+    except Exception as exc:
+        if savepoint_active and db.in_transaction:
+            db.execute("ROLLBACK TO SAVEPOINT scorecard_import")
+            db.execute("RELEASE SAVEPOINT scorecard_import")
+        if isinstance(exc, (ScorecardError, ValueError)):
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        log.exception("小分表导入失败，写入已回滚")
+        return jsonify({"ok": False, "error": "导入失败，未保存本次学生或成绩，请重试"}), 500
 
     return jsonify({
         "ok": True,
-        "written": written_count,
+        "written": len(score_rows),
         "summary": match_result["summary"],
         "wrong_points": len(wrong_points_summary),
         "details": wrong_points_summary[:50],  # 最多 50 条，避免返回太大
+        "created_accounts": created_accounts,
     })
 
 
@@ -4609,7 +4595,7 @@ def exam_scorecard_check(eid):
                 "student_no": r["student_no"],
                 "score": r["score"],
                 "status": r["status"],
-                "per_question_scores": _json.loads(r["per_question_scores"] or "{}"),
+                "per_question_scores": _json_or_none(r["per_question_scores"]) or {},
             }
             for r in rows
         ],
@@ -4644,11 +4630,16 @@ def exam_scores_save(eid):
         if requested == "recorded" and not score and not comment:
             requested = "pending"
         if requested == "pending":
+            from utilities.exam_wrong import clear_exam_results
+            clear_exam_results(db, eid, int(sid))
             db.execute("DELETE FROM exam_scores WHERE exam_id=? AND student_id=?", (eid, sid))
             continue
         if requested == "absent":
             # 缺考不是零分；不保留之前的分数，以免切回已录入时旧成绩意外重现。
             score = ""
+            from utilities.exam_wrong import clear_exam_results
+            clear_exam_results(db, eid, int(sid))
+            db.execute("UPDATE exam_scores SET per_question_scores='' WHERE exam_id=? AND student_id=?", (eid, sid))
         db.execute(
             "INSERT INTO exam_scores(exam_id,student_id,score,comment,status,updated_at) "
             "VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) "
@@ -4670,11 +4661,15 @@ def exam_upload_student_answer(eid, student_id):
     # 验证学生是否在课程中
     enrolled = db.execute(
         "SELECT 1 FROM enrollments e JOIN users u ON u.id=e.student_id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
         (exam["course_id"], student_id)
     ).fetchone()
     if not enrolled:
         return jsonify({"error": "学生不在该课程中"}), 404
+    prior = db.execute("SELECT grading_status FROM exam_scores WHERE exam_id=? AND student_id=?",
+                       (eid, student_id)).fetchone()
+    if prior and prior["grading_status"] in ("queued", "running"):
+        return jsonify({"error": "批改任务尚未结束，请等待完成后更换答卷"}), 400
     
     file = request.files.get("answer_sheet")
     if not file or not file.filename:
@@ -4710,7 +4705,6 @@ def exam_grade_student(eid, student_id):
     import json as _json
     db = get_db()
     exam = own_exam(eid)
-    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
     
     # 获取学生信息和答卷
     row = db.execute(
@@ -4718,7 +4712,7 @@ def exam_grade_student(eid, student_id):
         "FROM enrollments e "
         "JOIN users u ON u.id=e.student_id "
         "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
         (eid, exam["course_id"], student_id)
     ).fetchone()
     
@@ -4733,7 +4727,7 @@ def exam_grade_student(eid, student_id):
         return jsonify({"error": "答卷文件不存在，请重新上传"}), 400
     
     # 检查是否已经在批改中
-    if row["grading_status"] == "running":
+    if row["grading_status"] in ("queued", "running"):
         return jsonify({"error": "批改任务正在进行中"}), 400
     
     # 获取题目结构
@@ -4751,90 +4745,87 @@ def exam_grade_student(eid, student_id):
         return jsonify({"error": error}), 400
     
     student_name = row["display_name"]
-    answer_sheet = row["answer_sheet"]
+    previous_status = row["grading_status"] or ""
+    # 先预留状态，再启动线程；不同教师也不能同时为同一学生重复入队。
+    reserved = db.execute(
+        "UPDATE exam_scores SET grading_status='queued' WHERE exam_id=? AND student_id=? "
+        "AND COALESCE(grading_status,'') NOT IN ('queued','running')",
+        (eid, student_id)).rowcount
+    if not reserved:
+        return jsonify({"error": "批改任务正在进行中"}), 400
+    db.commit()
     
     def runner(database, operation):
         """后台执行批改任务。"""
         from utilities import exam_grading
-        import datetime
-        
-        # 更新操作信息
-        database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
-        database.commit()
-        
-        # 标记为批改中
-        database.execute(
-            "UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
-            (eid, student_id)
-        )
-        database.commit()
-        
-        _log_ai_progress(operation, f"开始批改学生「{student_name}」的答卷", {
-            "exam_id": eid, "student_id": student_id, "model": model
-        })
-        
-        usage_hook = operation.get("usage_hook")
-        student = {"id": student_id, "display_name": student_name}
-        
-        # 重新获取最新题目数据
-        exam_row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
         try:
-            current_candidates = json.loads(exam_row["scope_candidates"] or "[]")
-        except (TypeError, ValueError):
-            current_candidates = candidates
-        
-        report, grading_error = exam_grading.run_grading_pipeline(
-            dict(exam), student, current_candidates, answer_sheet_path,
-            api_url, api_key, model, usage_hook=usage_hook
-        )
-        
-        if grading_error:
+            if not database.execute(
+                    "SELECT 1 FROM exam_scores s JOIN exams e ON e.id=s.exam_id "
+                    "JOIN enrollments en ON en.course_id=e.course_id AND en.student_id=s.student_id "
+                    "JOIN users u ON u.id=s.student_id AND u.active=1 AND u.role='student' "
+                    "WHERE s.exam_id=? AND s.student_id=? AND s.answer_sheet=?",
+                    (eid, student_id, row["answer_sheet"])).fetchone():
+                raise ValueError("学生记录、选课或答卷已变化，任务取消")
+            database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+            database.execute("UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
+                             (eid, student_id))
+            database.commit()
+            _log_ai_progress(operation, f"开始批改学生「{student_name}」的答卷", {
+                "exam_id": eid, "student_id": student_id, "model": model})
+            current = database.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+            if not current:
+                raise ValueError("考试已删除，任务取消")
+            current_candidates = json.loads(current["scope_candidates"] or "[]")
+            report, grading_error = exam_grading.run_grading_pipeline(
+                dict(current), {"id": student_id, "display_name": student_name}, current_candidates,
+                answer_sheet_path, api_url, api_key, model, usage_hook=operation.get("usage_hook"))
+            if grading_error or not isinstance(report, dict):
+                raise ValueError(grading_error or "批改报告格式无效")
+            from utilities.exam_import import score_value
+            score_total = score_value(report.get("total_score"))
+            score_max = score_value(report.get("total_max"))
+            if score_total is None or score_max is None or score_max <= 0 or score_total > score_max:
+                raise ValueError("批改总分或满分无效，原有成绩未覆盖")
+            report["created_at"] = now_beijing().isoformat()
+            # 新 AI 成绩不能继续沿用旧小分表的逐题统计。
+            from utilities.exam_wrong import clear_exam_results
+            clear_exam_results(database, eid, student_id)
+            changed = database.execute(
+                "UPDATE exam_scores SET grading_report=?,grading_status='done',score=?,status='recorded', "
+                "per_question_scores='',scorecard_file='',updated_at=CURRENT_TIMESTAMP "
+                "WHERE exam_id=? AND student_id=? AND answer_sheet=?",
+                (json.dumps(report, ensure_ascii=False), format(score_total, ".15g"),
+                 eid, student_id, row["answer_sheet"])).rowcount
+            if not changed:
+                raise ValueError("答卷记录已变化，旧任务结果未保存")
+            # _finish_ai_operation 使用同一连接提交业务结果与成功状态。
+            _finish_ai_operation(operation, "success", result={
+                "total_score": report.get("total_score"), "total_max": report.get("total_max")})
+        except Exception as exc:
+            database.rollback()
             database.execute(
                 "UPDATE exam_scores SET grading_status='failed' WHERE exam_id=? AND student_id=?",
-                (eid, student_id)
-            )
-            database.commit()
-            _finish_ai_operation(operation, "failed", grading_error)
-            return
-        
-        # 保存批改报告
-        report["created_at"] = datetime.datetime.now().isoformat()
-        
-        database.execute(
-            "UPDATE exam_scores SET grading_report=?, grading_status='done', "
-            "score=?, status='recorded', updated_at=CURRENT_TIMESTAMP "
-            "WHERE exam_id=? AND student_id=?",
-            (json.dumps(report, ensure_ascii=False), str(report.get("total_score", "")), eid, student_id)
-        )
-        database.commit()
-        
-        _log_ai_progress(operation, f"批改完成：总分 {report.get('total_score', 0)}/{report.get('total_max', 0)}", {
-            "total_score": report.get("total_score"),
-            "total_max": report.get("total_max"),
-            "correct_count": report.get("correct_count"),
-            "wrong_count": report.get("wrong_count"),
-        })
-        _finish_ai_operation(operation, "success", result={
-            "total_score": report.get("total_score"),
-            "total_max": report.get("total_max"),
-        })
+                (eid, student_id))
+            _finish_ai_operation(operation, "failed", str(exc))
     
     # 提交后台任务
-    operation, queue_err = _ai_task_queue.submit(
-        g.user["id"], "exam_grading", model=model, runner=runner,
-        course_id=exam["course_id"], resource_key=f"exam_grading:{eid}:{student_id}",
-        dedup_key=f"exam_grading|{eid}|{student_id}"
-    )
+    try:
+        operation, queue_err = _ai_task_queue.submit(
+            g.user["id"], "exam_grading", model=model, runner=runner,
+            course_id=exam["course_id"], resource_key=f"exam_grading:{eid}:{student_id}",
+            dedup_key=f"exam_grading|{eid}|{student_id}")
+    except Exception:
+        log.exception("考试答卷任务入队异常")
+        operation, queue_err = None, "加入后台队列失败，请重试"
     
-    if queue_err:
-        return jsonify({"error": queue_err}), 500
+    if queue_err or not operation:
+        db.execute("UPDATE exam_scores SET grading_status=? WHERE exam_id=? AND student_id=? AND grading_status='queued'",
+                   (previous_status, eid, student_id))
+        db.commit()
+        return jsonify({"error": queue_err or "加入后台队列失败"}), 500
     
-    # 更新状态为排队中
+    # 只关联操作，不再写 queued，避免覆盖已完成/失败的 worker。
     db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
-    db.execute(
-        "UPDATE exam_scores SET grading_status='queued' WHERE exam_id=? AND student_id=?",
-        (eid, student_id)
-    )
     db.commit()
     
     return jsonify({
@@ -4843,26 +4834,6 @@ def exam_grade_student(eid, student_id):
         "message": "批改任务已加入队列"
     })
     
-    # 保存批改报告
-    import datetime
-    report["created_at"] = datetime.datetime.now().isoformat()
-    
-    db.execute(
-        "UPDATE exam_scores SET grading_report=?, grading_status='done', "
-        "score=?, status='recorded', updated_at=CURRENT_TIMESTAMP "
-        "WHERE exam_id=? AND student_id=?",
-        (_json.dumps(report, ensure_ascii=False), str(report.get("total_score", "")), eid, student_id)
-    )
-    db.commit()
-    
-    return jsonify({
-        "ok": True,
-        "total_score": report.get("total_score"),
-        "total_max": report.get("total_max"),
-        "report_url": url_for("exam_grading_report", eid=eid, student_id=student_id)
-    })
-
-
 @_routes.route("/exam/<int:eid>/student/<int:student_id>/grading-report")
 @role_required("teacher")
 def exam_grading_report(eid, student_id):
@@ -4878,7 +4849,7 @@ def exam_grading_report(eid, student_id):
         "FROM enrollments e "
         "JOIN users u ON u.id=e.student_id "
         "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1",
+        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
         (eid, exam["course_id"], student_id)
     ).fetchone()
     
@@ -5174,10 +5145,26 @@ def exam_scope_upload_image(eid):
 
 # -------------------- 考试数据包导入导出 --------------------
 
+@_routes.route("/exam/<int:eid>/package")
+@role_required("teacher")
+def exam_package_page(eid):
+    """导出选项与来源履历；导入记录不进入本地 AI 消耗统计。"""
+    exam = own_exam(eid)
+    from utilities.exam_ai_history import collect_exam_history, history_size_estimate
+    try:
+        history, payload_sources = collect_exam_history(exam, get_db(), g.user["id"])
+    except (ValueError, OSError) as exc:
+        flash(f"无法读取 AI 履历：{exc}")
+        return redirect(url_for("exam_detail", eid=eid))
+    return render_template("exam_package.html", exam=exam, history=history,
+                           payload_sources=payload_sources,
+                           size_estimate=history_size_estimate(history, payload_sources))
+
+
 @_routes.route("/exam/<int:eid>/package/export")
 @role_required("teacher")
 def exam_package_export(eid):
-    """导出考试数据包（ZIP）。"""
+    """默认携带 AI 用量元数据；原始请求/响应需显式勾选。"""
     exam = own_exam(eid)
     
     import json as _json
@@ -5187,11 +5174,59 @@ def exam_package_export(eid):
         candidates = []
     
     from utilities.exam_package import export_exam_package
-    zip_data = export_exam_package(exam, candidates, _upload_dir())
+    import tempfile
+    bundle = tempfile.TemporaryFile()
+    try:
+        export_exam_package(
+            exam, candidates, _upload_dir(), db=get_db(), teacher_id=g.user["id"],
+            include_ai_payloads=request.args.get("include_ai_payloads") == "1", output=bundle)
+        bundle.seek(0)
+    except (ValueError, OSError) as exc:
+        bundle.close()
+        flash(f"导出失败：{exc}")
+        return redirect(url_for("exam_package_page", eid=eid))
+    except Exception:
+        bundle.close()
+        raise
     
     filename = f"{exam['title']}_{datetime.now().strftime('%Y%m%d')}.zip"
-    return Response(zip_data, mimetype="application/zip",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"})
+    response = send_file(bundle, mimetype="application/zip", as_attachment=True,
+                         download_name=filename, max_age=0)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.call_on_close(bundle.close)
+    return response
+
+
+@_routes.route("/exam/<int:eid>/package/payload/<int:operation_index>/<int:event_index>/<kind>")
+@role_required("teacher")
+def exam_package_payload(eid, operation_index, event_index, kind):
+    """源包原始载荷仅允许本次导入教师下载，绝不走公开附件路由。"""
+    exam = own_exam(eid)
+    from flask import stream_with_context
+    from utilities import ai_debug
+    from utilities.exam_ai_history import load_imported_history
+    import gzip
+    try:
+        history = load_imported_history(exam)
+        imported = history.get("_import", {})
+        if kind not in ("request", "response") or imported.get("teacher_id") != g.user["id"]:
+            abort(404)
+        descriptor = history["operations"][operation_index]["events"][event_index]["files"][kind]
+        path = ai_debug.resolve_exam_payload(imported.get("namespace"), descriptor.get("stored_path"))
+    except (IndexError, KeyError, TypeError, ValueError, OSError):
+        abort(404)
+
+    def chunks():
+        with gzip.open(path, "rb") as source:
+            while chunk := source.read(64 * 1024):
+                yield chunk
+
+    extension = ".json" if path.endswith(".json.gz") else ".bin"
+    filename = f"exam_{eid}_event_{operation_index}_{event_index}_{kind}{extension}"
+    return Response(stream_with_context(chunks()), content_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @_routes.route("/course/<oid:cid>/exam/import", methods=["POST"])
@@ -5209,27 +5244,21 @@ def exam_package_import(cid):
         flash("请上传 ZIP 格式的考试包")
         return redirect(url_for("course_detail", cid=cid))
     
-    from utilities.exam_package import import_exam_package, validate_exam_package
-    
-    # 读取文件内容
-    zip_data = file.read()
-    
-    # 验证包
-    is_valid, result = validate_exam_package(zip_data)
-    if not is_valid:
-        flash(f"无效的考试包：{result}")
-        return redirect(url_for("course_detail", cid=cid))
+    from utilities.exam_package import import_exam_package
     
     # 导入
-    exam_id, error = import_exam_package(zip_data, _upload_dir(), cid, get_db())
+    exam_id, error = import_exam_package(file.stream, _upload_dir(), cid, get_db(), teacher_id=g.user["id"])
     if error:
         flash(f"导入失败：{error}")
         return redirect(url_for("course_detail", cid=cid))
     
-    manifest = result
-    title = manifest.get("exam", {}).get("title", "考试")
-    q_count = len(manifest.get("questions", []))
-    flash(f"已导入考试「{title}」，包含 {q_count} 道题目")
+    from utilities.exam_ai_history import collect_exam_history
+    imported_exam = get_db().execute("SELECT * FROM exams WHERE id=?", (exam_id,)).fetchone()
+    history, _ = collect_exam_history(imported_exam, teacher_id=g.user["id"])
+    q_count = len(json.loads(imported_exam["scope_candidates"] or "[]"))
+    count = history["summary"]["request_count"]
+    flash(f"已导入考试「{imported_exam['title']}」，包含 {q_count} 道题目；"
+          f"保留 {count} 次 AI 请求履历，不计入本地新消耗。详见「资料包 / AI 履历」。")
     return redirect(url_for("exam_detail", eid=exam_id))
 
 
@@ -5269,7 +5298,8 @@ def exam_export_page(eid):
                            scope_items=scope_items, is_complete=is_complete,
                            complete_count=complete_count, total_count=total_count,
                            missing_items=missing_items[:10], publications=publications,
-                           parent_items=parent_items)
+                           parent_items=parent_items,
+                           global_teacher_access=cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True))
 
 
 @_routes.route("/exam/<int:eid>/export/preview")
@@ -5400,14 +5430,17 @@ def exam_export_publish(eid):
                                     include_solutions=include_solutions)
     db.commit()
     
-    visibility_labels = {'students': '本班学生', 'teacher': '仅教师', 'admin': '管理员'}
+    visibility_labels = {'students': '本班学生', 'teacher': '仅教师',
+                         'admin': '仅教师（历史标记）' if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else '管理员'}
     flash(f"试卷已发布，可见范围：{visibility_labels.get(visibility, visibility)}")
     return redirect(url_for("exam_export_page", eid=eid))
 
 
-@_routes.route("/exam/publication/<int:pub_id>")
-def exam_publication_view(pub_id):
-    """查看已发布的试卷。"""
+def _read_exam_publication(pub_id):
+    """HTML/MD 共用授权：教师全局，学生只读已选课程的学生可见资料。"""
+    user = g.get("user")
+    if not user:
+        abort(403)
     db = get_db()
     pub = db.execute("""
         SELECT p.*, e.title, e.course_id, c.name AS course_name
@@ -5420,54 +5453,36 @@ def exam_publication_view(pub_id):
     if not pub:
         abort(404)
     
-    # 权限检查
-    user = g.user if hasattr(g, "user") and g.user else None
-    visibility = pub["visibility"]
-    
-    if visibility == "admin" and (not user or user["role"] != "admin"):
-        abort(403)
-    elif visibility == "teacher" and (not user or user["role"] not in ("teacher", "admin")):
-        abort(403)
-    elif visibility == "students":
-        # 检查是否是本班学生或教师
-        if not user:
+    if user["role"] == "admin":
+        return pub
+    if user["role"] == "teacher":
+        if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True):
+            return pub
+        # 保留以后关闭全局开关时的兼容模式，不改变当前教师全局策略。
+        if pub["visibility"] == "admin":
             abort(403)
-        if user["role"] == "admin":
-            pass  # 管理员可见
-        elif user["role"] == "teacher":
-            # 检查是否是课程教师
-            is_owner = db.execute("SELECT 1 FROM courses WHERE id=? AND teacher_id=?",
-                                   (pub["course_id"], user["id"])).fetchone()
-            if not is_owner:
-                abort(403)
-        elif user["role"] == "student":
-            # 检查是否已选课
-            enrolled = db.execute("SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
-                                   (pub["course_id"], user["id"])).fetchone()
-            if not enrolled:
-                abort(403)
-        else:
-            abort(403)
-    
+        own_course(pub["course_id"])
+        return pub
+    if user["role"] != "student" or pub["visibility"] != "students":
+        abort(403)
+    if not db.execute(
+            "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+            (pub["course_id"], user["id"])).fetchone():
+        abort(403)
+    return pub
+
+
+@_routes.route("/exam/publication/<int:pub_id>")
+def exam_publication_view(pub_id):
+    """查看已发布的试卷。"""
+    pub = _read_exam_publication(pub_id)
     return Response(pub["html_content"], mimetype="text/html; charset=utf-8")
 
 
 @_routes.route("/exam/publication/<int:pub_id>/md")
 def exam_publication_md(pub_id):
     """下载已发布试卷的 Markdown。"""
-    db = get_db()
-    pub = db.execute("""
-        SELECT p.*, e.title FROM exam_publications p
-        JOIN exams e ON e.id = p.exam_id WHERE p.id = ?
-    """, (pub_id,)).fetchone()
-    
-    if not pub:
-        abort(404)
-    
-    # 同样的权限检查（简化）
-    user = g.user if hasattr(g, "user") and g.user else None
-    if pub["visibility"] != "students" and (not user or user["role"] not in ("teacher", "admin")):
-        abort(403)
+    pub = _read_exam_publication(pub_id)
     
     filename = f"{pub['title']}.md"
     return Response(pub["md_content"], mimetype="text/markdown; charset=utf-8",
@@ -5501,6 +5516,8 @@ def exam_edit(eid):
 def exam_delete(eid):
     db = get_db()
     exam = own_exam(eid)
+    from utilities.exam_wrong import clear_exam_results
+    clear_exam_results(db, eid)
     db.execute("DELETE FROM exam_scores WHERE exam_id=?", (eid,))
     db.execute("DELETE FROM exams WHERE id=?", (eid,))
     db.commit()
@@ -7912,6 +7929,8 @@ def knowledge_graph_heatmap_data(gid):
             "stats": {"covered_nodes": 0, "total_nodes": total_nodes}
         })
 
+    # 当前全局模式允许任意教师；关闭开关后仍须独立检查课程访问权。
+    own_course(course_id)
     # 验证课程与图谱关联
     linked = db.execute(
         "SELECT 1 FROM course_knowledge_graphs WHERE course_id=? AND graph_id=?",
@@ -10191,45 +10210,12 @@ def _weak_latest_attempts(db, student_id, course_id=None):
 
     同一题重复提交只算一次，避免重批把累计计数放大。
     """
-    sql = ("SELECT s.id AS submission_id, s.lecture_id, l.course_id, "
-           "l.title AS lecture_title, qt.tag, q.no, q.verdict "
-           "FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
-           "JOIN question_tags qt ON qt.lecture_id=l.id "
-           "JOIN questions q ON q.submission_id=s.id AND q.no=qt.question_no "
-           "WHERE s.student_id=? AND s.report_published=1 AND q.verdict<>''")
-    params = [student_id]
-    if course_id is not None:
-        sql += " AND l.course_id=?"
-        params.append(course_id)
-    latest = {}
-    for h in db.execute(sql + " ORDER BY s.id", params):
-        item = latest.setdefault(
-            (h["lecture_id"], h["no"]),
-            {"submission_id": h["submission_id"], "course_id": h["course_id"],
-             "lecture_id": h["lecture_id"],
-             "lecture_title": h["lecture_title"],
-             "verdict": h["verdict"], "tags": set()})
-        item["verdict"] = h["verdict"]
-        item["lecture_title"] = h["lecture_title"]
-        item["submission_id"] = h["submission_id"]
-        item["tags"].add(h["tag"])
-    return list(latest.values())
+    return tag_utils.latest_published_attempts(db, student_id, course_id)
 
 
 def _weak_tag_totals(attempts):
     """按标签累计最近判定，返回 {tag: [对, 半对, 错, 总数]}。"""
-    totals = {}
-    for attempt in attempts:
-        for tag in attempt["tags"]:
-            row = totals.setdefault(tag, [0, 0, 0, 0])
-            row[3] += 1
-            if attempt["verdict"] == "对":
-                row[0] += 1
-            elif attempt["verdict"] == "半对":
-                row[1] += 1
-            elif attempt["verdict"] == "错":
-                row[2] += 1
-    return totals
+    return tag_utils.verdict_tag_totals(attempts)
 
 
 def _update_student_weak_points(db, submission):
@@ -10281,7 +10267,7 @@ def _update_student_weak_points(db, submission):
 
     now = db.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0]
     attempts = _weak_latest_attempts(db, student_id, course_id)
-    totals = _weak_tag_totals(attempts)
+    totals = _weak_tag_totals(attempts + tag_utils.exam_tag_attempts(db, student_id, course_id))
     lecture_totals, latest_source = {}, {}
     for attempt in attempts:
         for tag in attempt["tags"]:
@@ -10950,7 +10936,9 @@ def submission_report_download(sid):
 @role_required("student")
 def student_report(sid):
     db = get_db()
-    sub = db.execute("SELECT * FROM submissions WHERE id=? AND student_id=?",
+    sub = db.execute("SELECT s.* FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
+                     "JOIN enrollments e ON e.course_id=l.course_id AND e.student_id=s.student_id "
+                     "WHERE s.id=? AND s.student_id=?",
                      (sid, g.user["id"])).fetchone()
     if not sub or not sub["report_published"] or not sub["report_md"]:
         abort(404)
@@ -11121,6 +11109,7 @@ def _weak_point_groups(db, student_id):
     # 累计判定：同一讲同一题只取最近一次提交，避免重复提交放大计数
     attempts = _weak_latest_attempts(db, student_id)
     attempts.sort(key=lambda a: (a["course_id"], a["lecture_id"]))
+    attempts += tag_utils.exam_tag_attempts(db, student_id)
     for attempt in attempts:
         keys = {tag_meta.get((attempt["course_id"], tag))
                 for tag in attempt["tags"]}
@@ -11138,7 +11127,7 @@ def _weak_point_groups(db, student_id):
             if attempt["verdict"] in ("对", "半对", "错"):
                 item["verdicts"].append(attempt["verdict"])
             # 按作业折叠展示：只记录真正出现错/半对的作业
-            if attempt["verdict"] in ("错", "半对"):
+            if attempt.get("lecture_id") and attempt["verdict"] in ("错", "半对"):
                 lecture = item["lectures"].setdefault(attempt["lecture_id"], {
                     "id": attempt["lecture_id"],
                     "title": attempt["lecture_title"],
@@ -11443,6 +11432,7 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
         "JOIN submissions s ON s.id=q.submission_id "
         "JOIN lectures l ON l.id=s.lecture_id "
         "JOIN courses c ON c.id=l.course_id "
+        "JOIN enrollments en ON en.course_id=l.course_id AND en.student_id=s.student_id "
         "LEFT JOIN student_question_reviews r "
         "  ON r.question_id=q.id AND r.student_id=s.student_id "
         "WHERE s.student_id=? AND q.verdict IN ('错','半对') "
@@ -11562,6 +11552,15 @@ def student_wrong_questions():
         review_filter=review_filter)
 
 
+def _student_owned_question(db, question_id, student_id):
+    """学生逐题入口共用归属检查，不接受表单中的其他学生身份。"""
+    return db.execute(
+        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+        "JOIN lectures l ON l.id=s.lecture_id "
+        "JOIN enrollments e ON e.course_id=l.course_id AND e.student_id=s.student_id "
+        "WHERE q.id=? AND s.student_id=?", (question_id, student_id)).fetchone()
+
+
 @_routes.route("/student/wrong-questions/review", methods=["POST"])
 @role_required("student")
 def student_question_review():
@@ -11572,10 +11571,7 @@ def student_question_review():
         flash("复习状态不合法")
         return redirect(url_for("student_wrong_questions"))
     db = get_db()
-    owned = db.execute(
-        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
-        "WHERE q.id=? AND s.student_id=?",
-        (question_id, g.user["id"])).fetchone()
+    owned = _student_owned_question(db, question_id, g.user["id"])
     if not owned:
         abort(404)
     db.execute(
@@ -11596,10 +11592,7 @@ def student_question_review():
 def student_question_correction_add(qid):
     """学生为自己的错题添加订正记录（文字或图片）。"""
     db = get_db()
-    owned = db.execute(
-        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
-        "WHERE q.id=? AND s.student_id=?",
-        (qid, g.user["id"])).fetchone()
+    owned = _student_owned_question(db, qid, g.user["id"])
     if not owned:
         if _ajax_request():
             return jsonify(ok=False, error="找不到该题目或无权访问"), 404
@@ -11637,10 +11630,7 @@ def student_question_correction_add(qid):
 def student_question_corrections(qid):
     """获取学生自己对某题的全部订正历史。"""
     db = get_db()
-    owned = db.execute(
-        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
-        "WHERE q.id=? AND s.student_id=?",
-        (qid, g.user["id"])).fetchone()
+    owned = _student_owned_question(db, qid, g.user["id"])
     if not owned:
         return jsonify(ok=False, error="找不到该题目或无权访问"), 404
     rows = db.execute(
@@ -11662,10 +11652,7 @@ def student_question_corrections(qid):
 def student_question_mastered(qid):
     """学生将某题标记为已掌握（等同于 reviewed 状态）。"""
     db = get_db()
-    owned = db.execute(
-        "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
-        "WHERE q.id=? AND s.student_id=?",
-        (qid, g.user["id"])).fetchone()
+    owned = _student_owned_question(db, qid, g.user["id"])
     if not owned:
         if _ajax_request():
             return jsonify(ok=False, error="找不到该题目或无权访问"), 404
@@ -11749,7 +11736,8 @@ def _consistency_issues():
 @role_required("admin")
 def consistency_page():
     stats = {t: get_db().execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-             for t in ("users", "courses", "lectures", "exams", "submissions", "questions")}
+             for t in ("users", "courses", "lectures", "exams", "submissions", "questions",
+                       "system_bank_papers", "system_bank_questions")}
     backups = []
     if os.path.isdir(_backup_dir()):
         for name in sorted(os.listdir(_backup_dir()), reverse=True):
@@ -11794,8 +11782,10 @@ def _build_backup_zip(dest):
     try:
         counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in ("users", "courses", "lectures", "exams", "submissions",
-                            "questions", "knowledge_graphs", "kg_materials",
-                            "kg_nodes", "kg_edges", "course_knowledge_graphs")}
+                             "questions", "knowledge_graphs", "kg_materials",
+                             "kg_nodes", "kg_edges", "course_knowledge_graphs",
+                             "system_bank_papers", "system_bank_questions",
+                             "system_bank_question_tags", "student_bank_question_reviews")}
     finally:
         con.close()
     manifest = {"app": "GradeLogy", "version": cfg.APP_VERSION,
@@ -11804,7 +11794,10 @@ def _build_backup_zip(dest):
     try:
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(snap.name, "data.sqlite")
-            for root, _, files in os.walk(_upload_dir()):
+            for root, dirs, files in os.walk(_upload_dir()):
+                if os.path.normpath(root) == os.path.normpath(os.path.join(_upload_dir(), "system_bank")):
+                    # 尚未成功收录的 ZIP 暂存区不进入整站备份。
+                    dirs[:] = [name for name in dirs if not name.startswith(".import_")]
                 for name in files:
                     full = os.path.join(root, name)
                     z.write(full, os.path.join("uploads", os.path.relpath(full, _upload_dir())))
@@ -12031,7 +12024,7 @@ SETUP_TMP_ROOT = os.path.join(cfg.get("DATA_DIR"), "tmp_setup")
 
 
 def _is_pristine():
-    """系统是否全新全空：没有老师 / 学生账号，也没有任何课程、作业、考试与提交。"""
+    """系统是否全新全空：没有教学数据或系统题库；内置图谱不参与判定。"""
     row = get_db().execute("""
         SELECT (SELECT COUNT(*) FROM users WHERE role!='admin') AS users,
                (SELECT COUNT(*) FROM courses) AS courses,
@@ -12039,7 +12032,8 @@ def _is_pristine():
                (SELECT COUNT(*) FROM exams) AS exams,
                (SELECT COUNT(*) FROM submissions) AS submissions,
                (SELECT COUNT(*) FROM enrollments) AS enrollments,
-               (SELECT COUNT(*) FROM course_teachers) AS course_teachers
+               (SELECT COUNT(*) FROM course_teachers) AS course_teachers,
+               (SELECT COUNT(*) FROM system_bank_papers) AS system_bank_papers
         """).fetchone()
     return all(row[k] == 0 for k in row.keys())
 
@@ -12310,6 +12304,7 @@ def _ai_route_deps():
 def create_app(config_overrides=None):
     """应用工厂：集中创建 Flask 实例，并挂载路由、请求钩子与模板扩展。"""
     app = Flask(__name__)
+    app.request_class = GradeLogyRequest
     overrides = dict(config_overrides or {})
     if "DATA_DIR" in overrides:
         root = os.path.abspath(overrides["DATA_DIR"])
@@ -12352,6 +12347,7 @@ def create_app(config_overrides=None):
     routes = AppRoutes()
     routes._items = list(_routes._items)
     ai_routes.register(routes, _ai_route_deps())
+    system_bank_routes.register(routes, {"role_required": role_required})
     routes.apply(app)
     _configure_queues(app)
 

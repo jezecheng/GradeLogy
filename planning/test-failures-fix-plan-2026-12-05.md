@@ -1,5 +1,7 @@
 # 测试套件 141 个失败修复计划
 
+> **历史基线说明（2026-12-05 补注）**：下文保留 `0756c33` 时的诊断与计划，不表示当前仍有这些失败。`d270173` 的本轮修改前验证为 **604 passed / 133 subtests passed**。当前新增缺陷、补测和发布门槛见[文档与测试审计](../docs/documentation-audit-2026-12-05.md)与[测试指南](../docs/testing.md)，不再以“失败降到个位数”验收。
+
 **日期**: 2026-12-05
 **基线 commit**: `0756c33` (feat/multi-subject-phase1 最新)
 **当前状态**: 141 failed / 474 passed / 122 subtests passed
