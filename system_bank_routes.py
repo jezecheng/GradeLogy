@@ -28,6 +28,60 @@ def _filters():
     return values
 
 
+def _parts_with_depth(question, depth=0):
+    yield question, depth
+    for child in question.get("subquestions") or []:
+        yield from _parts_with_depth(child, depth + 1)
+
+
+def _editor_parts(question, form=None):
+    result = []
+    for index, (part, depth) in enumerate(_parts_with_depth(question["data"])):
+        prefix = f"part_{index}_"
+        values = dict(part)
+        tags_text = "\n".join(part.get("tags") or [])
+        keep = {field: part[field] for field in bank.IMAGE_FIELDS}
+        if form is not None:
+            for field in bank.QUESTION_EDIT_FIELDS:
+                if prefix + field in form:
+                    values[field] = form[prefix + field]
+            tags_text = form.get(prefix + "tags", tags_text)
+            for field in bank.IMAGE_FIELDS:
+                if form.get(prefix + field + "_present") == "1":
+                    keep[field] = form.getlist(prefix + field + "_keep")
+        result.append({"prefix": prefix, "depth": depth, "original": part,
+                       "fields": values, "tags_text": tags_text, "keep": keep})
+    return result
+
+
+def _question_changes(question):
+    parts = list(_parts_with_depth(question["data"]))
+    if request.form.get("part_count", type=int) != len(parts):
+        raise bank.PackageError("题目结构已变化或表单不完整，请重新打开编辑页面")
+    changes, uploads = {}, {}
+    for index, (part, _) in enumerate(parts):
+        prefix = f"part_{index}_"
+        if request.form.get(prefix + "key") != part["key"]:
+            raise bank.PackageError("不能修改母题/小问 key，或编辑其他母题的小问")
+        values = {}
+        for field in bank.QUESTION_EDIT_FIELDS:
+            if prefix + field in request.form:
+                value = request.form[prefix + field]
+                values[field] = [tag.strip() for tag in value.splitlines() if tag.strip()] if field == "tags" else value
+        for field in bank.IMAGE_FIELDS:
+            present = request.form.get(prefix + field + "_present")
+            keep = request.form.getlist(prefix + field + "_keep")
+            if present not in (None, "1") or (keep and present != "1"):
+                raise bank.PackageError("附图保留表单无效")
+            if present == "1":
+                values[field] = keep
+            files = [file for file in request.files.getlist(prefix + field + "_upload") if file.filename]
+            if files:
+                uploads.setdefault(part["key"], {})[field] = files
+        changes[part["key"]] = values
+    return changes, uploads
+
+
 def register(registry, deps):
     role_required = deps["role_required"]
 
@@ -51,7 +105,7 @@ def register(registry, deps):
             exam_types=sorted({item["name"] for subject in catalog for year in subject["years"] for item in year["types"]}))
 
     @registry.route("/system-bank/import", methods=["GET", "POST"])
-    @role_required("admin")
+    @role_required("admin", "teacher")
     def system_bank_import():
         fields = {key: request.form.get(key, "").strip() for key in ("subject", "year", "exam_type")}
         error, status = "", 200
@@ -82,7 +136,7 @@ def register(registry, deps):
                                max_extract_mb=cfg.get("SYSTEM_BANK_MAX_EXTRACT_MB")), status
 
     @registry.route("/system-bank/template.zip")
-    @role_required("admin")
+    @role_required("admin", "teacher")
     def system_bank_template():
         return Response(bank.example_package(), mimetype="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="system_bank_example.zip"'})
@@ -95,7 +149,37 @@ def register(registry, deps):
         if paper is None:
             abort(404)
         questions = bank.paper_questions(db, pid, page=request.args.get("page", 1, type=int) or 1)
-        return render_template("system_bank_paper.html", paper=paper, questions=questions)
+        return render_template("system_bank_paper.html", paper=paper, questions=questions,
+                               can_read_source=bank.can_read_source(g.user, paper))
+
+    @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
+    @role_required("admin", "teacher")
+    def system_bank_paper_edit(pid):
+        paper = bank.get_paper(get_db(), pid)
+        if paper is None:
+            abort(404)
+        fields = {field: request.form.get(field, paper[field]) for field in bank.PAPER_EDIT_FIELDS}
+        version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
+        error, status = "", 200
+        if request.method == "POST":
+            try:
+                bank.edit_paper(get_db(), cfg.get("STORAGE_DIR"), pid, fields,
+                                edited_by=g.user["id"], expected_version=version)
+            except bank.EditConflict as exc:
+                error, status = str(exc), 409
+            except bank.PackageError as exc:
+                error, status = str(exc), 400
+            except LookupError:
+                abort(404)
+            except (OSError, sqlite3.Error):
+                log.exception("系统题库试卷编辑失败 user=%s paper=%s", g.user["id"], pid)
+                error, status = "保存失败，本次修改未写入；请稍后重试", 500
+            else:
+                log.info("系统题库试卷编辑 user=%s paper=%s", g.user["id"], pid)
+                flash("试卷信息已保存，分类目录已更新")
+                return redirect(url_for("system_bank_paper", pid=pid))
+        return render_template("system_bank_paper_edit.html", paper=paper, fields=fields, version=version,
+                               error=error, status=status, subjects=bank.SUBJECTS, exam_types=bank.EXAM_TYPES), status
 
     @registry.route("/system-bank/questions/<oid:qid>")
     @role_required("admin", "teacher")
@@ -108,6 +192,39 @@ def register(registry, deps):
                                paper=bank.get_paper(db, question["paper_id"]),
                                paper_page=(question["ordinal"] - 1) // 20 + 1)
 
+    @registry.route("/system-bank/questions/<oid:qid>/edit", methods=["GET", "POST"])
+    @role_required("admin", "teacher")
+    def system_bank_question_edit(qid):
+        question = bank.get_question(get_db(), qid)
+        if question is None:
+            abort(404)
+        paper = bank.get_paper(get_db(), question["paper_id"])
+        if paper is None:
+            abort(404)
+        version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
+        error, status = "", 200
+        if request.method == "POST":
+            try:
+                changes, uploads = _question_changes(question)
+                bank.edit_question(get_db(), cfg.get("STORAGE_DIR"), qid, changes, uploads=uploads,
+                                   edited_by=g.user["id"], expected_version=version)
+            except bank.EditConflict as exc:
+                error, status = str(exc), 409
+            except bank.PackageError as exc:
+                error, status = str(exc), 400
+            except LookupError:
+                abort(404)
+            except (OSError, sqlite3.Error):
+                log.exception("系统题库母题编辑失败 user=%s question=%s", g.user["id"], qid)
+                error, status = "保存失败，本次修改未写入；请稍后重试", 500
+            else:
+                log.info("系统题库母题编辑 user=%s question=%s", g.user["id"], qid)
+                flash("母题与小问已保存，标签和难度索引已更新")
+                return redirect(url_for("system_bank_question", qid=qid))
+        return render_template("system_bank_question_edit.html", paper=paper, question=question, version=version,
+                               parts=_editor_parts(question, request.form if request.method == "POST" else None),
+                               error=error, status=status, max_upload_mb=cfg.get("MAX_UPLOAD_MB")), status
+
     @registry.route("/system-bank/papers/<oid:pid>/files/<filename>")
     @role_required("admin", "teacher")
     def system_bank_file(pid, filename):
@@ -115,8 +232,8 @@ def register(registry, deps):
         if paper is None:
             abort(404)
         if filename == "source.zip":
-            # 完整包可能含教师私有 AI 历史/载荷；不随题库共享。
-            if g.user["role"] != "admin":
+            # 完整包可能含私有 AI 记录，只给管理员和原导入教师，不随共享编辑开放。
+            if not bank.can_read_source(g.user, paper):
                 abort(403)
             attachment, download_name = True, paper["package_name"]
         else:

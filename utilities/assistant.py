@@ -196,6 +196,7 @@ def _terms(question):
 def ask_help(question, role="teacher"):
     """只在当前角色的正式操作手册中检索，避免历史文档给出过期流程。"""
     terms = _terms(question)
+    requested_topic = "系统题库" if "题库" in (question or "") else ""
     scored = []
     sections = _doc_sections(role)
     source_rank = {name: i for i, name in enumerate(HELP_DOCS_BY_ROLE.get(
@@ -207,7 +208,9 @@ def ask_help(question, role="teacher"):
             score += 4
         if score:
             scored.append((score, source_rank.get(os.path.basename(sec["source"]), 99), sec))
-    scored.sort(key=lambda x: (-x[0], x[1], x[2]["title"]))
+    # 明确问题库时优先对应模块，避免长图谱章节的“上传/编辑”通用词盖过主题。
+    scored.sort(key=lambda x: (0 if not requested_topic or requested_topic in x[2]["title"] else 1,
+                               -x[0], x[1], x[2]["title"]))
     answer_guidance = [
         "依据检索到的当前角色正式手册回答；按‘必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态/下一步’组织。",
         "文档未说明的条件不要推测；若课程、作业或对象不明确，先询问名称。",

@@ -6,8 +6,10 @@ import sqlite3
 import stat
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from werkzeug.datastructures import FileStorage
 
 import app as a
 from utilities import assistant, deletion, exam_package, system_bank as bank
@@ -50,10 +52,10 @@ def package(manifest, files=None, *, compression=zipfile.ZIP_DEFLATED):
     return output.getvalue()
 
 
-def import_zip(application, data, **options):
+def import_zip(application, data, *, imported_by=1, **options):
     with application.app_context():
         return bank.import_package(a.get_db(), application.config["STORAGE_DIR"], data,
-                                   package_name="合成试卷.zip", imported_by=1, **options)
+                                   package_name="合成试卷.zip", imported_by=imported_by, **options)
 
 
 def folders(application):
@@ -390,7 +392,7 @@ def test_initialization_is_idempotent_and_bank_survives_importer_account_deletio
         assert bank.paper_questions(db, result.paper_id)["total"] == 2
 
 
-def test_http_import_and_readonly_pages(bank_app, manifest, client_for, route_url):
+def test_http_import_and_teacher_editing_pages(bank_app, manifest, client_for, route_url):
     admin, teacher = client_for(1), client_for(2)
     response = admin.post(route_url("system_bank_import"), data={"_csrf": "regression-token",
                           "package": (io.BytesIO(package(manifest)), "合成.zip")})
@@ -401,6 +403,7 @@ def test_http_import_and_readonly_pages(bank_app, manifest, client_for, route_ur
     assert "SBQ-000001" in html and "SBQ-000002" in html
     assert "串联电路" in html and "最高小问难度" in html
     assert "下载原始 ZIP" not in html and "导入 ZIP 试卷" not in html
+    assert "编辑试卷信息" in html and "编辑母题" in html
     with bank_app.app_context():
         qid = a.get_db().execute("SELECT id FROM system_bank_questions ORDER BY id LIMIT 1").fetchone()[0]
     assert teacher.get(route_url("system_bank_question", qid=qid)).status_code == 200
@@ -409,22 +412,23 @@ def test_http_import_and_readonly_pages(bank_app, manifest, client_for, route_ur
     assert admin.get(route_url("system_bank_import")).status_code == 200
 
 
-def test_routes_deny_students_anonymous_and_teacher_writes(bank_app, manifest, client_for, route_url):
+def test_routes_deny_students_and_anonymous_users(bank_app, manifest, client_for, route_url):
     result = import_zip(bank_app, package(manifest))
     with bank_app.app_context():
         qid = bank.paper_questions(a.get_db(), result.paper_id)["rows"][0]["id"]
     for endpoint, values in (("system_bank", {}), ("system_bank_paper", {"pid": result.paper_id}),
-                             ("system_bank_question", {"qid": qid}), ("system_bank_template", {}), ("system_bank_import", {})):
+                             ("system_bank_question", {"qid": qid}), ("system_bank_template", {}), ("system_bank_import", {}),
+                             ("system_bank_paper_edit", {"pid": result.paper_id}), ("system_bank_question_edit", {"qid": qid})):
         url = route_url(endpoint, **values)
         assert client_for(3).get(url).status_code == 403
         assert bank_app.test_client().get(url).status_code == 302
-    for user_id in (2, 3):
+    for user_id in (3,):
         response = client_for(user_id).post(route_url("system_bank_import"), data={"_csrf": "regression-token",
                                              "package": (io.BytesIO(package(manifest)), "x.zip")})
         assert response.status_code == 403
 
 
-def test_assets_have_explicit_whitelist_and_source_zip_is_admin_only(bank_app, manifest, client_for, route_url):
+def test_assets_have_explicit_whitelist_and_source_zip_is_private(bank_app, manifest, client_for, route_url):
     manifest["files"] = {"exam_pdf": "exam.pdf"}
     result = import_zip(bank_app, package(manifest, {"exam.pdf": PDF, "ai_history.json": b'{}'}))
     pdf_url = route_url("system_bank_file", pid=result.paper_id, filename="exam.pdf")
@@ -517,12 +521,16 @@ def test_backup_contains_bank_and_reviews_but_excludes_staging(bank_app, manifes
     staging = root / "system_bank" / ".import_synthetic"
     staging.mkdir()
     (staging / "pending.zip").write_bytes(b"not-yet-imported")
+    editing_staging = root / "system_bank" / ".edit_synthetic"
+    editing_staging.mkdir()
+    (editing_staging / "pending.png").write_bytes(PNG)
     backup = tmp_path / "complete.zip"
     with bank_app.app_context():
         db = a.get_db()
         qid = bank.paper_questions(db, result.paper_id)["rows"][0]["id"]
         bank.collect_for_review(db, 3, [qid])
         db.commit()
+        edit_question(bank_app, qid, {}, uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), filename="new.png")]}})
         paper = bank.get_paper(db, result.paper_id)
         backup_manifest = a._build_backup_zip(str(backup))
         assert backup_manifest["counts"]["system_bank_papers"] == 1
@@ -533,12 +541,15 @@ def test_backup_contains_bank_and_reviews_but_excludes_staging(bank_app, manifes
     with zipfile.ZipFile(backup) as archive:
         assert f"uploads/system_bank/{paper['storage_key']}/source.zip" in archive.namelist()
         assert not any(".import_synthetic" in name for name in archive.namelist())
+        assert not any(".edit_synthetic" in name for name in archive.namelist())
+        assert any("/image_edit_" in name for name in archive.namelist())
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT id FROM system_bank_papers").fetchone()[0] == result.paper_id
         assert db.execute("SELECT question_id,status FROM student_bank_question_reviews").fetchone() == (qid, "open")
         assert db.execute("SELECT COUNT(*) FROM system_bank_question_tags").fetchone()[0] == 5
     assert (restored / "uploads" / "system_bank" / paper["storage_key"] / "source.zip").is_file()
     assert (staging / "pending.zip").is_file()  # backup does not delete uncommitted files
+    assert (editing_staging / "pending.png").is_file()
 
 
 def test_only_bank_data_also_closes_initialization_overwrite_wizard(isolated_app):
@@ -601,7 +612,7 @@ def test_nonfinite_overflow_in_unknown_json_field_is_rejected(bank_app, manifest
 
 @pytest.mark.parametrize("role,question,expected", [
     ("admin", "系统题库怎么从 ZIP 导入", "没有手动建题"),
-    ("teacher", "系统题库可以直接添加题目吗", "只有管理员"),
+    ("teacher", "系统题库可以上传和编辑吗", "教师和管理员"),
     ("student", "系统题库可以搜索试题加入错题本吗", "尚未开放"),
 ])
 def test_role_help_explains_bank_boundaries(role, question, expected):
@@ -650,3 +661,394 @@ def test_unpaired_json_surrogates_are_rejected_before_storage(bank_app, manifest
     with pytest.raises(bank.PackageError, match="UTF-8"):
         import_zip(bank_app, output.getvalue())
     assert_empty(bank_app)
+
+
+def paper_state(application, paper_id):
+    with application.app_context():
+        db = a.get_db()
+        return bank.get_paper(db, paper_id), bank.paper_questions(db, paper_id)["rows"]
+
+
+def edit_paper(application, paper_id, changes, *, actor=2, version=None):
+    with application.app_context():
+        db = a.get_db()
+        version = version or bank.get_paper(db, paper_id)["content_hash"]
+        return bank.edit_paper(db, application.config["STORAGE_DIR"], paper_id, changes,
+                               edited_by=actor, expected_version=version)
+
+
+def edit_question(application, question_id, changes, *, actor=2, version=None, uploads=None):
+    with application.app_context():
+        db = a.get_db()
+        question = bank.get_question(db, question_id)
+        version = version or bank.get_paper(db, question["paper_id"])["content_hash"]
+        return bank.edit_question(db, application.config["STORAGE_DIR"], question_id, changes,
+                                  edited_by=actor, expected_version=version, uploads=uploads)
+
+
+def question_form(application, question_id, changes=None, *, version=None):
+    with application.app_context():
+        db = a.get_db()
+        question = bank.get_question(db, question_id)
+        paper = bank.get_paper(db, question["paper_id"])
+        parts = list(bank.walk_parts(question["data"]))
+    data = {"_csrf": "regression-token", "version": version or paper["content_hash"], "part_count": str(len(parts))}
+    for index, part in enumerate(parts):
+        prefix = f"part_{index}_"
+        data[prefix + "key"] = part["key"]
+        for field, value in (changes or {}).get(part["key"], {}).items():
+            data[prefix + field] = "\n".join(value) if field == "tags" and isinstance(value, list) else value
+    return data
+
+
+@pytest.mark.parametrize("teacher_id", [2, 6])
+def test_all_teachers_can_import_zip_and_download_example(bank_app, manifest, client_for, route_url, teacher_id):
+    teacher = client_for(teacher_id)
+    form = teacher.get(route_url("system_bank_import"))
+    assert form.status_code == 200
+    assert 'href="/admin/users"' not in form.get_data(as_text=True)
+    assert teacher.get(route_url("system_bank_template")).status_code == 200
+    assert "导入 ZIP 试卷" in teacher.get(route_url("system_bank")).get_data(as_text=True)
+    response = teacher.post(route_url("system_bank_import"), data={"_csrf": "regression-token",
+                            "package": (io.BytesIO(package(manifest)), "teacher.zip")})
+    assert response.status_code == 302
+    with bank_app.app_context():
+        paper = dict(a.get_db().execute("SELECT * FROM system_bank_papers").fetchone())
+        assert paper["imported_by"] == teacher_id
+    source_url = route_url("system_bank_file", pid=paper["id"], filename="source.zip")
+    assert teacher.get(source_url).status_code == 200
+    assert client_for(6 if teacher_id == 2 else 2).get(source_url).status_code == 403
+    assert client_for(1).get(source_url).status_code == 200
+
+
+def test_teachers_edit_shared_paper_and_preserve_indices_and_review_state(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    before, questions = paper_state(bank_app, result.paper_id)
+    with bank_app.app_context():
+        db = a.get_db()
+        bank.collect_for_review(db, 3, [questions[1]["id"]])
+        db.execute("UPDATE student_bank_question_reviews SET status='reviewed'")
+        db.commit()
+    updated = edit_paper(bank_app, result.paper_id, {"title": "修订后的数学试卷", "subject": "数学", "year": "2026",
+                         "exam_type": "模拟考试", "exam_date": "2026-06-07", "full_score": "120", "description": "教师修订"}, actor=6)
+    after, current = paper_state(bank_app, result.paper_id)
+    assert after["id"] == before["id"] == updated["id"]
+    assert [q["id"] for q in current] == [q["id"] for q in questions]
+    assert after["imported_by"] == 2
+    assert (after["subject"], after["year"], after["exam_type"], after["full_score"]) == ("数学", 2026, "模拟考试", 120)
+    assert after["content_hash"] != before["content_hash"]
+    assert after["source_content_hash"] == before["source_content_hash"]
+    with bank_app.app_context():
+        assert bank.tree(a.get_db())[0]["name"] == "数学"
+        assert bank.list_papers(a.get_db(), q="修订后的")["total"] == 1
+        assert a.get_db().execute("SELECT status FROM student_bank_question_reviews").fetchone()[0] == "reviewed"
+
+
+def test_mother_and_child_edits_update_search_tags_and_difficulty_without_rebuilding(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    before, questions = paper_state(bank_app, result.paper_id)
+    target = questions[1]
+    edit_question(bank_app, target["id"], {"q1": {"source_no": "13", "stem": "修订后的公共电路题干", "answer": "公共答案"},
+                  "q1.1": {"stem": "修订后的小问", "answer": "新参考答案", "solution": "详细解析", "method": "代入求解",
+                           "tags": ["电流计算"], "difficulty": "5"},
+                  "q1.2": {"tags": ["串联电路", "电阻"]}}, actor=6)
+    after, current = paper_state(bank_app, result.paper_id)
+    edited = current[1]
+    assert edited["id"] == target["id"] and edited["index_code"] == target["index_code"]
+    assert edited["source_key"] == "q1" and edited["question_no"] == "13"
+    assert edited["data"]["subquestions"][0]["key"] == "q1.1"
+    assert edited["data"]["subquestions"][0]["solution"] == "详细解析"
+    assert edited["difficulty"] == 5 and edited["difficulty_source"] == "subquestions"
+    assert current[0] == questions[0]
+    assert after["source_content_hash"] == before["source_content_hash"]
+    with bank_app.app_context():
+        db = a.get_db()
+        assert bank.search_questions(db, tags=["电流计算", "电阻"], difficulty_min=5)["total"] == 1
+        assert bank.search_questions(db, q="修订后的小问")["rows"][0]["id"] == target["id"]
+        assert bank.search_questions(db, tags="欧姆定律")["total"] == 0
+        assert db.execute("SELECT category FROM system_bank_question_tags WHERE tag='串联电路'").fetchone()[0] == "电学"
+        assert db.execute("SELECT COUNT(*) FROM ai_operations").fetchone()[0] == 0
+
+
+def test_question_editor_prefills_existing_content_and_saves_for_other_teachers(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    paper, questions = paper_state(bank_app, result.paper_id)
+    target = questions[1]
+    teacher = client_for(6)
+    url = route_url("system_bank_question_edit", qid=target["id"])
+    page = teacher.get(url)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "已知电路电压 U 和电阻 R。" in html and "$I=U/R$" in html
+    assert 'name="part_1_key" value="q1.1"' in html
+    response = teacher.post(url, data=question_form(bank_app, target["id"], {"q1.1": {"stem": "通过表单修订", "tags": ["新的知识点"]}}))
+    assert response.status_code == 302
+    assert "通过表单修订" in teacher.get(response.location).get_data(as_text=True)
+    source_url = route_url("system_bank_file", pid=paper["id"], filename="source.zip")
+    assert teacher.get(source_url).status_code == 403  # editor does not become the ZIP owner
+
+
+def test_paper_editor_saves_metadata_and_ignores_forged_importer(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    before, _ = paper_state(bank_app, result.paper_id)
+    teacher = client_for(6)
+    url = route_url("system_bank_paper_edit", pid=result.paper_id)
+    assert teacher.get(url).status_code == 200
+    response = teacher.post(url, data={"_csrf": "regression-token", "version": before["content_hash"],
+                           "subject": "数学", "year": "2026", "exam_type": "高考", "imported_by": "6"})
+    assert response.status_code == 302
+    after, _ = paper_state(bank_app, result.paper_id)
+    assert after["title"] == before["title"] and after["imported_by"] == 2
+    assert after["subject"] == "数学"
+
+
+def test_stale_edit_returns_conflict_keeps_draft_and_does_not_overwrite(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest))
+    old, questions = paper_state(bank_app, result.paper_id)
+    target = questions[1]
+    edit_paper(bank_app, result.paper_id, {"title": "另一教师最新标题"}, actor=2)
+    data = question_form(bank_app, target["id"], {"q1": {"stem": "未保存的本地草稿"}}, version=old["content_hash"])
+    response = client_for(6).post(route_url("system_bank_question_edit", qid=target["id"]), data=data)
+    assert response.status_code == 409
+    html = response.get_data(as_text=True)
+    assert "未保存的本地草稿" in html and f'name="version" value="{old["content_hash"]}"' in html
+    current, after = paper_state(bank_app, result.paper_id)
+    assert current["title"] == "另一教师最新标题" and after[1]["stem"] == target["stem"]
+    response = client_for(6).post(route_url("system_bank_paper_edit", pid=result.paper_id),
+                                 data={"_csrf": "regression-token", "version": old["content_hash"], "title": "旧草稿标题"})
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("changes", [{"title": ""}, {"year": "2101"}, {"full_score": "nan"}, {"imported_by": 6}])
+def test_invalid_paper_edits_leave_data_unchanged(bank_app, manifest, changes):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    with pytest.raises(bank.PackageError):
+        edit_paper(bank_app, result.paper_id, changes)
+    after, current = paper_state(bank_app, result.paper_id)
+    assert before == after and current == questions
+
+
+@pytest.mark.parametrize("changes", [{"foreign_key": {"stem": "越界"}}, {"q0": {"key": "new_key"}},
+                                     {"q0": {"subquestions": []}}, {"q0": {"stem": ""}},
+                                     {"q0": {"difficulty": "6"}}, {"q0": {"stem_images": ["source.zip"]}}])
+def test_invalid_question_edits_never_change_keys_or_partial_records(bank_app, manifest, changes):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    with pytest.raises(bank.PackageError):
+        edit_question(bank_app, questions[0]["id"], changes)
+    after, current = paper_state(bank_app, result.paper_id)
+    assert before == after and current == questions
+
+
+def test_student_disabled_teacher_and_missing_csrf_cannot_edit(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    for endpoint, values in (("system_bank_paper_edit", {"pid": result.paper_id}),
+                             ("system_bank_question_edit", {"qid": questions[0]["id"]})):
+        response = client_for(3).post(route_url(endpoint, **values), data={"_csrf": "regression-token", "version": before["content_hash"]})
+        assert response.status_code == 403
+        response = client_for(2).post(route_url(endpoint, **values), data={"version": before["content_hash"]})
+        assert response.status_code == 302
+    with bank_app.app_context():
+        a.get_db().execute("UPDATE users SET active=0 WHERE id=2")
+        a.get_db().commit()
+    for actor in (2, 3):
+        with pytest.raises(bank.PackageError):
+            edit_paper(bank_app, result.paper_id, {"title": "不允许保存"}, actor=actor)
+    assert paper_state(bank_app, result.paper_id)[0] == before
+
+
+def test_question_form_rejects_foreign_part_key(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    data = question_form(bank_app, questions[1]["id"], {"q1": {"stem": "不应保存"}})
+    data["part_0_key"] = "q0"
+    response = client_for(2).post(route_url("system_bank_question_edit", qid=questions[1]["id"]), data=data)
+    assert response.status_code == 400
+    assert paper_state(bank_app, result.paper_id)[0] == before
+
+
+def test_image_edits_are_atomic_and_keep_original_zip_and_old_files(bank_app, manifest, client_for, route_url):
+    manifest["questions"][0]["stem_image"] = "images/stem.png"
+    original = package(manifest, {"images/stem.png": PNG})
+    result = import_zip(bank_app, original, imported_by=2)
+    paper, questions = paper_state(bank_app, result.paper_id)
+    target = questions[0]
+    old_image = target["data"]["stem_images"][0]
+    data = question_form(bank_app, target["id"])
+    data.update({"part_0_stem_images_present": "1", "part_0_stem_images_upload":
+                 (io.BytesIO(PNG + b"new-synthetic-figure"), "replacement.png")})
+    response = client_for(6).post(route_url("system_bank_question_edit", qid=target["id"]), data=data)
+    assert response.status_code == 302
+    current, edited = paper_state(bank_app, result.paper_id)
+    new_image = edited[0]["data"]["stem_images"][0]
+    assert new_image != old_image and new_image.startswith("image_edit_")
+    url = route_url("system_bank_file", pid=paper["id"], filename=new_image)
+    assert client_for(2).get(url).data == PNG + b"new-synthetic-figure"
+    directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
+    assert (directory / old_image).read_bytes() == PNG
+    assert (directory / "source.zip").read_bytes() == original
+    assert current["source_content_hash"] == paper["source_content_hash"]
+    assert len(folders(bank_app)) == 1
+
+
+@pytest.mark.parametrize("filename,payload", [("bad.png", b"<html>not-an-image</html>"), ("paper.pdf", PDF)])
+def test_invalid_edit_uploads_are_rejected_without_changes(bank_app, manifest, filename, payload):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    with pytest.raises(bank.PackageError):
+        edit_question(bank_app, questions[0]["id"], {"q0": {"stem": "不应保存"}},
+                      uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(payload), filename=filename)]}})
+    after, current = paper_state(bank_app, result.paper_id)
+    assert before == after and questions == current and len(folders(bank_app)) == 1
+
+
+def test_edit_upload_size_and_count_limits_rollback_prepared_files(bank_app, manifest, monkeypatch):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    monkeypatch.setattr(bank, "MAX_EDIT_IMAGES", 1)
+    files = [FileStorage(io.BytesIO(PNG), filename="one.png"), FileStorage(io.BytesIO(PNG), filename="two.png")]
+    with pytest.raises(bank.PackageError):
+        edit_question(bank_app, questions[0]["id"], {}, uploads={"q0": {"stem_images": files}})
+    monkeypatch.setattr(bank, "MAX_EDIT_IMAGE_BYTES", 16)
+    with pytest.raises(bank.PackageError):
+        edit_question(bank_app, questions[0]["id"], {}, uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), filename="large.png")]}})
+    assert paper_state(bank_app, result.paper_id)[0] == before
+    directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
+    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+
+
+def test_edit_commit_failure_restores_tags_and_removes_only_new_images(bank_app, manifest):
+    class FailCommit:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, key):
+            return getattr(self.db, key)
+
+        def commit(self):
+            raise sqlite3.OperationalError("synthetic edit commit failure")
+
+    manifest["questions"][0]["stem_image"] = "images/stem.png"
+    result = import_zip(bank_app, package(manifest, {"images/stem.png": PNG}))
+    before, questions = paper_state(bank_app, result.paper_id)
+    directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
+    files_before = {file.name for file in directory.iterdir()}
+    with bank_app.app_context(), pytest.raises(sqlite3.OperationalError):
+        bank.edit_question(FailCommit(a.get_db()), bank_app.config["STORAGE_DIR"], questions[0]["id"],
+                           {"q0": {"tags": ["新标签"], "stem": "失败草稿"}}, edited_by=2, expected_version=before["content_hash"],
+                           uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), filename="new.png")]}})
+    after, current = paper_state(bank_app, result.paper_id)
+    assert before == after and current == questions
+    assert {file.name for file in directory.iterdir()} == files_before and len(folders(bank_app)) == 1
+
+
+def test_original_and_repacked_zip_do_not_revert_edits_or_duplicate_indices(bank_app, manifest):
+    original = package(manifest)
+    result = import_zip(bank_app, original, imported_by=2)
+    edit_paper(bank_app, result.paper_id, {"title": "保留最新编辑"}, actor=6)
+    edited, questions = paper_state(bank_app, result.paper_id)
+    again = import_zip(bank_app, original, imported_by=6)
+    manifest["export_time"] = "repacked after editing"
+    repacked = import_zip(bank_app, package(manifest), imported_by=6)
+    assert again.duplicate and repacked.duplicate
+    assert again.paper_id == repacked.paper_id == result.paper_id
+    current, after = paper_state(bank_app, result.paper_id)
+    assert current == edited and after == questions and current["imported_by"] == 2
+
+
+def test_duplicate_material_edit_is_rejected_without_merging_ids(bank_app, manifest):
+    first = import_zip(bank_app, package(manifest))
+    manifest["exam"]["title"] = "另一份试卷"
+    second = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, second.paper_id)
+    with pytest.raises(bank.PackageError, match="重复"):
+        edit_paper(bank_app, second.paper_id, {"title": "2024 年物理期中 ExamABC"})
+    after, current = paper_state(bank_app, second.paper_id)
+    assert before == after and questions == current
+    assert first.paper_id != second.paper_id
+
+
+def test_edit_migration_preserves_original_hash_ids_reviews_and_legacy_assets(bank_app, manifest):
+    manifest["questions"][0]["stem_image"] = "images/stem.png"
+    result = import_zip(bank_app, package(manifest, {"images/stem.png": PNG}))
+    before, questions = paper_state(bank_app, result.paper_id)
+    with bank_app.app_context():
+        db = a.get_db()
+        bank.collect_for_review(db, 3, [questions[0]["id"]])
+        db.execute("UPDATE system_bank_papers SET assets_json=? WHERE id=?",
+                   (json.dumps([{key: value for key, value in asset.items() if key != "sha256"} for asset in json.loads(before["assets_json"])]), result.paper_id))
+        db.execute("DROP INDEX idx_system_bank_source_hash")
+        db.execute("ALTER TABLE system_bank_papers DROP COLUMN source_content_hash")
+        db.execute("ALTER TABLE system_bank_papers DROP COLUMN updated_at")
+        db.execute("ALTER TABLE system_bank_questions DROP COLUMN updated_at")
+        db.commit()
+        a.init_db()
+        a.init_db()
+        migrated = bank.get_paper(db, result.paper_id)
+        assert migrated["source_content_hash"] == before["content_hash"]
+        assert migrated["updated_at"] == migrated["created_at"]
+        assert db.execute("SELECT question_id FROM student_bank_question_reviews").fetchone()[0] == questions[0]["id"]
+    edited = edit_paper(bank_app, result.paper_id, {"description": "首次编辑补充附件摘要"})
+    assert all("sha256" in asset for asset in json.loads(edited["assets_json"]))
+
+
+def test_version_is_checked_again_after_image_preparation(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    prepare = bank._prepare_edit_images
+
+    def concurrent_edit(*args, **kwargs):
+        assets = prepare(*args, **kwargs)
+        # Another independent connection commits while this editor has not yet
+        # acquired the write lock. No sleeps or timing assumptions are needed.
+        with sqlite3.connect(bank_app.config["DB_PATH"]) as other:
+            other.row_factory = sqlite3.Row
+            bank.edit_paper(other, bank_app.config["STORAGE_DIR"], result.paper_id,
+                           {"description": "并发保存的新说明"}, edited_by=6, expected_version=before["content_hash"])
+        return assets
+
+    with mock.patch.object(bank, "_prepare_edit_images", side_effect=concurrent_edit), pytest.raises(bank.EditConflict):
+        edit_question(bank_app, questions[0]["id"], {"q0": {"stem": "过期的母题草稿"}},
+                      uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), filename="new.png")]}})
+    current, after = paper_state(bank_app, result.paper_id)
+    assert current["description"] == "并发保存的新说明" and after[0]["stem"] == questions[0]["stem"]
+    directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
+    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+    assert len(folders(bank_app)) == 1
+
+
+def test_partial_image_move_failure_rolls_back_database_and_new_files(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    before, questions = paper_state(bank_app, result.paper_id)
+    rename, moved = bank.os.rename, []
+
+    def fail_second(source, destination):
+        if moved:
+            raise OSError("synthetic image move failure")
+        rename(source, destination)
+        moved.append(destination)
+
+    files = [FileStorage(io.BytesIO(PNG), filename="one.png"), FileStorage(io.BytesIO(PNG), filename="two.png")]
+    with mock.patch.object(bank.os, "rename", side_effect=fail_second), pytest.raises(OSError):
+        edit_question(bank_app, questions[0]["id"], {"q0": {"stem": "失败草稿"}}, uploads={"q0": {"stem_images": files}})
+    after, current = paper_state(bank_app, result.paper_id)
+    assert before == after and current == questions
+    directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
+    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+    assert len(folders(bank_app)) == 1
+
+
+def test_edit_does_not_commit_or_discard_an_existing_transaction(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    before, _ = paper_state(bank_app, result.paper_id)
+    with bank_app.app_context():
+        db = a.get_db()
+        db.execute("INSERT INTO settings(teacher_id,key,value) VALUES(2,'pending-editor-work','preserve')")
+        with pytest.raises(RuntimeError, match="事务"):
+            bank.edit_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id, {"title": "不保存"},
+                           edited_by=2, expected_version=before["content_hash"])
+        assert db.in_transaction
+        assert db.execute("SELECT value FROM settings WHERE key='pending-editor-work'").fetchone()[0] == "preserve"
+        db.rollback()

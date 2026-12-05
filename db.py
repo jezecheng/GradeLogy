@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS exam_publications(
   include_solutions INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_exam_publications_exam ON exam_publications(exam_id);
--- 系统题库独立于课程考试；只接收 ZIP，导入后内容不可原地编辑。
+-- 系统题库独立于课程考试；试卷只从 ZIP 新增，管理员/教师可编辑已入库内容。
 CREATE TABLE IF NOT EXISTS system_bank_papers(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
@@ -116,8 +116,10 @@ CREATE TABLE IF NOT EXISTS system_bank_papers(
   package_name TEXT NOT NULL,
   package_sha256 TEXT NOT NULL UNIQUE,
   content_hash TEXT NOT NULL UNIQUE,
+  source_content_hash TEXT NOT NULL DEFAULT '',
   imported_by INTEGER NOT NULL REFERENCES users(id),
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_system_bank_tree ON system_bank_papers(subject, year, exam_type);
 -- 一个索引记录对应一个母题；小问及其答案/配图完整保存在 question_json 内。
 CREATE TABLE IF NOT EXISTS system_bank_questions(
@@ -134,6 +136,7 @@ CREATE TABLE IF NOT EXISTS system_bank_questions(
     CHECK(difficulty_source IN ('package','subquestions','unknown')),
   search_text TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(paper_id, source_key),
   UNIQUE(paper_id, ordinal));
 CREATE INDEX IF NOT EXISTS idx_system_bank_difficulty ON system_bank_questions(difficulty, paper_id);
@@ -647,6 +650,18 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    # 系统题库可编辑后，原始导入摘要与当前版本分开；旧索引与学生收录不重建。
+    bank_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_papers)")}
+    if "source_content_hash" not in bank_cols:
+        con.execute("ALTER TABLE system_bank_papers ADD COLUMN source_content_hash TEXT NOT NULL DEFAULT ''")
+    con.execute("UPDATE system_bank_papers SET source_content_hash=content_hash WHERE source_content_hash=''")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_bank_source_hash "
+                "ON system_bank_papers(source_content_hash) WHERE source_content_hash<>''")
+    for table in ("system_bank_papers", "system_bank_questions"):
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if "updated_at" not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+        con.execute(f"UPDATE {table} SET updated_at=created_at WHERE updated_at=''")
     # 轻量迁移：AI 调试日志只保存原始载荷索引，历史记录不回填虚假载荷。
     operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
     for col in ("result_json", "debug_error"):

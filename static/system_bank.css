@@ -65,6 +65,23 @@
 .bank-answer h4 { font-size: 13px; margin: 12px 0 4px; color: #66758a; }
 .bank-subquestion { margin-top: 18px; padding: 14px 0 0 16px; border-top: 1px solid #edf0f5; border-left: 3px solid #e7eefb; }
 .bank-subquestion h3 { font-size: 14px; margin-bottom: 8px; }
+.bank-question-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bank-edit-form { display: grid; gap: 12px; }
+.bank-edit-form input:not([type=checkbox]), .bank-edit-form textarea { width: 100%; }
+.bank-edit-form label { display: block; color: #45546b; font-size: 14px; }
+.bank-edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.bank-edit-part { display: grid; gap: 10px; margin-bottom: 0; }
+.bank-edit-child { border-left: 4px solid #d8e5ff; }
+.bank-edit-images { border: 1px solid #e1e7f0; border-radius: 8px; padding: 12px; min-width: 0; }
+.bank-edit-images legend { padding: 0 6px; font-size: 14px; color: #526078; }
+.bank-edit-image-list { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.bank-edit-image { width: 160px; border: 1px solid #e1e7f0; border-radius: 8px; padding: 8px; }
+.bank-edit-image img { width: 100%; height: 100px; object-fit: contain; display: block; }
+.bank-edit-image span { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.bank-edit-image input[type=checkbox] { width: auto; }
+.bank-edit-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.bank-paper-summary h1, .bank-heading p, .bank-meta .chip { overflow-wrap: anywhere; }
+.bank-meta .chip { max-width: 100%; white-space: normal; }
 .bank-workspace a:focus-visible, .bank-workspace summary:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
 @media (max-width: 1000px) {
   .bank-layout, .bank-import-layout { grid-template-columns: 1fr; }
@@ -72,6 +89,8 @@
 }
 @media (max-width: 600px) {
   .bank-search { grid-template-columns: 1fr; }
+  .bank-edit-grid { grid-template-columns: 1fr; }
+  .bank-edit-form input:not([type=checkbox]), .bank-edit-form textarea { font-size: 16px; }
   .bank-search input, .bank-search select, .bank-import-form input { font-size: 16px; }
   .bank-stats { gap: 8px; }
   .bank-stats > span { flex: 1; text-align: center; padding: 8px; font-size: 12px; }

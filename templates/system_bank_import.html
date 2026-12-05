@@ -3,7 +3,7 @@
 {% block body_class %}bank-workspace{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
 {% block content %}
-{% include "_admin_tabs.html" %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a></nav>
 <div class="bank-heading"><h1>导入 ZIP 试卷</h1><p class="muted">只新增试卷，不覆盖现有母题。没有手动建题、直接上传 PDF 或 AI 生成入口。</p></div>
 <div class="bank-import-layout">
@@ -20,7 +20,7 @@
     <p class="muted small">也可由包内 exam.year 或考试日期自动取得；不会从试卷名称猜测。</p>
     <label for="bank-kind">考试性质</label><input id="bank-kind" name="exam_type" value="{{ fields.exam_type }}" maxlength="40" list="bank-types" placeholder="例如：高考、一模、期末考试（可自定义）">
     <datalist id="bank-types">{% for kind in exam_types %}<option value="{{ kind }}">{% endfor %}</datalist>
-    <p class="bank-import-warning">导入的题干、答案和附图会对所有教师开放。原始 ZIP 仅管理员可下载；请确认资源授权，勿混入学生个人资料。</p>
+    <p class="bank-import-warning">导入的题干、答案和附图会对所有教师开放编辑。原始 ZIP 仅管理员及导入者可下载；请确认资源授权，勿混入学生个人资料。</p>
     <button type="submit">导入并建立母题索引</button>
   </form>
   <aside class="card bank-import-help">

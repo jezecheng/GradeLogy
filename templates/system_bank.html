@@ -6,7 +6,7 @@
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <div class="page-heading bank-heading">
   <div><h1>系统题库</h1><p class="muted">独立于课程的试卷资源库 · 仅通过 ZIP 导入 · 以母题建立索引</p></div>
-  {% if g.user.role == 'admin' %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a>{% endif %}
+  <a class="bank-button" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a>
 </div>
 <div class="bank-stats" aria-label="题库概览">
   <span><strong>{{ stats.subjects }}</strong> 个科目</span>
@@ -51,7 +51,7 @@
       <div class="bank-paper-foot"><span class="muted small">导入于 {{ paper.created_at|localtime }}</span><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">浏览试卷与母题 →</a></div>
     </article>
     {% else %}
-    <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员导入 ZIP 试卷包后，所有教师均可浏览。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers and g.user.role == 'admin' %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入第一份试卷</a>{% endif %}</div>
+    <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员和教师均可导入 ZIP 试卷包，所有教师共享浏览与编辑。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入第一份试卷</a>{% endif %}</div>
     {% endfor %}
     {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="试卷分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ result.page }} / {{ result.pages }} 页</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
     <p class="muted small bank-future-note">已保留知识点标签和难度；学生检索、勾选加入个人待复习错题本将在后续开放。</p>

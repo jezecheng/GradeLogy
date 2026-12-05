@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}编辑 {{ question.index_code }} - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank_question', qid=question.id) }}">← 返回母题</a></nav>
+<h1>编辑母题 {{ question.index_code }}</h1>
+<p class="muted bank-description">{{ paper.title }} · 修改公共题干及已有小问，索引和个人复习标记保持不变；不在此新增或删除题目。</p>
+<form class="bank-edit-form" method="post" enctype="multipart/form-data" action="{{ url_for('system_bank_question_edit', qid=question.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="version" value="{{ version }}">
+  <input type="hidden" name="part_count" value="{{ parts|length }}">
+  {% if error %}<div class="bank-error" role="alert">{{ error }} 如选择了新附图，请重新选择后再保存。</div>{% endif %}
+  {% for part in parts %}
+  <section class="card bank-edit-part {% if part.depth %}bank-edit-child{% endif %}">
+    <input type="hidden" name="{{ part.prefix }}key" value="{{ part.original.key }}">
+    <h2>{{ '母题公共题干' if part.depth == 0 and part.original.subquestions else '母题' if part.depth == 0 else '小问 ' ~ part.original.source_no }} <span class="muted small">{{ part.original.key }}（不可修改）</span></h2>
+    <label for="{{ part.prefix }}source_no">题号（显示）</label><input id="{{ part.prefix }}source_no" name="{{ part.prefix }}source_no" value="{{ part.fields.source_no }}" maxlength="120" required>
+    <label for="{{ part.prefix }}stem">题干</label><textarea id="{{ part.prefix }}stem" name="{{ part.prefix }}stem" rows="5" maxlength="50000">{{ part.fields.stem }}</textarea>
+    {% for field, label in [('stem_images','题干附图'),('answer_images','答案附图')] %}
+    <fieldset class="bank-edit-images"><legend>{{ label }}</legend>
+      <input type="hidden" name="{{ part.prefix }}{{ field }}_present" value="1">
+      {% if part.original[field] %}<div class="bank-edit-image-list">{% for image in part.original[field] %}
+      <label class="bank-edit-image"><img src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="{{ label }} {{ loop.index }}" loading="lazy"><span><input type="checkbox" name="{{ part.prefix }}{{ field }}_keep" value="{{ image }}" {% if image in part.keep[field] %}checked{% endif %}> 保留此附图</span></label>
+      {% endfor %}</div>{% endif %}
+      <label for="{{ part.prefix }}{{ field }}_upload">添加或替换{{ label }}</label><input id="{{ part.prefix }}{{ field }}_upload" type="file" name="{{ part.prefix }}{{ field }}_upload" accept="image/png,image/jpeg,image/webp" multiple>
+      <p class="muted small">PNG/JPEG/WebP，单张 ≤5MB。取消“保留”可移除题目中的旧图；所有新附图随本次保存一起提交。</p>
+    </fieldset>
+    {% endfor %}
+    <label for="{{ part.prefix }}answer">参考答案</label><textarea id="{{ part.prefix }}answer" name="{{ part.prefix }}answer" rows="3" maxlength="50000">{{ part.fields.answer }}</textarea>
+    <label for="{{ part.prefix }}solution">解析</label><textarea id="{{ part.prefix }}solution" name="{{ part.prefix }}solution" rows="4" maxlength="50000">{{ part.fields.solution }}</textarea>
+    <label for="{{ part.prefix }}method">解题方法</label><textarea id="{{ part.prefix }}method" name="{{ part.prefix }}method" rows="2" maxlength="50000">{{ part.fields.method }}</textarea>
+    <div class="bank-edit-grid">
+      <div><label for="{{ part.prefix }}tags">知识点标签（每行一个）</label><textarea id="{{ part.prefix }}tags" name="{{ part.prefix }}tags" rows="3">{{ part.tags_text }}</textarea></div>
+      <div><label for="{{ part.prefix }}difficulty">难度（1～5，留空为未标注）</label><input id="{{ part.prefix }}difficulty" name="{{ part.prefix }}difficulty" value="{{ part.fields.difficulty if part.fields.difficulty is not none else '' }}" type="number" min="1" max="5" step="any"><p class="muted small">母题未标注难度时，索引取已标注小问的最高难度。</p></div>
+    </div>
+    <label for="{{ part.prefix }}hint">检索提示（可选）</label><input id="{{ part.prefix }}hint" name="{{ part.prefix }}hint" value="{{ part.fields.hint }}" maxlength="50000">
+  </section>
+  {% endfor %}
+  <p class="muted small">一次最多添加 20 张附图，整个编辑请求 ≤{{ max_upload_mb }}MB。保存更新题库的题干、答案、标签、难度和附图，不回写导入时的 PDF/ZIP，也不调用 AI。</p>
+  <div class="card bank-edit-actions"><button type="submit">保存母题与小问</button><a href="{{ url_for('system_bank_question', qid=question.id) }}">取消</a>{% if status == 409 %}<a href="{{ url_for('system_bank_question_edit', qid=question.id) }}">重新载入最新内容</a>{% endif %}</div>
+</form>
+{% endblock %}

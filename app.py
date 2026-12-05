@@ -11796,8 +11796,8 @@ def _build_backup_zip(dest):
             z.write(snap.name, "data.sqlite")
             for root, dirs, files in os.walk(_upload_dir()):
                 if os.path.normpath(root) == os.path.normpath(os.path.join(_upload_dir(), "system_bank")):
-                    # 尚未成功收录的 ZIP 暂存区不进入整站备份。
-                    dirs[:] = [name for name in dirs if not name.startswith(".import_")]
+                    # 尚未提交的题库导入/编辑暂存区不进入整站备份。
+                    dirs[:] = [name for name in dirs if not name.startswith((".import_", ".edit_"))]
                 for name in files:
                     full = os.path.join(root, name)
                     z.write(full, os.path.join("uploads", os.path.relpath(full, _upload_dir())))

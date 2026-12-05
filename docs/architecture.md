@@ -69,9 +69,9 @@
 
 ### 系统题库（独立资源链路）
 
-`管理员 ZIP 导入 → 科目/年份/考试性质 → 母题索引 → 教师只读浏览/试卷搜索`
+`教师/管理员 ZIP 导入 → 科目/年份/考试性质 → 母题索引 → 教师共享编辑/浏览/试卷搜索`
 
-系统题库使用 `system_bank_papers`、`system_bank_questions`、`system_bank_question_tags`，不创建课程考试或讲次批改记录，不调用 AI。题目内容不可原地覆盖，相同 ZIP/规范化内容去重，稳定母题 ID 可供后续个人错题引用。附件保存在 `uploads/system_bank/`；只有管理员可下载可能含私有 AI 历史的原始 ZIP，教师只读登记的 PDF/图片。
+系统题库使用 `system_bank_papers`、`system_bank_questions`、`system_bank_question_tags`，不创建课程考试或讲次批改记录，不调用 AI。教师共享编辑原地更新内容、标签与难度，保留母题 ID、小问 key 和个人复习状态；`source_content_hash` 保留导入来源，`content_hash` 校验当前编辑版本，旧表单冲突时拒绝覆盖。附件保存在 `uploads/system_bank/`，编辑附图与数据库同次提交；原始 PDF/ZIP 不回写编辑，仅管理员及原导入者可下载可能含私有 AI 历史的 ZIP。
 
 学生检索与选题入口尚未开放。内部检索服务按标签/难度返回完整母题；`student_bank_question_reviews` 及首次收录为待复习的内部服务已预留，但当前学生错题本仍只显示已发布讲次错/半对题。格式、数据表与权限见[系统题库说明](system-question-bank.md)。
 

@@ -2,7 +2,7 @@
 """系统题库：安全 ZIP 导入、母题索引和后续学生检索/收录的数据底座。
 
 不依赖课程，也不调用 AI。试卷内容只通过 ZIP 新增，不原地覆盖母题 ID。
-导入独占自己的事务；学生收录服务由调用方提交，当前没有学生 HTTP 入口。
+导入/编辑独占自己的事务；学生收录服务由调用方提交，当前没有学生 HTTP 入口。
 """
 import hashlib
 import io
@@ -16,6 +16,7 @@ import stat
 import tempfile
 import zipfile
 import zlib
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import config as cfg
@@ -31,10 +32,29 @@ IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 SUBJECTS = ("数学", "语文", "英语", "物理", "化学", "生物", "历史", "地理",
             "道德与法治", "科学", "思想政治")
 EXAM_TYPES = ("高考", "中考", "模拟考试", "期中考试", "期末考试", "月考", "学业水平考试", "竞赛")
+PAPER_EDIT_FIELDS = ("title", "subject", "year", "exam_type", "description", "exam_date", "full_score")
+QUESTION_EDIT_FIELDS = ("source_no", "stem", "answer", "solution", "method", "hint", "tags", "difficulty")
+IMAGE_FIELDS = ("stem_images", "answer_images")
+MAX_EDIT_IMAGES = 20
+MAX_EDIT_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 class PackageError(ValueError):
     """可直接显示给导入者的格式/安全错误。"""
+
+
+class EditConflict(ValueError):
+    """编辑版本已过期，不能静默覆盖其他教师的修改。"""
+
+
+def _require_editor(db, user_id):
+    if not db.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('admin','teacher')",
+                      (user_id,)).fetchone():
+        raise PackageError("只有启用的管理员或教师可以维护系统题库")
+
+
+def can_read_source(user, paper):
+    return user["role"] == "admin" or (user["role"] == "teacher" and user["id"] == paper["imported_by"])
 
 
 @dataclass(frozen=True)
@@ -54,6 +74,10 @@ def _text(value, label, *, required=False, limit=10000):
         value = ""
     if not isinstance(value, str) or len(value) > limit or "\x00" in value:
         raise PackageError(f"{label}必须是长度不超过 {limit} 的文字")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise PackageError(f"{label}包含无效的文字编码") from None
     value = value.strip()
     if required and not value:
         raise PackageError(f"缺少{label}")
@@ -364,8 +388,7 @@ def import_package(db, upload_dir, package, *, package_name, imported_by, metada
     """
     if db.in_transaction:
         raise RuntimeError("系统题库导入前必须先提交已有事务")
-    if not db.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role='admin'", (imported_by,)).fetchone():
-        raise PackageError("只有启用的管理员可以导入系统题库")
+    _require_editor(db, imported_by)
     if not isinstance(package_name, str) or not package_name.lower().endswith(".zip"):
         raise PackageError("系统题库只允许从 ZIP 试卷包导入")
     package_name = _text(package_name.replace("\\", "/").rsplit("/", 1)[-1], "ZIP 文件名", required=True, limit=200)
@@ -396,7 +419,9 @@ def import_package(db, upload_dir, package, *, package_name, imported_by, metada
             os.makedirs(root, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".import_", dir=root) as staging:
                 hashes = {asset["name"]: _copy_asset(archive, asset, staging, max_extract_bytes) for asset in assets}
-                # 原始 ZIP 仅供管理员追溯；AI 历史/载荷等未被引用的内容不解压、不计费。
+                for asset in assets:
+                    asset["sha256"] = hashes[asset["name"]]
+                # 原始 ZIP 仅供管理员及导入者追溯；私有 AI 内容不解压、不计费。
                 source.seek(0)
                 with open(os.path.join(staging, "source.zip"), "xb") as target:
                     _copy_and_hash(source, target, limit=max_package_bytes)
@@ -415,19 +440,20 @@ def _save_import(db, root, staging, exam, questions, assets, pdfs,
     try:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute("SELECT id,question_count FROM system_bank_papers "
-                              "WHERE package_sha256=? OR content_hash=?", (package_hash, content_hash)).fetchone()
+                              "WHERE package_sha256=? OR content_hash=? OR source_content_hash=?",
+                              (package_hash, content_hash, content_hash)).fetchone()
         if existing:
             db.rollback()
             return ImportResult(existing[0], existing[1], True)
         values = dict(exam, **pdfs, question_count=len(questions), storage_key=storage_key,
-                      assets_json=_json([{key: asset[key] for key in ("name", "kind")} for asset in assets]),
+                      assets_json=_json([{key: asset[key] for key in ("name", "kind", "sha256")} for asset in assets]),
                       package_name=package_name, package_sha256=package_hash,
-                      content_hash=content_hash, imported_by=imported_by)
+                      content_hash=content_hash, source_content_hash=content_hash, imported_by=imported_by)
         cursor = db.execute(
             "INSERT INTO system_bank_papers(title,subject,year,exam_type,description,exam_date,full_score,"
-            "question_count,storage_key,exam_pdf,answer_pdf,assets_json,package_name,package_sha256,content_hash,imported_by) "
+            "question_count,storage_key,exam_pdf,answer_pdf,assets_json,package_name,package_sha256,content_hash,source_content_hash,imported_by) "
             "VALUES(:title,:subject,:year,:exam_type,:description,:exam_date,:full_score,:question_count,"
-            ":storage_key,:exam_pdf,:answer_pdf,:assets_json,:package_name,:package_sha256,:content_hash,:imported_by)", values)
+            ":storage_key,:exam_pdf,:answer_pdf,:assets_json,:package_name,:package_sha256,:content_hash,:source_content_hash,:imported_by)", values)
         paper_id = cursor.lastrowid
         for item in questions:
             q = item["data"]
@@ -467,6 +493,193 @@ def _question_view(row):
 def get_question(db, question_id):
     row = db.execute("SELECT * FROM system_bank_questions WHERE id=?", (question_id,)).fetchone()
     return _question_view(row) if row else None
+
+
+def _check_edit_version(paper, expected_version):
+    if not isinstance(expected_version, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_version):
+        raise PackageError("缺少有效的编辑版本，请重新打开编辑页面")
+    if paper is None or paper["content_hash"] != expected_version:
+        raise EditConflict("试卷已被其他人修改，请重新载入最新内容后再保存；本次修改尚未写入")
+
+
+def _editable_questions(db, paper_id):
+    rows = db.execute("SELECT * FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (paper_id,)).fetchall()
+    categories = {(row["question_id"], row["part_key"], row["tag"]): row["category"] for row in db.execute(
+        "SELECT t.* FROM system_bank_question_tags t JOIN system_bank_questions q ON q.id=t.question_id WHERE q.paper_id=?",
+        (paper_id,))}
+    data = []
+    for row in rows:
+        question = json.loads(row["question_json"])
+        for part in walk_parts(question):
+            part["tags"] = [{"tag": tag, "category": categories.get((row["id"], part["key"], tag), "")}
+                            for tag in part.get("tags") or []]
+        data.append(question)
+    return rows, data
+
+
+def _material_assets(paper, upload_dir):
+    if not re.fullmatch(r"paper_[0-9a-f]{32}", paper["storage_key"]):
+        raise PackageError("题库附件目录无效")
+    directory = os.path.abspath(os.path.join(upload_dir, "system_bank", paper["storage_key"]))
+    if not os.path.isdir(directory) or os.path.islink(directory):
+        raise PackageError("题库附件目录不存在或无效")
+    directory = os.path.realpath(directory)
+    assets = json.loads(paper["assets_json"])
+    hashes = {}
+    for asset in assets:
+        name = _safe_member(asset["name"])
+        if "/" in name or asset["kind"] not in ("image", "exam_pdf", "answer_pdf"):
+            raise PackageError("题库附件清单无效")
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path) or os.path.realpath(path) != path:
+            raise PackageError(f"题库附件不存在或路径无效：{name}")
+        digest = asset.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            # 兼容早期包：只在首次编辑时补入摘要，GET 不写数据。
+            with open(path, "rb") as source:
+                digest = _copy_and_hash(source, limit=cfg.get("SYSTEM_BANK_MAX_EXTRACT_MB") * 1024 * 1024)
+            asset["sha256"] = digest
+        hashes[name] = digest
+    return directory, assets, hashes
+
+
+def _apply_question_changes(question, changes):
+    parts = {part["key"]: part for part in walk_parts(question)}
+    if not isinstance(changes, dict) or not set(changes).issubset(parts):
+        raise PackageError("修改只能针对当前母题及其已有小问")
+    for key, values in changes.items():
+        part = parts[key]
+        if not isinstance(values, dict) or not set(values).issubset((*QUESTION_EDIT_FIELDS, *IMAGE_FIELDS)):
+            raise PackageError("不能新增题目、修改题目 key 或改变小问结构")
+        for field, value in values.items():
+            if field in IMAGE_FIELDS:
+                if not isinstance(value, list) or any(not isinstance(name, str) or name not in part[field] for name in value):
+                    raise PackageError("保留的附图必须来自当前题目，不能填写外部文件路径")
+                part[field] = list(dict.fromkeys(value))
+            elif field == "tags":
+                old = dict(_tags(part.get("tags")))
+                part[field] = [{"tag": tag, "category": category or old.get(tag, "")}
+                               for tag, category in _tags(value)]
+            elif field == "source_no":
+                part[field] = _text(value, "题号", required=True, limit=120)
+            else:
+                part[field] = value
+    return parts
+
+
+def _prepare_edit_images(parts, uploads, staging):
+    if not isinstance(uploads, dict) or not set(uploads).issubset(parts):
+        raise PackageError("附图只能上传到当前母题及其已有小问")
+    assets, total_size = [], 0
+    for key, fields in uploads.items():
+        if not isinstance(fields, dict) or not set(fields).issubset(IMAGE_FIELDS):
+            raise PackageError("附图位置无效")
+        for field, files in fields.items():
+            if not isinstance(files, (list, tuple)):
+                raise PackageError("附图上传格式无效")
+            for file in files:
+                filename = getattr(file, "filename", None)
+                if not isinstance(filename, str) or "." not in filename or filename.rsplit(".", 1)[-1].lower() not in IMAGE_EXTENSIONS:
+                    raise PackageError("题目附图只支持 PNG / JPEG / WebP，试卷仍须从 ZIP 导入")
+                if len(assets) >= MAX_EDIT_IMAGES:
+                    raise PackageError(f"一次编辑最多上传 {MAX_EDIT_IMAGES} 张附图")
+                ext = filename.rsplit(".", 1)[-1].lower()
+                file.stream.seek(0, os.SEEK_END)
+                size = file.stream.tell()
+                total_size += size
+                if size > MAX_EDIT_IMAGE_BYTES or total_size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
+                    raise PackageError("单张附图不能超过 5MB，上传总量也不能超过常规附件限制")
+                file.stream.seek(0)
+                head = file.stream.read(16)
+                if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or (ext == "webp" and head[8:12] != b"WEBP"):
+                    raise PackageError("附图内容与文件类型不符")
+                file.stream.seek(0)
+                name = f"image_edit_{secrets.token_hex(16)}.{ext}"
+                with open(os.path.join(staging, name), "xb") as target:
+                    digest = _copy_and_hash(file.stream, target, limit=MAX_EDIT_IMAGE_BYTES)
+                assets.append({"name": name, "kind": "image", "sha256": digest})
+                parts[key][field].append(name)
+    return assets
+
+
+def edit_paper(db, upload_dir, paper_id, changes, *, edited_by, expected_version):
+    """编辑试卷信息；全局教师可编辑，保留原始 ZIP 和全部母题 ID。"""
+    if not isinstance(changes, dict) or not set(changes).issubset(PAPER_EDIT_FIELDS):
+        raise PackageError("试卷信息包含不可编辑的字段")
+    return _edit_material(db, upload_dir, paper_id, changes, edited_by, expected_version)
+
+
+def edit_question(db, upload_dir, question_id, changes, *, edited_by, expected_version, uploads=None):
+    """编辑一整道母题及其已有小问，原地更新索引/标签，绝不重建学生收录。"""
+    row = db.execute("SELECT paper_id FROM system_bank_questions WHERE id=?", (question_id,)).fetchone()
+    if row is None:
+        raise LookupError("母题不存在")
+    return _edit_material(db, upload_dir, row["paper_id"], {}, edited_by, expected_version,
+                          question_id=question_id, changes=changes, uploads=uploads or {})
+
+
+def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expected_version,
+                   *, question_id=None, changes=None, uploads=None):
+    if db.in_transaction:
+        raise RuntimeError("系统题库编辑前必须先提交已有事务")
+    _require_editor(db, edited_by)
+    paper = get_paper(db, paper_id)
+    if paper is None:
+        raise LookupError("试卷不存在")
+    _check_edit_version(paper, expected_version)
+    exam = _metadata(dict(paper, **metadata_changes), {})
+    rows, questions = _editable_questions(db, paper_id)
+    directory, assets, hashes = _material_assets(paper, upload_dir)
+    target_index, parts = None, {}
+    if question_id is not None:
+        target_index = next((i for i, row in enumerate(rows) if row["id"] == question_id), None)
+        if target_index is None:
+            raise LookupError("母题不存在")
+        parts = _apply_question_changes(questions[target_index], changes)
+    context = (tempfile.TemporaryDirectory(prefix=".edit_", dir=os.path.dirname(directory))
+               if uploads else nullcontext(None))
+    with context as staging:
+        new_assets = _prepare_edit_images(parts, uploads, staging) if uploads else []
+        assets.extend(new_assets)
+        hashes.update({asset["name"]: asset["sha256"] for asset in new_assets})
+        normalized = _questions(questions)
+        content_hash = _content_hash(exam, normalized, hashes)
+        moved = []
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            _require_editor(db, edited_by)
+            _check_edit_version(get_paper(db, paper_id), expected_version)
+            if db.execute("SELECT 1 FROM system_bank_papers WHERE id<>? AND "
+                          "(content_hash=? OR source_content_hash=?)", (paper_id, content_hash, content_hash)).fetchone():
+                raise PackageError("修改后的试卷与题库已有资料重复，未保存本次修改")
+            if target_index is not None:
+                item = normalized[target_index]
+                q = item["data"]
+                db.execute("UPDATE system_bank_questions SET question_no=?,stem=?,answer=?,question_json=?,"
+                           "difficulty=?,difficulty_source=?,search_text=?,updated_at=CURRENT_TIMESTAMP "
+                           "WHERE id=? AND paper_id=?",
+                           (q["source_no"], q["stem"], q["answer"], _json(q), item["difficulty"],
+                            item["difficulty_source"], item["search_text"], question_id, paper_id))
+                db.execute("DELETE FROM system_bank_question_tags WHERE question_id=?", (question_id,))
+                db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
+                               [(question_id, *tag) for tag in item["tag_rows"]])
+            db.execute("UPDATE system_bank_papers SET title=:title,subject=:subject,year=:year,exam_type=:exam_type,"
+                       "description=:description,exam_date=:exam_date,full_score=:full_score,assets_json=:assets_json,"
+                       "content_hash=:content_hash,updated_at=CURRENT_TIMESTAMP WHERE id=:id",
+                       dict(exam, assets_json=_json(assets), content_hash=content_hash, id=paper_id))
+            for asset in new_assets:
+                path = os.path.join(directory, asset["name"])
+                if os.path.lexists(path):
+                    raise FileExistsError("题库附图名称冲突")
+                os.rename(os.path.join(staging, asset["name"]), path)
+                moved.append(path)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            for path in moved:
+                os.remove(path)
+            raise
+    return get_paper(db, paper_id)
 
 
 def _paginate(db, table_sql, params, *, order, page, per_page, select="*"):
