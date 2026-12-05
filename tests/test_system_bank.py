@@ -403,7 +403,7 @@ def test_http_import_and_teacher_editing_pages(bank_app, manifest, client_for, r
     assert "SBQ-000001" in html and "SBQ-000002" in html
     assert "串联电路" in html and "最高小问难度" in html
     assert "下载原始 ZIP" not in html and "导入 ZIP 试卷" not in html
-    assert "编辑试卷信息" in html and "编辑母题" in html
+    assert "编辑试卷信息" in html and "编辑本题" in html
     with bank_app.app_context():
         qid = a.get_db().execute("SELECT id FROM system_bank_questions ORDER BY id LIMIT 1").fetchone()[0]
     assert teacher.get(route_url("system_bank_question", qid=qid)).status_code == 200
@@ -874,6 +874,40 @@ def test_question_editor_prefills_existing_content_and_saves_for_other_teachers(
     assert "通过表单修订" in teacher.get(response.location).get_data(as_text=True)
     source_url = route_url("system_bank_file", pid=paper["id"], filename="source.zip")
     assert teacher.get(source_url).status_code == 403  # editor does not become the ZIP owner
+
+
+def test_paper_preview_edits_inline_and_returns_to_same_page(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    paper, questions = paper_state(bank_app, result.paper_id)
+    target = questions[1]
+    teacher = client_for(6)
+    page_url = route_url("system_bank_paper", pid=result.paper_id)
+    html = teacher.get(page_url).get_data(as_text=True)
+    assert f'data-bank-editor-toggle="edit-{target["id"]}"' in html
+    assert 'name="return_to" value="paper"' in html
+    assert 'name="part_1_key" value="q1.1"' in html
+    assert 'id="exam-preview"' in html and "exam_workspace.js" in html
+    data = question_form(bank_app, target["id"], {"q1.2": {"stem": "整卷页直接修订"}})
+    data.update({"return_to": "paper", "return_page": "1"})
+    response = teacher.post(route_url("system_bank_question_edit", qid=target["id"]), data=data)
+    assert response.status_code == 302
+    assert response.location == page_url + "?page=1"
+    assert "整卷页直接修订" in teacher.get(response.location).get_data(as_text=True)
+
+
+def test_paper_inline_edit_conflict_reopens_editor_with_draft(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    old, questions = paper_state(bank_app, result.paper_id)
+    target = questions[1]
+    edit_paper(bank_app, result.paper_id, {"title": "另一教师最新标题"}, actor=2)
+    data = question_form(bank_app, target["id"], {"q1.1": {"stem": "整卷页未保存草稿"}}, version=old["content_hash"])
+    data.update({"return_to": "paper", "return_page": "1"})
+    response = client_for(6).post(route_url("system_bank_question_edit", qid=target["id"]), data=data)
+    assert response.status_code == 409
+    html = response.get_data(as_text=True)
+    assert "整卷页未保存草稿" in html
+    assert 'aria-expanded="true"' in html
+    assert f'id="edit-{target["id"]}"' in html
 
 
 def test_paper_editor_saves_metadata_and_ignores_forged_importer(bank_app, manifest, client_for, route_url):

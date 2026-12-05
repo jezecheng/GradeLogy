@@ -8,7 +8,7 @@
   {% if not paper.question_count and not pipeline.active %}
   <form method="post" action="{{ url_for('system_bank_parse_retry', pid=paper.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}"><button type="submit">手动重试解构（调用 AI）</button></form>
   {% elif paper.question_count and not pipeline.active %}
-  <div class="bank-import-warning"><strong>停留点：</strong>请先逐题核对公共题干、小问和附图，用母题卡片的「编辑母题」修订。{% if not paper.generation_started %}如有漏题或分组错误，可在首次生成前调整解构结构。{% endif %}确认无误后再勾选需要生成的母题。</div>
+  <div class="bank-import-warning"><strong>停留点：</strong>请先逐题核对公共题干、小问和附图，用题目清单中的「编辑本题」就地修订。{% if not paper.generation_started %}如有漏题或分组错误，可在首次生成前调整解构结构。{% endif %}确认无误后再勾选需要生成的母题。</div>
   {% if not paper.generation_started %}<p class="bank-description"><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_structure_edit', pid=paper.id) }}">编辑解构结构（补漏 / 调整母题小问）</a></p>{% endif %}
   <form method="post" action="{{ url_for('system_bank_generate', pid=paper.id) }}" class="bank-generation-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}">

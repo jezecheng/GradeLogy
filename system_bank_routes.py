@@ -126,6 +126,26 @@ def register(registry, deps):
         workflow.link_operation(get_db(), reservation, operation)
         return operation
 
+    def render_paper(pid, page=None, status=200, **extra):
+        """整卷预览与页内编辑共用：每题附带表单 parts，保存后回跳同一页。"""
+        db = get_db()
+        paper = bank.get_paper(db, pid)
+        if paper is None:
+            abort(404)
+        if page is None:
+            page = request.args.get("page", 1, type=int) or 1
+        questions = bank.paper_questions(db, pid, page=page)
+        for row in questions["rows"]:
+            row["edit_parts"] = _editor_parts(row)
+        pipeline = workflow.status_data(db, paper)
+        context = dict(
+            paper=paper, questions=questions, pipeline=pipeline, can_edit=not pipeline["active"],
+            can_read_source=bank.can_read_source(g.user, paper),
+            selection_items=db.execute("SELECT id,question_no,stem FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (pid,)).fetchall(),
+            return_page=questions["page"], max_upload_mb=cfg.get("MAX_UPLOAD_MB"))
+        context.update(extra)
+        return render_template("system_bank_paper.html", **context), status
+
     @registry.route("/system-bank")
     @role_required("admin", "teacher")
     def system_bank():
@@ -360,14 +380,7 @@ def register(registry, deps):
     @registry.route("/system-bank/papers/<oid:pid>")
     @role_required("admin", "teacher")
     def system_bank_paper(pid):
-        db = get_db()
-        paper = bank.get_paper(db, pid)
-        if paper is None:
-            abort(404)
-        questions = bank.paper_questions(db, pid, page=request.args.get("page", 1, type=int) or 1)
-        return render_template("system_bank_paper.html", paper=paper, questions=questions,
-                               can_read_source=bank.can_read_source(g.user, paper), pipeline=workflow.status_data(db, paper),
-                               selection_items=db.execute("SELECT id,question_no,stem FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (pid,)).fetchall())
+        return render_paper(pid)
 
     @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")
@@ -427,6 +440,8 @@ def register(registry, deps):
         except bank.EditConflict as exc:
             abort(409, description=str(exc))
         version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
+        return_to = request.form.get("return_to", "")
+        return_page = request.form.get("return_page", type=int) or (question["ordinal"] - 1) // 20 + 1
         error, status = "", 200
         if request.method == "POST":
             try:
@@ -445,10 +460,16 @@ def register(registry, deps):
             else:
                 log.info("系统题库母题编辑 user=%s question=%s", g.user["id"], qid)
                 flash("母题与小问已保存，标签和难度索引已更新")
+                if return_to == "paper":
+                    return redirect(url_for("system_bank_paper", pid=paper["id"], page=return_page))
                 return redirect(url_for("system_bank_question", qid=qid))
+        parts = _editor_parts(question, request.form if request.method == "POST" else None)
+        if request.method == "POST" and return_to == "paper":
+            return render_paper(paper["id"], page=return_page, status=status, open_editor=question["id"],
+                                edit_error=error, edit_error_parts=parts, edit_status=status)
         return render_template("system_bank_question_edit.html", paper=paper, question=question, version=version,
-                               parts=_editor_parts(question, request.form if request.method == "POST" else None),
-                               error=error, status=status, max_upload_mb=cfg.get("MAX_UPLOAD_MB")), status
+                               parts=parts, error=error, status=status, max_upload_mb=cfg.get("MAX_UPLOAD_MB"),
+                               return_to=return_to, return_page=return_page), status
 
     @registry.route("/system-bank/papers/<oid:pid>/files/<filename>")
     @role_required("admin", "teacher")
