@@ -11,9 +11,9 @@
 <div class="card">
   <h2>新建账号（{{ created|length }}）</h2>
   <table>
-    <tr><th>#</th><th>姓名</th><th>用户名</th></tr>
+    <tr><th>#</th><th>姓名</th><th>用户名</th><th>学籍号</th></tr>
     {% for c in created %}
-    <tr><td class="muted">{{ loop.index }}</td><td>{{ c.name }}</td><td><strong>{{ c.username }}</strong></td></tr>
+    <tr><td class="muted">{{ loop.index }}</td><td>{{ c.name }}</td><td><strong>{{ c.username }}</strong></td><td class="muted">{{ c.student_no or '—' }}</td></tr>
     {% endfor %}
   </table>
 </div>

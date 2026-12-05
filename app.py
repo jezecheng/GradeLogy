@@ -1307,7 +1307,11 @@ def _unique_username(db, base, used):
 @_routes.route("/admin/users/import", methods=["POST"])
 @role_required("admin")
 def admin_users_import():
-    """批量建号：CSV 单列姓名，按拼音自动生成用户名。"""
+    """批量建号：支持两种 CSV 格式。
+
+    1) 三列表头：用户名,姓名,学籍号 — 直接使用给定用户名和学籍号
+    2) 单列姓名：按拼音自动生成用户名（兼容旧用法）
+    """
     role = request.form.get("role", "student")
     if role not in ("teacher", "student"):
         flash("批量导入只支持老师或学生账号")
@@ -1324,29 +1328,41 @@ def admin_users_import():
         flash("文件超过 1MB，请拆分后再导入")
         return redirect(url_for("admin_users"))
     try:
-        names, errors = roster.parse_name_csv(raw)
+        # 优先尝试三列格式（含用户名/学籍号）
+        rows, parse_errors = roster.parse_csv(raw)
+        if not rows:
+            # 回退：单列姓名模式
+            names, name_errors = roster.parse_name_csv(raw)
+            parse_errors = list(parse_errors) + list(name_errors)
+            rows = [{"username": None, "name": n, "student_no": ""} for n in names]
     except ValueError as e:
         flash(str(e))
         return redirect(url_for("admin_users"))
-    if not names:
-        flash("没有可导入的姓名：" + ("；".join(errors[:3]) if errors else "文件为空"))
+    if not rows:
+        flash("没有可导入的行：" + ("；".join(parse_errors[:3]) if parse_errors else "文件为空"))
         return redirect(url_for("admin_users"))
 
     db = get_db()
     used, created = set(), []
     password = "123456"
-    for name in names:
-        base = roster.username_from_name(name) or "user"
-        username = _unique_username(db, base, used)
+    for r in rows:
+        name = r["name"]
+        if r["username"]:
+            username = r["username"]
+        else:
+            base = roster.username_from_name(name) or "user"
+            username = _unique_username(db, base, used)
+        student_no = r.get("student_no") or ""
         db.execute("INSERT INTO users(username,password_hash,display_name,role,"
-                   "must_change_password) VALUES(?,?,?,?,1)",
-                   (username, generate_password_hash(password), name, role))
-        created.append({"name": name, "username": username})
+                   "student_no,must_change_password) VALUES(?,?,?,?,?,1)",
+                   (username, generate_password_hash(password), name, role, student_no))
+        used.add(username.lower())
+        created.append({"name": name, "username": username, "student_no": student_no})
     db.commit()
     log.info("批量建号 operator=%s#%s role=%s count=%s",
              g.user["username"], g.user["id"], role, len(created))
     return render_template("admin_users_import_result.html", created=created,
-                           errors=errors, role=role, password=password)
+                           errors=parse_errors, role=role, password=password)
 
 
 
