@@ -30,17 +30,13 @@ def app():
     
     with main_app.app.app_context():
         import db
-        db.init_db(db_path)
+        db.init_db()  # db_path 已通过 app.config['DB_PATH'] 注入；upload_migrator=None 跳过
+        # init_db 会自动创建 admin 用户，这里只补 teacher 和 student
         
         # 创建测试用户
-        conn = db.get_db(db_path)
+        conn = db.get_db()
         from werkzeug.security import generate_password_hash
         
-        # 管理员
-        conn.execute(
-            "INSERT INTO users(username, password_hash, role, display_name, active) VALUES(?,?,?,?,?)",
-            ("admin", generate_password_hash("admin123"), "admin", "管理员", 1)
-        )
         # 教师
         conn.execute(
             "INSERT INTO users(username, password_hash, role, display_name, active) VALUES(?,?,?,?,?)",
@@ -54,8 +50,8 @@ def app():
         
         # 创建测试课程
         conn.execute(
-            "INSERT INTO courses(name, description) VALUES(?,?)",
-            ("测试课程", "用于测试的课程")
+            "INSERT INTO courses(name, subject, description, teacher_id) VALUES(?,?,?,?)",
+            ("测试课程", "物理", "用于测试的课程", 2)  # teacher_id=2（admin=1, teacher=2, student=3）
         )
         course_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         
@@ -98,13 +94,6 @@ def app():
             "UPDATE exams SET scope_candidates=?, scope_selected=?, parse_status='done' WHERE id=?",
             (json.dumps(questions), json.dumps(["1", "2"]), exam_id)
         )
-        
-        # 创建默认提示词
-        for kind in ('grade', 'report', 'tag_horizontal', 'tag_vertical'):
-            conn.execute(
-                "INSERT INTO prompts(teacher_id, kind, name, content, is_default) VALUES(?,?,?,?,?)",
-                (None, kind, f"默认{kind}提示词", f"这是默认的{kind}提示词内容", 1)
-            )
         
         conn.commit()
     
