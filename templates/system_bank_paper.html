@@ -111,6 +111,19 @@
   <p class="muted small">题库更新于 {{ paper.updated_at|localtime }}。所有教师可编辑，SBQ 索引保持不变；PDF 与原始 ZIP 为导入时资料，不包含后续题库编辑。</p>
 </section>
 
+{% if g.user.role == 'admin' %}
+<section class="card" aria-labelledby="delete-paper-title">
+  <h2 id="delete-paper-title" class="danger-text">危险操作：删除整卷</h2>
+  <p>此操作不可撤销，将删除这份共享试卷、全部母题和小问、题目标签、学生在题库中的收录及该卷附件（包括原始 ZIP）。不会删除课程考试、批改记录或 AI 用量历史。正在解构或生成资料的试卷不能删除。</p>
+  <form method="post" action="{{ url_for('system_bank_paper_delete', pid=paper.id) }}" autocomplete="off">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label for="confirm-delete-paper-title">输入完整试卷标题确认：<strong>{{ paper.title }}</strong></label>
+    <input id="confirm-delete-paper-title" name="confirm_title" type="text" maxlength="200" required>
+    <button class="danger" type="submit">永久删除整卷</button>
+  </form>
+</section>
+{% endif %}
+
 {% if paper.source_type == 'pdf' %}{% include '_system_bank_pipeline.html' %}{% endif %}
 
 <div class="card">
@@ -199,19 +212,6 @@
 </div>
 
 {% if questions.pages > 1 %}<nav class="bank-pagination" aria-label="母题分页">{% if questions.page > 1 %}<a href="{{ url_for('system_bank_paper', pid=paper.id, page=questions.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ questions.page }} / {{ questions.pages }} 页</span>{% if questions.page < questions.pages %}<a href="{{ url_for('system_bank_paper', pid=paper.id, page=questions.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
-
-{% if g.user.role == 'admin' %}
-<section class="card" aria-labelledby="delete-paper-title">
-  <h2 id="delete-paper-title" class="danger-text">危险操作：删除整卷</h2>
-  <p>此操作不可撤销，将删除这份共享试卷、全部母题和小问、题目标签、学生在题库中的收录及该卷附件（包括原始 ZIP）。不会删除课程考试、批改记录或 AI 用量历史。正在解构或生成资料的试卷不能删除。</p>
-  <form method="post" action="{{ url_for('system_bank_paper_delete', pid=paper.id) }}" autocomplete="off">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label for="confirm-delete-paper-title">输入完整试卷标题确认：<strong>{{ paper.title }}</strong></label>
-    <input id="confirm-delete-paper-title" name="confirm_title" type="text" maxlength="200" required>
-    <button class="danger" type="submit">永久删除整卷</button>
-  </form>
-</section>
-{% endif %}
 
 {% include "_system_bank_preview.html" %}
 {% endblock %}
