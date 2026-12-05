@@ -69,9 +69,11 @@
 
 ### 系统题库（独立资源链路）
 
-`教师/管理员 ZIP 导入 → 科目/年份/考试性质 → 母题索引 → 教师共享编辑/浏览/试卷搜索`
+`教师/管理员 ZIP 导入 / 单试卷 PDF → 解构与配图 → 人工停留点 → 手动选择母题生成 → 分类/母题索引`
 
-系统题库使用 `system_bank_papers`、`system_bank_questions`、`system_bank_question_tags`，不创建课程考试或讲次批改记录，不调用 AI。教师共享编辑原地更新内容、标签与难度，保留母题 ID、小问 key 和个人复习状态；`source_content_hash` 保留导入来源，`content_hash` 校验当前编辑版本，旧表单冲突时拒绝覆盖。附件保存在 `uploads/system_bank/`，编辑附图与数据库同次提交；原始 PDF/ZIP 不回写编辑，仅管理员及原导入者可下载可能含私有 AI 历史的 ZIP。
+系统题库使用 `system_bank_papers`、`system_bank_questions`、`system_bank_question_tags`，不创建课程考试或讲次批改记录。ZIP 离线导入；`system_bank_workflow.py` 的 PDF 解构复用考试 OCR/配图，但不复用其自动串联分析：结束后持久化为人工核对点，后续仅显式确认并选择的母题入队，一次调用覆盖其全部小问。`bank_deconstruct` / `bank_generate` 独立记录 AI 用量，未知/低信心不假定可靠，保存为待核对建议。`workflow_token` 与版本防旧任务写回，取消/重启不自动再次生成。
+
+教师编辑/生成更新原有母题 ID、标签与难度，保留个人复习状态；首次生成前的结构编辑保留同 key 母题 ID，已有学生收录时拒绝结构性调整。`source_content_hash` 保留来源，`content_hash` 校验当前编辑版本。附件与数据库同次提交，原始 PDF/ZIP 不回写；当前资料 ZIP 只导出公开资料，原始私有 ZIP 仍仅管理员及导入者可读。
 
 学生检索与选题入口尚未开放。内部检索服务按标签/难度返回完整母题；`student_bank_question_reviews` 及首次收录为待复习的内部服务已预留，但当前学生错题本仍只显示已发布讲次错/半对题。格式、数据表与权限见[系统题库说明](system-question-bank.md)。
 

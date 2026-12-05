@@ -33,6 +33,8 @@ AI_OPERATION_LABEL = {
     "exam_scope": "考试题目识别",
     "exam_analysis": "考试题目讲解与标签",
     "exam_grading": "考试答卷批改",
+    "bank_deconstruct": "系统题库试卷解构",
+    "bank_generate": "系统题库资料生成",
     "question_tagging": "知识点标注",
     "tag_horizontal": "横向知识点分析",
     "tag_vertical": "纵向知识点分析",
@@ -49,7 +51,7 @@ AI_OPERATION_LABEL = {
     "connection_test": "接口连接测试",
     "model_sync": "模型清单同步",
 }
-AI_STATUS_LABEL = {"queued": "排队中", "running": "进行中", "success": "成功", "failed": "失败", "interrupted": "已中断"}
+AI_STATUS_LABEL = {"queued": "排队中", "running": "进行中", "success": "成功", "failed": "失败", "interrupted": "已中断", "canceled": "已取消"}
 
 
 def _now_in_peak():

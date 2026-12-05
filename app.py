@@ -6117,7 +6117,7 @@ def grading_queue():
     （供弹窗展示历史）。"""
     db = get_db()
     rows = db.execute(
-        "SELECT o.id,o.operation_type,o.status,o.started_at,o.finished_at,o.error,"
+        "SELECT o.id,o.operation_type,o.status,o.started_at,o.finished_at,o.error,o.resource_key,"
         "o.course_id,COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,o.submission_id,o.material_id,"
         "COALESCE(u.display_name,'未知学生') AS student_name,"
         "COALESCE(l.title,'未知作业') AS lecture_title,"
@@ -6136,7 +6136,7 @@ def grading_queue():
     jobs = [_queue_job(r) for r in rows]
 
     _FINISHED_SQL = (
-        "SELECT o.id,o.operation_type,o.status,o.error,o.finished_at,o.course_id,"
+        "SELECT o.id,o.operation_type,o.status,o.error,o.finished_at,o.course_id,o.resource_key,"
         "COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,"
         "o.submission_id,o.material_id,"
         "COALESCE(u.display_name,'未知学生') AS student_name,"
@@ -6196,7 +6196,7 @@ def grading_queue_delete(op_id):
     """
     db = get_db()
     row = db.execute(
-        "SELECT id,status,teacher_id FROM ai_operations WHERE id=?", (op_id,)
+        "SELECT id,status,teacher_id,resource_key FROM ai_operations WHERE id=?", (op_id,)
     ).fetchone()
     if not row:
         return jsonify(ok=False, error="任务不存在"), 404
@@ -6209,6 +6209,8 @@ def grading_queue_delete(op_id):
             "UPDATE ai_operations SET status='canceled', finished_at=CURRENT_TIMESTAMP,"
             " error=COALESCE(error,'') || ' | 已由教师取消' WHERE id=?", (op_id,)
         )
+        from utilities.system_bank_workflow import cancel_operation
+        cancel_operation(db, op_id, row["resource_key"])
         db.commit()
         return jsonify(ok=True, canceled=True)
     else:
@@ -6235,7 +6237,15 @@ def _queue_job(r, finished=False):
     title = " · ".join(title_parts) or label
 
     url = ""
-    if r["lecture_id"]:
+    resource = r["resource_key"] if "resource_key" in r.keys() else ""
+    bank_match = re.fullmatch(r"system_bank:([0-9]+)", resource or "")
+    if bank_match:
+        pid = int(bank_match[1])
+        paper = get_db().execute("SELECT title FROM system_bank_papers WHERE id=?", (pid,)).fetchone()
+        if paper:
+            title = paper["title"]
+            url = url_for("system_bank_paper", pid=pid)
+    if not url and r["lecture_id"]:
         url = url_for("lecture_detail", hid=r["lecture_id"])
     elif op_type == "tag_vertical" and r["course_id"]:
         url = url_for("course_detail", cid=r["course_id"])
@@ -11797,7 +11807,7 @@ def _build_backup_zip(dest):
             for root, dirs, files in os.walk(_upload_dir()):
                 if os.path.normpath(root) == os.path.normpath(os.path.join(_upload_dir(), "system_bank")):
                     # 尚未提交的题库导入/编辑暂存区不进入整站备份。
-                    dirs[:] = [name for name in dirs if not name.startswith((".import_", ".edit_"))]
+                    dirs[:] = [name for name in dirs if not name.startswith((".import_", ".edit_", ".pipeline_"))]
                 for name in files:
                     full = os.path.join(root, name)
                     z.write(full, os.path.join("uploads", os.path.relpath(full, _upload_dir())))
@@ -12301,6 +12311,15 @@ def _ai_route_deps():
     }
 
 
+def _bank_route_deps():
+    return {"role_required": role_required,
+            "ai_endpoint": lambda uid: _ai_endpoint(uid),
+            "offpeak": lambda uid: _offpeak_block_if_enabled(uid),
+            "submit_task": lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+            "finish_operation": lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+            "progress": lambda *args, **kwargs: _log_ai_progress(*args, **kwargs)}
+
+
 def create_app(config_overrides=None):
     """应用工厂：集中创建 Flask 实例，并挂载路由、请求钩子与模板扩展。"""
     app = Flask(__name__)
@@ -12347,7 +12366,7 @@ def create_app(config_overrides=None):
     routes = AppRoutes()
     routes._items = list(_routes._items)
     ai_routes.register(routes, _ai_route_deps())
-    system_bank_routes.register(routes, {"role_required": role_required})
+    system_bank_routes.register(routes, _bank_route_deps())
     routes.apply(app)
     _configure_queues(app)
 

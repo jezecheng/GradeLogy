@@ -4,8 +4,8 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
 {% block content %}
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
-<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a></nav>
-<div class="bank-heading"><h1>导入 ZIP 试卷</h1><p class="muted">只新增试卷，不覆盖现有母题。没有手动建题、直接上传 PDF 或 AI 生成入口。</p></div>
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a><a href="{{ url_for('system_bank_pdf_import') }}">只有试卷 PDF？使用单试卷导入口</a></nav>
+<div class="bank-heading"><h1>导入 ZIP 试卷</h1><p class="muted">本入口离线导入现有结构化资料，不覆盖已有编辑，也不调用 AI。只有 PDF 时请使用单试卷导入口。</p></div>
 <div class="bank-import-layout">
   <form class="card bank-import-form" method="post" enctype="multipart/form-data" action="{{ url_for('system_bank_import') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

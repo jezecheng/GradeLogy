@@ -6,6 +6,7 @@ app.py 只通过 get_db() 取连接，不再自己持有建表语句；
 """
 import logging
 import os
+import re
 import sqlite3
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS exam_publications(
   include_solutions INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_exam_publications_exam ON exam_publications(exam_id);
--- 系统题库独立于课程考试；试卷只从 ZIP 新增，管理员/教师可编辑已入库内容。
+-- 系统题库独立于课程考试；支持 ZIP 和有人工停留点的单试卷 PDF 导入。
 CREATE TABLE IF NOT EXISTS system_bank_papers(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
@@ -107,8 +108,8 @@ CREATE TABLE IF NOT EXISTS system_bank_papers(
   description TEXT NOT NULL DEFAULT '',
   exam_date TEXT NOT NULL DEFAULT '',
   full_score REAL NOT NULL DEFAULT 100 CHECK(full_score >= 0),
-  question_count INTEGER NOT NULL CHECK(question_count > 0),
-  source_type TEXT NOT NULL DEFAULT 'zip' CHECK(source_type='zip'),
+  question_count INTEGER NOT NULL CHECK(question_count >= 0),
+  source_type TEXT NOT NULL DEFAULT 'zip' CHECK(source_type IN ('zip','pdf')),
   storage_key TEXT NOT NULL UNIQUE,
   exam_pdf TEXT NOT NULL DEFAULT '',
   answer_pdf TEXT NOT NULL DEFAULT '',
@@ -117,6 +118,13 @@ CREATE TABLE IF NOT EXISTS system_bank_papers(
   package_sha256 TEXT NOT NULL UNIQUE,
   content_hash TEXT NOT NULL UNIQUE,
   source_content_hash TEXT NOT NULL DEFAULT '',
+  workflow_status TEXT NOT NULL DEFAULT 'ready',
+  workflow_token TEXT NOT NULL DEFAULT '',
+  workflow_error TEXT NOT NULL DEFAULT '',
+  workflow_operation_id INTEGER NOT NULL DEFAULT 0,
+  workflow_selected TEXT NOT NULL DEFAULT '[]',
+  generation_started INTEGER NOT NULL DEFAULT 0,
+  pdf_pages INTEGER NOT NULL DEFAULT 0,
   imported_by INTEGER NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -623,6 +631,32 @@ def database_path():
     return current_app.config.get("DB_PATH", DB_PATH) if has_app_context() else DB_PATH
 
 
+def _migrate_bank_pdf_schema(con):
+    """放宽旧 ZIP-only CHECK；同名父表、原 ID 与所有子表引用保持不变。"""
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE name='system_bank_papers'").fetchone()[0]
+    compact = re.sub(r"\s+", "", sql).lower()
+    if "check(source_type='zip')" not in compact and "check(question_count>0)" not in compact:
+        return
+    ddl = re.search(r"CREATE TABLE IF NOT EXISTS system_bank_papers\((.*?)\);", SCHEMA, re.S).group(1)
+    old_cols = [row[1] for row in con.execute("PRAGMA table_info(system_bank_papers)")]
+    known = set(re.findall(r"^\s+(\w+)\s+", ddl, re.M))
+    if set(old_cols) - known:
+        raise RuntimeError("系统题库包含未知字段，已保留原表；请先核对数据库迁移")
+    con.execute("SAVEPOINT bank_pdf_schema")
+    try:
+        con.execute(f"CREATE TABLE system_bank_papers_pdf_migration({ddl})")
+        columns = ",".join(f'"{name}"' for name in old_cols)
+        con.execute(f"INSERT INTO system_bank_papers_pdf_migration({columns}) SELECT {columns} FROM system_bank_papers")
+        con.execute("DROP TABLE system_bank_papers")
+        con.execute("ALTER TABLE system_bank_papers_pdf_migration RENAME TO system_bank_papers")
+        con.execute("CREATE INDEX idx_system_bank_tree ON system_bank_papers(subject,year,exam_type)")
+        con.execute("RELEASE bank_pdf_schema")
+    except BaseException:
+        con.execute("ROLLBACK TO bank_pdf_schema")
+        con.execute("RELEASE bank_pdf_schema")
+        raise
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -650,11 +684,21 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    _migrate_bank_pdf_schema(con)
     # 系统题库可编辑后，原始导入摘要与当前版本分开；旧索引与学生收录不重建。
     bank_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_papers)")}
     if "source_content_hash" not in bank_cols:
         con.execute("ALTER TABLE system_bank_papers ADD COLUMN source_content_hash TEXT NOT NULL DEFAULT ''")
-    con.execute("UPDATE system_bank_papers SET source_content_hash=content_hash WHERE source_content_hash=''")
+    con.execute("UPDATE system_bank_papers SET source_content_hash=content_hash WHERE source_content_hash='' AND source_type='zip'")
+    for column, ddl in (("workflow_status", "TEXT NOT NULL DEFAULT 'ready'"),
+                        ("workflow_token", "TEXT NOT NULL DEFAULT ''"),
+                        ("workflow_error", "TEXT NOT NULL DEFAULT ''"),
+                        ("workflow_operation_id", "INTEGER NOT NULL DEFAULT 0"),
+                        ("workflow_selected", "TEXT NOT NULL DEFAULT '[]'"),
+                        ("generation_started", "INTEGER NOT NULL DEFAULT 0"),
+                        ("pdf_pages", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in {row[1] for row in con.execute("PRAGMA table_info(system_bank_papers)")}:
+            con.execute(f"ALTER TABLE system_bank_papers ADD COLUMN {column} {ddl}")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_bank_source_hash "
                 "ON system_bank_papers(source_content_hash) WHERE source_content_hash<>''")
     for table in ("system_bank_papers", "system_bank_questions"):
@@ -926,6 +970,11 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         except OSError:
             _log.exception("附件目录迁移失败，旧路径仍可用")
     if recover_interrupted:
+        # 题库始终停在人工步骤，重启不得自动再次收费或越过核对点。
+        con.execute("UPDATE system_bank_papers SET workflow_status=CASE "
+                    "WHEN workflow_status IN ('parse_queued','parsing') THEN 'parse_failed' ELSE 'generation_failed' END,"
+                    "workflow_error='服务重启，题库任务已中断；已保存内容保留，请手动重试',workflow_token='' "
+                    "WHERE workflow_status IN ('parse_queued','parsing','generation_queued','generating')")
         # 上次进程退出时未完成的操作标记失败；知识图谱随后由启动恢复自动续建
         con.execute("UPDATE ai_operations SET status='failed', error=?, "
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "

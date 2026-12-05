@@ -5,8 +5,8 @@
 {% block content %}
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <div class="page-heading bank-heading">
-  <div><h1>系统题库</h1><p class="muted">独立于课程的试卷资源库 · 仅通过 ZIP 导入 · 以母题建立索引</p></div>
-  <a class="bank-button" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a>
+  <div><h1>系统题库</h1><p class="muted">独立于课程 · ZIP 资料包 / 单试卷 PDF 导入 · 以母题建立索引</p></div>
+  <div class="bank-file-links"><a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a></div>
 </div>
 <div class="bank-stats" aria-label="题库概览">
   <span><strong>{{ stats.subjects }}</strong> 个科目</span>
@@ -47,11 +47,12 @@
     <article class="card bank-paper">
       <div class="bank-paper-head"><h3><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">{{ paper.title }}</a></h3><span class="bank-paper-count">{{ paper.question_count }} 道母题</span></div>
       <div class="bank-meta"><span>{{ paper.subject }}</span><span>{{ paper.year }} 年</span><span>{{ paper.exam_type }}</span>{% if paper.exam_date %}<span class="muted small">考试日期 {{ paper.exam_date }}</span>{% endif %}</div>
+      {% if paper.source_type == 'pdf' %}<p class="muted small">单试卷 PDF · {{ {'uploaded':'待解构','parse_queued':'解构排队中','parsing':'解构中','review':'解构完成，停留待核对','generation_queued':'资料生成排队中','generating':'生成中','parse_failed':'解构失败','generation_failed':'部分生成失败','ready':'资料生成结束'}.get(paper.workflow_status, paper.workflow_status) }}</p>{% endif %}
       {% if paper.description %}<p class="muted bank-description">{{ paper.description|truncate(200) }}</p>{% endif %}
       <div class="bank-paper-foot"><span class="muted small">导入于 {{ paper.created_at|localtime }}</span><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">浏览试卷与母题 →</a></div>
     </article>
     {% else %}
-    <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员和教师均可导入 ZIP 试卷包，所有教师共享浏览与编辑。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers %}<a class="bank-button" href="{{ url_for('system_bank_import') }}">导入第一份试卷</a>{% endif %}</div>
+    <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员和教师可从 ZIP 或单试卷 PDF 导入，所有教师共享浏览与编辑。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers %}<a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">导入第一份单试卷 PDF</a>{% endif %}</div>
     {% endfor %}
     {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="试卷分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ result.page }} / {{ result.pages }} 页</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
     <p class="muted small bank-future-note">已保留知识点标签和难度；学生检索、勾选加入个人待复习错题本将在后续开放。</p>

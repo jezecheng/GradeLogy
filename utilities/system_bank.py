@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """系统题库：安全 ZIP 导入、母题索引和后续学生检索/收录的数据底座。
 
-不依赖课程，也不调用 AI。试卷内容只通过 ZIP 新增，不原地覆盖母题 ID。
+不依赖课程；ZIP 离线导入，PDF/AI 工作流另见 system_bank_workflow。保留母题 ID。
 导入/编辑独占自己的事务；学生收录服务由调用方提交，当前没有学生 HTTP 入口。
 """
 import hashlib
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import config as cfg
 from utilities.uploads import MAGIC_HEADS
+from utilities.exam_analysis import confidence
 
 MANIFEST_VERSIONS = {"1.0", "1.1"}
 MAX_MANIFEST_BYTES = 5 * 1024 * 1024
@@ -33,7 +34,7 @@ SUBJECTS = ("数学", "语文", "英语", "物理", "化学", "生物", "历史"
             "道德与法治", "科学", "思想政治")
 EXAM_TYPES = ("高考", "中考", "模拟考试", "期中考试", "期末考试", "月考", "学业水平考试", "竞赛")
 PAPER_EDIT_FIELDS = ("title", "subject", "year", "exam_type", "description", "exam_date", "full_score")
-QUESTION_EDIT_FIELDS = ("source_no", "stem", "answer", "solution", "method", "hint", "tags", "difficulty")
+QUESTION_EDIT_FIELDS = ("source_no", "stem", "answer", "solution", "method", "hint", "tags", "difficulty", "needs_image")
 IMAGE_FIELDS = ("stem_images", "answer_images")
 MAX_EDIT_IMAGES = 20
 MAX_EDIT_IMAGE_BYTES = 5 * 1024 * 1024
@@ -485,6 +486,19 @@ def get_paper(db, paper_id):
 def _question_view(row):
     item = dict(row)
     item["data"] = json.loads(item["question_json"])
+    for part in walk_parts(item["data"]):
+        part["stem_confidence"] = confidence(part.get("stem_confidence"))
+        part["analysis_confidence"] = confidence(part.get("analysis_confidence"))
+        if not isinstance(part.get("ai_confidences"), dict):
+            part["ai_confidences"] = {}
+        else:
+            part["ai_confidences"] = {key: confidence(value) for key, value in part["ai_confidences"].items()}
+        if not isinstance(part.get("stem_image_meta"), dict):
+            part["stem_image_meta"] = {}
+        else:
+            part["stem_image_meta"]["confidence"] = confidence(part["stem_image_meta"].get("confidence"))
+        if not isinstance(part.get("analysis_status"), str):
+            part["analysis_status"] = ""
     item["index_code"] = f"SBQ-{item['id']:06d}"
     item["tags"] = sorted({tag for part in walk_parts(item["data"]) for tag in part.get("tags") or []})
     return item
@@ -500,6 +514,13 @@ def _check_edit_version(paper, expected_version):
         raise PackageError("缺少有效的编辑版本，请重新打开编辑页面")
     if paper is None or paper["content_hash"] != expected_version:
         raise EditConflict("试卷已被其他人修改，请重新载入最新内容后再保存；本次修改尚未写入")
+
+
+def ensure_editable(paper):
+    if paper.get("workflow_status") in ("parse_queued", "parsing", "generation_queued", "generating"):
+        raise EditConflict("题库后台任务正在处理，请等待停留点或任务完成后再编辑")
+    if paper["question_count"] == 0:
+        raise EditConflict("试卷尚未完成解构，请先完成题目识别")
 
 
 def _editable_questions(db, paper_id):
@@ -547,24 +568,57 @@ def _apply_question_changes(question, changes):
     parts = {part["key"]: part for part in walk_parts(question)}
     if not isinstance(changes, dict) or not set(changes).issubset(parts):
         raise PackageError("修改只能针对当前母题及其已有小问")
+    input_changed = False
     for key, values in changes.items():
         part = parts[key]
         if not isinstance(values, dict) or not set(values).issubset((*QUESTION_EDIT_FIELDS, *IMAGE_FIELDS)):
             raise PackageError("不能新增题目、修改题目 key 或改变小问结构")
         for field, value in values.items():
+            old_value = part.get(field)
             if field in IMAGE_FIELDS:
                 if not isinstance(value, list) or any(not isinstance(name, str) or name not in part[field] for name in value):
                     raise PackageError("保留的附图必须来自当前题目，不能填写外部文件路径")
                 part[field] = list(dict.fromkeys(value))
+                changed = part[field] != old_value
+                if changed:
+                    part[field[:-1] + "_meta"] = {"status": "manual"}
             elif field == "tags":
                 old = dict(_tags(part.get("tags")))
                 part[field] = [{"tag": tag, "category": category or old.get(tag, "")}
                                for tag, category in _tags(value)]
+                changed = list(old) != [tag for tag, _ in _tags(part[field])]
             elif field == "source_no":
                 part[field] = _text(value, "题号", required=True, limit=120)
-            else:
+                changed = part[field] != old_value
+            elif field == "difficulty":
+                part[field] = None if value in (None, "", 0, "0") and not isinstance(value, bool) else _number(value, "题目难度", 1, 5)
+                changed = part[field] != old_value
+            elif field == "needs_image":
+                if type(value) is not bool:
+                    raise PackageError("配图需求必须为 true 或 false")
                 part[field] = value
+                changed = part[field] != old_value
+            else:
+                part[field] = _text(value, "题目内容", limit=50000)
+                changed = part[field] != old_value
+            if changed and field in ("answer", "solution", "method", "tags", "difficulty"):
+                manual = part.get("manual_metadata_fields")
+                manual = manual if isinstance(manual, list) else []
+                part["manual_metadata_fields"] = list(dict.fromkeys([*manual, field]))
+            if changed and field in ("stem", "source_no"):
+                part["stem_confidence"] = None
+                part["stem_source"] = "manual"
+            input_changed |= changed and field in ("source_no", "stem", "answer", "needs_image", *IMAGE_FIELDS)
+    if input_changed:
+        invalidate_generated(question)
     return parts
+
+
+def invalidate_generated(question):
+    for part in walk_parts(question):
+        if part.get("generation_input_signature") or part.get("analysis_suggestion"):
+            part.update(analysis_status="stale", analysis_reason="题干、图或参考答案已修改，请手动重新生成",
+                        generation_input_signature="", analysis_reviewed=False)
 
 
 def _prepare_edit_images(parts, uploads, staging):
@@ -580,7 +634,7 @@ def _prepare_edit_images(parts, uploads, staging):
             for file in files:
                 filename = getattr(file, "filename", None)
                 if not isinstance(filename, str) or "." not in filename or filename.rsplit(".", 1)[-1].lower() not in IMAGE_EXTENSIONS:
-                    raise PackageError("题目附图只支持 PNG / JPEG / WebP，试卷仍须从 ZIP 导入")
+                    raise PackageError("题目附图只支持 PNG / JPEG / WebP；试卷请使用 ZIP 或单试卷 PDF 入口")
                 if len(assets) >= MAX_EDIT_IMAGES:
                     raise PackageError(f"一次编辑最多上传 {MAX_EDIT_IMAGES} 张附图")
                 ext = filename.rsplit(".", 1)[-1].lower()
@@ -599,6 +653,7 @@ def _prepare_edit_images(parts, uploads, staging):
                     digest = _copy_and_hash(file.stream, target, limit=MAX_EDIT_IMAGE_BYTES)
                 assets.append({"name": name, "kind": "image", "sha256": digest})
                 parts[key][field].append(name)
+                parts[key][field[:-1] + "_meta"] = {"status": "manual"}
     return assets
 
 
@@ -627,6 +682,7 @@ def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expect
     if paper is None:
         raise LookupError("试卷不存在")
     _check_edit_version(paper, expected_version)
+    ensure_editable(paper)
     exam = _metadata(dict(paper, **metadata_changes), {})
     rows, questions = _editable_questions(db, paper_id)
     directory, assets, hashes = _material_assets(paper, upload_dir)
@@ -640,6 +696,8 @@ def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expect
                if uploads else nullcontext(None))
     with context as staging:
         new_assets = _prepare_edit_images(parts, uploads, staging) if uploads else []
+        if new_assets:
+            invalidate_generated(questions[target_index])
         assets.extend(new_assets)
         hashes.update({asset["name"]: asset["sha256"] for asset in new_assets})
         normalized = _questions(questions)
@@ -648,7 +706,9 @@ def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expect
         try:
             db.execute("BEGIN IMMEDIATE")
             _require_editor(db, edited_by)
-            _check_edit_version(get_paper(db, paper_id), expected_version)
+            current = get_paper(db, paper_id)
+            _check_edit_version(current, expected_version)
+            ensure_editable(current)
             if db.execute("SELECT 1 FROM system_bank_papers WHERE id<>? AND "
                           "(content_hash=? OR source_content_hash=?)", (paper_id, content_hash, content_hash)).fetchone():
                 raise PackageError("修改后的试卷与题库已有资料重复，未保存本次修改")
@@ -709,7 +769,7 @@ def list_papers(db, *, q="", subject="", year=0, exam_type="", page=1, per_page=
         params.append(word)
     sql = "FROM system_bank_papers" + (" WHERE " + " AND ".join(clauses) if clauses else "")
     return _paginate(db, sql, params, order="year DESC,created_at DESC,id DESC", page=page, per_page=per_page,
-                     select="id,title,subject,year,exam_type,description,question_count,exam_date,created_at")
+                     select="id,title,subject,year,exam_type,description,question_count,exam_date,created_at,source_type,workflow_status")
 
 
 def paper_questions(db, paper_id, *, page=1, per_page=20):

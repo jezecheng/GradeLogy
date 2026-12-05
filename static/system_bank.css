@@ -80,6 +80,19 @@
 .bank-edit-image span { display: flex; align-items: center; gap: 4px; font-size: 13px; }
 .bank-edit-image input[type=checkbox] { width: auto; }
 .bank-edit-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.bank-flow-steps { display: flex; gap: 10px; flex-wrap: wrap; margin: 16px 0; color: #526078; font-size: 14px; }
+.bank-flow-steps > * { padding: 8px 12px; background: #edf3ff; border-radius: 8px; }
+.bank-flow-steps strong { border: 1px solid #c8d9fc; color: #1456f0; }
+.bank-pipeline h3 { margin: 18px 0 12px; font-size: 15px; }
+.bank-checkbox { display: flex !important; flex-direction: row; align-items: flex-start; gap: 8px; margin: 10px 0; font-size: 14px; }
+.bank-checkbox input[type=checkbox] { width: auto; flex: none; margin-top: 5px; }
+.bank-mother-selection { max-height: 320px; overflow: auto; border: 1px solid #e1e7f0; border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
+.bank-progress { max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: #f6f8fc; padding: 12px; border-radius: 8px; margin: 12px 0; }
+.bank-confidence { display: flex; gap: 8px 16px; flex-wrap: wrap; font-size: 12px; color: #66758a; margin: 10px 0; }
+.bank-ai-suggestion { padding: 12px; background: #fff9ec; border: 1px solid #f1dcae; border-radius: 8px; margin: 12px 0; }
+.bank-ai-suggestion summary { cursor: pointer; color: #8a5b11; }
+.bank-ai-suggestion h4 { font-size: 13px; margin: 10px 0; }
+.bank-structure-json { font-family: ui-monospace, monospace; font-size: 13px; }
 .bank-paper-summary h1, .bank-heading p, .bank-meta .chip { overflow-wrap: anywhere; }
 .bank-meta .chip { max-width: 100%; white-space: normal; }
 .bank-workspace a:focus-visible, .bank-workspace summary:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }

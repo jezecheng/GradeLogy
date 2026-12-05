@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}单试卷 PDF 导入 - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include '_admin_tabs.html' %}{% endif %}
+<nav class="back-navigation"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a><a href="{{ url_for('system_bank_import') }}">已有结构化资料？导入 ZIP</a></nav>
+<h1>单试卷 PDF 导入</h1>
+<div class="bank-flow-steps"><span>1. 上传并解构</span><strong>2. 停留：教师编辑核对</strong><span>3. 勾选母题，手动生成资料</span></div>
+<form class="card bank-edit-form" method="post" enctype="multipart/form-data" action="{{ url_for('system_bank_pdf_import') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if error %}<div class="bank-error" role="alert">{{ error }}</div>{% endif %}
+  <p class="bank-import-warning">本次上传会调用当前账号的图片模型解构题干、母题/小问层级与原卷配图；完成后停在核对点，<strong>不会自动生成答案、解析、标签或难度</strong>。后续 AI 调用需要再次手动确认。</p>
+  <label for="bank-pdf">试卷 PDF（只上传试卷，不需要教师答案）</label><input id="bank-pdf" name="exam_pdf" type="file" accept="application/pdf,.pdf" required>
+  <p class="muted small">≤{{ max_upload_mb }}MB、≤{{ max_pages }} 页；需配置支持图片输入的 AI 接口。ZIP 导入仍为离线流程。</p>
+  <label for="bank-title">试卷标题</label><input id="bank-title" name="title" value="{{ fields.title }}" maxlength="200" required>
+  <div class="bank-edit-grid">
+    <div><label for="bank-subject">科目</label><input id="bank-subject" name="subject" value="{{ fields.subject }}" list="bank-subjects" maxlength="40" required></div>
+    <div><label for="bank-year">年份</label><input id="bank-year" name="year" value="{{ fields.year }}" type="number" min="1900" max="2100" required></div>
+    <div><label for="bank-type">考试性质</label><input id="bank-type" name="exam_type" value="{{ fields.exam_type }}" list="bank-types" maxlength="40" required></div>
+    <div><label for="bank-date">考试日期（可选）</label><input id="bank-date" name="exam_date" value="{{ fields.exam_date }}" maxlength="40"></div>
+    <div><label for="bank-score">满分</label><input id="bank-score" name="full_score" value="{{ fields.full_score }}" type="number" min="0" max="100000" step="any" required></div>
+  </div>
+  <datalist id="bank-subjects">{% for subject in subjects %}<option value="{{ subject }}">{% endfor %}</datalist>
+  <datalist id="bank-types">{% for kind in exam_types %}<option value="{{ kind }}">{% endfor %}</datalist>
+  <label for="bank-description">说明（可选）</label><textarea id="bank-description" name="description" rows="3" maxlength="10000">{{ fields.description }}</textarea>
+  <div class="bank-edit-actions"><button type="submit">上传并解构试卷（不生成答案）</button><a href="{{ url_for('system_bank') }}">取消</a></div>
+</form>
+{% endblock %}

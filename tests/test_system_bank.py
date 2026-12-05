@@ -611,7 +611,7 @@ def test_nonfinite_overflow_in_unknown_json_field_is_rejected(bank_app, manifest
 
 
 @pytest.mark.parametrize("role,question,expected", [
-    ("admin", "系统题库怎么从 ZIP 导入", "没有手动建题"),
+    ("admin", "系统题库怎么从 ZIP 导入", "手动建题入口"),
     ("teacher", "系统题库可以上传和编辑吗", "教师和管理员"),
     ("student", "系统题库可以搜索试题加入错题本吗", "尚未开放"),
 ])

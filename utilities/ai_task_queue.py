@@ -92,8 +92,15 @@ class AiTaskQueue:
                 with self._app_context():
                     db = self._get_db()
                     try:
-                        db.execute("UPDATE ai_operations SET status='running' WHERE id=?",
-                                   (operation["id"],))
+                        if operation.get("operation_type") in ("bank_deconstruct", "bank_generate"):
+                            changed = db.execute("UPDATE ai_operations SET status='running' WHERE id=? AND status='queued'",
+                                                 (operation["id"],)).rowcount
+                            db.commit()
+                            if not changed:
+                                return  # 已取消/中断的题库任务不能被 worker 重新启动。
+                        else:
+                            db.execute("UPDATE ai_operations SET status='running' WHERE id=?",
+                                       (operation["id"],))
                         db.commit()
                         runner(db, operation)
                     except Exception as e:  # noqa: BLE001 兜底：绝不让线程静默崩溃

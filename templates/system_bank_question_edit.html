@@ -18,6 +18,7 @@
     <h2>{{ '母题公共题干' if part.depth == 0 and part.original.subquestions else '母题' if part.depth == 0 else '小问 ' ~ part.original.source_no }} <span class="muted small">{{ part.original.key }}（不可修改）</span></h2>
     <label for="{{ part.prefix }}source_no">题号（显示）</label><input id="{{ part.prefix }}source_no" name="{{ part.prefix }}source_no" value="{{ part.fields.source_no }}" maxlength="120" required>
     <label for="{{ part.prefix }}stem">题干</label><textarea id="{{ part.prefix }}stem" name="{{ part.prefix }}stem" rows="5" maxlength="50000">{{ part.fields.stem }}</textarea>
+    {% if paper.source_type == 'pdf' %}<input type="hidden" name="{{ part.prefix }}needs_image_present" value="1"><label class="bank-checkbox"><input type="checkbox" name="{{ part.prefix }}needs_image" value="1" {% if part.fields.get('needs_image') %}checked{% endif %}> 本题必须依赖题干附图（无需配图时可取消）</label>{% endif %}
     {% for field, label in [('stem_images','题干附图'),('answer_images','答案附图')] %}
     <fieldset class="bank-edit-images"><legend>{{ label }}</legend>
       <input type="hidden" name="{{ part.prefix }}{{ field }}_present" value="1">

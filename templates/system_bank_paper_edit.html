@@ -22,7 +22,7 @@
   <datalist id="bank-subjects">{% for subject in subjects %}<option value="{{ subject }}">{% endfor %}</datalist>
   <datalist id="bank-types">{% for kind in exam_types %}<option value="{{ kind }}">{% endfor %}</datalist>
   <label for="bank-description">试卷说明</label><textarea id="bank-description" name="description" rows="5" maxlength="10000">{{ fields.description }}</textarea>
-  <p class="muted small">新增试卷仍仅从 ZIP 导入；本页不更换原始 PDF 或 ZIP。多人编辑时，旧版本保存会被拒绝，不会覆盖其他人的修改。</p>
+  <p class="muted small">新增试卷请使用 ZIP 或单试卷 PDF 导入口；本页不更换原始 PDF/ZIP。多人编辑时，旧版本保存会被拒绝，不会覆盖其他人的修改。</p>
   <div class="bank-edit-actions"><button type="submit">保存试卷信息</button><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">取消</a>{% if status == 409 %}<a href="{{ url_for('system_bank_paper_edit', pid=paper.id) }}">重新载入最新内容</a>{% endif %}</div>
 </form>
 {% endblock %}

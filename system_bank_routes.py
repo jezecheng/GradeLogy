@@ -5,13 +5,16 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 
 from flask import (Response, abort, flash, g, redirect, render_template, request,
-                   send_from_directory, url_for)
+                   jsonify, send_file, send_from_directory, url_for)
 
 import config as cfg
 from db import get_db
 from utilities import system_bank as bank
+from utilities import system_bank_workflow as workflow
+from utilities.pdfgrade import MAX_FILE_MB, MAX_PAGES, pdf_page_count, render_page_jpeg
 
 log = logging.getLogger("gradelogy.system")
 
@@ -43,8 +46,12 @@ def _editor_parts(question, form=None):
         keep = {field: part[field] for field in bank.IMAGE_FIELDS}
         if form is not None:
             for field in bank.QUESTION_EDIT_FIELDS:
+                if field == "needs_image":
+                    continue
                 if prefix + field in form:
                     values[field] = form[prefix + field]
+            if form.get(prefix + "needs_image_present") == "1":
+                values["needs_image"] = form.get(prefix + "needs_image") == "1"
             tags_text = form.get(prefix + "tags", tags_text)
             for field in bank.IMAGE_FIELDS:
                 if form.get(prefix + field + "_present") == "1":
@@ -65,9 +72,15 @@ def _question_changes(question):
             raise bank.PackageError("不能修改母题/小问 key，或编辑其他母题的小问")
         values = {}
         for field in bank.QUESTION_EDIT_FIELDS:
+            if field == "needs_image":
+                continue
             if prefix + field in request.form:
                 value = request.form[prefix + field]
                 values[field] = [tag.strip() for tag in value.splitlines() if tag.strip()] if field == "tags" else value
+        if prefix + "needs_image_present" in request.form:
+            if request.form[prefix + "needs_image_present"] != "1" or request.form.get(prefix + "needs_image") not in (None, "1"):
+                raise bank.PackageError("配图需求表单无效")
+            values["needs_image"] = request.form.get(prefix + "needs_image") == "1"
         for field in bank.IMAGE_FIELDS:
             present = request.form.get(prefix + field + "_present")
             keep = request.form.getlist(prefix + field + "_keep")
@@ -84,6 +97,34 @@ def _question_changes(question):
 
 def register(registry, deps):
     role_required = deps["role_required"]
+
+    def ai_endpoint():
+        block = deps["offpeak"](g.user["id"])
+        if block:
+            raise bank.PackageError(block)
+        url, key, model, error = deps["ai_endpoint"](g.user["id"])
+        if error:
+            raise bank.PackageError(error + "；本步骤需要可用的图片模型 AI 配置")
+        return url, key, model
+
+    def submit(reservation, endpoint):
+        runner_fn = workflow.run_parse if reservation["phase"] == "parse" else workflow.run_generate
+        def runner(database, operation):
+            runner_fn(database, operation, reservation, endpoint, deps["finish_operation"], deps["progress"])
+        try:
+            operation, error = deps["submit_task"](
+                g.user["id"], "bank_deconstruct" if reservation["phase"] == "parse" else "bank_generate",
+                model=endpoint[2], runner=runner, resource_key=f"system_bank:{reservation['paper_id']}",
+                dedup_key=f"system_bank|{reservation['paper_id']}")
+        except Exception:
+            log.exception("题库任务入队失败")
+            operation, error = None, "任务入队失败，请稍后重试"
+        if error or not operation:
+            workflow.fail(get_db(), reservation, error or "任务入队失败", enqueue_failure=True)
+            raise bank.PackageError(error or "任务入队失败")
+        # 快速 worker 已完成时只保留其状态，不把停留点写回 queued。
+        workflow.link_operation(get_db(), reservation, operation)
+        return operation
 
     @registry.route("/system-bank")
     @role_required("admin", "teacher")
@@ -141,6 +182,145 @@ def register(registry, deps):
         return Response(bank.example_package(), mimetype="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="system_bank_example.zip"'})
 
+    @registry.route("/system-bank/import/pdf", methods=["GET", "POST"])
+    @role_required("admin", "teacher")
+    def system_bank_pdf_import():
+        fields = {field: request.form.get(field, "100" if field == "full_score" else "") for field in bank.PAPER_EDIT_FIELDS}
+        error, status = "", 200
+        if request.method == "POST":
+            file = request.files.get("exam_pdf")
+            try:
+                if not file or not file.filename:
+                    raise bank.PackageError("请选择一份试卷 PDF")
+                endpoint = ai_endpoint()
+                result = workflow.create_pdf(get_db(), cfg.get("STORAGE_DIR"), file, fields, g.user["id"])
+                if result.duplicate:
+                    flash("该 PDF 已存在，未重复入队或覆盖编辑；如解构失败，可在试卷页手动重试")
+                else:
+                    reservation = workflow.reserve(get_db(), result.paper_id, g.user["id"], "parse")
+                    submit(reservation, endpoint)
+                    flash("PDF 已上传并进入解构队列；解构后停在人工核对，不自动生成答案")
+                return redirect(url_for("system_bank_paper", pid=result.paper_id))
+            except (bank.PackageError, bank.EditConflict) as exc:
+                error, status = str(exc), 400
+            except (OSError, sqlite3.Error):
+                log.exception("单试卷题库导入失败 user=%s", g.user["id"])
+                error, status = "单试卷导入失败，请检查 PDF 或存储空间后重试", 500
+        return render_template("system_bank_pdf_import.html", fields=fields, error=error, subjects=bank.SUBJECTS,
+                               exam_types=bank.EXAM_TYPES, max_upload_mb=min(MAX_FILE_MB, cfg.get("MAX_UPLOAD_MB")), max_pages=MAX_PAGES), status
+
+    @registry.route("/system-bank/papers/<oid:pid>/parse", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_parse_retry(pid):
+        try:
+            paper = bank.get_paper(get_db(), pid)
+            if paper is None:
+                abort(404)
+            bank._check_edit_version(paper, request.form.get("version", ""))
+            endpoint = ai_endpoint()
+            reservation = workflow.reserve(get_db(), pid, g.user["id"], "parse")
+            submit(reservation, endpoint)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except bank.PackageError as exc:
+            abort(400, description=str(exc))
+        flash("已手动重试解构；完成后仍停在核对步骤")
+        return redirect(url_for("system_bank_paper", pid=pid))
+
+    @registry.route("/system-bank/papers/<oid:pid>/generate", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_generate(pid):
+        try:
+            if request.form.get("review_confirmed") != "1":
+                raise bank.PackageError("请先核对解构结果，并勾选人工确认；未确认不会调用 AI")
+            selected = workflow._selected_ids(request.form.getlist("mother_id"))
+            endpoint = ai_endpoint()
+            reservation = workflow.reserve(get_db(), pid, g.user["id"], "generate", selected=selected,
+                                           version=request.form.get("version", ""), confirmed=True)
+            submit(reservation, endpoint)
+        except LookupError:
+            abort(404)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except (bank.PackageError, ValueError) as exc:
+            abort(400, description=str(exc))
+        flash(f"已手动提交 {len(selected)} 道母题，按整道母题（含全部小问）生成资料；未选题目不调用 AI")
+        return redirect(url_for("system_bank_paper", pid=pid))
+
+    @registry.route("/system-bank/papers/<oid:pid>/workflow.json")
+    @role_required("admin", "teacher")
+    def system_bank_workflow_status(pid):
+        paper = bank.get_paper(get_db(), pid)
+        if paper is None:
+            abort(404)
+        response = jsonify(workflow.status_data(get_db(), paper))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @registry.route("/system-bank/papers/<oid:pid>/structure", methods=["GET", "POST"])
+    @role_required("admin", "teacher")
+    def system_bank_structure_edit(pid):
+        paper = bank.get_paper(get_db(), pid)
+        if paper is None:
+            abort(404)
+        if paper["source_type"] != "pdf" or paper["generation_started"] or not paper["question_count"] or paper["workflow_status"] in workflow.BUSY:
+            abort(409, description="仅在解构完成、首次生成之前的停留点编辑题目结构")
+        text = request.form.get("structure_json") if request.method == "POST" else json.dumps(workflow.structure_data(get_db(), paper), ensure_ascii=False, indent=2)
+        version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
+        error, status = "", 200
+        if request.method == "POST":
+            try:
+                if request.form.get("structure_confirmed") != "1":
+                    raise bank.PackageError("请确认本次结构调整可能新增或移除未生成的母题/小问")
+                if len(text or "") > bank.MAX_MANIFEST_BYTES:
+                    raise bank.PackageError("结构 JSON 过大")
+                raw = json.loads(text or "", object_pairs_hook=bank._unique_json_pairs,
+                                 parse_constant=bank._invalid_json_constant, parse_float=bank._json_float)
+                workflow.save_structure(get_db(), pid, raw, g.user["id"], version)
+            except bank.EditConflict as exc:
+                error, status = str(exc), 409
+            except (ValueError, RecursionError) as exc:
+                error, status = str(exc) or "结构 JSON 无效", 400
+            else:
+                flash("解构结构已保存；保留同 key 母题索引，后续生成仍需手动选择")
+                return redirect(url_for("system_bank_paper", pid=pid))
+        return render_template("system_bank_structure_edit.html", paper=paper, text=text, version=version, error=error), status
+
+    @registry.route("/system-bank/questions/<oid:qid>/adopt", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_adopt(qid):
+        try:
+            workflow.adopt_suggestions(get_db(), qid, g.user["id"], request.form.get("version", ""))
+        except LookupError:
+            abort(404)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except (bank.PackageError, ValueError) as exc:
+            abort(400, description=str(exc))
+        flash("已人工采用该母题的 AI 建议；AI 原信心保留，不提高为 100%")
+        return redirect(url_for("system_bank_question", qid=qid))
+
+    @registry.route("/system-bank/papers/<oid:pid>/material.zip")
+    @role_required("admin", "teacher")
+    def system_bank_material_export(pid):
+        paper = bank.get_paper(get_db(), pid)
+        if paper is None:
+            abort(404)
+        bundle = tempfile.TemporaryFile(dir=cfg.get("EXPORT_DIR"))
+        try:
+            workflow.export_material(get_db(), paper, cfg.get("STORAGE_DIR"), bundle)
+        except (bank.PackageError, bank.EditConflict) as exc:
+            bundle.close()
+            abort(409, description=str(exc))
+        except BaseException:
+            bundle.close()
+            raise
+        name = re.sub(r"[\x00-\x1f/\\]", "_", paper["title"]) + "_当前题库资料.zip"
+        response = send_file(bundle, mimetype="application/zip", as_attachment=True, download_name=name, max_age=0)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.call_on_close(bundle.close)
+        return response
+
     @registry.route("/system-bank/papers/<oid:pid>")
     @role_required("admin", "teacher")
     def system_bank_paper(pid):
@@ -150,7 +330,8 @@ def register(registry, deps):
             abort(404)
         questions = bank.paper_questions(db, pid, page=request.args.get("page", 1, type=int) or 1)
         return render_template("system_bank_paper.html", paper=paper, questions=questions,
-                               can_read_source=bank.can_read_source(g.user, paper))
+                               can_read_source=bank.can_read_source(g.user, paper), pipeline=workflow.status_data(db, paper),
+                               selection_items=db.execute("SELECT id,question_no,stem FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (pid,)).fetchall())
 
     @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")
@@ -158,6 +339,10 @@ def register(registry, deps):
         paper = bank.get_paper(get_db(), pid)
         if paper is None:
             abort(404)
+        try:
+            bank.ensure_editable(paper)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
         fields = {field: request.form.get(field, paper[field]) for field in bank.PAPER_EDIT_FIELDS}
         version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
         error, status = "", 200
@@ -201,6 +386,10 @@ def register(registry, deps):
         paper = bank.get_paper(get_db(), question["paper_id"])
         if paper is None:
             abort(404)
+        try:
+            bank.ensure_editable(paper)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
         version = request.form.get("version", "") if request.method == "POST" else paper["content_hash"]
         error, status = "", 200
         if request.method == "POST":
@@ -232,6 +421,8 @@ def register(registry, deps):
         if paper is None:
             abort(404)
         if filename == "source.zip":
+            if paper["source_type"] != "zip":
+                abort(404)
             # 完整包可能含私有 AI 记录，只给管理员和原导入教师，不随共享编辑开放。
             if not bank.can_read_source(g.user, paper):
                 abort(403)
@@ -241,6 +432,19 @@ def register(registry, deps):
             if filename not in allowed:
                 abort(404)
             attachment, download_name = False, filename
+        path = os.path.join(cfg.get("STORAGE_DIR"), "system_bank", paper["storage_key"], filename)
+        if filename.lower().endswith(".pdf") and request.args.get("meta") == "1":
+            response = jsonify(pages=pdf_page_count(path))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        if filename.lower().endswith(".pdf") and "page" in request.args:
+            page = request.args.get("page", type=int)
+            if page is None or page < 1:
+                abort(400)
+            image = render_page_jpeg(path, page)
+            if image is None:
+                abort(404)
+            return Response(image, mimetype="image/jpeg", headers={"Cache-Control": "private, no-store"})
         response = send_from_directory(
             os.path.join(cfg.get("STORAGE_DIR"), "system_bank", paper["storage_key"]),
             filename, as_attachment=attachment, download_name=download_name, max_age=0)

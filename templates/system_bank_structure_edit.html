@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}编辑解构结构 - 系统题库{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+<nav class="back-navigation"><a class="back-button" href="{{ url_for('system_bank_paper', pid=paper.id) }}">← 返回核对停留点</a></nav>
+<h1>编辑解构结构</h1>
+<p class="muted">仅在首次生成前校对漏题、题干、题号、母题/小问层级及题干图引用。保留现有 key 可保留母题 ID；新题需给唯一 key。答案/标签等请通过母题编辑页维护。</p>
+<form class="card bank-edit-form" method="post" action="{{ url_for('system_bank_structure_edit', pid=paper.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ version }}">
+  {% if error %}<p class="bank-error" role="alert">{{ error }}</p>{% endif %}
+  <label for="bank-structure">母题 JSON 数组（subquestions 为小问数组，图只能引用已有题库附图）</label>
+  <textarea id="bank-structure" name="structure_json" class="bank-structure-json" rows="30" required>{{ text }}</textarea>
+  <label class="bank-checkbox"><input type="checkbox" name="structure_confirmed" value="1" required> 我已核对，确认本次调整可能新增或移除未生成的母题/小问</label>
+  <p class="muted small">改动题干后不沿用旧 OCR 信心；新增题目没有 AI 识别信心。有学生收录或已经开始生成时，不再允许结构性修改。</p>
+  <div class="bank-edit-actions"><button type="submit">保存解构结构并返回停留点</button><a href="{{ url_for('system_bank_paper', pid=paper.id) }}">取消</a></div>
+</form>
+{% endblock %}

@@ -1,0 +1,23 @@
+<section class="card bank-pipeline" id="bank-pipeline" data-status-url="{{ url_for('system_bank_workflow_status', pid=paper.id) }}" data-active="{{ '1' if pipeline.active else '0' }}">
+  <div class="bank-flow-steps"><span>1. 解构试卷</span><strong>2. 停留核对 / 编辑</strong><span>3. 手动生成所选母题</span></div>
+  <h2 data-bank-status>{{ pipeline.label }}</h2>
+  <p class="muted small">解构流程与资料生成明确分开。文字识别、配图关联与后续生成各有信心；AI 信心是模型自评，不是正确率，也不是教师已确认。</p>
+  {% if pipeline.error %}<p class="bank-error">{{ pipeline.error }}</p>{% endif %}
+  <pre class="bank-progress" data-bank-progress>{{ pipeline.operation.progress_log if pipeline.operation else '' }}</pre>
+  {% if pipeline.active %}<p class="muted" role="status">正在后台处理，可离开页面；完成后自动刷新到人工步骤。任务中暂不允许修改试卷。</p>{% endif %}
+  {% if not paper.question_count and not pipeline.active %}
+  <form method="post" action="{{ url_for('system_bank_parse_retry', pid=paper.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}"><button type="submit">手动重试解构（调用 AI）</button></form>
+  {% elif paper.question_count and not pipeline.active %}
+  <div class="bank-import-warning"><strong>停留点：</strong>请先逐题核对公共题干、小问和附图，用母题卡片的「编辑母题」修订。{% if not paper.generation_started %}如有漏题或分组错误，可在首次生成前调整解构结构。{% endif %}确认无误后再勾选需要生成的母题。</div>
+  {% if not paper.generation_started %}<p class="bank-description"><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_structure_edit', pid=paper.id) }}">编辑解构结构（补漏 / 调整母题小问）</a></p>{% endif %}
+  <form method="post" action="{{ url_for('system_bank_generate', pid=paper.id) }}" class="bank-generation-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}">
+    <h3>选择要生成的母题（包含其全部小问）</h3>
+    <label class="bank-checkbox"><input type="checkbox" data-bank-select-all> 全选 / 取消全选</label>
+    <div class="bank-mother-selection">{% for item in selection_items %}<label class="bank-checkbox"><input type="checkbox" name="mother_id" value="{{ item.id }}"><span><strong>第 {{ item.question_no }} 题</strong> · {{ item.stem|truncate(100) }}</span></label>{% endfor %}</div>
+    <p class="muted small">空选择不会默认生成全部。每道所选母题一次调用，生成参考答案、解题步骤、知识点/方法论、难度、分值、评分点与批改规则；未选母题不调用 AI。低信心/未知结果保留为建议，手工修改字段不会被覆盖。</p>
+    <label class="bank-checkbox bank-generation-confirm"><input type="checkbox" name="review_confirmed" value="1" required> 我已核对所选母题的题干、层级和附图，并同意手动调用 AI 生成资料</label>
+    <button type="submit">手动生成所选母题的全部资料</button>
+  </form>
+  {% endif %}
+</section>
