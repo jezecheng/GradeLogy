@@ -340,7 +340,12 @@
 (function () {
   var SELECTORS = '.report-body,.lecture-summary-body,.tag-analysis-body,'
                 + '.knowledge-graph-analysis,.markdown-body,.question-comment,'
-                + '.question-stem';
+                + '.question-stem,.review-item,.review-value,'
+                + '.exam-solution-editable,.exam-answer-editable,'
+                + '.exam-method-editable,.exam-grading-suggestion,'
+                + '.solution-details,.scoring-points,'
+                + '.grading-rule,.grading-rules,'
+                + '.assistant-md';
   var rendered = new WeakSet();
 
   // 渲染单个元素；可重复调用，供动态内容使用
