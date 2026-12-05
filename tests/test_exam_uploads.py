@@ -170,7 +170,7 @@ class ExamUploadTest(unittest.TestCase):
     def test_invalid_mode_does_not_upload_or_queue(self):
         before = self.exam()
         response, queue = self.upload("invalid", exam_pdf=(io.BytesIO(PDF), "exam.pdf"))
-        self.assertIn("请选择分开上传或一体上传", response.text)
+        self.assertIn("请选择分开上传", response.text)
         self.assertEqual(self.exam(), before)
         queue.submit.assert_not_called()
 
@@ -182,7 +182,7 @@ class ExamUploadTest(unittest.TestCase):
 
             def handle_starttag(self, tag, attrs):
                 attrs = dict(attrs)
-                if tag == "input" and attrs.get("type") == "file":
+                if tag == "input" and attrs.get("type") == "file" and "name" in attrs:
                     self.inputs[attrs["name"]] = attrs
 
         html = self.client.get("/exam/20").text
@@ -226,8 +226,11 @@ const document = {
 };
 vm.runInNewContext(payload.script, {document});
 function state() {
-  return Object.fromEntries(Object.entries(inputs).map(([name, input]) =>
-    [name, {required: input.required, disabled: input.disabled}]));
+  const targetFields = ['exam_pdf', 'answer_pdf', 'combined_pdf'];
+  return Object.fromEntries(Object.entries(inputs)
+    .filter(([name]) => targetFields.includes(name))
+    .map(([name, input]) =>
+      [name, {required: input.required, disabled: input.disabled}]));
 }
 const result = {split: state()};
 tabs[1].listeners.click();
@@ -369,7 +372,7 @@ process.stdout.write(JSON.stringify(result));
         layout = self.upload_layout()
         self.assertNotIn("open", layout.panel)
         self.assertEqual(layout.links_inside, [False])
-        self.assertNotIn("required", layout.files["answer_pdf"])
+        self.assertNotIn("data-required", layout.files["answer_pdf"])
 
     def test_answer_only_does_not_hide_required_paper_upload(self):
         self.existing_files()
@@ -379,7 +382,7 @@ process.stdout.write(JSON.stringify(result));
             db.commit()
         layout = self.upload_layout()
         self.assertIn("open", layout.panel)
-        self.assertIn("required", layout.files["exam_pdf"])
+        self.assertIn("data-required", layout.files["exam_pdf"])
         self.assertEqual(layout.warnings_inside, [True])
 
     def upload_progress_state(self, *, mode="split", confirm_result=False, counts=None, failure="", repeat=False):

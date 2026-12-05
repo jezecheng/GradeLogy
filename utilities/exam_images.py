@@ -161,9 +161,13 @@ def image_paths(question, field):
 
 
 def context_signature(question, parent, side):
+    """稳定签名：只取题干结构和来源，不受答案文字或教师修改影响。
+
+    side="stem" 和 side="answer" 的签名相同 —— 两者都由题干结构决定，
+    答案区域/答案图片的位置只取决于题目标号和母题公共条件，
+    不会因 OCR 提取到的 answer 文字或 solution 内容而改变。
+    """
     values = [question.get("stem", ""), question.get("source_no", ""), (parent or {}).get("stem", "")]
-    if side == "answer":
-        values += [question.get("answer", ""), question.get("solution", "")]
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 

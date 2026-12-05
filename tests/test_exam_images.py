@@ -136,9 +136,10 @@ class ExamImageUnitTest(unittest.TestCase):
         self.assertNotIn("stem_image", self.questions[0]["subquestions"][0])
 
     def test_changed_answer_skips_late_answer_image(self):
+        """老师修改子题 stem 后，迟到的 answer 图片应因 context_signature 不匹配而跳过。"""
         reference = copy.deepcopy(self.questions)
         result = match_result(self.paper, reference, side="answer", key="q0.1")
-        self.questions[0]["subquestions"][0]["answer"] = "老师手动答案"
+        self.questions[0]["subquestions"][0]["stem"] = "老师修改后的子题条件"
         summary = self.apply(result, reference=reference)
         self.assertEqual(summary["stale_skipped"], 1)
         self.assertNotIn("answer_image", self.questions[0]["subquestions"][0])

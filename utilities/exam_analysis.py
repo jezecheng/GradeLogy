@@ -204,16 +204,49 @@ def input_signature(question, parent=None, storage_dir=None):
 
 
 def readiness(question, parent=None, storage_dir=None):
-    """全自动模式：只检查题干和答案文字是否存在。
-    
-    信心值、配图等不再阻塞分析流程。低信心的结果会在前端高亮显示，
-    由用户事后手动复核和修正。
+    """检查题目是否就绪进入分析流水线。
+
+    规则：
+    1. 题干和答案文字必须存在（不可跳过）。
+    2. 信心值必须有效且 ≥ threshold()，可被 inputs_confirmed 豁免。
+    3. 所有引用的配图文件必须真实存在且路径安全（不可跳过）。
+    4. 若题目标记 needs_image=True，母题信心也需满足条件（可被 inputs_confirmed 豁免）。
     """
-    # 只检查基本文字是否存在
+    # 1. 基本文字存在性（不可跳过）
     if not str(question.get("stem") or "").strip():
         return False, "题干文字缺失"
     if not str(question.get("answer") or "").strip():
         return False, "标准答案文字缺失"
+
+    manual_ok = bool(question.get("inputs_confirmed"))
+
+    # 2. 信心值（可被 inputs_confirmed 豁免）
+    limit = threshold()
+    if not manual_ok:
+        stem_conf = confidence(question.get("stem_confidence"))
+        if stem_conf is None or stem_conf < limit:
+            return False, f"题干识别信心 {stem_conf}% < {limit}%"
+        answer_conf = confidence(question.get("answer_confidence"))
+        if answer_conf is None or answer_conf < limit:
+            return False, f"答案识别信心 {answer_conf}% < {limit}%"
+
+    # 3. 配图文件路径安全 + 实际存在（不可跳过）
+    if storage_dir:
+        for side, relative_list in attachments(question, parent).items():
+            for relative in relative_list:
+                try:
+                    _image_path(relative, storage_dir)
+                except (ValueError, OSError, Image.DecompressionBombError) as exc:
+                    return False, f"{side} 附图 {relative}: {exc}"
+
+    # 4. 母题信心（当子题需要母题配图且未手动确认时）
+    if question.get("needs_image") and not manual_ok and parent:
+        p_stem = str(parent.get("stem") or "").strip()
+        if p_stem:
+            parent_conf = confidence(parent.get("stem_confidence"))
+            if parent_conf is None or parent_conf < limit:
+                return False, f"母题识别信心 {parent_conf}% < {limit}%"
+
     return True, ""
 
 
@@ -363,14 +396,14 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
         answer_review = _parse_answer_review(result.get("answer_review"))
         if answer_review:
             output["answer_review"] = answer_review
-        # 如果答案存疑，自动添加到 issues 并降低一致性标记
-        if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
-            if not output["answer_consistent"]:
-                pass  # 已经标记为不一致
-            elif answer_review["status"] in ("likely_wrong", "wrong"):
-                output["answer_consistent"] = False
-            if answer_review.get("discrepancy") and answer_review["discrepancy"] not in output["issues"]:
-                output["issues"] = output["issues"] + [f"答案存疑：{answer_review['discrepancy']}"]
+            # 如果答案存疑，自动添加到 issues 并降低一致性标记
+            if answer_review["status"] in ("suspicious", "likely_wrong", "wrong"):
+                if not output["answer_consistent"]:
+                    pass  # 已经标记为不一致
+                elif answer_review["status"] in ("likely_wrong", "wrong"):
+                    output["answer_consistent"] = False
+                if answer_review.get("discrepancy") and answer_review["discrepancy"] not in output["issues"]:
+                    output["issues"] = output["issues"] + [f"答案存疑：{answer_review['discrepancy']}"]
     # 处理评分信息优化建议
     refined_points = result.get("scoring_points_refined")
     if isinstance(refined_points, list) and refined_points:

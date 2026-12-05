@@ -194,6 +194,8 @@
       {% endfor %}
     </div>
     <div class="inline-form">
+      <button id="select-all-enrollment" type="button" class="back-button">全选</button>
+      <button id="clear-enrollment" type="button" class="back-button">清空</button>
       <button id="review-enrollment-selection" type="button" disabled>检查所选名单</button>
       <span class="muted small">搜索只筛选显示项，不会更改已勾选的学生。</span>
     </div>
@@ -506,12 +508,17 @@
     var confirmationList = document.getElementById('enrollment-confirmation-list');
     var confirmButton = document.getElementById('confirm-enrollment');
     var editButton = document.getElementById('edit-enrollment-selection');
+    var selectAllBtn = document.getElementById('select-all-enrollment');
+    var clearBtn = document.getElementById('clear-enrollment');
     var confirmed = false;
 
     function selectedCandidates() {
       return candidates.filter(function (item) {
         return item.querySelector('input[type="checkbox"]').checked;
       });
+    }
+    function visibleCandidates() {
+      return candidates.filter(function (item) { return !item.hidden; });
     }
     function updateSelection() {
       var selected = selectedCandidates();
@@ -542,6 +549,18 @@
     editButton.addEventListener('click', function () {
       confirmation.hidden = true;
       review.focus();
+    });
+    selectAllBtn.addEventListener('click', function () {
+      visibleCandidates().forEach(function (item) {
+        item.querySelector('input[type="checkbox"]').checked = true;
+      });
+      updateSelection();
+    });
+    clearBtn.addEventListener('click', function () {
+      candidates.forEach(function (item) {
+        item.querySelector('input[type="checkbox"]').checked = false;
+      });
+      updateSelection();
     });
     confirmButton.addEventListener('click', function (event) {
       if (!selectedCandidates().length) {

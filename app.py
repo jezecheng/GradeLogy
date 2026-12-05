@@ -3786,6 +3786,25 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         unvisited = [item for item in ready if (item[0], item[3]) not in visited]
         
         if not unvisited:
+            # 同步 waiting 题目的 analysis_status，让前端显示补齐状态
+            if waiting:
+                def mark_waiting(current, waiting_dict=waiting):
+                    def _walk(items):
+                        for item in items:
+                            if item.get("subquestions"):
+                                _walk(item["subquestions"])
+                                continue
+                            k = str(item.get("key") or item.get("no") or "")
+                            if k in waiting_dict:
+                                old_reason = item.get("analysis_reason") or ""
+                                new_reason = waiting_dict[k]
+                                if item.get("analysis_status") != "waiting" or old_reason != new_reason:
+                                    item["analysis_status"] = "waiting"
+                                    item["analysis_reason"] = new_reason
+                        return items
+                    return _walk(current), "waiting"
+
+                _exam_update_scope(database, operation, eid, exam_name, answer_name, mark_waiting)
             break
         
         # 按母题分组并处理，每组处理完立即写入数据库
@@ -3956,43 +3975,49 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     # --------------------------------------------------------------------------
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    # 捕获具体的 app 对象，避免工作线程里 current_app 不可用
+    _flask_app = current_app._get_current_object()
+
     parallel_tasks = []  # [(name, stage_key, callable), ...]
     if answer_source:
         reference = json.loads(json.dumps(questions))
 
         def _run_answers():
             """提取标准答案文字 —— 只返回结果，不写 db。"""
-            try:
-                ans, err = exam_answer_extract(answer_source, reference, api_url, api_key, model,
-                                               usage_hook=usage_hook)
-                return ("answers", ans, err)
-            except Exception as exc:
-                log.exception("考试标准答案提取异常 exam=%s", eid)
-                return ("answers", None, f"标准答案提取异常：{type(exc).__name__}")
+            with _flask_app.app_context():
+                try:
+                    ans, err = exam_answer_extract(answer_source, reference, api_url, api_key, model,
+                                                   usage_hook=usage_hook)
+                    return ("answers", ans, err)
+                except Exception as exc:
+                    log.exception("考试标准答案提取异常 exam=%s", eid)
+                    return ("answers", None, f"标准答案提取异常：{type(exc).__name__}")
         parallel_tasks.append(_run_answers)
 
     if exam_path:
         def _run_stem_images():
-            try:
-                ref = json.loads(json.dumps(questions))
-                result, err = locate_question_images(exam_path, ref, api_url, api_key, model,
-                                                     side="stem", mode=mode, usage_hook=usage_hook)
-                return ("stem_images", result, err)
-            except Exception as exc:
-                log.exception("考试试卷配图异常 exam=%s", eid)
-                return ("stem_images", None, f"配图处理异常：{type(exc).__name__}")
+            with _flask_app.app_context():
+                try:
+                    ref = json.loads(json.dumps(questions))
+                    result, err = locate_question_images(exam_path, ref, api_url, api_key, model,
+                                                         side="stem", mode=mode, usage_hook=usage_hook)
+                    return ("stem_images", result, err)
+                except Exception as exc:
+                    log.exception("考试试卷配图异常 exam=%s", eid)
+                    return ("stem_images", None, f"配图处理异常：{type(exc).__name__}")
         parallel_tasks.append(_run_stem_images)
 
     if answer_source and answer_source != exam_path:
         def _run_answer_images():
-            try:
-                ref = json.loads(json.dumps(questions))
-                result, err = locate_question_images(answer_source, ref, api_url, api_key, model,
-                                                     side="answer", mode=mode, usage_hook=usage_hook)
-                return ("answer_images", result, err)
-            except Exception as exc:
-                log.exception("考试答案配图异常 exam=%s", eid)
-                return ("answer_images", None, f"配图处理异常：{type(exc).__name__}")
+            with _flask_app.app_context():
+                try:
+                    ref = json.loads(json.dumps(questions))
+                    result, err = locate_question_images(answer_source, ref, api_url, api_key, model,
+                                                         side="answer", mode=mode, usage_hook=usage_hook)
+                    return ("answer_images", result, err)
+                except Exception as exc:
+                    log.exception("考试答案配图异常 exam=%s", eid)
+                    return ("answer_images", None, f"配图处理异常：{type(exc).__name__}")
         parallel_tasks.append(_run_answer_images)
 
     # 并行执行所有可并行的任务
@@ -4874,7 +4899,7 @@ def exam_scope_edit(eid):
 
     # 支持的可编辑字段（文本、数值、数组）
     editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty", "difficulty_reason",
-                       "tags", "method_tags")
+                       "tags", "method_tags", "confirmed", "inputs_confirmed")
     if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
 
@@ -4890,6 +4915,9 @@ def exam_scope_edit(eid):
         elif not isinstance(value, list):
             value = []
         value = list(dict.fromkeys(t.strip()[:80] for t in value if isinstance(t, str) and t.strip()))[:6]
+    elif field in ("confirmed", "inputs_confirmed"):
+        if not isinstance(value, bool):
+            return jsonify({"error": "确认字段只接受布尔值"}), 400
     else:
         value = str(value or "").strip()
 
@@ -4902,25 +4930,29 @@ def exam_scope_edit(eid):
     found = False
     parent_obj = None
     from utilities.exam_analysis import mark_edited
-    
+
+    def _apply(target):
+        """对单个题目标写字段更新 + confirmed→inputs_confirmed 联动。"""
+        if target.get(field) != value:
+            mark_edited(target, field, value)
+        target[field] = value
+        if field == "confirmed" and value is True:
+            target["inputs_confirmed"] = True  # 手动确认同时解锁 confidence 豁免
+
     for parent in candidates:
         parent_key = str(parent.get("key") or parent.get("no") or "")
         if parent_key == question_key:
-            if parent.get(field) != value:
-                mark_edited(parent, field, value)
-                if field == "stem":
-                    for part in parent.get("subquestions") or []:
-                        part.update(analysis_status="waiting", analysis_reason="母题条件已修改，请重新核对")
-            parent[field] = value
+            _apply(parent)
+            if field == "stem":
+                for part in parent.get("subquestions") or []:
+                    part.update(analysis_status="waiting", analysis_reason="母题条件已修改，请重新核对")
             found = True
             parent_obj = parent
             break
         for i, part in enumerate(parent.get("subquestions") or []):
             part_key = str(part.get("key") or f"{parent_key}.{i+1}")
             if part_key == question_key:
-                if part.get(field) != value:
-                    mark_edited(part, field, value)
-                part[field] = value
+                _apply(part)
                 found = True
                 parent_obj = parent
                 break
@@ -4933,7 +4965,8 @@ def exam_scope_edit(eid):
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
     db.commit()
-    queued = _queue_exam_analysis(eid) if field in ("stem", "answer") else {}
+    # 触发重新分析：编辑题干/答案，或手动确认 inputs_confirmed/confirmed（让 readiness 通过）
+    queued = _queue_exam_analysis(eid) if field in ("stem", "answer", "inputs_confirmed", "confirmed") else {}
     return jsonify({"ok": True, "analysis_queued": bool(queued.get("queued")), 
                     "analysis_note": queued.get("error") or queued.get("reason", "")})
 
@@ -4941,10 +4974,15 @@ def exam_scope_edit(eid):
 @_routes.route("/exam/<int:eid>/scope/regenerate", methods=["POST"])
 @role_required("teacher")
 def exam_scope_regenerate(eid):
-    """全自动模式：只要题干和答案文字存在即可重新分析。"""
+    """对指定题目强制触发重新分析。
+
+    校验规则：所有 force_keys 对应题目必须满足题干+答案文字存在、confidence 有效≥阈值、
+    配图路径安全；inputs_confirmed=True 可豁免 confidence 要求但不能豁免配图存在性。
+    """
     import json as _json
     exam = own_exam(eid)
     from utilities.exam_images import question_index
+    from utilities import exam_analysis as analysis
     data = request.get_json(silent=True) or {}
     # 优先批量 question_keys 数组，否则回退单 question_key
     question_keys_raw = data.get("question_keys")
@@ -4959,12 +4997,17 @@ def exam_scope_regenerate(eid):
         candidates = _json.loads(exam["scope_candidates"] or "[]")
     except (TypeError, ValueError):
         return jsonify({"error": "题目数据异常"}), 500
-    # 校验所有 key 都存在
+    # 校验所有 key 都存在且 readiness 通过
     idx = question_index(candidates)
+    storage_dir = _upload_dir()
     for qk in force:
-        target = idx.get(qk)
-        if not target:
+        pair = idx.get(qk)
+        if not pair:
             return jsonify({"error": f"未找到题目 {qk}"}), 404
+        question, parent = pair
+        ok, reason = analysis.readiness(question, parent=parent, storage_dir=storage_dir)
+        if not ok:
+            return jsonify({"error": f"题目 {qk} 需补齐条件才能重新分析：{reason}"}), 400
     queued = _queue_exam_analysis(eid, force_keys=force)
     if not queued.get("queued"):
         return jsonify({"error": queued.get("error") or queued.get("reason")}), 409

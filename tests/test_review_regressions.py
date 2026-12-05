@@ -475,9 +475,9 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_prompts_page_browses_all_system_prompts(self):
         html = self.client(2).get(self.url("prompts_page")).get_data(as_text=True)
-        self.assertIn("其他系统内置 Prompt（仅浏览）", html)
-        for name in ("单题评语提示词", "教师助手系统提示词", "知识图谱无关性分析提示词",
-                     "价目截图识别提示词"):
+        self.assertIn("我的提示词", html)
+        for name in ("作业批改提示词", "教师助手系统提示词", "知识图谱相关性判断提示词",
+                     "横向标签分析提示词"):
             self.assertIn(name, html)
 
     def test_cannot_copy_browse_only_system_prompt(self):
