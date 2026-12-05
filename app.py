@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """教学管理平台
-结构：课程 → 讲次（作业 + AI 批阅）/ 考试（只录分数）
-角色：admin（用户管理）/ teacher（课程、讲次、考试、批改、AI 设置）/ student（提交与查看批改）
+结构：课程 → 作业（作业 + AI 批阅）/ 考试（只录分数）
+角色：admin（用户管理）/ teacher（课程、作业、考试、批改、AI 设置）/ student（提交与查看批改）
 """
 import difflib
 import fcntl
@@ -520,8 +520,8 @@ def _migrate_upload_layout(con):
     """把旧版平铺在 uploads/ 下的附件迁入分层目录，并更新数据库引用。
 
     新结构：
-      course_<课程>/lecture_<讲次>/              教师版、学生版讲义
-      course_<课程>/lecture_<讲次>/student_<学号>/ 学生提交的作业
+      course_<课程>/lecture_<作业>/              教师版、学生版讲义
+      course_<课程>/lecture_<作业>/student_<学号>/ 学生提交的作业
     已是新结构（含 "/"）或磁盘上找不到的文件保持原样，交给一致性检查报告。
     该函数幂等：重复执行不会重复移动文件。
     """
@@ -686,9 +686,9 @@ SYSTEM_PROMPT_CATALOG = (
     {"kind": "question_tags", "name": "题目知识点打标提示词", "category": "知识点分析",
      "replaceable": False, "content": TAG_PROMPT,
      "hint": "为本次作业题目匹配知识点标签时调用。"},
-    {"kind": "lecture_summary", "name": "讲次小结提示词", "category": "批改与评语",
+    {"kind": "lecture_summary", "name": "作业小结提示词", "category": "批改与评语",
      "replaceable": False, "content": LECTURE_SUMMARY_PROMPT,
-     "hint": "批改完成后生成讲次级教学小结时调用。"},
+     "hint": "批改完成后生成作业级教学小结时调用。"},
     {"kind": "assistant_teacher", "name": "教师助手系统提示词", "category": "AI 助手",
      "replaceable": False, "content": assistant.SYSTEM_PROMPT,
      "hint": "教师端 AI 助手对话的系统角色设定。"},
@@ -1613,7 +1613,7 @@ def _course_exports(cid):
 
 
 def _course_export_lectures(cid):
-    """整理课程备份所需的讲次、学生提交与批改报告。"""
+    """整理课程备份所需的作业、学生提交与批改报告。"""
     db = get_db()
     lectures = db.execute(
         "SELECT id,title,student_pdf,answer_pdf FROM lectures WHERE course_id=? "
@@ -1707,7 +1707,7 @@ def course_detail(cid):
 @_routes.route("/course/<oid:cid>/radar.json")
 @role_required("teacher", "admin")
 def course_radar_json(cid):
-    """课程学情雷达图数据：按知识模块聚合各讲次的正确率。
+    """课程学情雷达图数据：按知识模块聚合各作业的正确率。
 
     返回 {dimensions, class_avg, student?, student_name?}；
     维度是知识点标签的第一级分类，正确率 = 对 / (对 + 半对 + 错)。
@@ -1971,7 +1971,7 @@ def course_unenroll(cid, sid):
     return redirect(url_for("course_detail", cid=cid))
 
 
-# ---------- 老师：讲次 ----------
+# ---------- 老师：作业 ----------
 @_routes.route("/course/<oid:cid>/lecture/create", methods=["POST"])
 @role_required("teacher")
 def lecture_create(cid):
@@ -1979,7 +1979,7 @@ def lecture_create(cid):
     title = request.form.get("title", "").strip()
     if not title:
         return redirect(url_for("course_detail", cid=cid))
-    # 讲次 id 决定附件目录，先校验文件，建好讲次后再落盘
+    # 作业 id 决定附件目录，先校验文件，建好作业后再落盘
     pending = {}
     try:
         for field in ("answer_pdf", "student_pdf"):
@@ -2175,7 +2175,7 @@ def lecture_batch_review_question(hid, qno):
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
-        return {"ok": False, "error": "讲次不存在"}, 404
+        return {"ok": False, "error": "作业不存在"}, 404
     own_course(hw["course_id"])
     # 获取所有学生对该题的作答
     rows = db.execute("""
@@ -2264,7 +2264,7 @@ def lecture_batch_review_confirm(hid):
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
-        return {"ok": False, "error": "讲次不存在"}, 404
+        return {"ok": False, "error": "作业不存在"}, 404
     own_course(hw["course_id"])
     payload = request.get_json(silent=True) or {}
     qno = payload.get("question_no", "")
@@ -2315,7 +2315,7 @@ def lecture_batch_review_update(hid):
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
-        return {"ok": False, "error": "讲次不存在"}, 404
+        return {"ok": False, "error": "作业不存在"}, 404
     own_course(hw["course_id"])
     payload = request.get_json(silent=True) or {}
     qno = payload.get("question_no", "")
@@ -2610,7 +2610,7 @@ def _lecture_scope_reset_busy(db, lecture_id, course_id):
 
 
 def _invalidate_lecture_scope_results(db, lecture_id, course_id):
-    """确认范围变更后清除该讲派生批阅，并按其他已发布讲次重算薄弱点。"""
+    """确认范围变更后清除该讲派生批阅，并按其他已发布作业重算薄弱点。"""
     submissions = db.execute(
         "SELECT s.id,s.student_id,s.status,s.report_md,s.report_detail,s.report_published,s.ai_summary "
         "FROM submissions s WHERE s.lecture_id=?", (lecture_id,)).fetchall()
@@ -2645,7 +2645,7 @@ def _invalidate_lecture_scope_results(db, lecture_id, course_id):
                 f"updated_at=CURRENT_TIMESTAMP "
                 f"WHERE id IN ({graded_marks})", graded_ids)
 
-    # 问题编号/结构改变后，旧的 AI 和手动题目标签、讲次/全班分析都不再可靠。
+    # 问题编号/结构改变后，旧的 AI 和手动题目标签、作业/全班分析都不再可靠。
     db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM question_assessments WHERE lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM tag_analyses WHERE lecture_id=?", (lecture_id,))
@@ -2658,7 +2658,7 @@ def _invalidate_lecture_scope_results(db, lecture_id, course_id):
                "WHERE id=?", (lecture_id,))
 
     # 旧提交不再公开；对每位受影响学生，仅清掉这些标签在本课程已无公开来源的卡片，
-    # 其余标签依据其他已发布讲次重算，保留学生备注和复习状态。
+    # 其余标签依据其他已发布作业重算，保留学生备注和复习状态。
     for student_id in student_ids:
         attempts = _weak_latest_attempts(db, student_id, course_id)
         totals = _weak_tag_totals(attempts)
@@ -3166,7 +3166,7 @@ def lecture_tags_generate(hid):
 @_routes.route("/lecture/<oid:hid>/tags/status")
 @role_required("teacher")
 def lecture_tags_status(hid):
-    """查询指定讲次知识点标签生成任务状态，供讲次页完成后自动刷新。"""
+    """查询指定作业知识点标签生成任务状态，供作业页完成后自动刷新。"""
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
@@ -3264,7 +3264,7 @@ def lecture_tag_analysis(hid):
 @_routes.route("/lecture/<oid:hid>/summary/generate", methods=["POST"])
 @role_required("teacher")
 def lecture_summary_generate(hid):
-    """AI 聚合全班逐题判定与评语，生成讲次 summary（每题要点 + 整体总结）。异步执行。"""
+    """AI 聚合全班逐题判定与评语，生成作业 summary（每题要点 + 整体总结）。异步执行。"""
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
@@ -3275,7 +3275,7 @@ def lecture_summary_generate(hid):
         JOIN submissions s ON s.id=q.submission_id
         WHERE s.lecture_id=? AND s.status='已批改' AND q.verdict != ''""", (hid,)).fetchone()[0]
     if qcheck == 0:
-        flash("还没有批改完成的作业，无法生成讲次汇总")
+        flash("还没有批改完成的作业，无法生成作业汇总")
         return redirect(url_for("lecture_detail", hid=hid))
     qstats = db.execute("""
         SELECT q.no,
@@ -3296,7 +3296,7 @@ def lecture_summary_generate(hid):
     qstats_plain = [dict(r) for r in qstats]
 
     if get_setting(g.user["id"], "ai_demo") == "1":
-        flash("演示模式不会调用 AI，无法生成讲次汇总。")
+        flash("演示模式不会调用 AI，无法生成作业汇总。")
         return redirect(url_for("lecture_detail", hid=hid))
     block = _offpeak_block_if_enabled(g.user["id"])
     if block:
@@ -3319,14 +3319,14 @@ def lecture_summary_generate(hid):
                                         usage_hook=operation["usage_hook"])
         except Exception as e:  # noqa: BLE001
             _finish_ai_operation(operation, "failed", f"生成异常：{e}")
-            log.exception("讲次汇总异常 lecture=%s", hid)
+            log.exception("作业汇总异常 lecture=%s", hid)
             return
         ai_error = result.get("error", "") if result else ""
         if ai_error:
             error_type = result.get("error_type", "")
             hint = ""
             if error_type == "truncated":
-                hint = "请到 AI 设置 → 「讲次汇总」max_tokens 调大（如 8192 或 16384）后重试"
+                hint = "请到 AI 设置 → 「作业汇总」max_tokens 调大（如 8192 或 16384）后重试"
             elif error_type == "network":
                 hint = "请检查 AI 设置中的 API 地址和密钥是否正确，网络是否通畅"
             else:
@@ -3348,7 +3348,7 @@ def lecture_summary_generate(hid):
                          (md, now, hid))
         database.commit()
         _finish_ai_operation(operation, "success")
-        log.info("讲次 summary 生成成功 lecture=%s", hid)
+        log.info("作业 summary 生成成功 lecture=%s", hid)
 
     operation, queue_err = _ai_task_queue.submit(
         g.user["id"], "lecture_summary", model=model, runner=runner,
@@ -3361,7 +3361,7 @@ def lecture_summary_generate(hid):
     else:
         if request.headers.get("Accept") == "application/json":
             return jsonify(ok=True, queued=True)
-        flash("讲次汇总已加入后台队列，可离开当前页面。")
+        flash("作业汇总已加入后台队列，可离开当前页面。")
     return redirect(url_for("lecture_detail", hid=hid))
 
 
@@ -3433,7 +3433,7 @@ def student_detail(cid, sid):
 @_routes.route("/course/<oid:cid>/student/<oid:sid>/tag-analysis", methods=["POST"])
 @role_required("teacher")
 def student_tag_analysis(cid, sid):
-    """纵向分析：把该生跨讲次的错题按知识点标签聚合，找反复出错的知识点。异步执行。"""
+    """纵向分析：把该生跨作业的错题按知识点标签聚合，找反复出错的知识点。异步执行。"""
     db = get_db()
     student = own_student(cid, sid)
     course = own_course(cid)
@@ -3449,17 +3449,17 @@ def student_tag_analysis(cid, sid):
         if not graded_count:
             message = "该生在本课程还没有可分析的逐题批改结果。"
         elif not tag_count:
-            message = "本课程还没有生成知识点标签，请先完成讲次标签生成。"
+            message = "本课程还没有生成知识点标签，请先完成作业标签生成。"
         else:
             message = ("已找到批改结果和课程标签，但没有标签能按题号关联到该生的批改题目；"
-                       "请检查各讲次标签题号与批改题号是否对应。")
+                       "请检查各作业标签题号与批改题号是否对应。")
         flash(message)
         return redirect(url_for("student_detail", cid=cid, sid=sid))
     weak = [row for row in mastery if row["n_wrong"] or row["n_partial"]]
     trend = tag_utils.student_trend(db, cid, sid)
     titles = [row["lecture"] for row in trend]
-    lecture_range = (f"涉及讲次：{'、'.join(titles)}（共 {len(titles)} 讲；各讲是独立作业样本，不表示时间或难度顺序）"
-                     if titles else "暂无已批阅讲次")
+    lecture_range = (f"涉及作业：{'、'.join(titles)}（共 {len(titles)} 讲；各讲是独立作业样本，不表示时间或难度顺序）"
+                     if titles else "暂无已批阅作业")
     kg_chains = _student_kg_longitudinal_context(db, cid, weak)
     habit_stats = tag_utils.habit_stats(db, cid, sid)
     context = {
@@ -3549,7 +3549,7 @@ def exam_create(cid):
 
 
 # =============================================================================
-# 考试独立链路：上传试卷/答案 + OCR scope 识别（与讲次完全独立）
+# 考试独立链路：上传试卷/答案 + OCR scope 识别（与作业完全独立）
 # =============================================================================
 
 @_routes.route("/exam/<int:eid>/upload", methods=["POST"])
@@ -5650,14 +5650,14 @@ def submission_grade(sid):
 
     grading_log.info("已加入批阅队列 submission=%s lecture=%s file=%s answer=%s pages=%s",
              sid, hw["id"], sub["file_path"], hw["answer_pdf"], hw["answer_pages"])
-    flash("已加入批阅队列，可以离开本页；完成后回到讲次页或核对页查看结果。")
+    flash("已加入批阅队列，可以离开本页；完成后回到作业页或核对页查看结果。")
     return _back_to_page()
 
 
 @_routes.route("/lecture/<oid:hid>/grading-status")
 @role_required("teacher")
 def lecture_grading_status(hid):
-    """讲次页轮询：返回本讲每份作业最近的批阅状态。"""
+    """作业页轮询：返回本讲每份作业最近的批阅状态。"""
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
@@ -5679,7 +5679,7 @@ def lecture_grading_status(hid):
 @_routes.route("/lecture/<oid:hid>/mini-graph.json")
 @role_required("teacher")
 def lecture_mini_graph(hid):
-    """讲次页迷你知识图谱：返回本讲选中题目的知识点标签对应的节点+一跳前置/相关节点。
+    """作业页迷你知识图谱：返回本讲选中题目的知识点标签对应的节点+一跳前置/相关节点。
 
     节点含错误率（基于本讲全班逐题判定），用于着色；超过 30 节点时 truncated=True。
     """
@@ -5806,7 +5806,7 @@ def lecture_mini_graph(hid):
 @_routes.route("/student/lecture/<oid:hid>/mini-graph.json")
 @role_required("student")
 def student_lecture_mini_graph(hid):
-    """学生端讲次页迷你知识图谱：显示本讲知识点结构，不显示班级错误率。
+    """学生端作业页迷你知识图谱：显示本讲知识点结构，不显示班级错误率。
 
     与教师版类似，但：
     - 只显示本学生自己的错误率（如果有批改结果）
@@ -6044,7 +6044,7 @@ def grading_queue():
         "SELECT o.id,o.operation_type,o.status,o.started_at,o.finished_at,o.error,"
         "o.course_id,COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,o.submission_id,o.material_id,"
         "COALESCE(u.display_name,'未知学生') AS student_name,"
-        "COALESCE(l.title,'未知讲次') AS lecture_title,"
+        "COALESCE(l.title,'未知作业') AS lecture_title,"
         "COALESCE(c.name,'') AS course_name,"
         "COALESCE(g.name,'') AS graph_name "
         "FROM ai_operations o "
@@ -6064,7 +6064,7 @@ def grading_queue():
         "COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,"
         "o.submission_id,o.material_id,"
         "COALESCE(u.display_name,'未知学生') AS student_name,"
-        "COALESCE(l.title,'未知讲次') AS lecture_title,"
+        "COALESCE(l.title,'未知作业') AS lecture_title,"
         "COALESCE(c.name,'') AS course_name,"
         "COALESCE(g.name,'') AS graph_name "
         "FROM ai_operations o "
@@ -6146,8 +6146,8 @@ def _queue_job(r, finished=False):
     op_type = r["operation_type"]
     label = AI_OPERATION_LABEL.get(op_type, op_type)
     title_parts = []
-    # 有讲次时显示讲次，无讲次（如考试 scope）时显示课程名
-    lecture_title = r["lecture_title"] if r["lecture_title"] != "未知讲次" else ""
+    # 有作业时显示作业，无作业（如考试 scope）时显示课程名
+    lecture_title = r["lecture_title"] if r["lecture_title"] != "未知作业" else ""
     if lecture_title:
         title_parts.append(lecture_title)
     if r["student_name"] and op_type in ("grade", "report_generate", "report_comment"):
@@ -6685,7 +6685,7 @@ def course_knowledge_graphs_save(cid):
 @_routes.route("/course/<oid:cid>/trend.json")
 @role_required("teacher", "admin")
 def course_trend(cid):
-    """返回课程各讲次的正确率趋势数据，支持班级整体和单个学生。
+    """返回课程各作业的正确率趋势数据，支持班级整体和单个学生。
 
     查询参数:
         student_id: 可选，不传返回班级平均，传则同时返回该学生数据
@@ -6702,7 +6702,7 @@ def course_trend(cid):
     db = get_db()
     student_id = request.args.get("student_id", type=int)
 
-    # 只统计已发布报告的讲次（report_published=1 的提交）
+    # 只统计已发布报告的作业（report_published=1 的提交）
     lectures = db.execute("""
         SELECT h.id, h.title FROM lectures h
         WHERE h.course_id=? AND EXISTS (
@@ -6738,7 +6738,7 @@ def course_trend(cid):
         else:
             class_avg.append(None)
 
-    # 过滤掉无数据的讲次
+    # 过滤掉无数据的作业
     valid_indices = [i for i, v in enumerate(class_avg) if v is not None]
     if not valid_indices:
         return jsonify({
@@ -7837,7 +7837,7 @@ def knowledge_graph_graph_data(gid):
 @_routes.route("/knowledge-graphs/<oid:gid>/heatmap.json")
 @role_required("teacher", "admin")
 def knowledge_graph_heatmap_data(gid):
-    """热力图数据：返回每个节点在指定课程下的掌握度（错误率、答题数、涉及讲次）。"""
+    """热力图数据：返回每个节点在指定课程下的掌握度（错误率、答题数、涉及作业）。"""
     graph = _kg_graph(gid)
     db = get_db()
     course_id = request.args.get("course_id", type=int)
@@ -9514,7 +9514,7 @@ def student_lecture(hid):
 def _student_overview_stats(db, student_id, lectures):
     """计算学生首页学习概览的四个统计数据。"""
     now = datetime.now(timezone.utc)
-    # 1. 待交作业数：未提交且未过截止时间的讲次
+    # 1. 待交作业数：未提交且未过截止时间的作业
     pending_count = 0
     for lecture in lectures:
         if lecture["my_subs"]:
@@ -9522,7 +9522,7 @@ def _student_overview_stats(db, student_id, lectures):
         raw_deadline = lecture["deadline"]
         parsed = _parse_display_time(raw_deadline, "legacy")
         if parsed is None:
-            # 无截止时间的未提交讲次也计入待交
+            # 无截止时间的未提交作业也计入待交
             pending_count += 1
         elif parsed.astimezone(timezone.utc) >= now:
             pending_count += 1
@@ -9663,7 +9663,7 @@ def student_home():
     by_course = {}
     for h in lectures:
         by_course.setdefault(h["course_id"], []).append(h)
-    # 每个课程一个折叠块：作业未提交数 = 还没有任何一次提交的讲次数
+    # 每个课程一个折叠块：作业未提交数 = 还没有任何一次提交的作业数
     course_groups = [{
         "course": c,
         "lectures": by_course.get(c["id"], []),
@@ -9867,7 +9867,7 @@ DEFAULT_CALC_TOLERANCE = 2.0
 
 
 def _row_calc_tolerance(row):
-    """从课程/讲次行中读取合理误差百分比；缺失或非法时返回 0。"""
+    """从课程/作业行中读取合理误差百分比；缺失或非法时返回 0。"""
     if row is None:
         return 0.0
     try:
@@ -9878,7 +9878,7 @@ def _row_calc_tolerance(row):
 
 
 def _effective_calc_tolerance(course=None, lecture=None):
-    """生效的化学计算合理误差：讲次优先，其次课程，最后系统默认 2%。"""
+    """生效的化学计算合理误差：作业优先，其次课程，最后系统默认 2%。"""
     return (_row_calc_tolerance(lecture) or _row_calc_tolerance(course)
             or DEFAULT_CALC_TOLERANCE)
 
@@ -9926,7 +9926,7 @@ def _scope_instruction(hw, tolerance_pct=None):
         if c.get("parent_no"):
             text += f"（归属母题 {c['parent_no']}）"
         labels.append(text)
-    text = ("本讲次作业范围中的独立批改项及题干如下：\n- " + "\n- ".join(labels) + "\n"
+    text = ("本作业作业范围中的独立批改项及题干如下：\n- " + "\n- ".join(labels) + "\n"
             "请每个编号分别输出一条批改结果，只批阅清单中的编号，范围之外不得输出；"
             "同一母题的多个小问必须逐问独立判断，不要合并，也不要为母题另输出一条结果。"
             "题干匹配时结合母题公共条件和小问题干与学生作答一起核对。"
@@ -10128,7 +10128,7 @@ WEAK_AUTO_REVIEW_STREAK = 2
 
 
 def _weak_latest_attempts(db, student_id, course_id=None):
-    """每个 (讲次, 题号) 取学生最近一次提交的判定，并带上该讲该题的全部标签。
+    """每个 (作业, 题号) 取学生最近一次提交的判定，并带上该讲该题的全部标签。
 
     同一题重复提交只算一次，避免重批把累计计数放大。
     """
@@ -10177,10 +10177,10 @@ def _update_student_weak_points(db, submission):
     """公开结果变更后，基于已发布提交的逐题判定与标签更新学生薄弱点记录。
 
     - 只有真正出现错/半对的知识点才新建记录；全对不产生薄弱点
-    - 计数写入与展示同一口径：跨讲次累计、每题最近一次判定
+    - 计数写入与展示同一口径：跨作业累计、每题最近一次判定
     - 本次全对时累计 right_streak；连续 WEAK_AUTO_REVIEW_STREAK 讲全对
       自动从 weak 收敛为 reviewed（mastered 仍需学生自己确认）
-    - 同一讲重复发布保留学生设定的状态；后续讲次再错才回退为 weak
+    - 同一讲重复发布保留学生设定的状态；后续作业再错才回退为 weak
     """
     if not submission:
         return
@@ -10265,10 +10265,10 @@ def _update_student_weak_points(db, submission):
                 new_status = "removed"
                 streak = 0
             elif total == 0:
-                # 本讲当前没有公开记录，但其他已公开讲次仍贡献累计数据。
+                # 本讲当前没有公开记录，但其他已公开作业仍贡献累计数据。
                 pass
             elif wrong or partial:
-                # 同一讲反复重批保留学生设定的状态；后续讲次再次做错则回退为薄弱
+                # 同一讲反复重批保留学生设定的状态；后续作业再次做错则回退为薄弱
                 if new_status in ("reviewed", "mastered", "removed") \
                         and ((existing["status_lecture_id"] or 0) != lecture_id
                              or (new_status == "removed"
@@ -10351,7 +10351,7 @@ def _student_kg_longitudinal_context(db, course_id, weak_stats):
     weak_stats = [row for row in (weak_stats or [])
                   if row.get("n_wrong") or row.get("n_partial")]
     if not weak_stats:
-        return "没有跨讲次重复错/半对知识点可供图谱关联。"
+        return "没有跨作业重复错/半对知识点可供图谱关联。"
     graph_rows = db.execute(
         "SELECT graph_id FROM course_knowledge_graphs WHERE course_id=?",
         (course_id,)).fetchall()
@@ -10383,7 +10383,7 @@ def _student_kg_longitudinal_context(db, course_id, weak_stats):
         evidence = [item for item in row.get("lecture_results", [])
                     if item.get("wrong") or item.get("partial")]
         episodes = "; ".join(
-            f"{item.get('lecture') or '讲次'}（错{item.get('wrong', 0)}、半对{item.get('partial', 0)}"
+            f"{item.get('lecture') or '作业'}（错{item.get('wrong', 0)}、半对{item.get('partial', 0)}"
             f"/{item.get('total', 0)}，错/半对比例{item.get('error_rate', 0)}%）"
             for item in evidence)
         lines.append(
@@ -10405,11 +10405,11 @@ def _student_kg_longitudinal_context(db, course_id, weak_stats):
                     if direction == "前置":
                         relations.append(
                             f"「{related.get('name')}」→「{node['name']}」"
-                            f"（该前置点也在{related_evidence or '其他讲次'}反复失分）")
+                            f"（该前置点也在{related_evidence or '其他作业'}反复失分）")
                     else:
                         relations.append(
                             f"「{node['name']}」→「{related.get('name')}」"
-                            f"（该后续薄弱点在{related_evidence or '其他讲次'}反复失分）")
+                            f"（该后续薄弱点在{related_evidence or '其他作业'}反复失分）")
         if relations:
             lines.append("  图谱关联的其他重复薄弱点：" + "；".join(relations) + "。")
         elif prereqs:
@@ -10440,7 +10440,7 @@ def _kg_diagnosis(db, sub):
     if not questions:
         return None
 
-    # 本讲次的知识标签，按题号关联学生逐题结果。
+    # 本作业的知识标签，按题号关联学生逐题结果。
     tag_rows = db.execute(
         "SELECT question_key,question_no AS qkey,tag FROM question_tags WHERE lecture_id=?",
         (sub["lecture_id"],)).fetchall()
@@ -10786,7 +10786,7 @@ def submission_report_publish(sid):
 @_routes.route("/lecture/<oid:hid>/reports/publish", methods=["POST"])
 @role_required("teacher")
 def lecture_reports_publish(hid):
-    """讲次页勾选多份草稿报告后，一次性发布给对应学生。"""
+    """作业页勾选多份草稿报告后，一次性发布给对应学生。"""
     db = get_db()
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
     if not hw:
@@ -11078,7 +11078,7 @@ def _weak_point_groups(db, student_id):
                 item["wrong_count"] += 1
             if attempt["verdict"] in ("对", "半对", "错"):
                 item["verdicts"].append(attempt["verdict"])
-            # 按讲次折叠展示：只记录真正出现错/半对的讲次
+            # 按作业折叠展示：只记录真正出现错/半对的作业
             if attempt["verdict"] in ("错", "半对"):
                 lecture = item["lectures"].setdefault(attempt["lecture_id"], {
                     "id": attempt["lecture_id"],
@@ -11119,7 +11119,7 @@ def student_weak_points():
         course["weak_total"] += 1
         counts["all"] += 1
         counts[item["status"]] = counts.get(item["status"], 0) + 1
-        # 同一知识点在多个讲次都错过时，每个相关讲次下都展示一张卡片
+        # 同一知识点在多个作业都错过时，每个相关作业下都展示一张卡片
         lectures = item["lectures"] or [{
             "id": 0, "title": "历史记录", "wrong": 0, "partial": 0, "total": 0}]
         for lecture in lectures:
@@ -11334,7 +11334,7 @@ def student_weak_point_status():
 @_routes.route("/student/weak-points/remove", methods=["POST"])
 @role_required("student")
 def student_weak_point_remove():
-    """学生移除一组薄弱点；同一讲重批不会恢复，后续讲次再次做错会自动回到薄弱。"""
+    """学生移除一组薄弱点；同一讲重批不会恢复，后续作业再次做错会自动回到薄弱。"""
     course_id = request.form.get("course_id", type=int) or 0
     group = (request.form.get("group") or "").strip()
     db = get_db()
@@ -11679,7 +11679,7 @@ def _consistency_issues():
                      for p in file_list(r["file_path"]))],
         detail="原文件不可下载，批改结果仍在")
 
-    add("missing_answer_pdf", "warn", "讲次的教师版 PDF 丢失",
+    add("missing_answer_pdf", "warn", "作业的教师版 PDF 丢失",
         [(r["id"],) for r in missing(
             db.execute("SELECT id, answer_pdf FROM lectures WHERE answer_pdf != ''").fetchall(),
             "answer_pdf")], detail="缺少标准答案 PDF 时无法进行 AI 批阅")
@@ -11972,7 +11972,7 @@ SETUP_TMP_ROOT = os.path.join(cfg.get("DATA_DIR"), "tmp_setup")
 
 
 def _is_pristine():
-    """系统是否全新全空：没有老师 / 学生账号，也没有任何课程、讲次、考试与提交。"""
+    """系统是否全新全空：没有老师 / 学生账号，也没有任何课程、作业、考试与提交。"""
     row = get_db().execute("""
         SELECT (SELECT COUNT(*) FROM users WHERE role!='admin') AS users,
                (SELECT COUNT(*) FROM courses) AS courses,

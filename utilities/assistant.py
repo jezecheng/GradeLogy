@@ -35,7 +35,7 @@ ASSISTANT_SCOPE_MESSAGE = (
     "数字助手仅回答本平台操作、平台内数据和学科知识问题，不支持闲聊或其他无关内容。"
 )
 _ASSISTANT_SCOPE_RE = re.compile(
-    r"教学管理|数字助手|学习助手|系统|平台|课程|讲次|作业|提交|批改|批阅|评阅|报告|"
+    r"教学管理|数字助手|学习助手|系统|平台|课程|作业|作业|提交|批改|批阅|评阅|报告|"
     r"学生|老师|教师|班级|成绩|考试|测验|知识图谱|提示词|备课|课案|用户|账号|登录|"
     r"密码|功能|操作|页面|设置|用量|token|模型|错题|复习|正确率|完成率|没交|未交|"
     r"物理|化学|数学|生物|历史|地理|语文|英语|政治|科学|学科|知识|知识点|题目|题|"
@@ -134,7 +134,7 @@ def _course(db, teacher_id, key):
 
 
 def _lecture(db, course_id, key):
-    """按 ID、完整标题或标题片段定位讲次。"""
+    """按 ID、完整标题或标题片段定位作业。"""
     key = str(key or "").strip()
     if key.isdigit():
         row = db.execute("SELECT * FROM lectures WHERE course_id=? AND id=?",
@@ -210,7 +210,7 @@ def ask_help(question, role="teacher"):
     scored.sort(key=lambda x: (-x[0], x[1], x[2]["title"]))
     answer_guidance = [
         "依据检索到的当前角色正式手册回答；按‘必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态/下一步’组织。",
-        "文档未说明的条件不要推测；若课程、讲次或对象不明确，先询问名称。",
+        "文档未说明的条件不要推测；若课程、作业或对象不明确，先询问名称。",
     ]
     if role == "teacher":
         answer_guidance.extend([
@@ -285,7 +285,7 @@ def lecture_status(teacher_id, course, lecture):
             return {"error": f"没有找到课程「{course}」"}
         h = _lecture(db, c["id"], lecture)
         if not h:
-            return {"error": f"课程「{c['name']}」下没有找到讲次「{lecture}」"}
+            return {"error": f"课程「{c['name']}」下没有找到作业「{lecture}」"}
         enrolled = _enrolled(db, c["id"])
         subs = _rows(db.execute("""
             SELECT s.id, s.student_id, s.status, s.score, s.report_published,
@@ -369,7 +369,7 @@ def student_report(teacher_id, course, student, lecture=None):
         if lecture:
             h = _lecture(db, c["id"], lecture)
             if not h:
-                return {"error": f"课程「{c['name']}」下没有找到讲次「{lecture}」"}
+                return {"error": f"课程「{c['name']}」下没有找到作业「{lecture}」"}
             sql += " AND s.lecture_id=?"
             params.append(h["id"])
         sub = db.execute(sql + " ORDER BY s.id DESC LIMIT 1", params).fetchone()
@@ -554,7 +554,7 @@ def course_overview(teacher_id, course):
 
 
 def pending_work(teacher_id, course=None, lecture=None, limit=50):
-    """汇总未提交 / 未批改 / 待人工复核三类待办；可按课程或讲次缩小范围。"""
+    """汇总未提交 / 未批改 / 待人工复核三类待办；可按课程或作业缩小范围。"""
     limit = _clamp(limit, 50, 200)
     db = _db()
     try:
@@ -579,7 +579,7 @@ def pending_work(teacher_id, course=None, lecture=None, limit=50):
             if lecture:
                 h = _lecture(db, c["id"], lecture)
                 if not h:
-                    return {"error": f"课程「{c['name']}」下没有找到讲次「{lecture}」"}
+                    return {"error": f"课程「{c['name']}」下没有找到作业「{lecture}」"}
                 sql += " AND h.id=?"
                 params.append(h["id"])
             lectures = _rows(db.execute(sql + " ORDER BY h.title COLLATE NOCASE, h.id",
@@ -629,7 +629,7 @@ def grading_queue(teacher_id, limit=20):
     limit = _clamp(limit, 20, 50)
     base = ("SELECT o.id, o.status, o.started_at, o.model, o.error,"
             "COALESCE(u.display_name,'未知学生') AS student,"
-            "COALESCE(l.title,'未知讲次') AS lecture,"
+            "COALESCE(l.title,'未知作业') AS lecture,"
             "COALESCE(c.name,'') AS course "
             "FROM ai_operations o "
             "LEFT JOIN submissions s ON s.id=o.submission_id "
@@ -875,7 +875,7 @@ def lesson_plan(teacher_id, course):
 
 
 def lecture_scope(teacher_id, course, lecture):
-    """某讲次的作业范围、标准答案与学生讲义归属。"""
+    """某作业的作业范围、标准答案与学生讲义归属。"""
     db = _db()
     try:
         c = _course(db, teacher_id, course)
@@ -883,7 +883,7 @@ def lecture_scope(teacher_id, course, lecture):
             return {"error": f"没有找到课程「{course}」，可先用 list_courses 查看"}
         h = _lecture(db, c["id"], lecture)
         if not h:
-            return {"error": f"课程「{c['name']}」下没有找到讲次「{lecture}」"}
+            return {"error": f"课程「{c['name']}」下没有找到作业「{lecture}」"}
         try:
             keys = json.loads(h["scope_selected"] or "[]")
             cands = json.loads(h["scope_candidates"] or "[]")
@@ -951,7 +951,7 @@ def _revealed(sub):
 
 
 def my_courses(student_id):
-    """列出学生选修的课程：老师、讲次数、尚未提交的讲次数。"""
+    """列出学生选修的课程：老师、作业数、尚未提交的作业数。"""
     db = _db()
     try:
         rows = _rows(db.execute("""
@@ -971,7 +971,7 @@ def my_courses(student_id):
 
 
 def my_lectures(student_id, course=None):
-    """列出学生的讲次与自己的提交状态，可按课程过滤。"""
+    """列出学生的作业与自己的提交状态，可按课程过滤。"""
     db = _db()
     try:
         params = [student_id] * 4
@@ -1016,7 +1016,7 @@ def my_lectures(student_id, course=None):
 
 
 def my_pending(student_id):
-    """还没提交的讲次，按截止时间排序，便于知道先做哪份作业。"""
+    """还没提交的作业，按截止时间排序，便于知道先做哪份作业。"""
     db = _db()
     try:
         rows = _rows(db.execute("""
@@ -1035,7 +1035,7 @@ def my_pending(student_id):
 
 
 def my_report(student_id, course, lecture=None):
-    """查看自己某讲次的批改结果；老师未发布时不返回逐题内容。"""
+    """查看自己某作业的批改结果；老师未发布时不返回逐题内容。"""
     db = _db()
     try:
         c = _student_course(db, student_id, course)
@@ -1053,7 +1053,7 @@ def my_report(student_id, course, lecture=None):
                                (sub["lecture_id"],)).fetchone()
                 h = dict(h) if h else None
         elif not h:
-            return {"error": f"课程「{c['name']}」下没有找到讲次「{lecture}」"}
+            return {"error": f"课程「{c['name']}」下没有找到作业「{lecture}」"}
         if not h:
             return {"error": f"课程「{c['name']}」还没有可查看的作业记录"}
         sub = _latest_submission(db, h["id"], student_id)
@@ -1119,7 +1119,7 @@ def my_exam_scores(student_id, course=None):
 
 # ---------- 管理员工具 ----------
 def admin_overview():
-    """系统整体情况：用户、课程、讲次、提交与批改进度。"""
+    """系统整体情况：用户、课程、作业、提交与批改进度。"""
     db = _db()
     try:
         counts = dict(db.execute("""
@@ -1173,7 +1173,7 @@ def admin_list_users(role=None, keyword=None, limit=50):
 
 
 def admin_list_courses():
-    """全部课程及其老师、学生数、讲次数与考试数。"""
+    """全部课程及其老师、学生数、作业数与考试数。"""
     db = _db()
     try:
         rows = _rows(db.execute("""
@@ -1246,23 +1246,23 @@ TOOLS = [
                       "回答时区分必需、可选和推荐条件，并区分手动批阅与自动批阅。",
           {"question": {"type": "string", "description": "用户的问题或关键词，如「手动批阅前需要什么」「自动批阅为什么没启动」「报告发布条件」"}},
           ["question"]),
-    _spec("list_courses", "列出当前教师工具身份可访问的课程（含学生数、讲次数、考试数）；"
+    _spec("list_courses", "列出当前教师工具身份可访问的课程（含学生数、作业数、考试数）；"
                           "范围受 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制，默认全局开放，关闭后按课程成员过滤。",
           {}, []),
-    _spec("list_lectures", "列出某门课程下的讲次，含截止时间、已交人数、已批改数。",
+    _spec("list_lectures", "列出某门课程下的作业，含截止时间、已交人数、已批改数。",
           {"course": {"type": "string", "description": "课程名称或 ID"}}, ["course"]),
-    _spec("lecture_status", "某讲次作业的整体情况：已交/已批改/已人工复核人数、未交学生、"
-                            "每题的对/半对/错分布、讲次汇总。",
+    _spec("lecture_status", "某作业作业的整体情况：已交/已批改/已人工复核人数、未交学生、"
+                            "每题的对/半对/错分布、作业汇总。",
           {"course": {"type": "string", "description": "课程名称或 ID"},
-           "lecture": {"type": "string", "description": "讲次标题（可只给片段）或 ID"}},
+           "lecture": {"type": "string", "description": "作业标题（可只给片段）或 ID"}},
           ["course", "lecture"]),
     _spec("find_student", "按姓名或用户名查找学生，返回其所在课程。",
           {"name": {"type": "string", "description": "学生姓名或用户名"}}, ["name"]),
-    _spec("student_report", "查看某学生在某讲次的批改结果：逐题判定与评语、总分、批改报告。"
-                            "不传讲次时取该课程最近一次提交。",
+    _spec("student_report", "查看某学生在某作业的批改结果：逐题判定与评语、总分、批改报告。"
+                            "不传作业时取该课程最近一次提交。",
           {"course": {"type": "string", "description": "课程名称或 ID"},
            "student": {"type": "string", "description": "学生姓名或用户名"},
-           "lecture": {"type": "string", "description": "讲次标题或 ID，可省略"}},
+           "lecture": {"type": "string", "description": "作业标题或 ID，可省略"}},
           ["course", "student"]),
     _spec("list_exams", "列出某门课程的考试，含日期、满分、已录入、已录分、缺考与待录入人数。",
           {"course": {"type": "string", "description": "课程名称或 ID"}},
@@ -1276,9 +1276,9 @@ TOOLS = [
           {"course": {"type": "string", "description": "课程名称或 ID"}},
           ["course"]),
     _spec("pending_work", "汇总三类待办：未提交、未批改、已批改但仍有题未人工复核。"
-                          "可按课程或某个讲次缩小范围；不传课程则统计该老师全部课程。",
+                          "可按课程或某个作业缩小范围；不传课程则统计该老师全部课程。",
           {"course": {"type": "string", "description": "课程名称或 ID，可省略"},
-           "lecture": {"type": "string", "description": "讲次标题或 ID，需同时给 course"},
+           "lecture": {"type": "string", "description": "作业标题或 ID，需同时给 course"},
            "limit": {"type": "integer", "description": "每类最多返回明细条数，默认 50"}},
           []),
     _spec("grading_queue", "查看后台批阅队列：当前排队中/进行中的任务，以及最近几次批阅结果与失败原因。",
@@ -1305,10 +1305,10 @@ TOOLS = [
     _spec("lesson_plan", "读取某门课程的教案（标题与正文）。",
           {"course": {"type": "string", "description": "课程名称或 ID"}},
           ["course"]),
-    _spec("lecture_scope", "查看某讲次的作业范围：已选题目、标准答案文件与答案页、"
+    _spec("lecture_scope", "查看某作业的作业范围：已选题目、标准答案文件与答案页、"
                            "学生版讲义，以及是否具备批阅条件。",
           {"course": {"type": "string", "description": "课程名称或 ID"},
-           "lecture": {"type": "string", "description": "讲次标题（可只给片段）或 ID"}},
+           "lecture": {"type": "string", "description": "作业标题（可只给片段）或 ID"}},
           ["course", "lecture"]),
 ]
 
@@ -1317,16 +1317,16 @@ STUDENT_TOOLS = [
                       "说明学生可执行步骤及发布状态，不得把老师内部复核状态说成学生可见。",
           {"question": {"type": "string", "description": "用户的问题或关键词，如「怎么交作业」「老师复核后为什么看不到批改」"}},
           ["question"]),
-    _spec("my_courses", "列出自己选修的课程：任课老师、讲次数、还有几讲没交。", {}, []),
-    _spec("my_lectures", "列出自己的讲次与提交状态（未提交 / 已提交待批改 / 已批改），"
+    _spec("my_courses", "列出自己选修的课程：任课老师、作业数、还有几讲没交。", {}, []),
+    _spec("my_lectures", "列出自己的作业与提交状态（未提交 / 已提交待批改 / 已批改），"
                          "已批改的会带正确率。可按课程过滤。",
           {"course": {"type": "string", "description": "课程名称或 ID，可省略"}}, []),
     _spec("my_pending", "列出自己还没提交的作业，按截止时间排序，回答「我还有什么作业没交」时优先调用。",
           {}, []),
-    _spec("my_report", "查看自己某讲次的批改结果：逐题判定、评语、正确率与批改报告。"
-                       "老师未发布时会说明「尚未发布」。不传讲次时取该课程最近一次提交。",
+    _spec("my_report", "查看自己某作业的批改结果：逐题判定、评语、正确率与批改报告。"
+                       "老师未发布时会说明「尚未发布」。不传作业时取该课程最近一次提交。",
           {"course": {"type": "string", "description": "课程名称或 ID"},
-           "lecture": {"type": "string", "description": "讲次标题或 ID，可省略"}},
+           "lecture": {"type": "string", "description": "作业标题或 ID，可省略"}},
           ["course"]),
      _spec("my_exam_scores", "查看自己的考试状态、成绩、满分与老师评语；区分待录入、缺考和已录入。",
           {"course": {"type": "string", "description": "课程名称或 ID，可省略"}}, []),
@@ -1337,14 +1337,14 @@ ADMIN_TOOLS = [
                       "明确只读查询与必须在页面执行的写操作，不推测手册未说明的步骤。",
           {"question": {"type": "string", "description": "用户的问题或关键词，如「重置密码」「备份恢复条件」"}},
           ["question"]),
-    _spec("admin_overview", "系统整体概况：用户数、课程数、讲次数、提交与批改待办、近 7 天 AI 操作。",
+    _spec("admin_overview", "系统整体概况：用户数、课程数、作业数、提交与批改待办、近 7 天 AI 操作。",
           {}, []),
     _spec("admin_list_users", "按角色或姓名/用户名查看用户列表（不含密码），含启用状态与最近登录时间。",
           {"role": {"type": "string", "description": "admin / teacher / student，可省略"},
            "keyword": {"type": "string", "description": "姓名或用户名关键词，可省略"},
            "limit": {"type": "integer", "description": "最多返回条数，默认 50"}},
           []),
-    _spec("admin_list_courses", "查看全平台课程：任课老师、学生数、讲次数、考试数。", {}, []),
+    _spec("admin_list_courses", "查看全平台课程：任课老师、学生数、作业数、考试数。", {}, []),
     _spec("admin_ai_usage", "查看全平台 AI 用量：操作数、token、估算成本，按类型与老师拆分。",
           {"days": {"type": "integer", "description": "统计最近多少天，默认 7，最大 90"}}, []),
 ]

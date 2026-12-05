@@ -257,7 +257,7 @@ CREATE TABLE IF NOT EXISTS question_assessments(
   UNIQUE(lecture_id, question_key));
 CREATE INDEX IF NOT EXISTS idx_question_assessments_lecture
   ON question_assessments(lecture_id, question_no);
--- 知识点分析结果：horizontal=同一讲的全班共性问题，vertical=同一学生跨讲次的薄弱点
+-- 知识点分析结果：horizontal=同一讲的全班共性问题，vertical=同一学生跨作业的薄弱点
 CREATE TABLE IF NOT EXISTS tag_analyses(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   teacher_id INTEGER NOT NULL,
@@ -569,7 +569,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.close()
         os.replace(path, path + ".v1.bak")
         con = sqlite3.connect(path)
-    # 课程下的「作业」更名为「讲次」：一次作业即一讲，旧数据直接改名沿用
+    # 课程下的「作业」更名为「作业」：一次作业即一讲，旧数据直接改名沿用
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "homeworks" in tables and "lectures" not in tables:
         con.execute("ALTER TABLE homeworks RENAME TO lectures")
@@ -656,7 +656,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.execute("ALTER TABLE submissions ADD COLUMN review_skipped INTEGER DEFAULT 0")
     if "prior_attempts" not in scols:
         con.execute("ALTER TABLE submissions ADD COLUMN prior_attempts INTEGER NOT NULL DEFAULT 0")
-    # 轻量迁移：讲次新增「学生版」讲义 PDF，与「教师版」标准答案并存
+    # 轻量迁移：作业新增「学生版」讲义 PDF，与「教师版」标准答案并存
     lcols = {r[1] for r in con.execute("PRAGMA table_info(lectures)")}
     if "student_pdf" not in lcols:
         con.execute("ALTER TABLE lectures ADD COLUMN student_pdf TEXT DEFAULT ''")
@@ -670,7 +670,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 轻量迁移：本讲化学计算题的合理误差百分比（0 表示沿用课程默认或系统默认 2%）
     if "calc_tolerance" not in lcols:
         con.execute("ALTER TABLE lectures ADD COLUMN calc_tolerance REAL DEFAULT 0")
-    # 轻量迁移：讲次级别的整体统计 summary（每题 AI 评语汇总 + 整体 summary）
+    # 轻量迁移：作业级别的整体统计 summary（每题 AI 评语汇总 + 整体 summary）
     for col in ("summary_md", "summary_at"):
         if col not in lcols:
             con.execute(f"ALTER TABLE lectures ADD COLUMN {col} TEXT DEFAULT ''")
@@ -686,7 +686,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 轻量迁移：课程必须指定学科，默认为物理（向后兼容）
     if "subject" not in ccols:
         con.execute("ALTER TABLE courses ADD COLUMN subject TEXT NOT NULL DEFAULT '物理'")
-    # 轻量迁移：薄弱点记录「状态设定时所在的讲次」，用于区分同一讲重批与后续新讲次
+    # 轻量迁移：薄弱点记录「状态设定时所在的作业」，用于区分同一讲重批与后续新作业
     wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
     if wcols and "status_lecture_id" not in wcols:
         con.execute("ALTER TABLE student_weak_points "

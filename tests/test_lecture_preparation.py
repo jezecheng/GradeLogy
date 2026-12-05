@@ -274,7 +274,7 @@ class LecturePreparationTest(unittest.TestCase):
         con.executemany(
             "INSERT INTO lectures(id,course_id,title) VALUES(?,10,?)",
             [(21, "第二讲")])
-        con.execute("UPDATE lectures SET summary_md='旧讲次汇总',summary_at='now' WHERE id=20")
+        con.execute("UPDATE lectures SET summary_md='旧作业汇总',summary_at='now' WHERE id=20")
         con.execute(
             "INSERT INTO submissions(id,lecture_id,student_id,file_path,status,score,feedback,"
             "ai_summary,report_md,report_detail,report_published) "
@@ -574,7 +574,7 @@ class LecturePreparationTest(unittest.TestCase):
         con.execute("INSERT INTO lectures(id,course_id,title) VALUES(21,10,'第二讲')")
         con.commit()
         con.close()
-        self._add_submission(35, 4, lecture_id=21, report_md="别的讲次", reviewed=1)
+        self._add_submission(35, 4, lecture_id=21, report_md="别的作业", reviewed=1)
 
         response = self._post("lecture_reports_publish", {"submission_id": ["35"]}, hid=20)
         self.assertEqual(response.status_code, 302)

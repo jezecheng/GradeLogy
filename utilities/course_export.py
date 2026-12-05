@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""课程备份：按「课程 / 讲次 / 学生」结构打包讲义、提交与批改报告。"""
+"""课程备份：按「课程 / 作业 / 学生」结构打包讲义、提交与批改报告。"""
 import os
 import re
 import zipfile
@@ -10,7 +10,7 @@ _BAD_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 def safe_component(value, fallback="未命名"):
-    """把课程名、讲次名或用户名变成安全的单层目录名。"""
+    """把课程名、作业名或用户名变成安全的单层目录名。"""
     text = _BAD_CHARS_RE.sub("_", str(value or ""))
     text = re.sub(r"\s+", " ", text).strip().strip(".")
     return (text or fallback)[:60]
@@ -47,7 +47,7 @@ def build_course_zip(dest, course_name, lectures, upload_dir):
     """生成课程备份 zip，返回 (写入文件数, 缺失文件数)。
 
     lectures 结构：
-      {"title": 讲次名, "student_pdf": 学生版讲义相对路径, "answer_pdf": 教师版相对路径,
+      {"title": 作业名, "student_pdf": 学生版讲义相对路径, "answer_pdf": 教师版相对路径,
        "students": [{"username": 登录名, "display_name": 姓名,
                      "files": [提交文件相对路径], "report_md": 批改报告}]}
     """
@@ -57,7 +57,7 @@ def build_course_zip(dest, course_name, lectures, upload_dir):
         z.writestr(root + "/", "")
         lecture_names = set()
         for lecture in lectures:
-            folder = _unique(safe_component(lecture.get("title"), "未命名讲次"), lecture_names)
+            folder = _unique(safe_component(lecture.get("title"), "未命名作业"), lecture_names)
             lecture_path = f"{root}/{folder}"
             z.writestr(lecture_path + "/", "")
 

@@ -41,7 +41,7 @@ AI_OPERATION_LABEL = {
     "kg_category": "知识图谱分类重构",
     "kg_dedup": "知识图谱智能去重",
     "grade": "作业批阅",
-    "lecture_summary": "讲次汇总",
+    "lecture_summary": "作业汇总",
     "report_generate": "批改报告评价",
     "report_comment": "重新生成总评",
     "price_import": "价目截图识别",

@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """考试 OCR 与题目解析模块。
 
-与讲次（lecture）完全独立的链路，核心函数 exam_scope_parse() 支持两种上传模式：
+与作业（lecture）完全独立的链路，核心函数 exam_scope_parse() 支持两种上传模式：
 
 - mode='split'  分开上传：exam_pdf 是纯试卷（题干完整），answer_pdf 是单独答案页
 - mode='combined' 一体上传：一份 PDF 同时含题干和答案（prompt 会指示 AI 只提取题干，忽略答案）
 
 设计：
 - 复用 pdfgrade.py 的 _file_parts / MAX_STEM_CHARS / llm.chat / llm.extract_json
-- 不碰讲次的 analyze_answer_pdf，是独立的 exam_scope_parse
-- scope 输出结构与讲次一致（key/no/stem/hint/subquestions），方便后续复用知识点标签等能力
+- 不碰作业的 analyze_answer_pdf，是独立的 exam_scope_parse
+- scope 输出结构与作业一致（key/no/stem/hint/subquestions），方便后续复用知识点标签等能力
 """
 
 import logging
@@ -243,7 +243,7 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
             return None, "AI 输出被截断（题目数太多），请减少范围后重试。"
         return None, "AI 没有识别出题目清单，请重试；也可先确认试卷 PDF 是否清晰。"
 
-    # 6. 标准化 scope 项（复用讲次 analyzer 的扁平结构）
+    # 6. 标准化 scope 项（复用作业 analyzer 的扁平结构）
     out = []
     for q in raw:
         if not isinstance(q, dict):

@@ -776,13 +776,13 @@ def ai_quick_note(question_text, student_answer, standard_answer, verdict,
     return text[:500], None
 
 
-# ---------- 讲次级别的整体汇总 ----------
+# ---------- 作业级别的整体汇总 ----------
 
 LECTURE_SUMMARY_PROMPT = prompts_builder.build_lecture_summary_prompt("化学")
 
 def ai_lecture_summary(qstats, api_url, api_key, model, max_tokens=32768,
                        kg_chains="", usage_hook=None):
-    """根据全班逐题判定与评语，生成讲次汇总。
+    """根据全班逐题判定与评语，生成作业汇总。
     成功返回 {"per_question": ..., "overall": ...}；
     失败返回 {"error": "具体原因", "error_type": "truncated|network|json"}。
     kg_chains：课程知识图谱的前置知识链文本（可选），用于归因全班共性失分的根因。
@@ -823,11 +823,11 @@ def ai_lecture_summary(qstats, api_url, api_key, model, max_tokens=32768,
 # ---------- 基于知识点标签的横向/纵向分析 ----------
 
 DEFAULT_TAG_HORIZONTAL_PROMPT = (
-    "你是资深学科教学教研员与数据分析专家。现在需要基于本讲次全体学生的作业批改统计数据，"
+    "你是资深学科教学教研员与数据分析专家。现在需要基于本作业全体学生的作业批改统计数据，"
     "为授课教师生成一份客观、精准的《讲评课教学诊断报告》。\n\n"
     "### 输入数据\n"
     "- 学科与课程：{subject_and_course}\n"
-    "- 作业/讲次名称：{lecture_name}\n"
+    "- 作业/作业名称：{lecture_name}\n"
     "- 参与批改总人数：{total_students}\n"
     "- 题目与知识点统计列表（含题号、AI/老师评定的难度星数、关联知识点、全班错误率、典型错误 comment 摘录）：\n"
     "{aggregated_question_stats}\n"
@@ -852,7 +852,7 @@ TAG_HORIZONTAL_OUTPUT_CONTRACT = (
     "高难题失分与基础题失分的教学风险不同，缺少难度时不得推断。\n"
     "### 输出格式（严格输出合法 JSON）\n"
     "{\n"
-    '  "overall_summary": "一句话客观概括本讲次全班整体掌握情况与核心问题（100字以内）",\n'
+    '  "overall_summary": "一句话客观概括本作业全班整体掌握情况与核心问题（100字以内）",\n'
     '  "high_risk_topics": [\n'
     "    {\n"
     '      "topic_name": "薄弱知识点或题号范围",\n'
@@ -870,31 +870,31 @@ TAG_HORIZONTAL_OUTPUT_CONTRACT = (
 TAG_HORIZONTAL_PROMPT = DEFAULT_TAG_HORIZONTAL_PROMPT + "\n\n" + TAG_HORIZONTAL_OUTPUT_CONTRACT
 
 DEFAULT_TAG_VERTICAL_PROMPT = (
-    "你是资深的个性化学习规划师与学情诊断专家。请基于某位学生在本课程 {lecture_count} 个已批阅讲次中的"
+    "你是资深的个性化学习规划师与学情诊断专家。请基于某位学生在本课程 {lecture_count} 个已批阅作业中的"
     "作业表现，为其生成一份有证据、可复核的《纵向学习特征与阶段诊断》。\n\n"
     "### 输入数据\n"
     "- 学科与课程：{subject_and_course}\n"
     "- 学生姓名：{student_name}\n"
-    "- 涉及讲次（各讲是独立作业样本，不代表时间或难度顺序）：{lecture_range}\n"
-    "- 各知识模块累计掌握度、逐讲次表现、平均题目难度及错题摘录：{module_mastery_stats}\n"
-    "- 知识图谱诊断出的“跨讲次关联薄弱链”（含实际错题讲次证据、图谱前置/后续节点及节点间关系）："
+    "- 涉及作业（各讲是独立作业样本，不代表时间或难度顺序）：{lecture_range}\n"
+    "- 各知识模块累计掌握度、逐作业表现、平均题目难度及错题摘录：{module_mastery_stats}\n"
+    "- 知识图谱诊断出的“跨作业关联薄弱链”（含实际错题作业证据、图谱前置/后续节点及节点间关系）："
     "{kg_weakness_chains}\n"
     "- 高频错误类型与作答习惯统计：{error_habit_stats}\n"
-    "- 各讲独立作业表现概览（含题目平均难度；按讲次分组，不是时间趋势）：{trend_data}\n\n"
+    "- 各讲独立作业表现概览（含题目平均难度；按作业分组，不是时间趋势）：{trend_data}\n\n"
     "### 红线与要求\n"
-    "1. **数据支撑，严禁空谈**：所有判断必须引用具体讲次、错/半对次数或知识点；区分数据事实与推测，"
+    "1. **数据支撑，严禁空谈**：所有判断必须引用具体作业、错/半对次数或知识点；区分数据事实与推测，"
     "数据不足就明确写‘暂不能判断’，不能编造学习心理、能力或因果。\n"
     "2. **使用难度校准表现**：结合每题/每知识点的难度星数判断表现；高难题失分与低难度基础题反复失分的含义不同，"
     "难度缺失时不要猜测。\n"
-    "3. **按知识点挖掘，不做时间趋势推断**：不同讲次可能考查彼此独立、难度不同的知识点；"
-    "不要根据讲次先后声称成绩下降、进步或题目越来越难。重点看同一/相关知识点是否反复失分、"
+    "3. **按知识点挖掘，不做时间趋势推断**：不同作业可能考查彼此独立、难度不同的知识点；"
+    "不要根据作业先后声称成绩下降、进步或题目越来越难。重点看同一/相关知识点是否反复失分、"
     "不同知识点上的错误方式、知识迁移与难度校准后的掌握差异。\n"
     "4. **真正使用知识图谱**：把图谱关系与对应知识点的错题证据逐项对齐，说明‘前置知识 → 后续知识点’"
     "在课程结构上的关联、学生分别在哪些独立作业样本中答错及错误方式；图谱链只表示知识依赖，"
     "不表示授课时间顺序，也不足以单独证明学生因果。若无可匹配节点或关系，明确说明，禁止虚构关联。\n"
     "5. **区分知识漏洞与作答习惯**：分开分析原理/方法掌握、跨题迁移、审题、单位格式、计算、空白等，"
     "习惯判断必须有多次评语或作业证据。\n"
-    "6. **建议可验证**：基于图谱先修关系安排补习顺序（这不等于推断原讲次的先后难度），"
+    "6. **建议可验证**：基于图谱先修关系安排补习顺序（这不等于推断原作业的先后难度），"
     "并说明用什么题目表现判断补救有效。语气客观、鼓励。\n"
     "7. **化学式/数学式**：涉及化学式、离子式、数学式时用轻量 LaTeX，"
     "用一对 $ 包裹，例如 $\\mathrm{CO_3^{2-}}$、$\\mathrm{SO_4^{2-}}$、$2e^-$；纯文字不要加 $。"
@@ -902,13 +902,13 @@ DEFAULT_TAG_VERTICAL_PROMPT = (
 
 TAG_VERTICAL_OUTPUT_CONTRACT = (
     "### 必须执行的分析规则\n"
-    "- 各讲是相互独立的作业样本；不得按讲次先后推断成绩上升/下降或题目越来越难。\n"
-    "- 必须识别具体的跨讲次表现模式（相关知识点重复失分、错误方式差异、知识迁移、难度校准后的表现），"
-    "并提供讲次/题目数据证据；"
+    "- 各讲是相互独立的作业样本；不得按作业先后推断成绩上升/下降或题目越来越难。\n"
+    "- 必须识别具体的跨作业表现模式（相关知识点重复失分、错误方式差异、知识迁移、难度校准后的表现），"
+    "并提供作业/题目数据证据；"
     "数据不足时明确写不足，不把单次错误定性为稳定特征。\n"
     "- 必须结合 1~5 星半星档的题目难度解释表现：同样的失分率在高难题和基础题上代表的学习风险不同；"
     "没有难度评估时不得猜测。\n"
-    "- 必须逐项核对知识图谱中的真实前置/后续关系与学生在对应知识点上的讲次证据；"
+    "- 必须逐项核对知识图谱中的真实前置/后续关系与学生在对应知识点上的作业证据；"
     "图谱依赖只能作为解释线索，不能直接断言因果；无匹配关系时不得编造。\n"
     "- 结论中区分已观察事实、可能解释与待核查问题；建议应能用后续作业表现验证。\n"
     "### 输出格式（严格输出合法 JSON）\n"
@@ -916,8 +916,8 @@ TAG_VERTICAL_OUTPUT_CONTRACT = (
     '  "learning_profile": "基于证据的总体学习画像（不超过100字；没有证据时明确说明）",\n'
     '  "cross_lecture_patterns": [\n'
     "    {\n"
-    '      "pattern": "可观察的跨讲次学习特征",\n'
-    '      "evidence": "具体讲次、知识点及错/半对/正确数据",\n'
+    '      "pattern": "可观察的跨作业学习特征",\n'
+    '      "evidence": "具体作业、知识点及错/半对/正确数据",\n'
     '      "interpretation": "谨慎解释该模式可能反映什么；区分事实与推测",\n'
     '      "follow_up": "值得继续核查的问题或下一次作业观察点"\n'
     "    }\n"
@@ -925,7 +925,7 @@ TAG_VERTICAL_OUTPUT_CONTRACT = (
     '  "knowledge_graph_insights": [\n'
     "    {\n"
     '      "relation": "前置知识 -> 重复薄弱知识点（图谱关系）",\n'
-    '      "evidence": "两端知识点分别在哪些讲次出现错/半对",\n'
+    '      "evidence": "两端知识点分别在哪些作业出现错/半对",\n'
     '      "interpretation": "这条关系如何帮助解释重复失分；不能把图谱依赖直接写成因果"\n'
     "    }\n"
     "  ],\n"
@@ -936,11 +936,11 @@ TAG_VERTICAL_OUTPUT_CONTRACT = (
     "    {\n"
     '      "weakness_chain": "前置知识点 -> 关联薄弱知识点",\n'
     '      "analysis": "结合具体错题表现，剖析可能的知识断层（不超过100字）",\n'
-    '      "evidence": "具体讲次与错题证据"\n'
+    '      "evidence": "具体作业与错题证据"\n'
     "    }\n"
     "  ],\n"
     '  "habit_alerts": [\n'
-    '    "跨讲次反复出现的非知识性失分习惯（如无明显习惯问题，输出空数组 []）"\n'
+    '    "跨作业反复出现的非知识性失分习惯（如无明显习惯问题，输出空数组 []）"\n'
     "  ],\n"
     '  "action_plan": [\n'
     '    "未来两周的具体复习与练习路径建议（严格遵循‘先补前置基础 -> 再练综合应用’的递进顺序，'
@@ -980,7 +980,7 @@ def _compose_tag_prompt(template, contract, values):
 
 def ai_horizontal_analysis(context, api_url, api_key, model,
                            max_tokens=32768, prompt="", usage_hook=None):
-    """按讲次生成全班教学诊断；context 提供提示词所需的各项数据。
+    """按作业生成全班教学诊断；context 提供提示词所需的各项数据。
 
     context 键：subject_and_course / lecture_name / total_students /
     aggregated_question_stats。
@@ -1017,7 +1017,7 @@ def ai_horizontal_analysis(context, api_url, api_key, model,
 
 def ai_vertical_analysis(context, api_url, api_key, model,
                          max_tokens=32768, prompt="", usage_hook=None):
-    """按学生跨讲次生成阶段诊断；context 提供提示词所需的各项数据。"""
+    """按学生跨作业生成阶段诊断；context 提供提示词所需的各项数据。"""
     values = {
         "lecture_count": str(context.get("lecture_count", 0)),
         "subject_and_course": context.get("subject_and_course", ""),

@@ -2,7 +2,7 @@
 """通用 AI 异步任务队列。
 
 与 grading_service.GradingQueue 平级，但不限定 operation_type：所有非批阅的
-长耗时 AI 操作（讲次汇总、知识点分析、图谱体检、总评生成等）都通过这里入队，
+长耗时 AI 操作（作业汇总、知识点分析、图谱体检、总评生成等）都通过这里入队，
 状态统一落在 ai_operations 表，前端 /ai-queue 统一展示。实际执行还受进程级
 AI_EXECUTION_LOCK 控制，与批阅和知识图谱建图共享单一执行槽。
 

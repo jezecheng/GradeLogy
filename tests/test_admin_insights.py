@@ -345,12 +345,12 @@ class AdminInsightsTest(unittest.TestCase):
         teacher = self.login(2)
         course_id = app_module.app.url_map.gradelogy_signer.dumps(10)
         resp = teacher.post(f"/course/{course_id}/lecture/create", data={
-            "_csrf": "test-token", "title": "时区讲次", "description": "",
+            "_csrf": "test-token", "title": "时区作业", "description": "",
             "deadline": "2026-01-02T03:04"})
         self.assertEqual(resp.status_code, 302)
         con = sqlite3.connect(app_module.DB_PATH)
         lecture_id, stored = con.execute(
-            "SELECT id,deadline FROM lectures WHERE title='时区讲次'").fetchone()
+            "SELECT id,deadline FROM lectures WHERE title='时区作业'").fetchone()
         con.close()
         self.assertEqual(stored, "2026-01-02T03:04+08:00")
 
@@ -359,7 +359,7 @@ class AdminInsightsTest(unittest.TestCase):
         self.assertIn("截止 2026-01-02 03:04", html)
         self.assertIn('value="2026-01-02T03:04"', html)
         resp = teacher.post(lecture_url + "/edit", data={
-            "_csrf": "test-token", "title": "时区讲次", "description": "",
+            "_csrf": "test-token", "title": "时区作业", "description": "",
             "deadline": "2026-01-03T04:05"})
         self.assertEqual(resp.status_code, 302)
         con = sqlite3.connect(app_module.DB_PATH)

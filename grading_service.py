@@ -131,7 +131,7 @@ class GradingQueue:
     def auto_enqueue(self, sid, gate_cache=None):
         """按自动批改规则尝试把一份作业加入队列，返回 (是否入队, 跳过原因)。
 
-        自动批改需要同时满足：作业仍在「已提交」状态、讲次已上传教师版答案，
+        自动批改需要同时满足：作业仍在「已提交」状态、作业已上传教师版答案，
         已划定题目范围并完成该范围的知识点标签生成、老师已配置可用的 AI，
         且这份作业属于该学生前 N 次提交。
         """
@@ -174,7 +174,7 @@ class GradingQueue:
         return True, ""
 
     def auto_enqueue_lecture(self, lecture_id):
-        """讲次条件满足后，把该讲所有仍在「已提交」的作业按自动批改规则入队。"""
+        """作业条件满足后，把该讲所有仍在「已提交」的作业按自动批改规则入队。"""
         db = self._get_db()
         rows = db.execute(
             "SELECT id FROM submissions WHERE lecture_id=? AND status='已提交' "
@@ -189,14 +189,14 @@ class GradingQueue:
             elif reason:
                 log.info("自动批阅跳过 submission=%s：%s", r["id"], reason)
         if queued:
-            log.info("讲次 %s 自动批阅入队 %s 份", lecture_id, queued)
+            log.info("作业 %s 自动批阅入队 %s 份", lecture_id, queued)
         return queued
 
     def scan(self):
-        """扫描「已提交」且讲次已上传教师版答案的作业，自动加入后台批阅队列。
+        """扫描「已提交」且作业已上传教师版答案的作业，自动加入后台批阅队列。
 
         只处理从未批阅过的作业（status='已提交'）；没有答案 PDF、还没划定作业范围，
-        或当前范围的知识点标签尚未生成完成的讲次一律跳过。演示模式、未配置 API Key、以及开启「仅闲时批阅」但正处
+        或当前范围的知识点标签尚未生成完成的作业一律跳过。演示模式、未配置 API Key、以及开启「仅闲时批阅」但正处
         高峰时段的老师也会跳过，避免无谓的失败记录和费用。超过自动批改次数上限
         的提交同样跳过，等待老师手动触发。
         """

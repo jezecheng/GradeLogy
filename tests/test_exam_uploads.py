@@ -44,7 +44,7 @@ class ExamUploadTest(unittest.TestCase):
             db.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,2)")
             db.execute("INSERT INTO exams(id,course_id,title) VALUES(20,10,'阶段考试')")
             db.execute("INSERT INTO lectures(id,course_id,title,answer_pdf) "
-                       "VALUES(30,10,'独立讲次','lecture-answer.pdf')")
+                       "VALUES(30,10,'独立作业','lecture-answer.pdf')")
             # 大多数测试需要 AI Key 才能触发后台任务
             db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) "
                        "VALUES(2,'https://api.test/v1','test-key','gpt-test',1)")

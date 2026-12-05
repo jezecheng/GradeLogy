@@ -166,8 +166,8 @@ class TagStatsTest(unittest.TestCase):
         self.assertIn("电子守恒没掌握", vertical)
         self.assertIn("漏写单位", vertical)
         self.assertIn("复习电子守恒", vertical)
-        self.assertIn("各讲次作业概览", vertical)
-        self.assertIn("值得深挖的跨讲次学习特征", vertical)
+        self.assertIn("各作业作业概览", vertical)
+        self.assertIn("值得深挖的跨作业学习特征", vertical)
 
     def test_lecture_stats_empty_when_no_tags(self):
         self.assertEqual(tags.lecture_stats(self.con, 999), [])
@@ -448,7 +448,7 @@ class TagAITest(unittest.TestCase):
                                return_value=(reply, "stop", "")) as call:
             result = pdfgrade.ai_vertical_analysis(context, "u", "k", "m")
         prompt = call.call_args.args[3][0]["text"]
-        self.assertIn("不得按讲次先后推断成绩上升/下降", prompt)
+        self.assertIn("不得按作业先后推断成绩上升/下降", prompt)
         self.assertIn("不代表时间或难度顺序", prompt)
         self.assertIn("计算正确性稳定", result["learning_profile"])
         self.assertEqual(result["cross_lecture_patterns"][0]["pattern"], "前置概念迁移不稳")

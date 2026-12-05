@@ -187,13 +187,13 @@ class TagRouteTest(unittest.TestCase):
                             client=other, cid=10)
         self.assertEqual(edited.status_code, 302)
         lecture_edit = self._post(
-            "lecture_edit", {"title": "协作老师编辑的讲次"}, client=other, hid=20)
+            "lecture_edit", {"title": "协作老师编辑的作业"}, client=other, hid=20)
         self.assertEqual(lecture_edit.status_code, 302)
         con = self._db()
         self.assertEqual(con.execute(
             "SELECT name FROM courses WHERE id=10").fetchone()[0], "协作老师已编辑")
         self.assertEqual(con.execute(
-            "SELECT title FROM lectures WHERE id=20").fetchone()[0], "协作老师编辑的讲次")
+            "SELECT title FROM lectures WHERE id=20").fetchone()[0], "协作老师编辑的作业")
         con.close()
         self.assertEqual(
             self._post("lecture_tags_generate", client=other, hid=20).status_code, 302)
@@ -715,7 +715,7 @@ class TagRouteTest(unittest.TestCase):
         con.close()
         self.assertEqual(status, "removed")
 
-        # 新讲次再次做错 → 自动回退为薄弱
+        # 新作业再次做错 → 自动回退为薄弱
         con = self._db()
         con.execute("INSERT INTO lectures(id,course_id,title) VALUES(21,10,'第二讲')")
         con.execute(

@@ -5,7 +5,7 @@
 （questions）按题号关联起来：
 
 - lecture_stats：同一讲、不同学生的横向聚合，找全班共性问题；
-- student_stats：同一学生跨讲次的纵向聚合，找反复出错的知识点。
+- student_stats：同一学生跨作业的纵向聚合，找反复出错的知识点。
 """
 import re
 
@@ -58,7 +58,7 @@ def _matched_tags(by_no, question_no):
 
 
 def lecture_tags_by_key(db, lecture_id):
-    """讲次页展示用：{scope key 或题号: [标签]}。"""
+    """作业页展示用：{scope key 或题号: [标签]}。"""
     rows = db.execute(
         "SELECT question_key,question_no,tag FROM question_tags "
         "WHERE lecture_id=? ORDER BY id", (lecture_id,)).fetchall()
@@ -304,7 +304,7 @@ def student_mastery_stats(db, course_id, student_id):
 
 
 def student_stats(db, course_id, student_id):
-    """把学生的错/半对记录按知识点标签跨讲次聚合，返回薄弱点列表。"""
+    """把学生的错/半对记录按知识点标签跨作业聚合，返回薄弱点列表。"""
     rows = [row for row in student_mastery_stats(db, course_id, student_id)
             if row["n_wrong"] or row["n_partial"]]
     rows.sort(key=lambda x: (-x["n_wrong"], -x["n_partial"],
@@ -313,7 +313,7 @@ def student_stats(db, course_id, student_id):
 
 
 def student_trend(db, course_id, student_id):
-    """按讲次给出独立作业表现汇总；各讲不视作时间或难度顺序。"""
+    """按作业给出独立作业表现汇总；各讲不视作时间或难度顺序。"""
     rows = db.execute(
         "SELECT l.id,l.title,COUNT(q.id) AS total,"
         "SUM(CASE WHEN TRIM(q.verdict)='对' THEN 1 ELSE 0 END) AS right_n,"
@@ -434,8 +434,8 @@ def render_vertical_md(result, stats=None):
                       if isinstance(p, dict)]
 
     lines = ["## 学情画像", profile or "本次分析基于当前课程已批阅且已关联知识点标签的作业记录。"]
-    lines += ["", "## 各讲次作业概览（独立样本，不代表时间趋势）",
-              "| 讲次 | 已判定题数 | 平均难度 | 对 | 半对 | 错 | 无法判定 | 错/半对比例 |",
+    lines += ["", "## 各作业作业概览（独立样本，不代表时间趋势）",
+              "| 作业 | 已判定题数 | 平均难度 | 对 | 半对 | 错 | 无法判定 | 错/半对比例 |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
     if trend:
         for row in trend:
@@ -445,14 +445,14 @@ def render_vertical_md(result, stats=None):
             difficulty = (f"{row['avg_difficulty']:g} 星"
                           if row.get("avg_difficulty") is not None else "—")
             lines.append(
-                f"| {row.get('lecture') or '未命名讲次'} | {total} | {difficulty} "
+                f"| {row.get('lecture') or '未命名作业'} | {total} | {difficulty} "
                 f"| {row.get('right', 0)} "
                 f"| {row.get('partial', 0)} | {row.get('wrong', 0)} | {row.get('unknown', 0)} "
                 f"| {error_rate}% |")
     else:
-        lines.append("| 暂无已批阅讲次数据 | — | — | — | — | — | — | — |")
+        lines.append("| 暂无已批阅作业数据 | — | — | — | — | — | — | — |")
 
-    lines += ["", "## 值得深挖的跨讲次学习特征"]
+    lines += ["", "## 值得深挖的跨作业学习特征"]
     if patterns:
         for item in patterns[:6]:
             title = str(item.get("pattern") or item.get("name") or "学习特征").strip()
@@ -467,9 +467,9 @@ def render_vertical_md(result, stats=None):
             if question:
                 lines.append(f"- **建议核查：** {question}")
     else:
-        lines.append("本次数据暂未支持明确的跨讲次学习特征判断；建议结合后续作业继续观察。")
+        lines.append("本次数据暂未支持明确的跨作业学习特征判断；建议结合后续作业继续观察。")
 
-    lines += ["", "## 知识点掌握与重复失分", "| 知识点 | 掌握度* | 平均难度 | 错 | 半对 | 涉及讲次 | 讲次证据 |",
+    lines += ["", "## 知识点掌握与重复失分", "| 知识点 | 掌握度* | 平均难度 | 错 | 半对 | 涉及作业 | 作业证据 |",
               "|---|---:|---:|---:|---:|---:|---|"]
     weak_rows = [row for row in mastery if row.get("n_wrong") or row.get("n_partial")]
     weak_rows = sorted(weak_rows, key=lambda row: (-int(row.get("n_wrong") or 0),
@@ -485,7 +485,7 @@ def render_vertical_md(result, stats=None):
                 difficulty = (f"{item['avg_difficulty']:g}星"
                               if item.get("avg_difficulty") is not None else "难度未评估")
                 lecture_evidence.append(
-                    f"{item.get('lecture') or '讲次'}：{difficulty}，"
+                    f"{item.get('lecture') or '作业'}：{difficulty}，"
                     f"错{item.get('wrong', 0)}/半对{item.get('partial', 0)}")
             evidence_text = "；".join(lecture_evidence)
             avg_difficulty = (f"{row['avg_difficulty']:g} 星"

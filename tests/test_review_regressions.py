@@ -522,7 +522,7 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_report_merges_question_and_knowledge_graph_columns(self):
         md = a.build_report_md(
-            "学生", "讲次", "6月1日", [], {},
+            "学生", "作业", "6月1日", [], {},
             {"question_comments": {"例6": "结合速率常数标签，本题求算正确。",
                                    "例7": "放射性计算遗漏了衰变关系。"}},
             kg_diagnosis={"matrix": {
@@ -557,14 +557,14 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertIn("<th>题号</th>", rendered)
 
     def test_report_without_knowledge_graph_keeps_evaluation_as_section_three(self):
-        md = a.build_report_md("学生", "讲次", "6月1日", [], {},
+        md = a.build_report_md("学生", "作业", "6月1日", [], {},
                                {"good": "完成情况不错。"})
         self.assertIn("## 三、评价", md)
         self.assertNotIn("## 四、评价", md)
 
     def test_report_drops_weak_points_corrected_to_right_in_manual_review(self):
         md = a.build_report_md(
-            "学生", "讲次", "6月1日",
+            "学生", "作业", "6月1日",
             [{"no": "1.1", "verdict": "对"},
              {"no": "1.3", "verdict": "半对"},
              {"no": "2", "verdict": "对"}],
@@ -596,7 +596,7 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_report_renders_parent_stem_and_independent_child_rows(self):
         md = a.build_report_md(
-            "学生", "讲次", "6月1日",
+            "学生", "作业", "6月1日",
             [{"no": "1.1", "parent_no": "1", "parent_stem": "母题公共条件",
               "stem": "第一小问", "verdict": "对", "note": "正确"},
               {"no": "1.2", "parent_no": "1", "parent_stem": "母题公共条件",

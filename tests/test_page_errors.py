@@ -71,10 +71,10 @@ def app():
             (course_id, 3)  # student_id = 3
         )
         
-        # 创建测试讲次
+        # 创建测试作业
         conn.execute(
             "INSERT INTO lectures(course_id, title, description) VALUES(?,?,?)",
-            (course_id, "测试讲次", "测试讲次描述")
+            (course_id, "测试作业", "测试作业描述")
         )
         lecture_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         
@@ -192,7 +192,7 @@ class TestTeacherPages:
         assert rv.status_code == 200
     
     def test_lecture_detail(self, client):
-        """测试讲次详情。"""
+        """测试作业详情。"""
         login(client, 'teacher', 'teacher123')
         rv = client.get('/lecture/1')
         assert rv.status_code == 200
