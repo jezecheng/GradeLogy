@@ -20,7 +20,7 @@
       {% if part.original[field] %}<div class="bank-edit-image-list">{% for image in part.original[field] %}
       <label class="bank-edit-image"><img src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="{{ label }} {{ loop.index }}" loading="lazy"><span><input type="checkbox" name="{{ part.prefix }}{{ field }}_keep" value="{{ image }}" {% if image in part.keep[field] %}checked{% endif %}> 保留此附图</span></label>
       {% endfor %}</div>{% endif %}
-      <div class="exam-image-upload bank-defer-upload" data-question-key="{{ part.original.key }}" data-question-label="{{ question.index_code }} · {{ '母题' if part.depth == 0 else '小问 ' ~ part.original.source_no }}" data-field="{{ 'stem_image' if field == 'stem_images' else 'answer_image' }}" data-upload-mode="defer">
+      <div class="exam-image-upload bank-defer-upload" data-question-key="{{ part.original.key }}" data-question-label="{{ question.index_code }} · {{ '母题' if part.depth == 0 else '小问 ' ~ part.original.source_no }}" data-field="{{ 'stem_image' if field == 'stem_images' else 'answer_image' }}" data-upload-mode="defer" data-capture-hidden="1">
         <label class="small muted upload-link">📷 选择{{ label }}文件</label>
         {% if paper.exam_pdf or paper.answer_pdf %}<button type="button" class="ghost small" data-exam-capture>✂ 动态截图</button>{% endif %}
         <button type="button" class="ghost small paste-btn" title="从剪贴板粘贴图片">📋 粘贴</button>

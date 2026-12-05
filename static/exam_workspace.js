@@ -278,8 +278,57 @@
       scrollBox.focus({ preventScroll: true });
     }
 
-    function showUploadedImage(slot, url) {
+    function showUploadedImage(slot, url, name) {
       var field = slot.dataset.field;
+      if (slot.dataset.appendImages === '1') {
+        // 系统题库支持一题多图：直接追加到表格行内图片区，而不是替换已有图片。
+        var list = slot.parentElement.querySelector('[data-image-field="' + field + '"]');
+        if (!list) {
+          list = document.createElement('details');
+          list.className = 'exam-image-details bank-table-image-details';
+          list.dataset.imageField = field;
+          list.open = true;
+          var listSummary = document.createElement('summary');
+          listSummary.className = 'small muted';
+          listSummary.textContent = '🖼️ ' + fieldLabel(slot) + '图片';
+          var listPreview = document.createElement('div');
+          listPreview.className = 'exam-image-preview';
+          list.append(listSummary, listPreview);
+          slot.before(list);
+        }
+        var wrapper = document.createElement('div');
+        wrapper.className = 'exam-image-wrapper';
+        var link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        var image = document.createElement('img');
+        image.src = url;
+        image.alt = fieldLabel(slot) + '图片';
+        link.appendChild(image);
+        wrapper.appendChild(link);
+        if (slot.dataset.deleteUrl) {
+          var remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'exam-image-del-btn';
+          remove.textContent = '✕';
+          remove.title = '删除这张图片';
+          remove.setAttribute('aria-label', '删除图片');
+          remove.dataset.bankImageDelete = '';
+          remove.dataset.questionKey = slot.dataset.questionKey;
+          remove.dataset.field = field;
+          remove.dataset.path = name || url.split('/').pop();
+          remove.dataset.deleteUrl = slot.dataset.deleteUrl;
+          remove.dataset.label = fieldLabel(slot);
+          wrapper.appendChild(remove);
+        }
+        list.querySelector('.exam-image-preview').appendChild(wrapper);
+        list.open = true;
+        slot.dataset.hasImage = '1';
+        var uploadLink = slot.querySelector('.upload-link');
+        if (uploadLink) uploadLink.textContent = '📷 替换' + fieldLabel(slot) + '图片';
+        return;
+      }
       var details = slot.parentElement.querySelector('[data-image-field="' + field + '"]');
       if (!details) {
         details = document.createElement('details');
@@ -434,13 +483,18 @@
         form.append('file', file);
         form.append('question_key', slot.dataset.questionKey);
         form.append('field', slot.dataset.field);
-        var response = await fetch('/exam/' + slot.dataset.examId + '/scope/upload-image', {
+        // 系统题库直接写入题库，并带上当前编辑版本做乐观锁；考试页仍走原有接口。
+        var versionBox = document.querySelector('[data-bank-paper-version]');
+        if (versionBox && versionBox.dataset.bankPaperVersion) form.append('version', versionBox.dataset.bankPaperVersion);
+        var uploadUrl = slot.dataset.uploadUrl || ('/exam/' + slot.dataset.examId + '/scope/upload-image');
+        var response = await fetch(uploadUrl, {
           method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf.content, Accept: 'application/json' }, body: form
         });
         var data = await response.json().catch(function () { return {}; });
         if (response.status === 413) throw new Error('图片过大，请压缩后重试');
         if (!response.ok || !data.ok || !data.url) throw new Error(data.error || '上传失败，请检查登录状态或网络后重试');
-        showUploadedImage(slot, data.url);
+        if (versionBox && data.version) versionBox.dataset.bankPaperVersion = data.version;
+        showUploadedImage(slot, data.url, data.name);
         document.dispatchEvent(new CustomEvent('exam:input-edited', {detail:{key:slot.dataset.questionKey, field:slot.dataset.field}}));
         slot.dataset.localOverride = '1';
         delete slot.dataset.autoImageSignature;
@@ -466,10 +520,13 @@
       return Array.from(items || []).find(function (item) { return item.type.startsWith('image/'); });
     }
     slots.forEach(function (slot, index) {
-      var option = document.createElement('option');
-      option.value = index;
-      option.textContent = targetLabel(slot);
-      targetSelect.appendChild(option);
+      // 整卷页行内已有图片槽；编辑表单里的延迟上传槽不重复出现在截图目标下拉中。
+      if (slot.dataset.captureHidden !== '1') {
+        var option = document.createElement('option');
+        option.value = index;
+        option.textContent = targetLabel(slot);
+        targetSelect.appendChild(option);
+      }
       var input = slot.querySelector('input[type="file"]');
       var pasteBtn = slot.querySelector('.paste-btn');
       slot.setAttribute('tabindex', '0');

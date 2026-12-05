@@ -910,6 +910,62 @@ def test_paper_inline_edit_conflict_reopens_editor_with_draft(bank_app, manifest
     assert f'id="edit-{target["id"]}"' in html
 
 
+def test_paper_rows_expose_capture_and_delete_without_opening_editor(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    paper, questions = paper_state(bank_app, result.paper_id)
+    target = questions[0]
+    edit_question(bank_app, target["id"], {}, uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), "crop.png")]}})
+    paper, _ = paper_state(bank_app, result.paper_id)
+    html = client_for(6).get(route_url("system_bank_paper", pid=result.paper_id)).get_data(as_text=True)
+    upload_path = route_url("system_bank_question_image_upload", qid=target["id"])
+    delete_path = route_url("system_bank_question_image_delete", qid=target["id"])
+    # 行内图片槽直接可用，不依赖展开「编辑本题」。
+    assert f'data-upload-url="{upload_path}"' in html
+    assert 'data-append-images="1"' in html and "✂ 动态截图" in html and "📋 粘贴" in html
+    assert f'data-bank-paper-version="{paper["content_hash"]}"' in html
+    # 已有截图带删除按钮，删除指向本卷题目接口。
+    assert "data-bank-image-delete" in html
+    assert f'data-delete-url="{delete_path}"' in html
+
+
+def test_inline_image_upload_and_single_image_delete(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest), imported_by=2)
+    paper, questions = paper_state(bank_app, result.paper_id)
+    target = questions[0]
+    teacher = client_for(6)
+    upload_url = route_url("system_bank_question_image_upload", qid=target["id"])
+    first = teacher.post(upload_url, data={"_csrf": "regression-token", "question_key": "q0", "field": "stem_image",
+                                           "version": paper["content_hash"], "file": (io.BytesIO(PNG), "first.png")})
+    assert first.status_code == 200
+    first_data = first.get_json()
+    assert first_data["ok"] and first_data["name"].endswith(".png")
+    assert teacher.get(first_data["url"]).status_code == 200
+    second = teacher.post(upload_url, data={"_csrf": "regression-token", "question_key": "q0", "field": "stem_image",
+                                            "version": first_data["version"], "file": (io.BytesIO(PNG), "second.png")})
+    assert second.status_code == 200
+    second_data = second.get_json()
+    with bank_app.app_context():
+        question = bank.get_question(a.get_db(), target["id"])
+        assert question["data"]["stem_images"] == [first_data["name"], second_data["name"]]
+    delete_url = route_url("system_bank_question_image_delete", qid=target["id"])
+    removed = teacher.post(delete_url, headers={"X-CSRF-Token": "regression-token"},
+                           json={"question_key": "q0", "field": "stem_image",
+                                 "path": first_data["name"], "version": second_data["version"]})
+    assert removed.status_code == 200
+    assert removed.get_json()["remaining"] == 1
+    with bank_app.app_context():
+        question = bank.get_question(a.get_db(), target["id"])
+        assert question["data"]["stem_images"] == [second_data["name"]]
+    # 过期版本不能覆盖其他教师的修改。
+    stale = teacher.post(delete_url, headers={"X-CSRF-Token": "regression-token"},
+                         json={"question_key": "q0", "field": "stem_image",
+                               "path": second_data["name"], "version": paper["content_hash"]})
+    assert stale.status_code == 409
+    with bank_app.app_context():
+        question = bank.get_question(a.get_db(), target["id"])
+        assert question["data"]["stem_images"] == [second_data["name"]]
+
+
 def test_paper_editor_saves_metadata_and_ignores_forged_importer(bank_app, manifest, client_for, route_url):
     result = import_zip(bank_app, package(manifest), imported_by=2)
     before, _ = paper_state(bank_app, result.paper_id)

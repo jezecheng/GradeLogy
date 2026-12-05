@@ -8,15 +8,34 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='exam_workspace.css') }}">
 {% endblock %}
 
-{% macro part_images(part, paper, field, label) %}
-{% set images = part.get(field) or [] %}
+{% macro part_images(part, paper, question, field, editable) %}
+{% set images = part.get(field ~ 's') or [] %}
+{% set image_label = '题干' if field == 'stem_image' else '答案' %}
 {% if images %}
-<div class="bank-table-images">
-  {% for image in images %}
-  <a href="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" target="_blank" rel="noopener">
-    <img src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="{{ label }}附图 {{ loop.index }}" loading="lazy">
-  </a>
-  {% endfor %}
+<details class="exam-image-details bank-table-image-details" open data-image-field="{{ field }}">
+  <summary class="small muted">🖼️ {{ image_label }}图片（{{ images|length }}）</summary>
+  <div class="exam-image-preview">
+    {% for image in images %}
+    <div class="exam-image-wrapper">
+      <a href="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" target="_blank" rel="noopener">
+        <img src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="{{ image_label }}附图 {{ loop.index }}" loading="lazy">
+      </a>
+      {% if editable %}<button type="button" class="exam-image-del-btn" data-bank-image-delete data-question-key="{{ part.key }}" data-field="{{ field }}" data-path="{{ image }}" data-delete-url="{{ url_for('system_bank_question_image_delete', qid=question.id) }}" data-label="{{ image_label }}" title="删除这张图片" aria-label="删除图片">✕</button>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</details>
+{% endif %}
+{% if editable %}
+<div class="exam-image-upload bank-table-image-upload" data-question-key="{{ part.key }}" data-field="{{ field }}"
+     data-question-label="第 {{ part.source_no or part.no }} 题" data-has-image="{{ '1' if images else '0' }}"
+     data-upload-url="{{ url_for('system_bank_question_image_upload', qid=question.id) }}" data-append-images="1">
+  <label class="small muted upload-link">📷 {% if images %}替换{% else %}上传{% endif %}{{ image_label }}图片</label>
+  <button type="button" class="exam-capture-btn ghost small" data-exam-capture
+          {% if not (paper.exam_pdf or paper.answer_pdf) %}disabled title="请先上传试卷或答案 PDF"{% else %}title="在附件预览中框选区域，直接附加到{{ image_label }}"{% endif %}>✂ 动态截图</button>
+  <button type="button" class="paste-btn small" title="粘贴截图（Ctrl+V / ⌘V）">📋 粘贴</button>
+  <input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+  <span class="exam-image-status small" data-image-status role="status"></span>
 </div>
 {% endif %}
 {% endmacro %}
@@ -44,9 +63,9 @@
 {% endif %}
 {% endmacro %}
 
-{% macro answer_cell(part, paper) %}
+{% macro answer_cell(part, paper, question, editable) %}
 <div class="question-stem">{{ part.get('answer') or '—' }}</div>
-{{ part_images(part, paper, 'answer_images', '答案') }}
+{{ part_images(part, paper, question, 'answer_image', editable) }}
 {% if part.get('solution') %}<details class="solution-details"><summary class="small muted">📝 解题步骤</summary><div class="question-stem">{{ part.solution }}</div></details>{% endif %}
 {{ generation_details(part) }}
 {{ ai_draft(part) }}
@@ -79,9 +98,9 @@
       {% if can_read_source and paper.source_type == 'zip' %}<a class="attachment-link" href="{{ url_for('system_bank_file', pid=paper.id, filename='source.zip') }}">🗂 原始 ZIP</a>{% endif %}
     </div>
     {% if paper.exam_pdf or paper.answer_pdf %}
-    <p class="muted small exam-attachment-hint">点击附件可在本页预览、滚动翻页；宽屏在右侧显示。展开任意母题的「编辑本题」后，可在题干/答案附图区点击「✂ 动态截图」框选，或用「📋 粘贴」从剪贴板加入，可连续添加多张，保存后写入题库。</p>
+    <p class="muted small exam-attachment-hint">点击附件可在本页预览、滚动翻页；宽屏在右侧显示。题目清单中可直接用「✂ 动态截图」框选、「📋 粘贴」或「📷 上传」把图片立即写入题库，已有图片可点 ✕ 删除，无需先展开编辑表单。</p>
     {% else %}
-    <p class="muted small exam-attachment-hint">本卷通过 ZIP 导入，没有可预览的 PDF；仍可在下方题目清单中直接编辑母题。</p>
+    <p class="muted small exam-attachment-hint">本卷通过 ZIP 导入，没有可预览的 PDF，因此「✂ 动态截图」不可用；仍可在下方题目清单中直接上传或粘贴附图、删除已有图片，并点「编辑本题」修改文字。</p>
     {% endif %}
   </div>
   <div class="bank-file-links">
@@ -97,8 +116,9 @@
 <div class="card">
   <div class="card-head">
     <h2>题目清单（{{ questions.total }} 道母题）</h2>
-    <span class="muted small">按原卷顺序{% if can_edit %} · 点击「编辑本题」就地修改{% endif %}</span>
+    <span class="muted small">按原卷顺序 · 可直接截图、粘贴或删除附图{% if can_edit %}；点「编辑本题」修改文字{% endif %}</span>
   </div>
+  {% if can_edit %}<span hidden data-bank-paper-version="{{ paper.content_hash }}"></span>{% endif %}
   <table class="scope-table exam-scope-table bank-scope-table">
     <colgroup>
       <col style="width:84px">
@@ -138,12 +158,12 @@
           {% else %}
           <div class="question-stem">{{ q.data.stem or '（未提取到题干）' }}</div>
           {% endif %}
-          {{ part_images(q.data, paper, 'stem_images', '题干') }}
+          {{ part_images(q.data, paper, q, 'stem_image', can_edit) }}
         </td>
         {% if children %}
         <td colspan="3" class="muted small">按小问分别展示{% if q.difficulty_source == 'subquestions' %} · 母题难度取最高小问难度{% endif %}</td>
         {% else %}
-        <td>{{ answer_cell(q.data, paper) }}</td>
+        <td>{{ answer_cell(q.data, paper, q, can_edit) }}</td>
         <td>{{ part_tags(q.data) }}</td>
         <td>{{ part_difficulty(q.difficulty) }}{% if q.difficulty_source == 'subquestions' %}<div class="muted small">最高小问难度</div>{% endif %}</td>
         {% endif %}
@@ -155,8 +175,8 @@
           {{ confidence_info(part, paper) }}
         </td>
         <td></td>
-        <td><div class="question-stem scope-child-stem">{{ part.stem or '（未提取到小问题干）' }}</div>{{ part_images(part, paper, 'stem_images', '题干') }}</td>
-        <td>{{ answer_cell(part, paper) }}</td>
+        <td><div class="question-stem scope-child-stem">{{ part.stem or '（未提取到小问题干）' }}</div>{{ part_images(part, paper, q, 'stem_image', can_edit) }}</td>
+        <td>{{ answer_cell(part, paper, q, can_edit) }}</td>
         <td>{{ part_tags(part) }}</td>
         <td>{{ part_difficulty(part.difficulty) }}</td>
       </tr>
@@ -221,6 +241,49 @@
       row.hidden = true;
       var toggle = document.querySelector('[data-bank-editor-toggle="' + button.getAttribute('data-bank-editor-close') + '"]');
       if (toggle) { toggle.setAttribute('aria-expanded', 'false'); toggle.textContent = '✎ 编辑本题'; }
+    });
+  });
+  // 表格行内附图删除：与考试页一致的红色 ✕，删除后立即写入题库并更新版本号。
+  var versionBox = document.querySelector('[data-bank-paper-version]');
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-bank-image-delete]');
+    if (!button) return;
+    event.preventDefault();
+    var label = button.dataset.label || '题干';
+    if (!confirm('确定删除这张' + label + '图片吗？')) return;
+    var wrapper = button.closest('.exam-image-wrapper');
+    var details = button.closest('.exam-image-details');
+    var cell = details ? details.parentElement : null;
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    var payload = { question_key: button.dataset.questionKey, field: button.dataset.field, path: button.dataset.path };
+    if (versionBox) payload.version = versionBox.dataset.bankPaperVersion;
+    button.disabled = true;
+    fetch(button.dataset.deleteUrl, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': meta ? meta.content : '', Accept: 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) throw new Error(data.error || '删除失败，请稍后重试');
+        return data;
+      });
+    }).then(function (data) {
+      if (versionBox && data.version) versionBox.dataset.bankPaperVersion = data.version;
+      if (wrapper) wrapper.remove();
+      var remaining = details ? details.querySelectorAll('.exam-image-wrapper').length : 0;
+      if (details && !remaining) details.remove();
+      var slot = cell ? cell.querySelector('.exam-image-upload[data-field="' + button.dataset.field + '"]') : null;
+      if (!slot) return;
+      if (!remaining) {
+        slot.dataset.hasImage = '0';
+        var link = slot.querySelector('.upload-link');
+        if (link) link.textContent = '📷 上传' + label + '图片';
+      }
+      var status = slot.querySelector('[data-image-status]');
+      if (status) status.textContent = remaining ? '已删除 1 张，剩余 ' + remaining + ' 张' : '✓ 已删除' + label + '图片';
+    }).catch(function (error) {
+      button.disabled = false;
+      alert('删除失败：' + error.message);
     });
   });
 })();

@@ -471,6 +471,90 @@ def register(registry, deps):
                                parts=parts, error=error, status=status, max_upload_mb=cfg.get("MAX_UPLOAD_MB"),
                                return_to=return_to, return_page=return_page), status
 
+    @registry.route("/system-bank/questions/<oid:qid>/images/upload", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_question_image_upload(qid):
+        """整卷页行内附图：截图/粘贴/上传后立即写入题库，返回稳定附件地址与新版本号。"""
+        db = get_db()
+        question = bank.get_question(db, qid)
+        if question is None:
+            abort(404)
+        paper = bank.get_paper(db, question["paper_id"])
+        if paper is None:
+            abort(404)
+        part_key = request.form.get("question_key", "").strip()
+        field = request.form.get("field", "").strip()
+        if not part_key or field not in ("stem_image", "answer_image"):
+            return jsonify({"error": "参数错误"}), 400
+        file = request.files.get("file")
+        if not file or not file.filename:
+            return jsonify({"error": "未选择图片"}), 400
+        version = request.form.get("version", "")
+        try:
+            bank.edit_question(db, cfg.get("STORAGE_DIR"), qid, {part_key: {}},
+                               uploads={part_key: {field + "s": [file]}},
+                               edited_by=g.user["id"], expected_version=version)
+        except bank.EditConflict as exc:
+            return jsonify({"error": str(exc), "conflict": True}), 409
+        except bank.PackageError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except LookupError:
+            abort(404)
+        except (OSError, sqlite3.Error):
+            log.exception("系统题库附图上传失败 user=%s question=%s", g.user["id"], qid)
+            return jsonify({"error": "图片保存失败，请稍后重试"}), 500
+        updated = bank.get_question(db, qid)
+        paper = bank.get_paper(db, paper["id"])
+        part = next((item for item in bank.walk_parts(updated["data"]) if item.get("key") == part_key), None)
+        images = (part or {}).get(field + "s") or []
+        if not images:
+            return jsonify({"error": "图片未写入题库，请重试"}), 500
+        name = images[-1]
+        log.info("系统题库附图上传 user=%s question=%s part=%s field=%s", g.user["id"], qid, part_key, field)
+        return jsonify({"ok": True, "name": name, "version": paper["content_hash"],
+                        "url": url_for("system_bank_file", pid=paper["id"], filename=name)})
+
+    @registry.route("/system-bank/questions/<oid:qid>/images/delete", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_question_image_delete(qid):
+        """删除整卷页行内的一张附图；保留同一字段的其余图片。"""
+        db = get_db()
+        question = bank.get_question(db, qid)
+        if question is None:
+            abort(404)
+        paper = bank.get_paper(db, question["paper_id"])
+        if paper is None:
+            abort(404)
+        data = request.get_json(silent=True) or {}
+        part_key = str(data.get("question_key") or "").strip()
+        field = str(data.get("field") or "").strip()
+        path = str(data.get("path") or "").strip()
+        version = str(data.get("version") or "").strip()
+        if not part_key or field not in ("stem_image", "answer_image"):
+            return jsonify({"error": "参数错误"}), 400
+        part = next((item for item in bank.walk_parts(question["data"]) if item.get("key") == part_key), None)
+        if part is None:
+            return jsonify({"error": "未找到题目"}), 404
+        images = part.get(field + "s") or []
+        if path not in images:
+            return jsonify({"error": "图片不存在或已被删除"}), 404
+        remaining = [name for name in images if name != path]
+        try:
+            bank.edit_question(db, cfg.get("STORAGE_DIR"), qid, {part_key: {field + "s": remaining}},
+                               edited_by=g.user["id"], expected_version=version)
+        except bank.EditConflict as exc:
+            return jsonify({"error": str(exc), "conflict": True}), 409
+        except bank.PackageError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except LookupError:
+            abort(404)
+        except (OSError, sqlite3.Error):
+            log.exception("系统题库附图删除失败 user=%s question=%s", g.user["id"], qid)
+            return jsonify({"error": "图片删除失败，请稍后重试"}), 500
+        updated = bank.get_paper(db, paper["id"])
+        log.info("系统题库附图删除 user=%s question=%s part=%s field=%s", g.user["id"], qid, part_key, field)
+        return jsonify({"ok": True, "remaining": len(remaining), "version": updated["content_hash"]})
+
     @registry.route("/system-bank/papers/<oid:pid>/files/<filename>")
     @role_required("admin", "teacher")
     def system_bank_file(pid, filename):
