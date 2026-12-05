@@ -8,10 +8,10 @@
 <p class="muted">{{ course.name }} · {{ student.username }}{% if student.student_no %} · 学籍号 {{ student.student_no }}{% endif %}</p>
 
 <div class="card">
-  <h2>讲次进度（{{ lectures|length }}）</h2>
+  <h2>作业进度（{{ lectures|length }}）</h2>
   {% if lectures %}
   <table>
-    <tr><th>讲次</th><th>截止时间</th><th>提交</th><th>状态</th><th>正确率</th><th></th></tr>
+    <tr><th>作业</th><th>截止时间</th><th>提交</th><th>状态</th><th>正确率</th><th></th></tr>
     {% for h in lectures %}
     <tr>
       <td><a href="{{ url_for('lecture_detail', hid=h.id) }}">{{ h.title }}</a></td>
@@ -31,7 +31,7 @@
     {% endfor %}
   </table>
   {% else %}
-  <p class="muted">本课程还没有讲次。</p>
+  <p class="muted">本课程还没有作业。</p>
   {% endif %}
 </div>
 
@@ -56,8 +56,8 @@
   </div>
   {% if vertical_busy %}<p class="muted small" role="status">纵向分析已{{ '排队' if vertical_operation.status == 'queued' else '开始生成' }}；完成前不能重复提交，完成后本页会自动更新。</p>
   {% elif vertical_operation and vertical_operation.status == 'failed' %}<p class="danger-text small" role="status">上次纵向分析失败：{{ vertical_operation.error or '请重试。' }}</p>{% endif %}
-  <p class="muted small">汇总该生在本课程多讲作业中出错或半对的题目，按知识点标签找出在不同讲次中反复出现的薄弱点；
-    需要各讲次已生成知识点标签并完成 AI 批阅。</p>
+  <p class="muted small">汇总该生在本课程多讲作业中出错或半对的题目，按知识点标签找出在不同作业中反复出现的薄弱点；
+    需要各作业已生成知识点标签并完成 AI 批阅。</p>
   {% if weak_stats %}
   <div class="chips">
     {% for t in weak_stats %}
@@ -73,13 +73,13 @@
     <div class="lecture-summary-body">{{ tag_analysis.content_md|markdown_safe }}</div>
     {% if vertical_kg_chains %}
     <details class="kg-sourced" style="margin-top:10px">
-      <summary>图谱依据 <span class="muted small">（该生跨讲次薄弱知识点的前置知识链）</span></summary>
+      <summary>图谱依据 <span class="muted small">（该生跨作业薄弱知识点的前置知识链）</span></summary>
       <pre style="white-space:pre-wrap;margin:8px 0 0;font-size:13px">{{ vertical_kg_chains }}</pre>
     </details>
     {% endif %}
   </div>
   {% elif not vertical_has_tagged_data %}
-  <p class="muted small">暂无可关联的纵向分析数据：请确认讲次已生成知识点标签，并且该生有已批阅且题号可匹配的作业。</p>
+  <p class="muted small">暂无可关联的纵向分析数据：请确认作业已生成知识点标签，并且该生有已批阅且题号可匹配的作业。</p>
   {% elif not weak_stats %}
   <p class="muted small">目前未发现按知识点重复的错题或半对题；仍可生成纵向学情分析，查看各讲表现与进步情况。</p>
   {% endif %}

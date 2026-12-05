@@ -13,7 +13,7 @@
 {% if pristine %}
 <div class="card">
   <h2>欢迎使用 · 系统初始化</h2>
-  <p class="muted">检测到系统还是全新的：没有老师 / 学生账号，也没有课程、讲次、考试与提交。
+  <p class="muted">检测到系统还是全新的：没有老师 / 学生账号，也没有课程、作业、考试与提交。
     如果你是从旧系统迁移，可以直接导入备份 zip，一次性恢复全部账号、课程、批改记录与附件，
     无需手工重建。</p>
   <a class="btn" href="{{ url_for('setup_import') }}">从备份 zip 初始化导入 →</a>
@@ -138,7 +138,7 @@
         </form>
         {% if u.id != g.user.id %}
         <form method="post" action="{{ url_for('admin_user_delete', uid=u.id) }}" class="inline"
-              onsubmit="return confirm('删除账号 {{ u.username }}？其课程、讲次、考试与提交会一起删除。')">
+              onsubmit="return confirm('删除账号 {{ u.username }}？其课程、作业、考试与提交会一起删除。')">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="danger small">删除</button>
         </form>

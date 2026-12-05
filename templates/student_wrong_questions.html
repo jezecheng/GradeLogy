@@ -6,7 +6,7 @@
   <a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a>
 </nav>
 <h1>我的错题本</h1>
-<p class="muted">收录老师已公开批改结果中的错题和半对题；按讲次整理，可逐题标记复习状态。</p>
+<p class="muted">收录老师已公开批改结果中的错题和半对题；按作业整理，可逐题标记复习状态。</p>
 
 {% set tags_arg = tag_filter | join(',') %}
 {% if tag_filter %}
@@ -64,7 +64,7 @@
       <strong>{{ lecture.title }}</strong>
       <span class="muted small">{{ lecture.submitted_at[:10] if lecture.submitted_at else '' }} · {{ lecture.questions | length }} 道</span>
       <a class="btn-link" href="{{ url_for('student_lecture_page', hid=lecture.id) }}"
-         onclick="event.stopPropagation()">回看讲次</a>
+         onclick="event.stopPropagation()">回看作业</a>
     </summary>
     {% for q in lecture.questions %}
     <div class="wq-item">

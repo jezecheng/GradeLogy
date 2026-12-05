@@ -35,7 +35,7 @@
   <a class="back-button" href="{{ url_for('course_detail', cid=course.id) }}">← 返回 {{ course.name }}</a>
 </nav>
 <h1>{{ hw.title }}</h1>
-<p class="muted">讲次{% if hw.deadline %} · 截止 {{ hw.deadline|legacytime }}{% endif %}{% if hw.description %} · {{ hw.description }}{% endif %}</p>
+<p class="muted">作业{% if hw.deadline %} · 截止 {{ hw.deadline|legacytime }}{% endif %}{% if hw.description %} · {{ hw.description }}{% endif %}</p>
 
 <div class="ui-summary"><span>提交 {{ subs|length }} / {{ students|length }}</span><span>{{ "标准答案已上传" if hw.answer_pdf else "待上传标准答案" }}</span><span>{{ "已选 " ~ scope_item_count ~ " 个批改项" if chosen else "待划定范围" }}</span></div>
 <div class="card">
@@ -206,20 +206,20 @@
   <p class="muted">还没有学生提交。</p>
   {% endif %}
 </div>
-<details class="card ui-fold" id="lecture-preparation" data-fold="preparation" data-force-open="{{ 0 if grade_ready else 1 }}" {% if not grade_ready %}open{% endif %}><summary><strong>讲次资料与批阅准备</strong><span class="muted small">　{{ "已配置，可展开修改" if grade_ready else "尚未完成" }}</span></summary>
+<details class="card ui-fold" id="lecture-preparation" data-fold="preparation" data-force-open="{{ 0 if grade_ready else 1 }}" {% if not grade_ready %}open{% endif %}><summary><strong>作业资料与批阅准备</strong><span class="muted small">　{{ "已配置，可展开修改" if grade_ready else "尚未完成" }}</span></summary>
 <div class="card">
   <div class="card-head">
-    <h2>讲次信息</h2>
+    <h2>作业信息</h2>
     <button type="button" class="small" data-dialog-open="lecture-edit-dialog">编辑</button>
   </div>
   <p><span class="muted">标题</span>　{{ hw.title }}</p>
   <p><span class="muted">说明</span>　{{ hw.description or '—' }}</p>
   <p><span class="muted">截止时间</span>　{{ hw.deadline|legacytime if hw.deadline else '不限' }}</p>
   <dialog id="lecture-edit-dialog" class="modal">
-    <h2>编辑讲次信息</h2>
+    <h2>编辑作业信息</h2>
     <form method="post" action="{{ url_for('lecture_edit', hid=hw.id) }}" class="stack-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <label>讲次名称 <input name="title" value="{{ hw.title }}" required></label>
+      <label>作业名称 <input name="title" value="{{ hw.title }}" required></label>
       <label>说明 <textarea name="description" rows="3">{{ hw.description or '' }}</textarea></label>
       <label>截止时间 <input type="datetime-local" name="deadline" value="{{ hw.deadline|datetime_local }}"></label>
       <p class="muted small">清空截止时间再保存，即取消截止限制。</p>
@@ -241,13 +241,13 @@
     <p><a href="{{ url_for('uploaded_file', filename=hw.student_pdf) }}"
           data-pdf-toggle data-pdf-src="{{ url_for('uploaded_file', filename=hw.student_pdf) }}"
           data-pdf-title="学生版讲义">查看当前学生版 PDF</a>
-      <span class="muted small">学生可在自己的讲次页下载。</span></p>
+      <span class="muted small">学生可在自己的作业页下载。</span></p>
   {% else %}
     <p class="muted">尚未上传学生版讲义。学生端不会显示下载入口。</p>
   {% endif %}
   <dialog id="student-pdf-dialog" class="modal">
     <h2>{{ '更换学生版讲义' if hw.student_pdf else '上传学生版讲义' }}</h2>
-    <p class="muted small">选一份 PDF 作为发给学生的原卷，学生可在讲次页下载。</p>
+    <p class="muted small">选一份 PDF 作为发给学生的原卷，学生可在作业页下载。</p>
     <form method="post" action="{{ url_for('lecture_student_pdf', hid=hw.id) }}"
           enctype="multipart/form-data" class="stack-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -560,7 +560,7 @@
 
 <div class="card" id="lecture-stats">
   <div class="card-head">
-    <h2>讲次汇总</h2>
+    <h2>作业汇总</h2>
     {% set summary_busy = summary_operation and summary_operation.status in ('queued', 'running') %}
     <form method="post" action="{{ url_for('lecture_summary_generate', hid=hw.id) }}"
           class="summary-form" data-ai-queue-form data-ai-busy-label="生成中…"
@@ -572,13 +572,13 @@
               {% if summary_busy %}disabled aria-busy="true"{% endif %}>
         {% if summary_busy %}<span class="spinner" aria-hidden="true"></span>生成中…
         {% else %}
-        {{ '重新生成讲次汇总' if hw.summary_md else '生成讲次汇总' }}
+        {{ '重新生成作业汇总' if hw.summary_md else '生成作业汇总' }}
         {% endif %}
       </button>
     </form>
   </div>
-  {% if summary_busy %}<p class="muted small" role="status">讲次汇总已{{ '排队' if summary_operation.status == 'queued' else '开始生成' }}；完成前不能重复提交，本页会自动更新。</p>
-  {% elif summary_operation and summary_operation.status == 'failed' %}<p class="danger-text small" role="status">上次讲次汇总生成失败：{{ summary_operation.error or '请重试。' }}</p>{% endif %}
+  {% if summary_busy %}<p class="muted small" role="status">作业汇总已{{ '排队' if summary_operation.status == 'queued' else '开始生成' }}；完成前不能重复提交，本页会自动更新。</p>
+  {% elif summary_operation and summary_operation.status == 'failed' %}<p class="danger-text small" role="status">上次作业汇总生成失败：{{ summary_operation.error or '请重试。' }}</p>{% endif %}
 
   {% if hw.summary_md %}
   <div class="lecture-summary-body">{{ hw.summary_md|markdown_safe }}</div>
@@ -590,7 +590,7 @@
   </details>
   {% endif %}
   {% else %}
-  <p class="muted small">批阅完成后点击「生成讲次汇总」，AI 聚合全班逐题判定与评语，生成每题要点与整体总结。</p>
+  <p class="muted small">批阅完成后点击「生成作业汇总」，AI 聚合全班逐题判定与评语，生成每题要点与整体总结。</p>
   {% endif %}
 </div>
 
@@ -946,7 +946,7 @@
     busyOn(btn, '标注中…');
   });
 })();
-// 从讲次页直接生成 AI-only 报告时，明确告知会跳过全部人工复核；不自动发布。
+// 从作业页直接生成 AI-only 报告时，明确告知会跳过全部人工复核；不自动发布。
 (function () {
   document.querySelectorAll('.skip-review-form').forEach(function (form) {
     form.addEventListener('submit', function (e) {
@@ -1072,7 +1072,7 @@
     busyOn(form.querySelector('button'), '分析中…');
   });
 })();
-// 讲次汇总：AJAX 生成，失败弹窗显示具体原因和参数建议
+// 作业汇总：AJAX 生成，失败弹窗显示具体原因和参数建议
 (function () {
   var form = document.querySelector('.summary-form');
   if (!form) return;
@@ -1097,14 +1097,14 @@
         return r.json();
       }).then(function (data) {
         if (data.ok && data.queued) {
-          showFlash('讲次汇总已加入后台队列，生成完成前按钮会保持禁用。');
+          showFlash('作业汇总已加入后台队列，生成完成前按钮会保持禁用。');
           setTimeout(function () { location.reload(); }, 250);
         } else {
           busyOff(btn);
           // 弹窗显示具体错误原因和参数建议
           var msg = data.error || '生成失败';
           if (data.error_type === 'truncated') {
-            msg += '\n\n💡 解决方法：到「AI 设置」页面，将「讲次汇总」的 max_tokens 调大（如 8192 或 16384），然后重新生成。';
+            msg += '\n\n💡 解决方法：到「AI 设置」页面，将「作业汇总」的 max_tokens 调大（如 8192 或 16384），然后重新生成。';
           }
           if ((data.error || '').indexOf('已在后台队列') >= 0) {
             location.reload();
@@ -1114,11 +1114,11 @@
         }
       }).catch(function (err) {
         busyOff(btn);
-        alert('讲次汇总生成失败：' + (err.message || '网络错误，请重试'));
+        alert('作业汇总生成失败：' + (err.message || '网络错误，请重试'));
       });
     };
     if (form.dataset.hasResult === '1') {
-      confirmDialog('重新生成会覆盖当前讲次汇总（每题要点 + 整体总结），确定继续吗？',
+      confirmDialog('重新生成会覆盖当前作业汇总（每题要点 + 整体总结），确定继续吗？',
                     '重新生成').then(function (ok) { if (ok) run(); });
       return;
     }

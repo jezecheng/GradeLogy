@@ -50,9 +50,9 @@
 {% endif %}
 
 <div data-tab-group="course">
-<div class="ui-summary"><span>{{ students|length }} 名学生</span><span>{{ lectures|length }} 个讲次</span><span>{{ exams|length }} 场考试</span></div>
+<div class="ui-summary"><span>{{ students|length }} 名学生</span><span>{{ lectures|length }} 个作业</span><span>{{ exams|length }} 场考试</span></div>
 <div class="ui-tabs" role="tablist" aria-label="课程分区">
-<button type="button" data-tab="course-lectures">讲次</button>
+<button type="button" data-tab="course-lectures">作业</button>
 <button type="button" data-tab="course-students">学生</button>
 <button type="button" data-tab="course-exams">考试</button>
 <button type="button" data-tab="course-settings">课程设置</button>
@@ -96,7 +96,7 @@
     {# 趋势图部分 #}
     <div style="border-top: 1px solid #e2e8f0; padding-top: 16px;">
       <h3 style="font-size: 14px; font-weight: 600; margin: 0 0 8px; color: #475569; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        跨讲次学习趋势
+        跨作业学习趋势
         <span id="course-trend-indicator" style="font-size: 13px;" hidden></span>
       </h3>
       <div id="course-trend-nodata" class="muted" style="text-align: center; padding: 24px 0;" hidden>
@@ -106,7 +106,7 @@
            data-url="{{ url_for('course_trend', cid=course.id) }}"
            style="width: 100%; height: 280px; min-height: 200px;"></div>
       <p class="muted small" style="margin-top: 8px;">
-        数据来源：已发布报告的各讲次正确率。橙色为所选学生，蓝色为班级平均。
+        数据来源：已发布报告的各作业正确率。橙色为所选学生，蓝色为班级平均。
       </p>
     </div>
     </div>
@@ -115,25 +115,25 @@
 
 <div class="card">
   <div class="card-head">
-    <h2>讲次（{{ lectures|length }}）</h2>
-    <button type="button" class="small" data-dialog-open="lecture-dialog">＋ 新建讲次</button>
+    <h2>作业（{{ lectures|length }}）</h2>
+    <button type="button" class="small" data-dialog-open="lecture-dialog">＋ 新建作业</button>
   </div>
 
   <dialog id="lecture-dialog" class="modal">
     <form method="post" action="{{ url_for('lecture_create', cid=course.id) }}"
           enctype="multipart/form-data" class="stack-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <h2>新建讲次</h2>
-      <label>讲次名称
-        <input name="title" placeholder="如：01_绪论（按讲次名升序排列）" required autofocus>
+      <h2>新建作业</h2>
+      <label>作业名称
+        <input name="title" placeholder="如：01_绪论（按作业名升序排列）" required autofocus>
       </label>
-      <label>讲次说明（可选）
+      <label>作业说明（可选）
         <textarea name="description" rows="2" placeholder="这一讲的范围、重点等"></textarea>
       </label>
       <label>截止时间（可选）
         <input type="datetime-local" name="deadline">
       </label>
-      <label>学生版讲义 PDF（可选，学生可在讲次页下载）
+      <label>学生版讲义 PDF（可选，学生可在作业页下载）
         <input type="file" name="student_pdf" accept=".pdf">
       </label>
       <label>教师版标准答案 PDF（可选，AI 批阅时会作参考）
@@ -141,13 +141,13 @@
       </label>
       <div class="modal-actions">
         <button type="button" class="ghost" data-dialog-close>取消</button>
-        <button type="submit">创建讲次</button>
+        <button type="submit">创建作业</button>
       </div>
     </form>
   </dialog>
   {% if lectures %}
   <table>
-    <tr><th>讲次</th><th>截止时间</th><th>提交进度</th><th>讲义/答案</th><th></th></tr>
+    <tr><th>作业</th><th>截止时间</th><th>提交进度</th><th>讲义/答案</th><th></th></tr>
     {% for h in lectures %}
     <tr>
       <td><a href="{{ url_for('lecture_detail', hid=h.id) }}">{{ h.title }}</a></td>
@@ -164,7 +164,7 @@
       </td>
       <td>
         <form method="post" action="{{ url_for('lecture_delete', hid=h.id) }}"
-              onsubmit="return confirm('删除该讲次及其全部提交？')">
+              onsubmit="return confirm('删除该作业及其全部提交？')">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <button class="danger small">删除</button>
         </form>
@@ -232,7 +232,7 @@
       <h2>移出 {{ s.display_name }}？</h2>
       <p>这会在数据库层面<strong>永久删除</strong>该学生在本课程内的全部记录，包括：</p>
       <ul class="muted small">
-        <li>所有讲次的提交文件与批改结果（含逐题判定、评语）</li>
+        <li>所有作业的提交文件与批改结果（含逐题判定、评语）</li>
         <li>本课程所有考试的成绩与评语</li>
         <li>本课程的选课关系</li>
       </ul>
@@ -327,7 +327,7 @@
     <button type="button" class="small" data-dialog-open="teacher-dialog">＋ 添加老师</button>
     {% endif %}
   </div>
-  <p class="muted small">共同管理老师可以进入本课程，管理学生名单、讲次、考试与批改；只有课程创建者能增删老师。</p>
+  <p class="muted small">共同管理老师可以进入本课程，管理学生名单、作业、考试与批改；只有课程创建者能增删老师。</p>
 
   <dialog id="teacher-dialog" class="modal">
     <form method="post" action="{{ url_for('course_teacher_add', cid=course.id) }}" class="stack-form">
@@ -401,7 +401,7 @@
         {% endfor %}
       </select>
     </label>
-    <label>横向分析提示词（单讲次全班共性问题）
+    <label>横向分析提示词（单作业全班共性问题）
       <select name="tag_horizontal_prompt_id">
         <option value="0" {% if not course.tag_horizontal_prompt_id %}selected{% endif %}>系统内置默认提示词</option>
         {% for p in tag_horizontal_prompts if not p.is_default %}
@@ -411,7 +411,7 @@
         {% endfor %}
       </select>
     </label>
-    <label>纵向分析提示词（单个学生跨讲次）
+    <label>纵向分析提示词（单个学生跨作业）
       <select name="tag_vertical_prompt_id">
         <option value="0" {% if not course.tag_vertical_prompt_id %}selected{% endif %}>系统内置默认提示词</option>
         {% for p in tag_vertical_prompts if not p.is_default %}
@@ -426,7 +426,7 @@
              value="{{ course.calc_tolerance or '' }}" placeholder="默认 2" style="max-width:120px">
     </label>
     <p class="muted small">本课程化学计算题的默认合理误差：最终数值相对误差在该范围内视为「在合理范围内」，
-      判「对」并写作“误差在合理范围内”，而非“与标准答案一致”。留空使用系统默认 2%；各讲次可在「作业范围」处单独覆盖。</p>
+      判「对」并写作“误差在合理范围内”，而非“与标准答案一致”。留空使用系统默认 2%；各作业可在「作业范围」处单独覆盖。</p>
     <div><button type="submit" class="small">保存提示词配置</button></div>
   </form>
 </div>
@@ -473,7 +473,7 @@
       <button class="small">导出课程备份</button>
     </form>
   </div>
-  <p class="muted small">打包全部讲次的学生版 / 教师版教案、每位学生的提交作业与批改报告，按「课程 → 讲次 → 学生」目录整理。生成后直接下载，服务器保留 1 天。</p>
+  <p class="muted small">打包全部作业的学生版 / 教师版教案、每位学生的提交作业与批改报告，按「课程 → 作业 → 学生」目录整理。生成后直接下载，服务器保留 1 天。</p>
   {% if exports %}
   <table>
     <thead><tr><th>生成时间</th><th>大小</th><th>下载</th></tr></thead>

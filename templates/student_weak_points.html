@@ -73,7 +73,7 @@
 <details class="card wp-course" open>
   <summary class="wp-course-head">
     <h2>{{ group.name }}</h2>
-    <span class="muted small">{{ group.weak_total }} 个知识点 · {{ group.lectures | length }} 个讲次</span>
+    <span class="muted small">{{ group.weak_total }} 个知识点 · {{ group.lectures | length }} 个作业</span>
   </summary>
   {% for lecture in group.lectures %}
   <details class="wp-lecture">
@@ -98,7 +98,7 @@
         {% endif %}
         <form method="post" action="{{ url_for('student_weak_point_remove') }}"
               class="wp-remove-form"
-              onsubmit="return confirm('确定移除这个薄弱点？后续讲次再做错会自动恢复。');">
+              onsubmit="return confirm('确定移除这个薄弱点？后续作业再做错会自动恢复。');">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
           <input type="hidden" name="course_id" value="{{ w.course_id }}">
           <input type="hidden" name="group" value="{{ w.key }}">

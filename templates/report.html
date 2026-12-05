@@ -46,7 +46,7 @@
   {% if is_teacher %}
   <nav class="back-navigation" aria-label="返回导航" data-html2canvas-ignore>
     <a class="back-button" href="{{ url_for('submission_review', sid=sub.id) }}">← 返回人工复核</a>
-    <a class="back-button" href="{{ url_for('lecture_detail', hid=hw.id) }}">← 返回讲次</a>
+    <a class="back-button" href="{{ url_for('lecture_detail', hid=hw.id) }}">← 返回作业</a>
   </nav>
   {% endif %}
 

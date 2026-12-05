@@ -5,8 +5,8 @@
   <a class="back-button" href="{{ url_for('admin_users') }}">← 返回首页</a>
 </nav>
 <h1>初始化导入向导</h1>
-<p class="muted">仅当系统全新全空（没有老师 / 学生账号，也没有课程、讲次、考试与提交）时可用。
-  把旧系统「系统维护 → 导出全部数据」生成的 zip 一次导入，即可恢复全部账号、课程、讲次、批改记录与附件。</p>
+<p class="muted">仅当系统全新全空（没有老师 / 学生账号，也没有课程、作业、考试与提交）时可用。
+  把旧系统「系统维护 → 导出全部数据」生成的 zip 一次导入，即可恢复全部账号、课程、作业、批改记录与附件。</p>
 
 <div class="card">
   <p class="muted small">① 选择备份包 → ② 核对包内内容 → ③ 确认导入</p>
@@ -30,7 +30,7 @@
     <tr><td>账号</td>
       <td>{{ summary.counts.users }} 个（老师 {{ summary.teachers }} · 学生 {{ summary.students }}）</td></tr>
     <tr><td>课程</td><td>{{ summary.counts.courses }} 门</td></tr>
-    <tr><td>讲次</td><td>{{ summary.counts.lectures }} 讲</td></tr>
+    <tr><td>作业</td><td>{{ summary.counts.lectures }} 讲</td></tr>
     <tr><td>考试 / 成绩</td><td>{{ summary.counts.exams }} 场</td></tr>
     <tr><td>提交与批改</td><td>{{ summary.counts.submissions }} 份提交 · {{ summary.counts.questions }} 道题</td></tr>
     <tr><td>附件文件</td>

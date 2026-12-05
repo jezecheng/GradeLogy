@@ -69,11 +69,11 @@
   </ul>
   {% endif %}
   {% if not overdue_tasks and not due_soon_tasks %}
-  <p class="muted">未来 {{ deadline_window_days }} 天没有截止任务。无截止时间的讲次仍在下方课程列表中。</p>
+  <p class="muted">未来 {{ deadline_window_days }} 天没有截止任务。无截止时间的作业仍在下方课程列表中。</p>
   {% endif %}
 </section>
 
-<h2>讲次批阅</h2>
+<h2>作业批阅</h2>
 {% if course_groups %}
 {% for group in course_groups %}
 <details class="course-frame" {% if loop.first %}open{% endif %}>
@@ -87,7 +87,7 @@
   </summary>
   {% if group.lectures %}
   <table>
-    <tr><th>讲次</th><th>截止时间</th><th>状态</th><th>正确率</th><th>讲义</th><th></th></tr>
+    <tr><th>作业</th><th>截止时间</th><th>状态</th><th>正确率</th><th>讲义</th><th></th></tr>
     {% for h in group.lectures %}
     <tr>
       <td><a href="{{ url_for('student_lecture_page', hid=h.id) }}">{{ h.title }}</a></td>
@@ -114,7 +114,7 @@
     {% endfor %}
   </table>
   {% else %}
-  <p class="muted">该课程暂无讲次。</p>
+  <p class="muted">该课程暂无作业。</p>
   {% endif %}
 </details>
 {% endfor %}
