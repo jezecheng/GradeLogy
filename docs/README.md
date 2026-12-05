@@ -29,6 +29,7 @@
 - [代码结构与数据流](architecture.md)
 - [配置参考](configuration.md)：Python 环境变量与 Compose 传入范围
 - [考试资料包格式](exam-package.md)：AI 来源履历、可选私有载荷、导入边界与体积估算
+- [Trae 试卷处理 Prompt](prompts/trae-deepseek41flash-exam-processing.md)：Trae + DeepSeek 4.1 Flash / 火山 Token 配置及共享工作区安全边界；须按当前模型能力和费率核实
 - [测试流程与补测指南](testing.md)：pytest 全量入口、数据/网络隔离、正常审计回归与发布验收
 
 开发/测试/配置文档不进入角色操作助手检索；用户功能与已知限制应同步写进正式角色手册，而不是只放在审计报告里。

@@ -334,6 +334,29 @@ def register(registry, deps):
         response.call_on_close(bundle.close)
         return response
 
+    @registry.route("/system-bank/papers/<oid:pid>/delete", methods=["POST"])
+    @role_required("admin")
+    def system_bank_paper_delete(pid):
+        try:
+            cleaned = bank.delete_paper(get_db(), cfg.get("STORAGE_DIR"), pid,
+                                        deleted_by=g.user["id"],
+                                        confirmed_title=request.form.get("confirm_title", ""))
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except bank.PackageError as exc:
+            abort(400, description=str(exc))
+        except LookupError:
+            abort(404)
+        except (OSError, sqlite3.Error):
+            log.exception("系统题库整卷删除失败 user=%s paper=%s", g.user["id"], pid)
+            abort(500, description="删除失败，试卷记录与附件已尽可能保持原状；请联系管理员检查日志。")
+        log.info("系统题库整卷删除 user=%s paper=%s", g.user["id"], pid)
+        if cleaned:
+            flash("整卷及其题目、学生题库收录和附件已删除")
+        else:
+            flash("试卷记录已删除，但隔离附件清理失败；请管理员检查服务日志")
+        return redirect(url_for("system_bank"))
+
     @registry.route("/system-bank/papers/<oid:pid>")
     @role_required("admin", "teacher")
     def system_bank_paper(pid):

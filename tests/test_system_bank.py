@@ -412,6 +412,92 @@ def test_http_import_and_teacher_editing_pages(bank_app, manifest, client_for, r
     assert admin.get(route_url("system_bank_import")).status_code == 200
 
 
+def test_admin_can_delete_entire_paper_and_cascades_only_bank_data(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        paper = bank.get_paper(db, result.paper_id)
+        directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
+        question_ids = [row["id"] for row in bank.paper_questions(db, result.paper_id)["rows"]]
+        bank.collect_for_review(db, 3, question_ids)
+        db.commit()
+        db.execute("UPDATE student_bank_question_reviews SET status='reviewed' WHERE student_id=3")
+        db.commit()
+        assert directory.is_dir() and (directory / "source.zip").is_file()
+
+        assert bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                                 deleted_by=1, confirmed_title=paper["title"])
+        assert bank.get_paper(db, result.paper_id) is None
+        for table in ("system_bank_questions", "system_bank_question_tags", "student_bank_question_reviews"):
+            count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            assert count == 0, f"{table} still has {count} rows"
+        # Whole-paper deletion must not reach unrelated course/exam/grading data.
+        assert db.execute("SELECT COUNT(*) FROM exams").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 3
+        assert bank.stats(db) == {"subjects": 0, "papers": 0, "questions": 0}
+        assert not directory.exists()
+
+
+def test_whole_paper_delete_requires_admin_exact_title_and_idle_workflow(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        paper = bank.get_paper(db, result.paper_id)
+        directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
+        with pytest.raises(bank.PackageError, match="管理员"):
+            bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                              deleted_by=2, confirmed_title=paper["title"])
+        with pytest.raises(bank.PackageError, match="标题完全一致"):
+            bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                              deleted_by=1, confirmed_title=paper["title"] + " ")
+        db.execute("UPDATE system_bank_papers SET workflow_status='generating' WHERE id=?", (result.paper_id,))
+        db.commit()
+        with pytest.raises(bank.EditConflict, match="正在解构或生成"):
+            bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                              deleted_by=1, confirmed_title=paper["title"])
+        assert bank.get_paper(db, result.paper_id) is not None
+        assert directory.is_dir()
+
+
+def test_whole_paper_delete_restores_attachment_directory_on_database_failure(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        paper = bank.get_paper(db, result.paper_id)
+        directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
+        db.execute("CREATE TRIGGER fail_bank_paper_delete BEFORE DELETE ON system_bank_papers "
+                   "BEGIN SELECT RAISE(ABORT,'synthetic delete failure'); END")
+        db.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                              deleted_by=1, confirmed_title=paper["title"])
+        assert bank.get_paper(db, result.paper_id) is not None
+        assert directory.is_dir() and (directory / "source.zip").is_file()
+
+
+def test_whole_paper_delete_http_confirmation_admin_only_and_csrf(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        title = bank.get_paper(a.get_db(), result.paper_id)["title"]
+    admin, teacher, student = client_for(1), client_for(2), client_for(3)
+    detail_url = route_url("system_bank_paper", pid=result.paper_id)
+    page = admin.get(detail_url)
+    assert page.status_code == 200 and "永久删除整卷" in page.get_data(as_text=True)
+    assert "永久删除整卷" not in teacher.get(detail_url).get_data(as_text=True)
+    delete_url = route_url("system_bank_paper_delete", pid=result.paper_id)
+    assert teacher.post(delete_url, data={"_csrf": "regression-token", "confirm_title": title}).status_code == 403
+    assert student.post(delete_url, data={"_csrf": "regression-token", "confirm_title": title}).status_code == 403
+    missing_csrf = admin.post(delete_url, data={"confirm_title": title})
+    assert missing_csrf.status_code == 302
+    assert admin.get(detail_url).status_code == 200
+    wrong = admin.post(delete_url, data={"_csrf": "regression-token", "confirm_title": "不是标题"})
+    assert wrong.status_code == 400
+    assert admin.get(detail_url).status_code == 200
+    deleted = admin.post(delete_url, data={"_csrf": "regression-token", "confirm_title": title})
+    assert deleted.status_code == 302 and deleted.location.endswith("/system-bank")
+    assert admin.get(detail_url).status_code == 404
+
+
 def test_routes_deny_students_and_anonymous_users(bank_app, manifest, client_for, route_url):
     result = import_zip(bank_app, package(manifest))
     with bank_app.app_context():
