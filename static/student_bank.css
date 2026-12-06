@@ -15,10 +15,21 @@
 .sb-card-title h2 { font-size: 20px; }
 .sb-mother-stem { padding: 16px; background: #f8faff; border-radius: 8px; margin: 12px 0; }
 .sb-stem { font-size: 14px; line-height: 1.9; }
-.sb-checkbox { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 13px; color: #45546b; cursor: pointer; }
+.sb-checkbox { display: flex; flex-direction: row; align-items: center; gap: 9px; min-height: 44px; font-size: 13px; color: #45546b; cursor: pointer; }
 .sb-checkbox input { width: 17px; height: 17px; flex: none; accent-color: #1456f0; }
-.sb-whole { padding: 8px 12px; border: 1px solid #dce7fc; background: #f6f9ff; border-radius: 8px; }
-.sb-part { border: 1px solid #e3e8f1; border-radius: 8px; margin-top: 12px; background: #fff; overflow: hidden; }
+.sb-select-row { position: relative; min-width: 0; }
+.sb-row-select { position: absolute; z-index: 1; left: 4px; top: 0; width: 44px; height: 48px; justify-content: center; margin: 0; padding: 0; }
+.sb-row-select:focus-within { border-radius: 6px; outline: 2px solid #8cb2ff; outline-offset: -3px; }
+.sb-mother-row > .sb-row-select { height: 72px; }
+.sb-mother > summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; min-height: 72px; padding: 8px 4px; color: #45546b; list-style: none; cursor: pointer; }
+.sb-mother > summary::-webkit-details-marker { display: none; }
+.sb-mother > summary::before { content: '▸'; color: #8a8f99; font-size: 13px; }
+.sb-mother[open] > summary::before { content: '▾'; }
+.sb-mother-content { padding-top: 4px; border-top: 1px solid #edf0f5; }
+.sb-card-title { min-width: 0; overflow-wrap: anywhere; }
+.sb-part-row { margin-top: 12px; }
+.sb-select-row.has-selection > details > summary { padding-left: 54px; }
+.sb-part { border: 1px solid #e3e8f1; border-radius: 8px; background: #fff; overflow: hidden; }
 .sb-part.is-collected { border-color: #bed1fc; border-left: 3px solid #1456f0; }
 .sb-part > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 14px; cursor: pointer; color: #45546b; font-size: 13px; list-style: none; }
 .sb-part > summary::-webkit-details-marker { display: none; }
@@ -29,7 +40,6 @@
 .sb-part-state { margin-left: auto; color: #8a8f99; font-size: 12px; }
 .sb-part.is-collected > summary .sb-part-state { color: #1456f0; }
 .sb-part-content { padding: 6px 16px 16px; }
-.sb-part-content .sb-checkbox { margin-bottom: 4px; }
 .sb-status { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .sb-status-open, .sb-feedback-pending { background: #fff4df; color: #96621a; }
 .sb-status-reviewed, .sb-feedback-resolved { background: #e6f5ed; color: #18794e; }
@@ -95,6 +105,8 @@
   .sb-mother-stem { padding: 12px; }
   .sb-part-content { padding: 6px 12px 12px; }
   .sb-part > summary { padding: 10px; }
+  .sb-mother > summary { grid-template-columns: auto minmax(0, 1fr); }
+  .sb-mother > summary .bank-question-actions { grid-column: 2; }
   .sb-notebook-stats { gap: 8px; }
   .sb-notebook-stats a { padding: 12px 10px; }
   .sb-notebook-stats strong { font-size: 26px; }

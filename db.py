@@ -98,8 +98,28 @@ CREATE TABLE IF NOT EXISTS exam_publications(
   visibility TEXT NOT NULL DEFAULT 'teacher',
   include_answers INTEGER NOT NULL DEFAULT 1,
   include_solutions INTEGER NOT NULL DEFAULT 1,
+  questions_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_exam_publications_exam ON exam_publications(exam_id);
+CREATE TABLE IF NOT EXISTS student_exam_question_reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+  publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
+  source_key TEXT NOT NULL,
+  selected_parts TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed')),
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(student_id,exam_id,source_key));
+CREATE INDEX IF NOT EXISTS idx_student_exam_review ON student_exam_question_reviews(student_id,status);
+CREATE TRIGGER IF NOT EXISTS student_exam_review_exam_deleted AFTER DELETE ON exams
+BEGIN DELETE FROM student_exam_question_reviews WHERE exam_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS student_exam_review_publication_deleted AFTER DELETE ON exam_publications
+BEGIN DELETE FROM student_exam_question_reviews WHERE publication_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS student_exam_review_user_deleted AFTER DELETE ON users
+BEGIN DELETE FROM student_exam_question_reviews WHERE student_id=OLD.id; END;
 -- 系统题库独立于课程考试；支持 ZIP 和有人工停留点的单试卷 PDF 导入。
 CREATE TABLE IF NOT EXISTS system_bank_papers(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -763,6 +783,10 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     if "ai_marks" not in sub_cols:
         con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
     _migrate_bank_pdf_schema(con)
+    publication_cols = {r[1] for r in con.execute("PRAGMA table_info(exam_publications)")}
+    if "questions_json" not in publication_cols:
+        # 不用教师当前草稿补旧快照，以免泄露未发布题目 / 答案。
+        con.execute("ALTER TABLE exam_publications ADD COLUMN questions_json TEXT NOT NULL DEFAULT '[]'")
     review_cols = {r[1] for r in con.execute("PRAGMA table_info(student_bank_question_reviews)")}
     if "selected_parts" not in review_cols:
         con.execute("ALTER TABLE student_bank_question_reviews ADD COLUMN selected_parts TEXT NOT NULL DEFAULT '[]'")

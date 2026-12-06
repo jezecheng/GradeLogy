@@ -61,7 +61,8 @@ def decorate_parts(question, review, *, reviewing=False):
         children = [decorate(child, selected) for child in part.get("subquestions") or []]
         part["collected"] = selected
         part["explicitly_selected"] = part["key"] in keys
-        part["review_open"] = not reviewing or selected or any(children)
+        # 浏览时也以行标题选题，不用先展开每道小问；已选项及必要祖先仍默认展开。
+        part["review_open"] = selected or any(children)
         return selected or any(children)
 
     decorate(question["data"])
@@ -153,7 +154,7 @@ def similarity_policy(db):
     return policy
 
 
-def similar_questions(db, question, *, keys=()):
+def similar_questions(db, question, *, keys=(), paper=None):
     policy = similarity_policy(db)
     own_parts = list(bank.walk_parts(question["data"]))
     # 精选小问优先；母题公共标签仍是上下文，不混入未勾选兄弟小问标签。
@@ -174,11 +175,11 @@ def similar_questions(db, question, *, keys=()):
     own_methods = {tag for part in own_parts for tag in part.get("method_tags") or [] if isinstance(tag, str)}
     difficulties = [float(part["difficulty"]) for part in own_parts if part.get("difficulty")]
     difficulty = max(difficulties) if difficulties else question.get("difficulty")
-    paper = bank.get_paper(db, question["paper_id"])
+    paper = paper if paper is not None else bank.get_paper(db, question["paper_id"])
     candidates = db.execute(
         "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "
         "JOIN system_bank_papers p ON p.id=b.paper_id WHERE p.subject=? AND b.id<>?",
-        (paper["subject"], question["id"])).fetchall()
+        (paper["subject"], 0 if question.get("source") == "school" else question["id"])).fetchall()
     ranked = []
     for row in candidates:
         item = bank._question_view(row)
@@ -239,7 +240,7 @@ def submit_feedback(db, student_id, question, *, part_key, kind, content, versio
         (student_id, question["id"], part_key, kind, content, json.dumps(snapshot, ensure_ascii=False))).lastrowid
 
 
-def feedback_list(db, *, student_id=None, status="", page=1):
+def feedback_list(db, *, student_id=None, status="", page=1, teacher_id=None):
     clauses, params = [], []
     if student_id is not None:
         clauses.append("f.student_id=?")
@@ -247,6 +248,11 @@ def feedback_list(db, *, student_id=None, status="", page=1):
     if status:
         clauses.append("f.status=?")
         params.append(status)
+    if teacher_id is not None:
+        clauses.append("(COALESCE(json_extract(f.source_snapshot,'$.source'),'bank')<>'school' OR EXISTS "
+                       "(SELECT 1 FROM courses c WHERE c.id=json_extract(f.source_snapshot,'$.course_id') AND "
+                       "(c.teacher_id=? OR EXISTS(SELECT 1 FROM course_teachers ct WHERE ct.course_id=c.id AND ct.teacher_id=?))))")
+        params.extend([teacher_id, teacher_id])
     result = bank._paginate(
         db, "FROM system_bank_feedback f LEFT JOIN users u ON u.id=f.student_id "
         "LEFT JOIN users h ON h.id=f.handled_by" + (" WHERE " + " AND ".join(clauses) if clauses else ""), params,

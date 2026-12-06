@@ -1,0 +1,5 @@
+<nav class="sb-tabs" aria-label="错题来源">
+  <a href="{{ url_for('student_wrong_questions') }}" {% if request.endpoint == 'student_wrong_questions' %}aria-current="page"{% endif %}>作业错题</a>
+  <a href="{{ url_for('student_bank_notebook') }}" {% if request.endpoint == 'student_bank_notebook' %}aria-current="page"{% endif %}>题库收录</a>
+  <a href="{{ url_for('student_school_notebook') }}" {% if request.endpoint == 'student_school_notebook' %}aria-current="page"{% endif %}>校内考试收录</a>
+</nav>

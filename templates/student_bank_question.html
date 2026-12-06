@@ -5,6 +5,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="bank-breadcrumb"><a href="{{ url_for('student_bank_notebook') if reviewing else url_for('student_bank') }}">{{ '题库错题本' if reviewing else '题库练习' }}</a><span> / </span><a href="{{ url_for('student_bank_paper',pid=paper.id,page=(question.ordinal-1)//10+1) }}">{{ paper.title }}</a><span> / 第 {{ question.question_no }} 题</span></nav>
+{% include "_student_bank_sources.html" %}
 {% if selection_error %}<p class="bank-error" role="alert">{{ selection_error }}</p>{% endif %}
 <div class="bank-question-layout">
   <section>

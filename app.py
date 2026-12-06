@@ -44,6 +44,7 @@ from werkzeug.local import LocalProxy
 import ai_routes
 import system_bank_routes
 import student_bank_routes
+import student_school_routes
 import config as cfg
 import db as database
 from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
@@ -5468,9 +5469,12 @@ def exam_export_publish(eid):
                                        include_solutions=include_solutions,
                                        include_scoring=include_scoring)
     
-    pub_id = save_exam_publication(db, eid, g.user["id"], md_content, html_content,
-                                    visibility=visibility, include_answers=include_answers,
-                                    include_solutions=include_solutions)
+    try:
+        pub_id = save_exam_publication(db, eid, g.user["id"], md_content, html_content,
+                                       visibility=visibility, include_answers=include_answers,
+                                       include_solutions=include_solutions, questions=candidates)
+    except ValueError as exc:
+        abort(400, description="发布题目结构无效，请核对母题和小问后重试：" + str(exc))
     db.commit()
     
     visibility_labels = {'students': '本班学生', 'teacher': '仅教师',
@@ -12423,6 +12427,7 @@ def create_app(config_overrides=None):
     ai_routes.register(routes, _ai_route_deps())
     system_bank_routes.register(routes, _bank_route_deps())
     student_bank_routes.register(routes, role_required)
+    student_school_routes.register(routes, role_required)
     routes.apply(app)
     _configure_queues(app)
 

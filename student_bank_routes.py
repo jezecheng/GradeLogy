@@ -175,7 +175,8 @@ def register(registry, role_required):
         status = request.args.get("status", "pending")
         if status not in ("", *student.FEEDBACK_LABELS):
             abort(400)
-        result = student.feedback_list(get_db(), status=status, page=request.args.get("page", 1, type=int) or 1)
+        teacher_id = g.user["id"] if g.user["role"] == "teacher" and not cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else None
+        result = student.feedback_list(get_db(), status=status, page=request.args.get("page", 1, type=int) or 1, teacher_id=teacher_id)
         return render_template("bank_feedback.html", result=result, is_staff=True, status_filter=status, labels=student.FEEDBACK_LABELS)
 
     @registry.route("/system-bank/feedback/<int:fid>/resolve", methods=["POST"])
@@ -185,6 +186,15 @@ def register(registry, role_required):
         if status not in student.FEEDBACK_LABELS or len(note) > 2000 or "\x00" in note or (status == "resolved" and not note):
             abort(400, description="已处理必须填写核实结论（最多 2000 字）。")
         db = get_db()
+        db.execute("BEGIN IMMEDIATE")
+        if g.user["role"] == "teacher" and not cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True):
+            row = db.execute("SELECT source_snapshot FROM system_bank_feedback WHERE id=?", (fid,)).fetchone()
+            source = json.loads(row[0]) if row else {}
+            if source.get("source") == "school" and not db.execute(
+                    "SELECT 1 FROM courses c WHERE c.id=? AND (c.teacher_id=? OR EXISTS "
+                    "(SELECT 1 FROM course_teachers ct WHERE ct.course_id=c.id AND ct.teacher_id=?))",
+                    (source.get("course_id"), g.user["id"], g.user["id"])).fetchone():
+                abort(404)
         changed = db.execute(
             "UPDATE system_bank_feedback SET status=?,resolution=?,handled_by=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND revision=?", (status, note, g.user["id"], fid, request.form.get("revision", type=int))).rowcount

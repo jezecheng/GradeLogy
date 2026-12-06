@@ -30,6 +30,7 @@ def delete_lecture(db, lecture_id):
 
 
 def delete_course(db, course_id):
+    db.execute("DELETE FROM student_exam_question_reviews WHERE exam_id IN (SELECT id FROM exams WHERE course_id=?)", (course_id,))
     for row in db.execute("SELECT id FROM lectures WHERE course_id=?", (course_id,)).fetchall():
         delete_lecture(db, row[0])
     db.execute("DELETE FROM exam_scores WHERE exam_id IN (SELECT id FROM exams WHERE course_id=?)", (course_id,))
@@ -40,6 +41,8 @@ def delete_course(db, course_id):
 
 
 def unenroll(db, course_id, student_id):
+    db.execute("DELETE FROM student_exam_question_reviews WHERE student_id=? AND exam_id IN "
+               "(SELECT id FROM exams WHERE course_id=?)", (student_id, course_id))
     ns, nq = delete_submissions(db,
         "student_id=? AND lecture_id IN (SELECT id FROM lectures WHERE course_id=?)",
         (student_id, course_id))
@@ -60,7 +63,7 @@ def delete_user(db, user_id, administrator_id):
             db.execute("UPDATE courses SET teacher_id=? WHERE id=?", (heir[0], course[0]))
         else:
             delete_course(db, course[0])
-    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_weak_points", "question_corrections"):
+    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_weak_points", "question_corrections"):
         db.execute(f"DELETE FROM {table} WHERE student_id=?", (user_id,))
     db.execute("DELETE FROM tag_analyses WHERE student_id=?", (user_id,))
     for table in ("settings", "ai_api_keys", "model_sync", "model_sync_state"):

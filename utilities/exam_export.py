@@ -754,7 +754,7 @@ def extract_parent_items(candidates):
 
 
 def save_exam_publication(db, exam_id, teacher_id, md_content, html_content,
-                          visibility="teacher", include_answers=True, include_solutions=True):
+                          visibility="teacher", include_answers=True, include_solutions=True, questions=None):
     """保存考试发布记录。
     
     Args:
@@ -771,12 +771,15 @@ def save_exam_publication(db, exam_id, teacher_id, md_content, html_content,
         publication_id
     """
     content_hash = hashlib.sha256(md_content.encode()).hexdigest()[:16]
+    from utilities.student_school_exams import publication_questions
+    snapshot = publication_questions(questions or [], include_answers=include_answers,
+                                     include_solutions=include_solutions)
     
     db.execute("""
         INSERT INTO exam_publications(exam_id, teacher_id, md_content, html_content,
                                        content_hash, visibility, include_answers, include_solutions,
-                                       created_at)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
+                                       questions_json,created_at)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+8 hours'))
     """, (exam_id, teacher_id, md_content, html_content, content_hash, visibility,
-          1 if include_answers else 0, 1 if include_solutions else 0))
+          1 if include_answers else 0, 1 if include_solutions else 0, json.dumps(snapshot, ensure_ascii=False)))
     return db.execute("SELECT last_insert_rowid()").fetchone()[0]

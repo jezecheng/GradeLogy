@@ -8,7 +8,7 @@
 </nav>
 <h1>我的错题本</h1>
 <p class="muted">作业错题由老师公开批改后收录；题库考题也可由你主动选择小问收录。</p>
-<nav class="sb-tabs" aria-label="错题来源"><a href="{{ url_for('student_wrong_questions') }}" aria-current="page">作业错题</a><a href="{{ url_for('student_bank_notebook') }}">题库收录</a></nav>
+{% include "_student_notebook_sources.html" %}
 
 {% set tags_arg = tag_filter | join(',') %}
 {% if tag_filter %}

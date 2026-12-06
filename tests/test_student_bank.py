@@ -1,6 +1,7 @@
 """学生题库 MVP：隔离数据、权限、母子题、两种状态、反馈闭环与规则配置。"""
 import json
 import re
+from html.parser import HTMLParser
 
 import pytest
 
@@ -43,6 +44,62 @@ def part_open(html, key):
     match = re.search(r'<details[^>]*data-part-key="' + re.escape(key) + r'"[^>]*>', html)
     assert match, key
     return " open" in match[0]
+
+
+class SelectionHeaders(HTMLParser):
+    """确认收录框属于行标题区，且位于自己的折叠区域之外。"""
+    def __init__(self, html):
+        super().__init__()
+        self.stack = []
+        self.inputs = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "input" and attrs.get("name") == "part_key":
+            self.inputs.append({"attrs": attrs, "parents": list(self.stack)})
+        if tag not in ("input", "img", "meta", "link", "br", "hr"):
+            self.stack.append((tag, attrs))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
+
+
+@pytest.mark.parametrize("endpoint", ["student_bank_paper", "student_bank_question"])
+def test_collection_checkboxes_lead_independently_collapsible_rows(student_paper, client_for, route_url, endpoint):
+    params = {"pid": student_paper["paper_id"]} if endpoint == "student_bank_paper" else {"qid": student_paper["question"]["id"]}
+    html = client_for(3).get(route_url(endpoint, **params)).get_data(as_text=True)
+    headers = SelectionHeaders(html)
+    expected = {"q0", "q0.1", "q0.2", "q0.3", "q0.3.1", "q0.3.2"}
+    inputs = {item["attrs"]["value"]: item for item in headers.inputs}
+    assert expected <= inputs.keys()
+    for key in expected:
+        item = inputs[key]
+        assert item["attrs"]["aria-label"].startswith("收录第 1 题")
+        assert "sb-row-select" in item["parents"][-1][1].get("class", "").split()
+        assert "sb-select-row" in item["parents"][-2][1].get("class", "").split()
+        assert not any(tag == "summary" for tag, _ in item["parents"])
+        assert not any(attrs.get("data-part-key", attrs.get("data-mother-key")) == key for _, attrs in item["parents"])
+        assert any("data-bank-selection" in attrs for tag, attrs in item["parents"] if tag == "form")
+    assert '<details class="sb-mother" data-mother-key="q0" open>' in html
+    assert all(not part_open(html, key) for key in expected - {"q0"})
+    # 标题区收录框和 details 是兄弟元素，收起小问后仍能勾选。
+    assert re.search(r'value="q0\.1"[^>]*>\s*</label>\s*<details[^>]*data-part-key="q0\.1"', html)
+
+
+def test_header_selection_preserves_review_defaults(student_paper, client_for, route_url):
+    client = client_for(3)
+    selection(client, route_url, student_paper, ["q0.3.1"])
+    html = client.get(route_url("student_bank_question", qid=student_paper["question"]["id"])).get_data(as_text=True)
+    assert part_open(html, "q0.3") and part_open(html, "q0.3.1")
+    assert not part_open(html, "q0.3.2") and not part_open(html, "q0.1")
+    selection(client, route_url, student_paper, ["q0"], revision=1)
+    html = client.get(route_url("student_bank_question", qid=student_paper["question"]["id"], review=1)).get_data(as_text=True)
+    assert all(part_open(html, key) for key in ("q0.1", "q0.2", "q0.3", "q0.3.1", "q0.3.2"))
+    assert not SelectionHeaders(html).inputs
 
 
 def test_student_entries_render_and_staff_boundaries_stay_private(student_paper, client_for, route_url):

@@ -4,6 +4,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='student_bank.css') }}">{% endblock %}
 {% block content %}
 <div class="page-heading bank-heading"><div><span class="sb-eyebrow">自主练习 · 定向复习</span><h1>题库练习</h1><p class="muted">找到想巩固的考题，把整题或小问加入自己的错题本。</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook') }}">我的题库错题 · {{ counts.total }}</a></div>
+{% include "_student_bank_sources.html" %}
 <div class="sb-intro"><span class="sb-step-number">1</span><span>浏览试卷 / 搜索考题</span><span class="sb-step-arrow">→</span><span class="sb-step-number">2</span><span>勾选小问，自动关联母题</span><span class="sb-step-arrow">→</span><span class="sb-step-number">3</span><span>复习与相似题巩固</span></div>
 <div class="bank-layout">
   <aside class="card bank-catalog" aria-label="试卷分类"><h2>试卷目录</h2><p class="muted small">科目 → 年份 → 考试性质</p><a class="bank-tree-link" href="{{ bank_url(subject='', year='', exam_type='') }}">全部题库 <span>{{ stats.papers }} 份</span></a>

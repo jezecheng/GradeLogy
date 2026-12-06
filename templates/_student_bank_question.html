@@ -1,50 +1,66 @@
 {% macro part_body(part, paper) %}
 {% if part.stem %}<div class="question-stem bank-text sb-stem">{{ part.stem }}</div>{% endif %}
-{% for image in part.stem_images %}<a href="{{ url_for('student_bank_file', pid=paper.id, filename=image) }}" target="_blank" rel="noopener"><img class="bank-image" src="{{ url_for('student_bank_file', pid=paper.id, filename=image) }}" alt="小问 {{ part.source_no }} 题干配图" loading="lazy"></a>{% endfor %}
+{% for image in part.stem_images %}{% set image_url = url_for('student_school_file', pid=paper.publication_id, filename=image) if paper.source == 'school' else url_for('student_bank_file', pid=paper.id, filename=image) %}<a href="{{ image_url }}" target="_blank" rel="noopener"><img class="bank-image" src="{{ image_url }}" alt="小问 {{ part.source_no }} 题干配图" loading="lazy"></a>{% endfor %}
 {% if part.tags %}<div class="bank-meta">{% for tag in part.tags %}<span class="chip">{{ tag }}</span>{% endfor %}</div>{% endif %}
 {% if part.answer or part.answer_images or part.solution or part.method %}
 <details class="bank-answer"><summary>查看答案与解析</summary>
   {% if part.answer %}<h4>参考答案</h4><div class="question-stem bank-text">{{ part.answer }}</div>{% endif %}
-  {% for image in part.answer_images %}<img class="bank-image" src="{{ url_for('student_bank_file', pid=paper.id, filename=image) }}" alt="小问 {{ part.source_no }} 答案配图" loading="lazy">{% endfor %}
+  {% for image in part.answer_images %}<img class="bank-image" src="{{ url_for('student_school_file',pid=paper.publication_id,filename=image) if paper.source == 'school' else url_for('student_bank_file', pid=paper.id, filename=image) }}" alt="小问 {{ part.source_no }} 答案配图" loading="lazy">{% endfor %}
   {% if part.solution %}<h4>解析</h4><div class="question-stem bank-text">{{ part.solution }}</div>{% endif %}
   {% if part.method %}<h4>解题方法</h4><div class="question-stem bank-text">{{ part.method }}</div>{% endif %}
 </details>
-{% elif not part.subquestions %}<p class="sb-answer-missing">暂未提供答案与解析，可反馈给老师核实补充。</p>{% endif %}
+{% elif not part.subquestions %}<p class="sb-answer-missing">{{ '参考答案尚未向学生公开。' if paper.source == 'school' and not paper.include_answers else '暂未提供答案与解析，可反馈给老师核实补充。' }}</p>{% endif %}
 {% if part.analysis_status in ['needs_review','stale','failed'] %}<p class="sb-quality-note">本题资料尚待老师核实，参考答案不代表已确认正确。</p>{% endif %}
 {% endmacro %}
 
 {% macro children(part, question, paper, selectable=True) %}
 {% for child in part.subquestions %}
-<details class="sb-part {% if child.collected %}is-collected{% endif %}" data-part-key="{{ child.key }}" {% if child.review_open %}open{% endif %}>
-  <summary><span class="sb-part-title">小问 {{ child.source_no }}</span><span class="sb-part-state">{{ '已收录' if child.collected else '未收录 · 可展开' }}</span></summary>
-  <div class="sb-part-content">
-    {% if selectable %}<label class="sb-checkbox"><input type="checkbox" name="part_key" value="{{ child.key }}" {% if child.explicitly_selected %}checked{% endif %}><span>将此小问加入错题本</span></label>{% endif %}
-    {{ part_body(child, paper) }}
-    <a class="sb-feedback-link" href="{{ url_for('student_bank_question', qid=question.id, part=child.key) }}#feedback">试题 / 答案有问题？反馈</a>
-    {{ children(child, question, paper, selectable) }}
-  </div>
-</details>
+<div class="sb-select-row sb-part-row {% if selectable %}has-selection{% endif %}">
+  {% if selectable %}
+  <label class="sb-checkbox sb-row-select" title="将此小问加入错题本">
+    <input type="checkbox" name="part_key" value="{{ child.key }}" aria-label="收录第 {{ question.question_no }} 题的小问 {{ child.source_no }}" {% if child.explicitly_selected %}checked{% endif %}>
+  </label>
+  {% endif %}
+  <details class="sb-part {% if child.collected %}is-collected{% endif %}" data-part-key="{{ child.key }}" {% if child.review_open %}open{% endif %}>
+    <summary><span class="sb-part-title">小问 {{ child.source_no }}</span><span class="sb-part-state">{{ '已收录' if child.collected else '未收录 · 可展开' }}</span></summary>
+    <div class="sb-part-content">
+      {{ part_body(child, paper) }}
+      <a class="sb-feedback-link" href="{{ url_for('student_school_question',pid=question.publication_id,key=question.source_key,part=child.key) if question.source == 'school' else url_for('student_bank_question', qid=question.id, part=child.key) }}#feedback">试题 / 答案有问题？反馈</a>
+      {{ children(child, question, paper, selectable) }}
+    </div>
+  </details>
+</div>
 {% endfor %}
 {% endmacro %}
 
 {% macro mother_card(question, paper, selectable=True, reviewing=False) %}
 <article class="card sb-question" id="question-{{ question.id }}">
-  <header class="bank-question-head">
-    <div class="sb-card-title"><span class="sb-eyebrow">{{ '复习卡片' if reviewing else '系统题库' }}</span><h2>第 {{ question.question_no }} 题</h2></div>
-    <div class="bank-question-actions"><span class="bank-index">{{ question.index_code }}</span>{% if question.review %}<span class="sb-status sb-status-{{ question.review.status }}" data-review-badge>{{ '待复习' if question.review.status == 'open' else '已复习' }}</span>{% endif %}</div>
-  </header>
-  <p class="sb-source">试卷出处：<a href="{{ url_for('student_bank_paper', pid=paper.id) }}">{{ paper.title }}</a> · {{ paper.subject }} · {{ paper.year }} · {{ paper.exam_type }}</p>
-  {% if reviewing %}<div class="sb-context-note">母题已自动关联 · {{ '已收录整道题' if question.whole_selected else '仅展开已收录小问及必要的上级条件；其他小问可手动展开' }}</div>{% endif %}
-  {% if selectable %}<form method="post" action="{{ url_for('student_bank_selection', qid=question.id) }}" data-bank-selection>
+  {% if selectable %}<form method="post" action="{{ question.selection_url or url_for('student_bank_selection', qid=question.id) }}" data-bank-selection>
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}"><input type="hidden" name="revision" value="{{ question.review.revision if question.review else 0 }}">
-    <label class="sb-checkbox sb-whole"><input type="checkbox" name="part_key" value="{{ question.source_key }}" data-whole-key {% if question.whole_selected %}checked{% endif %}><span>{{ '收录整道题（含全部小问）' if question.data.subquestions else '加入我的错题本' }}</span></label>
   {% endif %}
-  <div class="sb-mother-stem"><span class="sb-eyebrow">{{ '母题 · 公共条件' if question.data.subquestions else '题干' }}</span>{{ part_body(question.data, paper) }}</div>
-  {{ children(question.data, question, paper, selectable) }}
+  <div class="sb-select-row sb-mother-row {% if selectable %}has-selection{% endif %}">
+    {% if selectable %}
+    <label class="sb-checkbox sb-row-select" title="{{ '收录整道题（含全部小问）' if question.data.subquestions else '加入我的错题本' }}">
+      <input type="checkbox" name="part_key" value="{{ question.source_key }}" data-whole-key aria-label="收录第 {{ question.question_no }} 题{{ '（含全部小问）' if question.data.subquestions else '' }}" {% if question.whole_selected %}checked{% endif %}>
+    </label>
+    {% endif %}
+    <details class="sb-mother" data-mother-key="{{ question.source_key }}" open>
+      <summary class="bank-question-head">
+        <div class="sb-card-title"><span class="sb-eyebrow">{{ '复习卡片' if reviewing else '校内考试真题' if question.source == 'school' else '系统题库' }}{{ ' · 母题' if question.data.subquestions else '' }}</span><h2>第 {{ question.question_no }} 题</h2></div>
+        <div class="bank-question-actions"><span class="bank-index">{{ question.index_code }}</span>{% if question.review %}<span class="sb-status sb-status-{{ question.review.status }}" data-review-badge>{{ '待复习' if question.review.status == 'open' else '已复习' }}</span>{% endif %}</div>
+      </summary>
+      <div class="sb-mother-content">
+        <p class="sb-source">试卷出处：<a href="{{ paper.url or url_for('student_bank_paper', pid=paper.id) }}">{{ paper.title }}</a> · {{ paper.subject }} · {{ paper.year }} · {{ paper.exam_type }}{% if paper.course_name %} · {{ paper.course_name }}{% endif %}</p>
+        {% if reviewing %}<div class="sb-context-note">母题已自动关联 · {{ '已收录整道题' if question.whole_selected else '仅展开已收录小问及必要的上级条件；其他小问可手动展开' }}</div>{% endif %}
+        <div class="sb-mother-stem"><span class="sb-eyebrow">{{ '母题 · 公共条件' if question.data.subquestions else '题干' }}</span>{{ part_body(question.data, paper) }}</div>
+        {{ children(question.data, question, paper, selectable) }}
+      </div>
+    </details>
+  </div>
   {% if selectable %}
     <div class="sb-selection-footer"><span class="sb-save-message" role="status" aria-live="polite">{% if question.review %}{{ '已收录整道母题' if question.whole_selected else '已收录 ' ~ question.selected_count ~ ' 个小问，母题自动关联' }}{% else %}勾选小问后自动保存，并关联母题{% endif %}</span><button type="submit" class="ghost" data-selection-save>保存勾选</button></div>
     <noscript><p class="small muted">勾选后请点击「保存勾选」。取消全部勾选并保存会从个人错题本移除。</p></noscript>
   </form>{% endif %}
-  <footer class="sb-card-footer"><a href="{{ url_for('student_bank_question', qid=question.id, review=1) }}#similar">相似题 →</a><a class="sb-feedback-link" href="{{ url_for('student_bank_question', qid=question.id) }}#feedback">试题 / 答案问题反馈</a>{% if reviewing %}<a href="{{ url_for('student_bank_question', qid=question.id) }}">调整收录小问</a>{% endif %}</footer>
+  <footer class="sb-card-footer"><a href="{{ question.similar_url or url_for('student_bank_question', qid=question.id, review=1) ~ '#similar' }}">相似题 →</a><a class="sb-feedback-link" href="{{ question.question_url or url_for('student_bank_question', qid=question.id) }}#feedback">试题 / 答案问题反馈</a>{% if reviewing %}<a href="{{ question.question_url or url_for('student_bank_question', qid=question.id) }}">调整收录小问</a>{% endif %}</footer>
 </article>
 {% endmacro %}

@@ -1,0 +1,4 @@
+<nav class="sb-tabs sb-source-tabs" aria-label="真题来源">
+  <a href="{{ url_for('student_bank') }}" {% if not (request.endpoint or '').startswith('student_school') %}aria-current="page"{% endif %}>系统题库</a>
+  <a href="{{ url_for('student_school_exams') }}" {% if (request.endpoint or '').startswith('student_school') %}aria-current="page"{% endif %}>校内考试真题</a>
+</nav>
