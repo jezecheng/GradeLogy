@@ -140,7 +140,6 @@ def register(registry, deps):
         pipeline = workflow.status_data(db, paper)
         context = dict(
             paper=paper, questions=questions, pipeline=pipeline, can_edit=not pipeline["active"],
-            can_read_source=bank.can_read_source(g.user, paper),
             selection_items=db.execute("SELECT id,question_no,stem FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (pid,)).fetchall(),
             return_page=questions["page"], max_upload_mb=cfg.get("MAX_UPLOAD_MB"))
         context.update(extra)
@@ -424,7 +423,8 @@ def register(registry, deps):
             abort(404)
         return render_template("system_bank_question.html", question=question,
                                paper=bank.get_paper(db, question["paper_id"]),
-                               paper_page=(question["ordinal"] - 1) // 20 + 1)
+                               paper_page=(question["ordinal"] - 1) // 20 + 1,
+                               related=bank.related_questions(db, question))
 
     @registry.route("/system-bank/questions/<oid:qid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")
@@ -561,18 +561,9 @@ def register(registry, deps):
         paper = bank.get_paper(get_db(), pid)
         if paper is None:
             abort(404)
-        if filename == "source.zip":
-            if paper["source_type"] != "zip":
-                abort(404)
-            # 完整包可能含私有 AI 记录，只给管理员和原导入教师，不随共享编辑开放。
-            if not bank.can_read_source(g.user, paper):
-                abort(403)
-            attachment, download_name = True, paper["package_name"]
-        else:
-            allowed = {asset["name"] for asset in json.loads(paper["assets_json"])}
-            if filename not in allowed:
-                abort(404)
-            attachment, download_name = False, filename
+        allowed = {asset["name"] for asset in json.loads(paper["assets_json"])}
+        if filename not in allowed:
+            abort(404)
         path = os.path.join(cfg.get("STORAGE_DIR"), "system_bank", paper["storage_key"], filename)
         if filename.lower().endswith(".pdf") and request.args.get("meta") == "1":
             response = jsonify(pages=pdf_page_count(path))
@@ -588,6 +579,6 @@ def register(registry, deps):
             return Response(image, mimetype="image/jpeg", headers={"Cache-Control": "private, no-store"})
         response = send_from_directory(
             os.path.join(cfg.get("STORAGE_DIR"), "system_bank", paper["storage_key"]),
-            filename, as_attachment=attachment, download_name=download_name, max_age=0)
+            filename, as_attachment=False, download_name=filename, max_age=0)
         response.headers["Cache-Control"] = "private, no-store"
         return response

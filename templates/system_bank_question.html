@@ -7,5 +7,34 @@
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('system_bank_paper', pid=paper.id, page=paper_page) }}#question-{{ question.id }}">← 返回完整试卷</a><a href="{{ url_for('system_bank') }}">系统题库</a></nav>
 <div class="bank-heading"><h1>{{ question.index_code }} · 母题详情</h1><p class="muted">来源：{{ paper.subject }} / {{ paper.year }} / {{ paper.exam_type }} · <a href="{{ url_for('system_bank_paper', pid=paper.id, page=paper_page) }}">{{ paper.title }}</a></p></div>
-{{ mother_card(question, paper, can_edit=paper.workflow_status not in ['parse_queued','parsing','generation_queued','generating']) }}
+<div class="bank-question-layout">
+  <div class="bank-question-main">
+    {{ mother_card(question, paper, can_edit=paper.workflow_status not in ['parse_queued','parsing','generation_queued','generating']) }}
+  </div>
+  <aside class="bank-related" aria-labelledby="related-title">
+    <section class="card">
+      <div class="card-head"><h2 id="related-title">相关题</h2><span class="muted small">{{ related|length }} 道</span></div>
+      <p class="muted small">按知识点、解法与难度关联，供选题与讲评参考。</p>
+      {% if related %}
+      <ol class="bank-related-list">
+        {% for item in related %}
+        <li>
+          <a class="bank-related-link" href="{{ url_for('system_bank_question', qid=item.id) }}">
+            <span class="bank-related-title">{{ item.index_code }} · 第 {{ item.question_no }} 题</span>
+            <span class="bank-related-stem">{{ item.stem or '（题干为图片或待补充）' }}</span>
+          </a>
+          <div class="bank-meta">
+            <span class="muted small">{{ item.subject }} · {{ item.year }} · {{ item.exam_type }}</span>
+            {% if item.difficulty %}<span class="muted small">难度 {{ '%g'|format(item.difficulty) }} / 5</span>{% endif %}
+          </div>
+          {% if item.reasons %}<div class="bank-related-reasons">{% for reason in item.reasons %}<span class="chip">{{ reason }}</span>{% endfor %}</div>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="muted small">题库中暂未找到相似题。补充知识点标签或解法信息后，这里会自动出现关联题目。</p>
+      {% endif %}
+    </section>
+  </aside>
+</div>
 {% endblock %}

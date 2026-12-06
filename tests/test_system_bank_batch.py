@@ -53,7 +53,7 @@ def test_batch_independent_classification_assets_and_raw_source(bank_app, manife
             assert paper["subject"] == ("数学" if i == 0 else "物理")
             assert paper["year"] == 2024 + i
             directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
-            assert (directory / "source.zip").read_bytes() == papers[item.source_path]
+            assert not (directory / "source.zip").exists()
             q = bank.paper_questions(db, item.paper_id)["rows"][0]["data"]
             assert q["grading_rules"]["score"] == 3
             assert (directory / q["stem_images"][0]).read_bytes() == PNG + bytes([i])
@@ -238,7 +238,7 @@ def test_existing_transaction_and_student_rejected(bank_app, manifest):
     assert_empty(bank_app)
 
 
-def test_http_results_escaped_source_privacy_csrf_and_example(bank_app, manifest, client_for, route_url):
+def test_http_results_escaped_and_example(bank_app, manifest, client_for, route_url):
     data = package(manifest)
     bad = copy.deepcopy(manifest)
     bad["exam"].update(title="<script>alert(1)</script>", subject="")
@@ -254,9 +254,9 @@ def test_http_results_escaped_source_privacy_csrf_and_example(bank_app, manifest
     with bank_app.app_context():
         pid = a.get_db().execute("SELECT id FROM system_bank_papers").fetchone()[0]
     source = route_url("system_bank_file", pid=pid, filename="source.zip")
-    assert client_for(2).get(source).data == data
-    assert client_for(6).get(source).status_code == 403
-    assert client_for(1).get(source).data == data
+    assert client_for(2).get(source).status_code == 404
+    assert client_for(6).get(source).status_code == 404
+    assert client_for(1).get(source).status_code == 404
     example = route_url("system_bank_batch_template")
     assert client_for(3).get(example).status_code == 403
     assert import_batch(bank_app, client_for(2).get(example).data).imported == 2

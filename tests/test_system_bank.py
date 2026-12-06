@@ -155,7 +155,8 @@ def test_assets_are_rewritten_and_private_history_is_not_extracted(bank_app, man
         mother = bank.paper_questions(db, result.paper_id)["rows"][1]
         assert mother["data"]["stem_images"][0].startswith("image_")
         directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
-        assert set(path.name for path in directory.iterdir()) == {"exam.pdf", "answer.pdf", "image_0001.png", "image_0002.png", "source.zip"}
+        assert set(path.name for path in directory.iterdir()) == {"exam.pdf", "answer.pdf", "image_0001.png", "image_0002.png"}
+        assert not (directory / "source.zip").exists()
         assert db.execute("SELECT COUNT(*) FROM ai_usage_events").fetchone()[0] == 0
 
 
@@ -412,6 +413,35 @@ def test_http_import_and_teacher_editing_pages(bank_app, manifest, client_for, r
     assert admin.get(route_url("system_bank_import")).status_code == 200
 
 
+def test_related_questions_use_tags_methods_and_degrade(bank_app, client_for, route_url):
+    manifest = {"version": "1.0", "exam": {"title": "2025 年物理相关题测试", "subject": "物理",
+                "year": 2025, "exam_type": "模拟考试", "full_score": 100}, "files": {}, "images": [],
+                "questions": [
+                    {"key": "q0", "no": "1", "stem": "在串联电路中应用欧姆定律求电流。", "answer": "1A",
+                     "tags": ["欧姆定律", "串联电路"], "method_tags": ["控制变量法"], "difficulty": 3},
+                    {"key": "q1", "no": "2", "stem": "另一道考查欧姆定律与串联电路的题目。", "answer": "2A",
+                     "tags": ["串联电路", "欧姆定律"], "method_tags": ["控制变量法"], "difficulty": 3},
+                    {"key": "q2", "no": "3", "stem": "画出光的折射光路。", "answer": "略",
+                     "tags": ["光的折射"], "difficulty": 4},
+                    {"key": "q3", "no": "4", "stem": "未标注知识点与解法的题目。", "answer": "略", "difficulty": 2}]}
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        rows = bank.paper_questions(db, result.paper_id)["rows"]
+        by_no = {row["question_no"]: row for row in rows}
+        related = bank.related_questions(db, by_no["1"])
+        assert [item["question_no"] for item in related] == ["2"]
+        reasons = " ".join(related[0]["reasons"])
+        assert "共同知识点" in reasons and "同解法" in reasons and "难度相同" in reasons
+        assert related[0]["index_code"] != by_no["1"]["index_code"]
+        degraded = bank.related_questions(db, by_no["4"])
+        assert len(degraded) == 3
+        assert all("同科目" in item["reasons"][0] for item in degraded)
+    html = client_for(2).get(route_url("system_bank_question", qid=by_no["1"]["id"])).get_data(as_text=True)
+    assert "相关题" in html and "共同知识点" in html and "同解法" in html
+    assert by_no["3"]["index_code"] not in html
+
+
 def test_admin_can_delete_entire_paper_and_cascades_only_bank_data(bank_app, manifest):
     result = import_zip(bank_app, package(manifest))
     with bank_app.app_context():
@@ -423,7 +453,7 @@ def test_admin_can_delete_entire_paper_and_cascades_only_bank_data(bank_app, man
         db.commit()
         db.execute("UPDATE student_bank_question_reviews SET status='reviewed' WHERE student_id=3")
         db.commit()
-        assert directory.is_dir() and (directory / "source.zip").is_file()
+        assert directory.is_dir()
 
         assert bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
                                  deleted_by=1, confirmed_title=paper["title"])
@@ -472,7 +502,7 @@ def test_whole_paper_delete_restores_attachment_directory_on_database_failure(ba
             bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
                               deleted_by=1, confirmed_title=paper["title"])
         assert bank.get_paper(db, result.paper_id) is not None
-        assert directory.is_dir() and (directory / "source.zip").is_file()
+        assert directory.is_dir()
 
 
 def test_whole_paper_delete_http_confirmation_admin_only_and_csrf(bank_app, manifest, client_for, route_url):
@@ -514,7 +544,7 @@ def test_routes_deny_students_and_anonymous_users(bank_app, manifest, client_for
         assert response.status_code == 403
 
 
-def test_assets_have_explicit_whitelist_and_source_zip_is_private(bank_app, manifest, client_for, route_url):
+def test_assets_have_explicit_whitelist_and_original_zip_is_not_stored(bank_app, manifest, client_for, route_url):
     manifest["files"] = {"exam_pdf": "exam.pdf"}
     result = import_zip(bank_app, package(manifest, {"exam.pdf": PDF, "ai_history.json": b'{}'}))
     pdf_url = route_url("system_bank_file", pid=result.paper_id, filename="exam.pdf")
@@ -522,14 +552,14 @@ def test_assets_have_explicit_whitelist_and_source_zip_is_private(bank_app, mani
     assert client_for(3).get(pdf_url).status_code == 403
     assert bank_app.test_client().get(pdf_url).status_code == 302
     source_url = route_url("system_bank_file", pid=result.paper_id, filename="source.zip")
-    assert client_for(2).get(source_url).status_code == 403
-    source = client_for(1).get(source_url)
-    assert source.status_code == 200 and "attachment" in source.headers["Content-Disposition"]
-    assert source.headers["Cache-Control"] == "private, no-store"
+    for user_id in (1, 2):
+        assert client_for(user_id).get(source_url).status_code == 404
+    assert client_for(3).get(source_url).status_code == 403
     for filename in ("manifest.json", "ai_history.json", "outside.pdf"):
         assert client_for(2).get(route_url("system_bank_file", pid=result.paper_id, filename=filename)).status_code == 404
     with bank_app.app_context():
         key = bank.get_paper(a.get_db(), result.paper_id)["storage_key"]
+    assert not (Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / key / "source.zip").exists()
     generic_url = route_url("uploaded_file", filename=f"system_bank/{key}/source.zip")
     assert client_for(2).get(generic_url).status_code == 403
     assert client_for(3).get(generic_url).status_code == 403
@@ -625,7 +655,7 @@ def test_backup_contains_bank_and_reviews_but_excludes_staging(bank_app, manifes
         database, error = a._extract_backup_zip(str(backup), str(restored))
         assert error is None
     with zipfile.ZipFile(backup) as archive:
-        assert f"uploads/system_bank/{paper['storage_key']}/source.zip" in archive.namelist()
+        assert f"uploads/system_bank/{paper['storage_key']}/source.zip" not in archive.namelist()
         assert not any(".import_synthetic" in name for name in archive.namelist())
         assert not any(".edit_synthetic" in name for name in archive.namelist())
         assert any("/image_edit_" in name for name in archive.namelist())
@@ -633,7 +663,7 @@ def test_backup_contains_bank_and_reviews_but_excludes_staging(bank_app, manifes
         assert db.execute("SELECT id FROM system_bank_papers").fetchone()[0] == result.paper_id
         assert db.execute("SELECT question_id,status FROM student_bank_question_reviews").fetchone() == (qid, "open")
         assert db.execute("SELECT COUNT(*) FROM system_bank_question_tags").fetchone()[0] == 5
-    assert (restored / "uploads" / "system_bank" / paper["storage_key"] / "source.zip").is_file()
+    assert not (restored / "uploads" / "system_bank" / paper["storage_key"] / "source.zip").exists()
     assert (staging / "pending.zip").is_file()  # backup does not delete uncommitted files
     assert (editing_staging / "pending.png").is_file()
 
@@ -802,9 +832,9 @@ def test_all_teachers_can_import_zip_and_download_example(bank_app, manifest, cl
         paper = dict(a.get_db().execute("SELECT * FROM system_bank_papers").fetchone())
         assert paper["imported_by"] == teacher_id
     source_url = route_url("system_bank_file", pid=paper["id"], filename="source.zip")
-    assert teacher.get(source_url).status_code == 200
-    assert client_for(6 if teacher_id == 2 else 2).get(source_url).status_code == 403
-    assert client_for(1).get(source_url).status_code == 200
+    assert teacher.get(source_url).status_code == 404
+    assert client_for(6 if teacher_id == 2 else 2).get(source_url).status_code == 404
+    assert client_for(1).get(source_url).status_code == 404
 
 
 def test_teachers_edit_shared_paper_and_preserve_indices_and_review_state(bank_app, manifest):
@@ -873,7 +903,7 @@ def test_question_editor_prefills_existing_content_and_saves_for_other_teachers(
     assert response.status_code == 302
     assert "通过表单修订" in teacher.get(response.location).get_data(as_text=True)
     source_url = route_url("system_bank_file", pid=paper["id"], filename="source.zip")
-    assert teacher.get(source_url).status_code == 403  # editor does not become the ZIP owner
+    assert teacher.get(source_url).status_code == 404  # 原始 ZIP 不再落盘，也不可下载
 
 
 def test_paper_preview_edits_inline_and_returns_to_same_page(bank_app, manifest, client_for, route_url):
@@ -1066,7 +1096,7 @@ def test_image_edits_are_atomic_and_keep_original_zip_and_old_files(bank_app, ma
     assert client_for(2).get(url).data == PNG + b"new-synthetic-figure"
     directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
     assert (directory / old_image).read_bytes() == PNG
-    assert (directory / "source.zip").read_bytes() == original
+    assert not (directory / "source.zip").exists()
     assert current["source_content_hash"] == paper["source_content_hash"]
     assert len(folders(bank_app)) == 1
 
@@ -1094,7 +1124,7 @@ def test_edit_upload_size_and_count_limits_rollback_prepared_files(bank_app, man
         edit_question(bank_app, questions[0]["id"], {}, uploads={"q0": {"stem_images": [FileStorage(io.BytesIO(PNG), filename="large.png")]}})
     assert paper_state(bank_app, result.paper_id)[0] == before
     directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
-    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+    assert {file.name for file in directory.iterdir()} == set()
 
 
 def test_edit_commit_failure_restores_tags_and_removes_only_new_images(bank_app, manifest):
@@ -1193,7 +1223,7 @@ def test_version_is_checked_again_after_image_preparation(bank_app, manifest):
     current, after = paper_state(bank_app, result.paper_id)
     assert current["description"] == "并发保存的新说明" and after[0]["stem"] == questions[0]["stem"]
     directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
-    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+    assert {file.name for file in directory.iterdir()} == set()
     assert len(folders(bank_app)) == 1
 
 
@@ -1214,7 +1244,7 @@ def test_partial_image_move_failure_rolls_back_database_and_new_files(bank_app, 
     after, current = paper_state(bank_app, result.paper_id)
     assert before == after and current == questions
     directory = Path(bank_app.config["STORAGE_DIR"]) / "system_bank" / before["storage_key"]
-    assert {file.name for file in directory.iterdir()} == {"source.zip"}
+    assert {file.name for file in directory.iterdir()} == set()
     assert len(folders(bank_app)) == 1
 
 

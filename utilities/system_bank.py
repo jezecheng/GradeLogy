@@ -63,10 +63,6 @@ def _require_editor(db, user_id):
         raise PackageError("只有启用的管理员或教师可以维护系统题库")
 
 
-def can_read_source(user, paper):
-    return user["role"] == "admin" or (user["role"] == "teacher" and user["id"] == paper["imported_by"])
-
-
 @dataclass(frozen=True)
 class ImportResult:
     paper_id: int
@@ -411,8 +407,8 @@ def _prepare_package(manifest, members, metadata):
     return exam, questions, assets, pdfs
 
 
-def _store_package(db, upload_dir, source, archive, prepared, package_name,
-                   package_hash, imported_by, max_package_bytes, max_extract_bytes):
+def _store_package(db, upload_dir, archive, prepared, package_name,
+                   package_hash, imported_by, max_extract_bytes):
     exam, questions, assets, pdfs = prepared
     existing = db.execute("SELECT id,question_count FROM system_bank_papers WHERE package_sha256=?",
                           (package_hash,)).fetchone()
@@ -424,9 +420,6 @@ def _store_package(db, upload_dir, source, archive, prepared, package_name,
         hashes = {asset["name"]: _copy_asset(archive, asset, staging, max_extract_bytes) for asset in assets}
         for asset in assets:
             asset["sha256"] = hashes[asset["name"]]
-        source.seek(0)
-        with open(os.path.join(staging, "source.zip"), "xb") as target:
-            _copy_and_hash(source, target, limit=max_package_bytes)
         content_hash = _content_hash(exam, questions, hashes)
         return _save_import(db, root, staging, exam, questions, assets, pdfs,
                             package_name, package_hash, content_hash, imported_by)
@@ -461,8 +454,8 @@ def import_package(db, upload_dir, package, *, package_name, imported_by, metada
             manifest = _manifest(archive, members)
             _scan_archive(archive, members, _BatchBudget(max_extract_bytes))
             prepared = _prepare_package(manifest, members, metadata)
-            return _store_package(db, upload_dir, source, archive, prepared, package_name,
-                                  package_hash, imported_by, max_package_bytes, max_extract_bytes)
+            return _store_package(db, upload_dir, archive, prepared, package_name,
+                                  package_hash, imported_by, max_extract_bytes)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError, zlib.error):
         raise PackageError("无效或损坏的 ZIP 文件，请重新导出试卷包") from None
 
@@ -693,9 +686,9 @@ def import_zip_package(db, upload_dir, package, *, package_name, imported_by, me
                     exam = prepared[0]
                     try:
                         with open(targets[entry["path"]], "rb") as inner, zipfile.ZipFile(inner) as archive:
-                            result = _store_package(db, upload_dir, inner, archive, prepared,
+                            result = _store_package(db, upload_dir, archive, prepared,
                                 entry["path"].rsplit("/", 1)[-1], digest, imported_by,
-                                max_package_bytes, max_extract_bytes)
+                                max_extract_bytes)
                     except (OSError, sqlite3.Error):
                         log.exception("系统题库集合单卷提交失败 user=%s path=%s", imported_by, entry["path"])
                         items.append(ZipImportItem(entry["path"], title, "failed", subject=exam["subject"],
@@ -1177,6 +1170,110 @@ def search_questions(db, *, q="", tags=(), difficulty_min=None, difficulty_max=N
                        select="b.*,p.title AS paper_title,p.subject,p.year,p.exam_type")
     result["rows"] = [_question_view(row) for row in result["rows"]]
     return result
+
+
+def _part_method_tags(question):
+    """汇总母题内所有小问的解法标签与短解法名称，用于同解法关联。"""
+    tags, methods = set(), set()
+    for part in walk_parts(question or {}):
+        for tag in part.get("method_tags") or []:
+            if isinstance(tag, str) and tag.strip():
+                tags.add(tag.strip())
+        method = part.get("method")
+        if isinstance(method, str):
+            normalized = re.sub(r"\s+", "", method)
+            if 0 < len(normalized) <= 20:
+                methods.add(normalized)
+    return tags, methods
+
+
+def _stem_preview(text, limit=90):
+    collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
+    return collapsed if len(collapsed) <= limit else collapsed[:limit] + "…"
+
+
+def related_questions(db, question, limit=5):
+    """为一道母题找同科目相似题：知识点标签、解法标签/方法、难度接近度。
+
+    返回 3～5 条左右即可；没有共同知识点或解法时，若本题也没有标签，
+    则退化为同科目、难度/考试类型接近的题目，避免空面板。
+    """
+    limit = max(0, min(10, int(limit or 0)))
+    if limit == 0:
+        return []
+    paper = get_paper(db, question["paper_id"])
+    if paper is None:
+        return []
+    own_tags = {row["tag"] for row in db.execute(
+        "SELECT tag FROM system_bank_question_tags WHERE question_id=?", (question["id"],))}
+    own_method_tags, own_methods = _part_method_tags(question.get("data") or {})
+    own_difficulty = question.get("difficulty")
+    has_signals = bool(own_tags or own_method_tags or own_methods)
+    candidates = db.execute(
+        "SELECT b.id,b.paper_id,b.question_no,b.stem,b.difficulty,b.question_json,"
+        "p.title AS paper_title,p.subject,p.year,p.exam_type "
+        "FROM system_bank_questions b JOIN system_bank_papers p ON p.id=b.paper_id "
+        "WHERE p.subject=? AND b.id<>?", (paper["subject"], question["id"])).fetchall()
+    if not candidates:
+        return []
+    candidate_tags = {}
+    for row in db.execute(
+            "SELECT t.question_id,t.tag FROM system_bank_question_tags t "
+            "JOIN system_bank_questions b ON b.id=t.question_id "
+            "JOIN system_bank_papers p ON p.id=b.paper_id "
+            "WHERE p.subject=? AND b.id<>?", (paper["subject"], question["id"])):
+        candidate_tags.setdefault(row["question_id"], set()).add(row["tag"])
+    scored = []
+    for row in candidates:
+        tags = candidate_tags.get(row["id"], set())
+        shared_tags = own_tags & tags
+        try:
+            data = json.loads(row["question_json"])
+        except (TypeError, ValueError):
+            data = {}
+        method_tags, methods = _part_method_tags(data)
+        shared_method_tags = own_method_tags & method_tags
+        shared_methods = own_methods & methods
+        if has_signals and not (shared_tags or shared_method_tags or shared_methods):
+            continue
+        score, reasons = 0.2, []
+        if shared_tags:
+            score += 3.0 * min(len(shared_tags), 3) + 2.0 * len(shared_tags) / max(1, len(own_tags | tags))
+            reasons.append("共同知识点：" + "、".join(sorted(shared_tags)[:3]))
+        if shared_method_tags or shared_methods:
+            score += 2.0 * min(len(shared_method_tags) + len(shared_methods), 3)
+            reasons.append("同解法：" + "、".join(sorted(shared_method_tags | shared_methods)[:2]))
+        gap = None
+        if own_difficulty is not None and row["difficulty"] is not None:
+            gap = abs(float(own_difficulty) - float(row["difficulty"]))
+            if gap < 0.01:
+                score += 1.0
+                reasons.append("难度相同：%g / 5" % row["difficulty"])
+            elif gap <= 1:
+                score += 0.5
+                reasons.append("难度接近：%g / 5" % row["difficulty"])
+        if row["exam_type"] == paper["exam_type"]:
+            score += 0.3
+        if not has_signals:
+            reasons.insert(0, "同科目" + (" · 同考试类型" if row["exam_type"] == paper["exam_type"] else ""))
+        stem = row["stem"] or next(
+            (part.get("stem") for part in walk_parts(data) if part.get("stem")), "")
+        scored.append({
+            "id": row["id"],
+            "index_code": f"SBQ-{row['id']:06d}",
+            "question_no": row["question_no"],
+            "stem": _stem_preview(stem),
+            "difficulty": row["difficulty"],
+            "paper_id": row["paper_id"],
+            "paper_title": row["paper_title"],
+            "subject": row["subject"],
+            "year": row["year"],
+            "exam_type": row["exam_type"],
+            "score": round(score, 2),
+            "reasons": reasons,
+        })
+    scored.sort(key=lambda item: (-item["score"], item["id"]))
+    return scored[:limit]
 
 
 def collect_for_review(db, student_id, question_ids):

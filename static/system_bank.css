@@ -147,3 +147,21 @@
 .bank-inline-editor-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .bank-inline-editor-row .bank-edit-part { box-shadow: none; }
 .bank-inline-editor-row[hidden] { display: none; }
+
+/* 母题详情页：左侧题干/答案，右侧相关题；窄屏时相关题落到下方。 */
+.bank-question-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 330px); gap: 20px; align-items: start; }
+.bank-related { position: sticky; top: 24px; }
+.bank-related-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.bank-related-list > li { padding-top: 14px; border-top: 1px solid #edf0f5; }
+.bank-related-list > li:first-child { padding-top: 0; border-top: 0; }
+.bank-related-link { display: grid; gap: 4px; color: inherit; }
+.bank-related-link:hover .bank-related-title { color: #1456f0; }
+.bank-related-title { font-weight: 600; font-size: 14px; }
+.bank-related-stem { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: #45546b; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.bank-related .bank-meta { margin: 6px 0 0; }
+.bank-related-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.bank-related-reasons .chip { font-size: 11px; }
+@media (max-width: 1000px) {
+  .bank-question-layout { grid-template-columns: 1fr; }
+  .bank-related { position: static; }
+}

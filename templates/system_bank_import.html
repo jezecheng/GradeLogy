@@ -21,7 +21,7 @@
     <p class="muted small">也可由包内 exam.year 或考试日期自动取得；不会从试卷名称猜测。</p>
     <label for="bank-kind">考试性质</label><input id="bank-kind" name="exam_type" value="{{ fields.exam_type }}" maxlength="40" list="bank-types" placeholder="例如：高考、一模、期末考试（可自定义）">
     <datalist id="bank-types">{% for kind in exam_types %}<option value="{{ kind }}">{% endfor %}</datalist>
-    <p class="bank-import-warning">导入的题干、答案和附图会对所有教师开放编辑。原始 ZIP 仅管理员及导入者可下载；请确认资源授权，勿混入学生个人资料。</p>
+    <p class="bank-import-warning">导入的题干、答案和附图会对所有教师开放编辑。原始 ZIP 不会保留，题目内容以题库内状态为准，导出时按当前状态重新打包；请自行留存原包，并确认资源授权，勿混入学生个人资料。</p>
     <button type="submit">导入并建立母题索引</button>
   </form>
   <aside class="card bank-import-help">
