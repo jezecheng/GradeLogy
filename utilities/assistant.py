@@ -15,6 +15,8 @@ import sqlite3
 from datetime import timedelta
 from urllib.parse import quote, urlsplit
 
+from itsdangerous import URLSafeSerializer
+
 import config
 from utilities import ai_marks
 from utilities import llm
@@ -114,6 +116,27 @@ def _rows(cur):
 def _cut(text, n):
     text = (text or "").strip()
     return text if len(text) <= n else text[:n] + "…"
+
+
+_signed_id_signer = None
+_signed_id_ready = False
+
+
+def _signed_id(value):
+    """按 app 的 SignedIdConverter 规则签名 ID，供助手返回可直接打开的链接。"""
+    global _signed_id_signer, _signed_id_ready
+    if not _signed_id_ready:
+        key = config.get("SECRET_KEY") or ""
+        if not key:
+            try:
+                with open(config.get("SECRET_KEY_FILE"), encoding="utf-8") as f:
+                    key = f.read().strip()
+            except OSError:
+                key = ""
+        _signed_id_signer = (URLSafeSerializer(key, salt="gradelogy-url-id")
+                             if key else None)
+        _signed_id_ready = True
+    return _signed_id_signer.dumps(int(value)) if _signed_id_signer else str(int(value))
 
 
 def _course_scope_join(teacher_id, alias="c"):
@@ -1261,7 +1284,8 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                     "tags": _tags_for_question(tag_map, row["no"]),
                     "reviewed": bool(row["student_reviewed"]),
                     "date": str(row["submitted_at"] or "")[:10],
-                    "url": f"/student/lecture/{row['lecture_id']}#question-{row['id']}",
+                    "url": (f"/student/lecture/{_signed_id(row['lecture_id'])}"
+                            f"#question-{row['id']}"),
                     "stem": "",
                 })
                 counts["homework"] += 1
@@ -1303,7 +1327,7 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                 pid, parts = _exam_publication_index(db, item["exam_id"])
                 part = parts.get(str(item["question_key"])) if parts else None
                 if pid and part:
-                    url = (f"/student/bank/school/papers/{pid}/question"
+                    url = (f"/student/bank/school/papers/{_signed_id(pid)}/question"
                            f"?key={quote(str(part['key']), safe='')}")
                     stem = _cut(part.get("stem", ""), 80)
                 else:
@@ -1344,7 +1368,7 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                     "tags": _tags_in_selection(question, _selected_keys(row["selected_parts"])),
                     "reviewed": row["review_status"] in ("reviewed", "mastered"),
                     "date": str(row["saved_at"] or "")[:10],
-                    "url": f"/student/bank/questions/{row['id']}",
+                    "url": f"/student/bank/questions/{_signed_id(row['id'])}",
                     "stem": _cut(row["stem"], 80),
                 })
                 counts["notebook"] += 1
@@ -1399,7 +1423,7 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                     "no": part.get("source_no") or part.get("no") or "",
                     "verdict": "", "tags": tags, "reviewed": reviewed,
                     "date": str(row["saved_at"] or "")[:10],
-                    "url": (f"/student/bank/school/papers/{pid}/question"
+                    "url": (f"/student/bank/school/papers/{_signed_id(pid)}/question"
                             f"?key={quote(str(part['key']), safe='')}"),
                     "stem": _cut(part.get("stem", ""), 80),
                 })

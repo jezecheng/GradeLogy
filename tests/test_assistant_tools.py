@@ -432,15 +432,17 @@ class AssistantToolsTest(unittest.TestCase):
         for item in out["questions"]:
             by_source.setdefault(item["source"], []).append(item)
         self.assertTrue(by_source["homework"][0]["url"].startswith(
-            "/student/lecture/20#question-"))
+            f"/student/lecture/{assistant._signed_id(20)}#question-"))
         exam = by_source["exam"][0]
         # 考试小分与校内错题本收录指向同一题：合并为一条，标签取并集
-        self.assertEqual(exam["url"], "/student/bank/school/papers/80/question?key=q1")
+        self.assertEqual(exam["url"], f"/student/bank/school/papers/"
+                                      f"{assistant._signed_id(80)}/question?key=q1")
         self.assertEqual(exam["sources"], ["考试批改", "错题本收录"])
         self.assertEqual(sorted(exam["tags"]), ["矩阵", "行列式"])
         self.assertTrue(exam["reviewed"])
         notebook = by_source["notebook_bank"][0]
-        self.assertEqual(notebook["url"], "/student/bank/questions/70")
+        self.assertEqual(notebook["url"],
+                         f"/student/bank/questions/{assistant._signed_id(70)}")
         self.assertEqual(notebook["tags"], ["氧化还原"])
 
         clusters = {item["tag"]: item for item in out["clusters"]}
