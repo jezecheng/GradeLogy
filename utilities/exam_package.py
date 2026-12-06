@@ -14,7 +14,7 @@ import stat
 import zipfile
 from pathlib import PurePosixPath
 
-from . import ai_debug
+from . import ai_debug, ai_marks
 from .exam_ai_history import (HISTORY_FORMAT, MAX_AI_PAYLOAD_BYTES, collect_exam_history,
                               json_bytes, normalize_history, resolve_history_payload)
 from .time_utils import now_beijing
@@ -158,6 +158,7 @@ def export_exam_package(exam, questions, upload_dir, db=None, teacher_id=None,
                 "exam_date": exam.get("exam_date") or "",
                 "full_score": exam.get("full_score") if exam.get("full_score") is not None else 100,
                 "parse_status": exam.get("parse_status") or "",
+                "ai_marks": ai_marks.normalize(exam.get("ai_marks")),
             },
             "files": files,
             "questions": questions,
@@ -226,10 +227,11 @@ def import_exam_package(zip_data, upload_dir, course_id, db, teacher_id=None):
                 teacher_id = owner[0] if owner else None
             db.execute("SAVEPOINT exam_package_import")
             savepoint = True
+            imported_marks = ai_marks.dump(ai_marks.normalize(exam_info.get("ai_marks")))
             cursor = db.execute(
-                "INSERT INTO exams(course_id,title,description,exam_date,full_score) VALUES(?,?,?,?,?)",
+                "INSERT INTO exams(course_id,title,description,exam_date,full_score,ai_marks) VALUES(?,?,?,?,?,?)",
                 (course_id, title, exam_info.get("description", ""), exam_info.get("exam_date", ""),
-                 exam_info.get("full_score", 100)))
+                 exam_info.get("full_score", 100), imported_marks))
             exam_id = cursor.lastrowid
             relative_dir = f"course_{int(course_id)}/exams/exam_{exam_id}/import_{secrets.token_hex(8)}"
             target_dir = os.path.abspath(os.path.join(upload_dir, relative_dir))

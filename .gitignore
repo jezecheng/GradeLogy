@@ -33,3 +33,5 @@ tmp_imports/
 .screenshots/
 .DS_Store
 *.db
+xcho_work/
+xcho_37_work/

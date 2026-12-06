@@ -475,3 +475,22 @@ def test_old_database_gains_empty_history_column_idempotently(teaching_app):
         init_db(recover_interrupted=False)
         init_db(recover_interrupted=False)
         assert a.get_db().execute("SELECT ai_history FROM exams WHERE id=50").fetchone()[0] == ""
+
+
+def test_exam_package_preserves_ai_marks_on_round_trip(teaching_app):
+    from utilities import ai_marks
+    mark = ai_marks.make_mark(vendor="google", model="Gemini 3.8 Flash", source="review", by="Gemini")
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE exams SET ai_marks=? WHERE id=50", (ai_marks.dump([mark]),))
+        db.commit()
+    data = export(teaching_app, exam_id=50)
+    manifest, _, _ = read_package(data)
+    assert manifest["exam"]["ai_marks"] == [mark]
+    exam_id, error = import_package(teaching_app, data)
+    assert error is None
+    with teaching_app.app_context():
+        db = a.get_db()
+        stored = json.loads(db.execute("SELECT ai_marks FROM exams WHERE id=?", (exam_id,)).fetchone()[0])
+        assert stored == [mark]
+

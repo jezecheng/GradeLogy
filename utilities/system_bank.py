@@ -222,6 +222,7 @@ def _metadata(exam, overrides):
         "description": _text(exam.get("description"), "试卷说明"),
         "exam_date": date,
         "full_score": _number(exam.get("full_score"), "满分", 0, 100000, missing=100),
+        "ai_marks": ai_marks.normalize(exam.get("ai_marks")),
     }
 
 
@@ -728,17 +729,19 @@ def _save_import(db, root, staging, exam, questions, assets, pdfs,
                       content_hash=content_hash, source_content_hash=content_hash, imported_by=imported_by)
         cursor = db.execute(
             "INSERT INTO system_bank_papers(title,subject,year,exam_type,description,exam_date,full_score,"
-            "question_count,storage_key,exam_pdf,answer_pdf,assets_json,package_name,package_sha256,content_hash,source_content_hash,imported_by) "
+            "question_count,storage_key,exam_pdf,answer_pdf,assets_json,package_name,package_sha256,content_hash,source_content_hash,imported_by,ai_marks) "
             "VALUES(:title,:subject,:year,:exam_type,:description,:exam_date,:full_score,:question_count,"
-            ":storage_key,:exam_pdf,:answer_pdf,:assets_json,:package_name,:package_sha256,:content_hash,:source_content_hash,:imported_by)", values)
+            ":storage_key,:exam_pdf,:answer_pdf,:assets_json,:package_name,:package_sha256,:content_hash,:source_content_hash,:imported_by,:ai_marks)",
+            dict(values, ai_marks=ai_marks.dump(exam.get("ai_marks") or [])))
         paper_id = cursor.lastrowid
         for item in questions:
             q = item["data"]
+            q_marks = ai_marks.dump(ai_marks.normalize(q.get("ai_marks")))
             cursor = db.execute(
                 "INSERT INTO system_bank_questions(paper_id,source_key,ordinal,question_no,stem,answer,"
-                "question_json,difficulty,difficulty_source,search_text) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "question_json,difficulty,difficulty_source,search_text,ai_marks) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (paper_id, q["key"], item["ordinal"], q["source_no"], q["stem"], q["answer"], _json(q),
-                 item["difficulty"], item["difficulty_source"], item["search_text"]))
+                 item["difficulty"], item["difficulty_source"], item["search_text"], q_marks))
             db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
                            [(cursor.lastrowid, *tag) for tag in item["tag_rows"]])
         if os.path.exists(destination):
