@@ -9716,9 +9716,11 @@ def _student_overview_stats(db, student_id, lectures):
         "WHERE student_id=? AND status='weak'",
         (student_id,)).fetchone()[0]
 
-    # 3. 错题未复习数：verdict 为 '错' 或 '半对' 且未标记为 reviewed
-    # 只统计已公布的批改结果中的错题
-    unreview_count = db.execute("""
+    # 3. 错题未复习数：合并三类来源
+    #    (a) 作业批阅：questions 里 verdict in ('错','半对') 且已公布批改、未标记 reviewed
+    #    (b) 系统题库自选：student_bank_question_reviews.status NOT IN ('reviewed','mastered')
+    #    (c) 校内真题自选：student_exam_question_reviews.status NOT IN ('reviewed')
+    homework_unreview = db.execute("""
         SELECT COUNT(*)
         FROM questions q
         JOIN submissions s ON s.id=q.submission_id
@@ -9732,9 +9734,21 @@ def _student_overview_stats(db, student_id, lectures):
             AND r.status='reviewed'
         )""", (student_id,)).fetchone()[0]
 
-    # 4. 本周新增错题数：verdict 为 '错' 或 '半对'，且提交时间在本周内
+    bank_unreview = db.execute("""
+        SELECT COUNT(*) FROM student_bank_question_reviews r
+        WHERE r.student_id=? AND r.status NOT IN ('reviewed','mastered')""",
+        (student_id,)).fetchone()[0]
+
+    exam_unreview = db.execute("""
+        SELECT COUNT(*) FROM student_exam_question_reviews r
+        WHERE r.student_id=? AND r.status != 'reviewed'""",
+        (student_id,)).fetchone()[0]
+
+    unreview_count = homework_unreview + bank_unreview + exam_unreview
+
+    # 4. 本周新增错题数：三类来源各自的 created_at 在最近 7 天
     week_ago = (now - timedelta(days=7)).isoformat()
-    new_wrong_count = db.execute("""
+    homework_new = db.execute("""
         SELECT COUNT(*)
         FROM questions q
         JOIN submissions s ON s.id=q.submission_id
@@ -9743,6 +9757,18 @@ def _student_overview_stats(db, student_id, lectures):
         AND s.id=(SELECT MAX(s2.id) FROM submissions s2
             WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id)
         AND s.created_at >= ?""", (student_id, week_ago)).fetchone()[0]
+
+    bank_new = db.execute("""
+        SELECT COUNT(*) FROM student_bank_question_reviews r
+        WHERE r.student_id=? AND r.created_at >= ?""",
+        (student_id, week_ago)).fetchone()[0]
+
+    exam_new = db.execute("""
+        SELECT COUNT(*) FROM student_exam_question_reviews r
+        WHERE r.student_id=? AND r.created_at >= ?""",
+        (student_id, week_ago)).fetchone()[0]
+
+    new_wrong_count = homework_new + bank_new + exam_new
 
     return {
         "pending": pending_count,

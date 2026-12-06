@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """学生操作日志：页面访问、写操作与数字助手真实调用。"""
+import datetime as dt
 import json
 from unittest import mock
 
@@ -124,3 +125,75 @@ def test_assistant_real_call_is_logged(teaching_app, client_for):
     detail = json.loads(last["detail_json"])
     assert "作业" in detail["question"]
     assert detail["reply_chars"] > 0
+
+
+def _parse_overview_numbers(html):
+    """从首页 HTML 里解析四个 overview 数字卡片。"""
+    import re
+    nums = re.findall(
+        r'<span class="student-overview-num">(\d+)</span>', html)
+    assert len(nums) >= 4, f"首页应渲染四个数字卡片，实际 {len(nums)} 个：{nums!r}"
+    labels = ("pending", "weak", "unreview", "new_wrong")
+    return dict(zip(labels, [int(n) for n in nums[:4]]))
+
+
+def test_student_home_overview_merges_all_wrong_sources(teaching_app, client_for, route_url):
+    """首页的「错题未复习」「本周新增错题」应合并作业/题库自选/校内真题自选。"""
+    client = client_for(3)
+    with teaching_app.app_context():
+        db = a.get_db()
+
+        # 先看一下初始值，后面做增量比对
+        home_html = client.get(route_url("student_home")).get_data(as_text=True)
+        baseline = _parse_overview_numbers(home_html)
+
+        # 在题库表里造一条最小 question，再给学生 3 插一条未复习的自选记录
+        db.execute(
+            "INSERT INTO system_bank_papers"
+            "(title,subject,year,exam_type,description,exam_date,full_score,"
+            "question_count,source_type,storage_key,package_name,package_sha256,"
+            "content_hash,imported_by)"
+            "VALUES('回归卷','物理',2024,'期末','','',100,1,'pdf',"
+            "'regression-storage','regression.zip','' || randomblob(32),''"
+            "|| randomblob(32),2)")
+        paper_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            "INSERT INTO system_bank_questions"
+            "(paper_id,source_key,ordinal,question_no,stem,answer,question_json)"
+            "VALUES(?,?,1,'1','回归题','A','{}')",
+            (paper_id, "q1"))
+        bank_qid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        db.execute(
+            "INSERT INTO student_bank_question_reviews"
+            "(student_id,question_id,status,created_at,updated_at)"
+            "VALUES(?,?, 'open', ?, ?)",
+            (3, bank_qid, now_iso, now_iso))
+
+        # 造一条校内真题自选（exam 50 + publication，学校考试 fixture 用的就是 50）
+        pub_row = db.execute(
+            "SELECT id FROM exam_publications WHERE exam_id=50"
+            " LIMIT 1").fetchone()
+        pub_id = pub_row["id"] if pub_row else None
+        if pub_id is None:
+            db.execute(
+                "INSERT INTO exam_publications"
+                "(exam_id,teacher_id,md_content,html_content,content_hash,"
+                "visibility,include_answers,include_solutions,questions_json)"
+                "VALUES(50, 2, '# x','<p/>','h','students',1,1,'[]')")
+            pub_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            "INSERT INTO student_exam_question_reviews"
+            "(student_id,exam_id,publication_id,source_key,selected_parts,"
+            "status,created_at,updated_at)"
+            "VALUES(3,50,?, 'src.q1','[]','open', ?, ?)",
+            (pub_id, now_iso, now_iso))
+        db.commit()
+
+    home_html = client.get(route_url("student_home")).get_data(as_text=True)
+    after = _parse_overview_numbers(home_html)
+    # 自选的两条都是 open 状态，应计入「错题未复习」；created_at 都是刚造的，应计入「本周新增」
+    assert after["unreview"] == baseline["unreview"] + 2, (
+        f"题库自选+校内自选应都计入未复习：baseline={baseline} after={after}")
+    assert after["new_wrong"] == baseline["new_wrong"] + 2, (
+        f"题库自选+校内自选应都计入本周新增：baseline={baseline} after={after}")
