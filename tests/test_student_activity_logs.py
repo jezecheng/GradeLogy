@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""学生操作日志：页面访问、写操作与数字助手真实调用。"""
+import json
+from unittest import mock
+
+import app as a
+
+
+def _activity_rows(application):
+    with application.app_context():
+        return [dict(row) for row in a.get_db().execute(
+            "SELECT * FROM student_activity_logs ORDER BY id").fetchall()]
+
+
+def test_student_page_view_is_logged(teaching_app, client_for, route_url):
+    client = client_for(3)
+    resp = client.get(route_url("student_home"))
+    assert resp.status_code == 200
+
+    rows = _activity_rows(teaching_app)
+    assert rows, "学生页面访问应写入操作日志"
+    last = rows[-1]
+    assert last["student_id"] == 3
+    assert last["action"] == "student_home"
+    assert last["action_label"] == "访问学生首页"
+    assert last["method"] == "GET"
+    assert last["success"] == 1
+
+
+def test_student_write_action_logs_detail(teaching_app, client_for, route_url):
+    client = client_for(3)
+    resp = client.post(
+        route_url("student_question_review"),
+        data={"question_id": 40, "status": "reviewed", "verdict": "错"},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert resp.status_code in (302, 303)
+
+    last = _activity_rows(teaching_app)[-1]
+    assert last["action"] == "student_question_review"
+    detail = json.loads(last["detail_json"])
+    assert detail["form"]["status"] == "reviewed"
+    # 学生身份和题目归属由路由校验，日志同时保留对象的数字 ID。
+    assert last["question_id"] == 40
+
+
+def test_teacher_request_is_not_written_to_student_activity(teaching_app, client_for):
+    before = len(_activity_rows(teaching_app))
+    client = client_for(2)
+    client.get("/teacher")
+    assert len(_activity_rows(teaching_app)) == before
+
+
+def test_student_login_is_logged(teaching_app):
+    from werkzeug.security import generate_password_hash
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE users SET password_hash=? WHERE id=3",
+                   (generate_password_hash("regression-pass"),))
+        db.commit()
+    client = teaching_app.test_client()
+    with client.session_transaction() as sess:
+        sess["_csrf"] = "regression-token"
+    resp = client.post("/login", data={"username": "reg_student",
+                                       "password": "regression-pass"},
+                       headers={"X-CSRF-Token": "regression-token"})
+    assert resp.status_code == 302
+
+    last = _activity_rows(teaching_app)[-1]
+    assert last["action"] == "login"
+    assert last["student_id"] == 3
+    detail = json.loads(last["detail_json"])
+    assert detail["username"] == "reg_student"
+    assert "regression-pass" not in last["detail_json"]
+
+
+def _fake_chat_completion(seen_events):
+    calls = {"n": 0}
+
+    def fake(api_url, api_key, payload, **kwargs):
+        calls["n"] += 1
+        hook = kwargs.get("usage_hook")
+        if hook:
+            hook({"status": "running", "model": "test-model"})
+            hook({"status": "success", "model": "test-model",
+                  "prompt_tokens": 100 if calls["n"] == 1 else 50,
+                  "completion_tokens": 20 if calls["n"] == 1 else 10,
+                  "total_tokens": 120 if calls["n"] == 1 else 60,
+                  "latency_ms": 30})
+        seen_events.append(calls["n"])
+        if calls["n"] == 1:
+            return ({"content": "",
+                     "tool_calls": [{"id": "call-1", "function": {
+                         "name": "my_lectures", "arguments": "{}"}}]},
+                    "tool_calls", "")
+        return {"content": "你还有 1 份作业待提交。", "tool_calls": []}, "stop", ""
+    return fake
+
+
+def test_assistant_real_call_is_logged(teaching_app, client_for):
+    client = client_for(3)
+    seen = []
+    with mock.patch.object(a.llm, "resolve_config",
+                           return_value={"api_url": "http://offline.test",
+                                         "api_key": "test-key",
+                                         "model": "test-model"}), \
+            mock.patch.object(a.llm, "chat_completion",
+                              side_effect=_fake_chat_completion(seen)):
+        resp = client.post("/assistant/chat",
+                           json={"messages": [{"role": "user",
+                                               "content": "我还有什么作业没交？"}]},
+                           headers={"X-CSRF-Token": "regression-token"})
+    assert resp.status_code == 200
+    assert resp.get_json()["reply"] == "你还有 1 份作业待提交。"
+
+    last = _activity_rows(teaching_app)[-1]
+    assert last["action"] == "assistant_chat"
+    assert last["student_id"] == 3
+    assert last["model"] == "test-model"
+    assert last["round_count"] == 2
+    assert last["total_tokens"] == 180
+    tool_calls = json.loads(last["tool_calls_json"])
+    assert tool_calls[0]["tool"] == "my_lectures"
+    assert "latency_ms" in tool_calls[0]
+    detail = json.loads(last["detail_json"])
+    assert "作业" in detail["question"]
+    assert detail["reply_chars"] > 0

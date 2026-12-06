@@ -359,7 +359,8 @@ class AIDebugLogTest(unittest.TestCase):
         self.assertEqual(download.data, response.body)
         self.assertIn("attachment", download.headers["Content-Disposition"])
 
-    def test_assistant_conversation_creates_no_usage_records_or_request_logs(self):
+    def test_assistant_conversation_logs_calls_without_usage_records(self):
+        """助手不写 AI 用量表，但每条真实调用要留下用户操作摘要。"""
         first = chat_body("", tool_calls=[{
             "id": "call-1", "type": "function",
             "function": {"name": "ask_help", "arguments": '{"question":"如何批阅"}'},
@@ -383,7 +384,9 @@ class AIDebugLogTest(unittest.TestCase):
             ai_info.assert_not_called()
             ai_warning.assert_not_called()
             access_info.assert_not_called()
-            user_action_info.assert_not_called()
+            self.assertEqual(user_action_info.call_count, 2)
+            self.assertTrue(all("数字助手调用" in str(call.args[0])
+                                for call in user_action_info.call_args_list))
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertEqual(data["reply"], "最终答复")

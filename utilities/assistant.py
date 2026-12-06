@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from datetime import timedelta
 from urllib.parse import quote, urlsplit
 
@@ -2234,10 +2235,12 @@ def _link_appendix(text, trace):
     return (text.rstrip() + "\n" + "\n".join(lines)).strip()
 
 
-def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
+def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90,
+          usage_hook=None):
     """跑工具调用循环，返回 (回答文本, 调用轨迹, 错误)。cfg 来自 llm.resolve_config。
 
     腾讯 DeepSeek 助手关闭思考；不改变配置或其他 AI 场景的请求参数。
+    usage_hook 透传给 llm.chat_completion，用于记录本次真实调用的 Token/耗时。
     """
     messages = scoped_messages(messages)
     if not is_in_scope(messages):
@@ -2256,7 +2259,7 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
                  "max_tokens": 1200, "tools": _openai_tools(role),
                  "tool_choice": "auto", **_assistant_thinking_options(cfg)},
                 timeout=timeout, retries=1, stage=f"assistant.round.{round_no}",
-                log_events=False)
+                log_events=False, usage_hook=usage_hook)
             if err:
                 return "", trace, err
             calls = msg.get("tool_calls") or []
@@ -2270,9 +2273,11 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
                     args = json.loads(call["function"].get("arguments") or "{}")
                 except ValueError:
                     args = {}
+                tool_started = time.perf_counter()
                 result = call_tool(fn, args, user_id, role)
                 trace.append({"tool": fn, "args": args, "result": result,
-                              "call_id": call.get("id", ""), "round": round_no})
+                              "call_id": call.get("id", ""), "round": round_no,
+                              "latency_ms": round((time.perf_counter() - tool_started) * 1000)})
                 msgs.append({"role": "tool", "tool_call_id": call.get("id", ""),
                              "content": result})
     except RuntimeError as e:

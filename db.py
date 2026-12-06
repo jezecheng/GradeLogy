@@ -475,6 +475,43 @@ CREATE TABLE IF NOT EXISTS question_corrections (
     FOREIGN KEY (student_id) REFERENCES users(id));
 CREATE INDEX IF NOT EXISTS idx_qc_question ON question_corrections(question_id);
 CREATE INDEX IF NOT EXISTS idx_qc_student ON question_corrections(student_id);
+-- 学生操作日志：记录页面访问、写操作与数字助手真实调用（模型/工具/Token/耗时）。
+-- 仅追加不更新，用于分析真实使用路径，为后续改进 MCP 工具提供依据。
+CREATE TABLE IF NOT EXISTS student_activity_logs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id),
+  action TEXT NOT NULL,
+  action_label TEXT DEFAULT '',
+  method TEXT DEFAULT '',
+  path TEXT DEFAULT '',
+  status_code INTEGER DEFAULT 0,
+  success INTEGER NOT NULL DEFAULT 1,
+  target_type TEXT DEFAULT '',
+  target_id INTEGER DEFAULT 0,
+  course_id INTEGER DEFAULT 0,
+  lecture_id INTEGER DEFAULT 0,
+  exam_id INTEGER DEFAULT 0,
+  submission_id INTEGER DEFAULT 0,
+  question_id INTEGER DEFAULT 0,
+  duration_ms INTEGER DEFAULT 0,
+  detail_json TEXT DEFAULT '{}',
+  ip TEXT DEFAULT '',
+  user_agent TEXT DEFAULT '',
+  referer TEXT DEFAULT '',
+  model TEXT DEFAULT '',
+  tool_calls_json TEXT DEFAULT '[]',
+  round_count INTEGER DEFAULT 0,
+  prompt_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  total_tokens INTEGER DEFAULT 0,
+  error TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_activity_student
+  ON student_activity_logs(student_id, id);
+CREATE INDEX IF NOT EXISTS idx_student_activity_action
+  ON student_activity_logs(action, id);
+CREATE INDEX IF NOT EXISTS idx_student_activity_created
+  ON student_activity_logs(created_at);
 -- 学科知识图谱：图本身、原始资料、切块文本、概念节点与前置/包含/相关边
 -- 全部驻留 data.sqlite；资料文件位于 uploads/kg/<graph_id>/，随备份包一起迁移
 CREATE TABLE IF NOT EXISTS knowledge_graphs(

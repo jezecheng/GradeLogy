@@ -62,6 +62,7 @@ from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
 from utilities import ai_marks
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
+from utilities import activity_log
 from utilities import ai_task_queue
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
@@ -797,6 +798,9 @@ def _access_log(resp):
             user["username"], user["id"], user["role"], request.method,
             request.endpoint, request.path, objects, resp.status_code,
             request.remote_addr or "-")
+    # 学生行为全部落到结构化日志表，供分析真实使用路径与改进 MCP 工具。
+    if user and user["role"] == "student":
+        activity_log.record_student_request(resp, cost_ms)
     # 批改是长任务，单独看；其余接口超过 3 秒视为慢请求
     if cost_ms >= 3000 and request.endpoint != "submission_grade":
         log.warning("慢请求 %s %s %.0fms", request.method, request.path, cost_ms)
@@ -1061,6 +1065,14 @@ def login():
             g.session_last_activity_at = last_activity
             user_log.info("登录成功 user=%s#%s role=%s ip=%s",
                           username, user["id"], user["role"], request.remote_addr or "-")
+            if user["role"] == "student":
+                activity_log.record(
+                    user["id"], "login", action_label=activity_log.action_label("login"),
+                    method="POST", path=request.path, status_code=302, success=True,
+                    detail={"username": username},
+                    ip=request.remote_addr or "",
+                    user_agent=request.user_agent.string if request.user_agent else "",
+                    referer=request.referrer or "")
             nxt = _safe_next(request.args.get("next"))
             return redirect(nxt or url_for("index"))
         security_log.warning("登录失败 user=%s ip=%s", username or "-", request.remote_addr or "-")
@@ -9596,7 +9608,7 @@ def knowledge_graph_member_remove(gid, uid):
 @_routes.route("/assistant/chat", methods=["POST"])
 @role_required("admin", "teacher", "student")
 def assistant_chat():
-    """右下角数字助手：只读查询；模型调用不写入 AI 用量或请求日志。"""
+    """右下角数字助手：只读查询；真实调用写入学生操作日志，便于改进 MCP 工具。"""
     data = request.get_json(silent=True) or {}
     msgs = []
     for m in (data.get("messages") or [])[-12:]:
@@ -9613,7 +9625,20 @@ def assistant_chat():
     role = g.user["role"]
     cfg = llm.resolve_config(g.user["id"] if role == "teacher" else None)
     # 助手是交互式的，单次请求很小，不受「仅闲时批阅」限制
-    reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role)
+    usage_events = []
+    started = time.perf_counter()
+    reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role,
+                                        usage_hook=usage_events.append)
+    duration_ms = (time.perf_counter() - started) * 1000
+    model = (cfg or {}).get("model") or ""
+    activity_log.record_assistant_call(
+        g.user["id"], role=role, question=msgs[-1]["content"], reply=reply,
+        trace=trace, usage_events=usage_events, duration_ms=duration_ms,
+        model=model, error=err or "", status_code=502 if err else 200)
+    user_log.info("数字助手调用 user=%s#%s role=%s model=%s %s latency_ms=%.0f error=%s",
+                  g.user["username"], g.user["id"], role, model or "-",
+                  activity_log.assistant_summary(trace, usage_events),
+                  duration_ms, err or "-")
     if err:
         return jsonify({"error": err, "trace": trace}), 502
     return jsonify({"reply": reply, "trace": trace})

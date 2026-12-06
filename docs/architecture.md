@@ -77,6 +77,12 @@
 
 学生检索与选题入口尚未开放。内部检索服务按标签/难度返回完整母题；`student_bank_question_reviews` 及首次收录为待复习的内部服务已预留，但当前学生错题本仍只显示已发布讲次错/半对题。格式、数据表与权限见[系统题库说明](system-question-bank.md)。
 
+### 学生操作日志与助手调用
+
+学生已登录后的每次请求由 `_access_log` 交给 `utilities/activity_log.py` 写入 `student_activity_logs`：记录动作名、请求方法/路径、状态码、耗时、来源页、IP/UA、业务对象 ID（课程/讲次/考试/提交/题目）以及白名单表单与查询参数。静态资源、会话轮询、页面内附件渲染和数字助手请求不记通用行，避免噪声；密码等非白名单字段直接跳过，学生自填正文只记录长度。
+
+数字助手 `/assistant/chat` 单独记录真实调用：`assistant.reply` 通过 `usage_hook` 汇总每轮模型的输入/输出 Token 与耗时，`tool_calls_json` 保留工具名、参数、结果状态、结果长度/摘要和单次工具耗时，`round_count` 记录工具轮次。学生明细写入 `student_activity_logs`；所有角色同时写一条 `gradelogy.user` 摘要日志。助手调用不写 `ai_usage` 表，也不计入教师 AI 用量页。
+
 ## 4. 队列、并行与失败状态
 
 讲次批阅、通用 AI 任务、图谱建图共享进程级 `AI_EXECUTION_LOCK`，同一时刻只允许一个**顶层后台任务**执行。`GRADING_CONCURRENCY` / `AI_TASK_CONCURRENCY` 调整线程池，不等于同时运行多份顶层 AI 任务。
