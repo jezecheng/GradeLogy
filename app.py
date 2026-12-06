@@ -43,6 +43,7 @@ from werkzeug.local import LocalProxy
 
 import ai_routes
 import system_bank_routes
+import student_bank_routes
 import config as cfg
 import db as database
 from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
@@ -51,6 +52,7 @@ from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _finish_ai_operation, _log_ai_progress, _record_eta_history,
                       _estimate_eta, _now_in_peak, _start_ai_operation)
 from db import DB_PATH, close_db, get_db
+from utilities import student_bank as student_bank_service
 from grading_service import GradingQueue, latest_operation, tag_scope_signature
 from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            _now_text, build_model_rows, fetch_available_models,
@@ -9822,7 +9824,8 @@ def student_home():
                            grading_active_ids=grading_active_ids,
                            due_soon_tasks=due_soon_tasks, overdue_tasks=overdue_tasks,
                            deadline_window_days=STUDENT_DEADLINE_WINDOW_DAYS,
-                           overview=overview)
+                           overview=overview,
+                           bank_counts=student_bank_service.notebook_counts(db, g.user["id"]))
 
 
 @_routes.route("/student/lecture/<oid:hid>", methods=["GET", "POST"])
@@ -12419,11 +12422,13 @@ def create_app(config_overrides=None):
     routes._items = list(_routes._items)
     ai_routes.register(routes, _ai_route_deps())
     system_bank_routes.register(routes, _bank_route_deps())
+    student_bank_routes.register(routes, role_required)
     routes.apply(app)
     _configure_queues(app)
 
     app.jinja_env.filters["fromjson"] = _json_or_none
     app.jinja_env.filters["file_list"] = file_list
+    app.jinja_env.filters["bank_parts"] = lambda question: list(student_bank_service.bank.walk_parts(question))
     app.jinja_env.filters["markdown_safe"] = _md_safe
     app.jinja_env.globals["accuracy"] = accuracy_text
     app.jinja_env.globals["csrf_token"] = csrf_token

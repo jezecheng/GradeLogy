@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_student_bank_question.html" import mother_card with context %}
+{% block title %}{{ paper.title }} - 题库练习{% endblock %}
+{% block body_class %}bank-workspace student-bank{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
+{% block content %}
+<nav class="bank-breadcrumb"><a href="{{ url_for('student_bank') }}">题库练习</a><span> / </span><span>{{ paper.title }}</span></nav>
+<div class="bank-heading"><div><h1>{{ paper.title }}</h1><p class="muted">{{ paper.subject }} · {{ paper.year }} 年 · {{ paper.exam_type }} · {{ paper.question_count }} 道母题</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook') }}">查看我的错题本</a></div>
+<div class="sb-context-note">勾选任一小问，母题条件会自动关联。复习时未勾选的小问默认折叠，但仍可展开查看。</div>
+{% if paper.exam_pdf %}<p class="bank-file-links"><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_file',pid=paper.id,filename=paper.exam_pdf) }}" data-pdf-toggle data-pdf-src="{{ url_for('student_bank_file',pid=paper.id,filename=paper.exam_pdf) }}" data-pdf-title="{{ paper.title }}">预览原始试卷</a></p>{% endif %}
+{% for question in result.rows %}{{ mother_card(question,paper) }}{% else %}<div class="card bank-empty"><h2>考题尚在整理中</h2><p class="muted">老师完成试卷解构后，考题会显示在这里。</p></div>{% endfor %}
+{% if result.pages > 1 %}<nav class="bank-pagination" aria-label="考题分页">{% if result.page > 1 %}<a href="{{ url_for('student_bank_paper',pid=paper.id,page=result.page-1) }}">← 上一页</a>{% endif %}<span>{{ result.page }} / {{ result.pages }}</span>{% if result.page < result.pages %}<a href="{{ url_for('student_bank_paper',pid=paper.id,page=result.page+1) }}">下一页 →</a>{% endif %}</nav>{% endif %}
+{% include "_pdf_panel.html" %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='student_bank.js') }}"></script>{% endblock %}

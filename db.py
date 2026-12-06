@@ -175,16 +175,42 @@ CREATE TABLE IF NOT EXISTS system_bank_answer_reviews(
   applied INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_system_bank_answer_review ON system_bank_answer_reviews(question_id, id);
--- 为未来学生自主选题预留：与讲次批改题目的复习标记分开，首次收录为待复习。
+-- 学生主动收录按母题归组，selected_parts 保存明确勾选的小问 key。
 CREATE TABLE IF NOT EXISTS student_bank_question_reviews(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   question_id INTEGER NOT NULL REFERENCES system_bank_questions(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+  selected_parts TEXT NOT NULL DEFAULT '[]',
+  revision INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(student_id, question_id));
 CREATE INDEX IF NOT EXISTS idx_student_bank_review ON student_bank_question_reviews(student_id, status);
+CREATE TABLE IF NOT EXISTS system_bank_feedback(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  question_id INTEGER REFERENCES system_bank_questions(id) ON DELETE SET NULL,
+  part_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('question','answer')),
+  content TEXT NOT NULL,
+  source_snapshot TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','checking','resolved')),
+  resolution TEXT NOT NULL DEFAULT '',
+  handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_bank_feedback_status ON system_bank_feedback(status,id);
+CREATE INDEX IF NOT EXISTS idx_bank_feedback_student ON system_bank_feedback(student_id,id);
+-- 现有连接未强制启用外键；删除后仍保留可核实的来源快照，不留悬空引用。
+CREATE TRIGGER IF NOT EXISTS bank_feedback_question_deleted AFTER DELETE ON system_bank_questions
+BEGIN UPDATE system_bank_feedback SET question_id=NULL WHERE question_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS bank_feedback_user_deleted AFTER DELETE ON users
+BEGIN
+  UPDATE system_bank_feedback SET student_id=NULL WHERE student_id=OLD.id;
+  UPDATE system_bank_feedback SET handled_by=NULL WHERE handled_by=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS submissions(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   lecture_id INTEGER NOT NULL REFERENCES lectures(id),
@@ -737,6 +763,15 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     if "ai_marks" not in sub_cols:
         con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
     _migrate_bank_pdf_schema(con)
+    review_cols = {r[1] for r in con.execute("PRAGMA table_info(student_bank_question_reviews)")}
+    if "selected_parts" not in review_cols:
+        con.execute("ALTER TABLE student_bank_question_reviews ADD COLUMN selected_parts TEXT NOT NULL DEFAULT '[]'")
+    if "revision" not in review_cols:
+        con.execute("ALTER TABLE student_bank_question_reviews ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+    # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
+    from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
+    con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
+                (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
     # 系统题库可编辑后，原始导入摘要与当前版本分开；旧索引与学生收录不重建。
     bank_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_papers)")}
     if "source_content_hash" not in bank_cols:

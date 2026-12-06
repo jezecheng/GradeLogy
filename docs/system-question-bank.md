@@ -8,7 +8,7 @@
 |---|---|
 | 管理员 | 系统管理 → 系统题库；ZIP/PDF 导入、共享编辑/生成、下载当前资料与所有原始 ZIP |
 | 教师 | 侧栏「系统题库」，手机「更多 → 系统题库」；ZIP/PDF 导入、共享编辑/生成，下载当前资料及自己导入的原始 ZIP |
-| 学生 | **尚未开放**题库检索或选题入口；知道页面/附件地址也不能访问 |
+| 学生 | 独立「题库练习」入口，浏览试卷 / 搜索题干、按小问主动收录到个人错题本、复习与规则相似题、提交质量问题反馈；不能进入教师维护页面或下载原始 ZIP |
 
 题库为系统共享资源，所有启用教师均可编辑，不受课程成员关系或 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 开关影响；这不扩大教师对学生数据的权限。原始 ZIP 可能附带私有 AI 历史/载荷，只对管理员及原导入教师开放；编辑他人的试卷不会取得原始 ZIP 下载权限。共享 PDF/图片仍须通过附件白名单。
 
@@ -133,7 +133,7 @@ physics-batch.zip
 - 每道母题有永久 `SBQ-xxxxxx` 索引及签名详情地址；详情保留公共题干、全部小问、答案、解析和附图。
 - 母题标签汇集本题及小问标签，并在关系表保留标签来自哪个 `part_key`。母题有难度时直接采用；否则取已标注小问中的最高难度，并明确显示「最高小问难度」。全部未标注时为未知。
 
-当前 UI 只提供**试卷搜索**；知识点/难度的题目检索服务已预留，但没有公开 HTTP 检索接口。
+教师维护 UI 提供**试卷搜索**；学生「题库练习」另提供题干关键词与分类搜索。知识点 / 难度服务仍可供内部检索，当前学生筛选 UI 不包含多标签或难度区间。
 
 ### 教师共享编辑
 
@@ -159,20 +159,28 @@ physics-batch.zip
 
 「下载当前结构化 ZIP」包含最新题库内容、公开的信心/评分资料及所引用 PDF/图，可再用于 ZIP 导入；不带私有 AI 调试载荷。与「下载原始 ZIP」不同，原始包不回写编辑。
 
-## 4. 后续学生能力的数据底座
+## 4. 学生主动收录与质量反馈
 
 | 数据 | 用途 |
 |---|---|
 | `system_bank_papers` | 系统试卷、三层分类、导入来源与去重摘要 |
 | `system_bank_questions` | 一行一道母题；完整小问 JSON、难度、题干检索文本与稳定 ID |
 | `system_bank_question_tags` | 按标签建立数据库索引；保留母题/小问标签来源与分类 |
-| `student_bank_question_reviews` | 学生个人题库收录，唯一键为学生 + 母题 ID |
+| `student_bank_question_reviews` | 学生个人题库收录，唯一键为学生 + 母题 ID；`selected_parts` 保存小问 key，`revision` 防止并发覆盖 |
+| `system_bank_feedback` | 学生试题 / 答案问题留言，含来源快照、核实状态与管理回复 |
+| `settings.student_bank_similarity_policy` | 全局规则 v1 JSON，保留版本、权重、难度距离、候选数与无标签退化开关 |
 
 `utilities/system_bank.py:search_questions` 支持科目/年份/性质、题干关键词、多个知识点（AND）和难度区间。命中小问标签也只返回一次母题，未标注难度不进入难度区间结果。标签目前按名称索引，不自动绑定知识图谱节点。
 
-`collect_for_review` 是尚未对外开放的内部服务：校验启用的学生与整批母题 ID，首次收录置于 `open`（**待复习**），重复勾选不重置已复习/已掌握状态；事务由调用方提交。与讲次的 `student_question_reviews` 分开，不伪造“做错”的批改判定或污染薄弱点统计。
+`collect_for_review` 继续保留为内部整母题收录服务。学生 UI 使用独立服务保存明确勾选的小问：自动关联母题，复习时展开已选小问及必要祖先条件，未选小问默认折叠且可以展开。选择整题或中间小问包含其后代；取消全部选择移除个人记录。与讲次的 `student_question_reviews` 分开，不伪造“做错”的批改判定或污染薄弱点统计。
 
-下一阶段再开放学生登录后的检索、批量勾选、个人错题本统一展示和复习状态操作。**当前学生错题本仍只显示教师已发布的讲次错/半对题**，不能把预留表或服务当作已上线的学生功能。
+「错题本」以「作业错题 / 题库收录」分区展示；后者按母题卡片共享**待复习 / 已复习**状态。首次收录待复习，重复保存不重置，新增小问重新待复习。旧内部整题收录继续解释为全部小问，旧 mastered 状态仅在 UI 兼容显示为已复习，新学生端点不接受第三种状态。
+
+相似题从系统题库同科目候选中，优先使用已选小问与母题公共知识点 / 方法标签，再参考难度和考试性质。标注试卷标题、年份、科目、性质和原题号；没有匹配可为空。当前 `rules-v1` 是可替换规则 placeholder，不调用 AI、不生成新题。全局 JSON 参数持久化且迁移不覆盖，后续管理端配置 UI 尚未实现。
+
+学生提交试题 / 答案问题时选择具体位置并填写描述，形成「待核实」质量留言；管理员 / 教师从系统题库页的「学生问题留言」进入，共享核实并回复。标记「已处理」必须填写结论，修订题库仍使用原编辑流程，不自动写回答案。学生只能看自己的留言和回复。提交时保留文字内容版本及出处，题目删除后留存来源快照。
+
+学生的页面与文件端点位于 `/student/bank`；教师维护端点继续拒绝学生。学生文件只允许当前题目引用的 PDF / 图，不含 `source.zip` 或私有 AI 历史。当前无逐卷学生发布开关，已有题库索引可浏览；AI 候选资料不展示，待核实资料有提示。详细产品口径、API、验收和后续边界见[规划](../planning/student-bank-notebook-plan-2026-12-06.md)。
 
 ## 5. 保存、备份与维护
 
@@ -182,4 +190,4 @@ physics-batch.zip
 
 配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500）、`SYSTEM_BANK_MAX_BATCH_PAPERS`（默认 20），两份 Compose 均已传入；前置代理的上传上限须相应调整。第一阶段同步处理，不提供异步批次、大事务或全站恢复。详细配置见[配置参考](configuration.md)。
 
-实现入口：`system_bank_routes.py`、`utilities/system_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、`templates/system_bank*.html`、`static/system_bank.css` / `system_bank_pipeline.js`。隔离回归见 `tests/test_system_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`，完整测试入口见[测试指南](testing.md)。
+实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`，完整测试入口见[测试指南](testing.md)。

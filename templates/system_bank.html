@@ -7,7 +7,7 @@
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <div class="page-heading bank-heading">
   <div><h1>系统题库</h1><p class="muted">独立于课程 · ZIP 资料包 / 单试卷 PDF 导入 · 以母题建立索引</p></div>
-  <div class="bank-file-links"><a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a></div>
+  <div class="bank-file-links"><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_feedbacks') }}">学生问题留言</a><a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a></div>
 </div>
 <div class="bank-stats" aria-label="题库概览">
   <span><strong>{{ stats.subjects }}</strong> 个科目</span>
@@ -57,7 +57,7 @@
     <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员和教师可从 ZIP 或单试卷 PDF 导入，所有教师共享浏览与编辑。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers %}<a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">导入第一份单试卷 PDF</a>{% endif %}</div>
     {% endfor %}
     {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="试卷分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ result.page }} / {{ result.pages }} 页</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
-    <p class="muted small bank-future-note">已保留知识点标签和难度；学生检索、勾选加入个人待复习错题本将在后续开放。</p>
+    <p class="muted small bank-future-note">学生检索与收录使用独立的「题库练习」入口，可勾选小问加入个人错题本；试题 / 答案疑点进入「学生问题留言」供核实。</p>
   </section>
 </div>
 {% endblock %}

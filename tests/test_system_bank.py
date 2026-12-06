@@ -753,7 +753,7 @@ def test_nonfinite_overflow_in_unknown_json_field_is_rejected(bank_app, manifest
 @pytest.mark.parametrize("role,question,expected", [
     ("admin", "系统题库怎么从 ZIP 导入", "手动建题入口"),
     ("teacher", "系统题库可以上传和编辑吗", "教师和管理员"),
-    ("student", "系统题库可以搜索试题加入错题本吗", "尚未开放"),
+    ("student", "系统题库可以搜索试题加入错题本吗", "将此小问加入错题本"),
 ])
 def test_role_help_explains_bank_boundaries(role, question, expected):
     result = assistant.ask_help(question, role=role)

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_student_bank_question.html" import mother_card with context %}
+{% block title %}第 {{ question.question_no }} 题 - {{ paper.title }}{% endblock %}
+{% block body_class %}bank-workspace student-bank{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
+{% block content %}
+<nav class="bank-breadcrumb"><a href="{{ url_for('student_bank_notebook') if reviewing else url_for('student_bank') }}">{{ '题库错题本' if reviewing else '题库练习' }}</a><span> / </span><a href="{{ url_for('student_bank_paper',pid=paper.id,page=(question.ordinal-1)//10+1) }}">{{ paper.title }}</a><span> / 第 {{ question.question_no }} 题</span></nav>
+{% if selection_error %}<p class="bank-error" role="alert">{{ selection_error }}</p>{% endif %}
+<div class="bank-question-layout">
+  <section>
+    {{ mother_card(question,paper,selectable=not reviewing,reviewing=reviewing) }}
+    <div class="card sb-review-actions" data-review-card="question-{{ question.id }}" {% if not question.review %}hidden{% endif %}><div><strong>管理自己的复习进度</strong><p class="muted small">复习状态仅影响自己的错题本，不代表考试成绩或已掌握。</p></div><form method="post" action="{{ url_for('student_bank_review',qid=question.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ question.review.revision if question.review else 0 }}"><input type="hidden" name="return_to" value="question"><input type="hidden" name="status" value="{{ 'open' if question.review and question.review.status == 'reviewed' else 'reviewed' }}"><button type="submit">{{ '重新放入待复习' if question.review and question.review.status == 'reviewed' else '标记已复习' }}</button></form></div>
+    {% set draft = feedback_draft or {} %}
+    <details class="card sb-feedback-form" id="feedback" {% if feedback_error %}open{% endif %}><summary><strong>标注试题 / 答案问题</strong><span class="muted small">提交给管理员与老师核实</span></summary>
+      <p class="muted small">请指出具体错误、缺失条件或答案疑点。反馈不会直接修改题库，也不会改变你的复习状态。</p>
+      {% if feedback_error %}<p class="bank-error" role="alert">{{ feedback_error }}</p>{% endif %}
+      <form method="post" action="{{ url_for('student_bank_feedback',qid=question.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}">
+        <label>问题位置<select name="part_key">{% for part in question.data|bank_parts %}<option value="{{ part.key }}" {% if draft.get('part_key',request.args.get('part',question.source_key)) == part.key %}selected{% endif %}>{{ '母题 / 整题' if part.key == question.source_key else '小问 ' ~ part.source_no }}</option>{% endfor %}</select></label>
+        <fieldset class="sb-kind"><legend>问题类型</legend><label><input type="radio" name="kind" value="question" {% if draft.get('kind','question') == 'question' %}checked{% endif %}>试题有问题</label><label><input type="radio" name="kind" value="answer" {% if draft.get('kind') == 'answer' %}checked{% endif %}>答案 / 解析有问题</label></fieldset>
+        <label>问题描述<textarea name="content" rows="4" minlength="5" maxlength="2000" required placeholder="例如：小问 (2) 的参考答案漏掉了单位；我认为应为……">{{ draft.get('content','') }}</textarea></label>
+        <div class="sb-card-footer"><button type="submit">提交问题反馈</button><a href="{{ url_for('student_bank_feedbacks') }}">查看我的反馈与处理进度</a></div>
+      </form>
+    </details>
+  </section>
+  <aside class="card bank-related sb-similar" id="similar" data-refresh-url="{{ url_for('student_bank_question',qid=question.id,review=1) }}#similar"><div class="sb-similar-head"><h2>相似题</h2><span class="sb-rule-version">{{ policy.version }}</span></div><p class="muted small">从系统题库寻找相同知识点 / 方法的考题，供拓展巩固，不生成新题。</p>
+    {% for item in similar %}<article class="sb-similar-item"><a class="bank-related-link" href="{{ url_for('student_bank_question',qid=item.id) }}"><span class="bank-related-title">第 {{ item.question_no }} 题 <span class="small">↗</span></span><span class="bank-related-stem question-stem">{{ item.stem or (item.data.subquestions[0].stem if item.data.subquestions else '查看题干附图') }}</span></a><p class="sb-source">试卷出处：<a href="{{ url_for('student_bank_paper',pid=item.paper_id) }}">{{ item.paper_title }}</a><br>{{ item.subject }} · {{ item.year }} · {{ item.exam_type }}</p><div class="bank-related-reasons">{% for reason in item.reasons %}<span class="chip">{{ reason }}</span>{% endfor %}</div><a class="sb-similar-action" href="{{ url_for('student_bank_question',qid=item.id) }}">查看并选择小问 →</a></article>{% else %}<div class="sb-similar-empty">暂未找到相似题。题库继续补充后可再查看，不用不相关的题目凑数。</div>{% endfor %}
+    <details class="sb-rule-details"><summary>相似规则说明</summary><p>规则 v1：同科目内，优先匹配已收录小问与母题的知识点 / 方法，再参考难度与考试性质。标签不足时仅显示同科目拓展题。</p><p>规则版本与权重已保留配置空间；当前推荐不代表题目等价或学习诊断。</p></details>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='student_bank.js') }}"></script>{% endblock %}

@@ -1,0 +1,257 @@
+"""学生题库收录与反馈；不写作答判定、成绩或薄弱点。调用方负责提交事务。"""
+import json
+import math
+
+from utilities import system_bank as bank
+
+SIMILARITY_SETTING = "student_bank_similarity_policy"
+DEFAULT_SIMILARITY_POLICY = {
+    "version": "rules-v1", "limit": 5, "tag_weight": 3.0,
+    "method_weight": 2.0, "difficulty_weight": 1.0,
+    "difficulty_gap": 1.0, "same_exam_weight": 0.3,
+    "fallback_without_tags": True,
+}
+FEEDBACK_LABELS = {"pending": "待核实", "checking": "核实中", "resolved": "已处理"}
+
+
+class Conflict(ValueError):
+    pass
+
+
+def selected_keys(review, question):
+    if not review:
+        return []
+    keys = json.loads(review["selected_parts"] or "[]")
+    # 兼容早期内部 collect_for_review 创建的整题收录。
+    return keys or [question["source_key"]]
+
+
+def review_for(db, student_id, question):
+    row = db.execute("SELECT * FROM student_bank_question_reviews WHERE student_id=? AND question_id=?",
+                     (student_id, question["id"])).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    result["keys"] = selected_keys(row, question)
+    result["status"] = "open" if row["status"] == "open" else "reviewed"
+    return result
+
+
+def covered_part_keys(question, keys):
+    """整题 / 中间小问包含后代；比较有效范围而非仅比较显式勾选 key。"""
+    covered = set()
+
+    def walk(part, inherited=False):
+        selected = inherited or part["key"] in keys
+        if selected:
+            covered.add(part["key"])
+        for child in part.get("subquestions") or []:
+            walk(child, selected)
+
+    walk(question["data"])
+    return covered
+
+
+def decorate_parts(question, review, *, reviewing=False):
+    keys = set(review["keys"] if review else [])
+    whole = question["source_key"] in keys
+
+    def decorate(part, inherited=False):
+        selected = whole or inherited or part["key"] in keys
+        children = [decorate(child, selected) for child in part.get("subquestions") or []]
+        part["collected"] = selected
+        part["explicitly_selected"] = part["key"] in keys
+        part["review_open"] = not reviewing or selected or any(children)
+        return selected or any(children)
+
+    decorate(question["data"])
+    question["review"] = review
+    question["whole_selected"] = whole
+    question["selected_count"] = len(keys)
+    return question
+
+
+def save_selection(db, student_id, question, keys, *, revision, version):
+    paper = bank.get_paper(db, question["paper_id"])
+    if paper["content_hash"] != version:
+        raise Conflict("题目已被更新，请刷新后重新勾选。")
+    valid = {part["key"] for part in bank.walk_parts(question["data"])}
+    if len(keys) > bank.MAX_PARTS or any(key not in valid for key in keys):
+        raise ValueError("勾选的小问不属于这道母题。")
+    keys = list(dict.fromkeys(keys))
+    if question["source_key"] in keys:
+        keys = [question["source_key"]]
+    old = review_for(db, student_id, question)
+    if revision != (old["revision"] if old else 0):
+        raise Conflict("收录已在其他页面更新，请刷新后重试。")
+    if not keys:
+        db.execute("DELETE FROM student_bank_question_reviews WHERE student_id=? AND question_id=?",
+                   (student_id, question["id"]))
+        return None
+    # 新增小问需要再次复习；重复保存/取消部分小问不重置已复习。
+    status = old["status"] if old else "open"
+    if old and covered_part_keys(question, keys) - covered_part_keys(question, old["keys"]):
+        status = "open"
+    db.execute(
+        "INSERT INTO student_bank_question_reviews(student_id,question_id,status,selected_parts,revision) "
+        "VALUES(?,?,?,?,1) ON CONFLICT(student_id,question_id) DO UPDATE SET "
+        "status=excluded.status,selected_parts=excluded.selected_parts,revision=revision+1,updated_at=CURRENT_TIMESTAMP",
+        (student_id, question["id"], status, json.dumps(keys, ensure_ascii=False)))
+    return review_for(db, student_id, question)
+
+
+def notebook_counts(db, student_id):
+    row = db.execute(
+        "SELECT COUNT(*) AS total,COALESCE(SUM(status='open'),0) AS open,"
+        "COALESCE(SUM(status<>'open'),0) AS reviewed FROM student_bank_question_reviews r "
+        "JOIN system_bank_questions q ON q.id=r.question_id WHERE student_id=?", (student_id,)).fetchone()
+    return dict(row)
+
+
+def notebook(db, student_id, *, status="", subject="", q="", page=1):
+    clauses, params = ["r.student_id=?"], [student_id]
+    if status:
+        clauses.append("r.status='open'" if status == "open" else "r.status<>'open'")
+    if subject:
+        clauses.append("p.subject=?")
+        params.append(subject)
+    for word in q.split():
+        clauses.append("instr(lower(b.search_text || char(10) || p.title),lower(?))>0")
+        params.append(word)
+    result = bank._paginate(
+        db, "FROM student_bank_question_reviews r JOIN system_bank_questions b ON b.id=r.question_id "
+        "JOIN system_bank_papers p ON p.id=b.paper_id WHERE " + " AND ".join(clauses), params,
+        order="r.created_at DESC,r.id DESC", page=page, per_page=10,
+        select="b.*,p.title AS paper_title,p.subject,p.year,p.exam_type")
+    for index, row in enumerate(result["rows"]):
+        question = bank._question_view(row)
+        result["rows"][index] = decorate_parts(question, review_for(db, student_id, question), reviewing=True)
+    return result
+
+
+def similarity_policy(db):
+    """持久化的规则 placeholder；未来后台配置/语义检索只需替换此边界。"""
+    policy = dict(DEFAULT_SIMILARITY_POLICY)
+    row = db.execute("SELECT value FROM settings WHERE teacher_id=0 AND key=?", (SIMILARITY_SETTING,)).fetchone()
+    try:
+        stored = json.loads(row[0]) if row else {}
+    except (TypeError, ValueError):
+        stored = {}
+    if not isinstance(stored, dict):
+        return policy
+    for key, default in policy.items():
+        value = stored.get(key)
+        if isinstance(default, bool):
+            if type(value) is bool:
+                policy[key] = value
+        elif isinstance(default, (int, float)):
+            if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 20:
+                policy[key] = value
+        elif isinstance(value, str) and 0 < len(value) <= 40:
+            policy[key] = value
+    policy["limit"] = max(1, min(10, int(policy["limit"])))
+    return policy
+
+
+def similar_questions(db, question, *, keys=()):
+    policy = similarity_policy(db)
+    own_parts = list(bank.walk_parts(question["data"]))
+    # 精选小问优先；母题公共标签仍是上下文，不混入未勾选兄弟小问标签。
+    if keys and question["source_key"] not in keys:
+        relevant = []
+
+        def gather(part, inherited=False):
+            selected = inherited or part["key"] in keys
+            descendants = any(child["key"] in keys for child in bank.walk_parts(part))
+            if selected or descendants:
+                relevant.append(part)
+                for child in part.get("subquestions") or []:
+                    gather(child, selected)
+
+        gather(question["data"])
+        own_parts = relevant
+    own_tags = {tag for part in own_parts for tag in part.get("tags") or []}
+    own_methods = {tag for part in own_parts for tag in part.get("method_tags") or [] if isinstance(tag, str)}
+    difficulties = [float(part["difficulty"]) for part in own_parts if part.get("difficulty")]
+    difficulty = max(difficulties) if difficulties else question.get("difficulty")
+    paper = bank.get_paper(db, question["paper_id"])
+    candidates = db.execute(
+        "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "
+        "JOIN system_bank_papers p ON p.id=b.paper_id WHERE p.subject=? AND b.id<>?",
+        (paper["subject"], question["id"])).fetchall()
+    ranked = []
+    for row in candidates:
+        item = bank._question_view(row)
+        methods = {tag for part in bank.walk_parts(item["data"]) for tag in part.get("method_tags") or [] if isinstance(tag, str)}
+        shared_tags, shared_methods = own_tags & set(item["tags"]), own_methods & methods
+        if own_tags or own_methods:
+            if not shared_tags and not shared_methods:
+                continue
+        elif not policy["fallback_without_tags"]:
+            continue
+        score = policy["tag_weight"] * len(shared_tags) + policy["method_weight"] * len(shared_methods)
+        reasons = []
+        if shared_tags:
+            reasons.append("共同知识点：" + "、".join(sorted(shared_tags)[:3]))
+        if shared_methods:
+            reasons.append("相同方法：" + "、".join(sorted(shared_methods)[:2]))
+        if not own_tags and not own_methods:
+            reasons.append("同科目拓展（标签不足，非精准匹配）")
+        if difficulty is not None and item["difficulty"] is not None:
+            gap = abs(float(difficulty) - float(item["difficulty"]))
+            if gap <= policy["difficulty_gap"]:
+                score += policy["difficulty_weight"] / (1 + gap)
+                reasons.append("难度接近")
+        if item["exam_type"] == paper["exam_type"]:
+            score += policy["same_exam_weight"]
+        item["reasons"] = reasons
+        item["similarity_score"] = score
+        ranked.append(item)
+    ranked.sort(key=lambda item: (-item["similarity_score"], item["id"]))
+    return ranked[:policy["limit"]], policy
+
+
+def submit_feedback(db, student_id, question, *, part_key, kind, content, version):
+    if kind not in ("question", "answer"):
+        raise ValueError("请选择试题问题或答案问题。")
+    content = content.strip()
+    if not 5 <= len(content) <= 2000 or "\x00" in content:
+        raise ValueError("请填写 5～2000 字的问题描述。")
+    part = next((part for part in bank.walk_parts(question["data"]) if part["key"] == part_key), None)
+    if part is None:
+        raise ValueError("反馈的小问不属于这道母题。")
+    paper = bank.get_paper(db, question["paper_id"])
+    if version != paper["content_hash"]:
+        raise Conflict("题目内容已更新，请刷新并核对后再提交反馈。")
+    # 同一学生的重复提交去重，不合并或公开其他人的留言。
+    duplicate = db.execute(
+        "SELECT id FROM system_bank_feedback WHERE student_id=? AND question_id=? AND part_key=? "
+        "AND kind=? AND content=? AND status<>'resolved'", (student_id, question["id"], part_key, kind, content)).fetchone()
+    if duplicate:
+        return duplicate[0]
+    snapshot = {"paper_title": paper["title"], "subject": paper["subject"], "year": paper["year"],
+                "exam_type": paper["exam_type"], "index_code": question["index_code"],
+                "question_no": question["question_no"], "part_no": part["source_no"],
+                "stem": part.get("stem", "")[:4000], "answer": part.get("answer", "")[:4000],
+                "version": version}
+    return db.execute(
+        "INSERT INTO system_bank_feedback(student_id,question_id,part_key,kind,content,source_snapshot) VALUES(?,?,?,?,?,?)",
+        (student_id, question["id"], part_key, kind, content, json.dumps(snapshot, ensure_ascii=False))).lastrowid
+
+
+def feedback_list(db, *, student_id=None, status="", page=1):
+    clauses, params = [], []
+    if student_id is not None:
+        clauses.append("f.student_id=?")
+        params.append(student_id)
+    if status:
+        clauses.append("f.status=?")
+        params.append(status)
+    result = bank._paginate(
+        db, "FROM system_bank_feedback f LEFT JOIN users u ON u.id=f.student_id "
+        "LEFT JOIN users h ON h.id=f.handled_by" + (" WHERE " + " AND ".join(clauses) if clauses else ""), params,
+        order="f.id DESC", page=page, per_page=20,
+        select="f.*,u.display_name AS student_name,h.display_name AS handler_name")
+    for item in result["rows"]:
+        item["source"] = json.loads(item["source_snapshot"])
+    return result

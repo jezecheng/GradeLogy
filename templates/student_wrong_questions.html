@@ -1,12 +1,14 @@
 {% extends "base.html" %}
 {% block title %}错题本 - 我的学习{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a>
   <a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a>
 </nav>
 <h1>我的错题本</h1>
-<p class="muted">收录老师已公开批改结果中的错题和半对题；按作业整理，可逐题标记复习状态。</p>
+<p class="muted">作业错题由老师公开批改后收录；题库考题也可由你主动选择小问收录。</p>
+<nav class="sb-tabs" aria-label="错题来源"><a href="{{ url_for('student_wrong_questions') }}" aria-current="page">作业错题</a><a href="{{ url_for('student_bank_notebook') }}">题库收录</a></nav>
 
 {% set tags_arg = tag_filter | join(',') %}
 {% if tag_filter %}
