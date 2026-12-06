@@ -92,7 +92,8 @@
   const LINK_PREFIX = '(?:https?:\\/\\/|\\/(?:student|teacher|admin)(?:\\/|#))';
   const LINK_CHARS = '[^\\s<>"\'（）()【】，。；！!、]+';
   const LINK_URL_RE = new RegExp('^' + LINK_PREFIX + LINK_CHARS + '$');
-  const LINK_TEXT_RE = new RegExp('(^|[\\s（【：、])(' + LINK_PREFIX + LINK_CHARS + ')', 'g');
+  // 前置字符不限（破折号、冒号、括号等都可能紧贴链接），只排除 Markdown 链接语法用到的 ( 和 [
+  const LINK_TEXT_RE = new RegExp('(^|[^(\\[])(' + LINK_PREFIX + LINK_CHARS + ')', 'g');
 
   function linkHtml(url, label) {
     const href = safeUrl(url);
@@ -102,9 +103,15 @@
   }
 
   function linkify(html) {
-    // 按标签切分，只处理文本节点，避免重复处理 <a href="..."> 里的地址
+    // 按标签切分，只处理纯文本；代码块和已有链接内部保持原样
+    let skip = 0;
     return String(html).split(/(<[^>]*>)/g).map(function (part, index) {
-      if (index % 2) return part;
+      if (index % 2) {
+        if (/^<(?:code|a)\b/i.test(part)) skip += 1;
+        else if (/^<\/(?:code|a)>/i.test(part)) skip = Math.max(0, skip - 1);
+        return part;
+      }
+      if (skip) return part;
       return part.replace(LINK_TEXT_RE, function (match, prefix, url) {
         // 句末可能紧跟英文标点，取链接时去掉尾部标点、其余原样保留
         const clean = url.replace(/[.,;:]+$/, '');
@@ -116,7 +123,7 @@
   }
 
   function inlineMarkdown(escaped) {
-    let s = linkify(escaped);
+    let s = escaped;
     s = s.replace(/`([^`]+)`/g, function (m, code) {
       const url = code.trim();
       if (LINK_URL_RE.test(url)) {
@@ -125,6 +132,7 @@
       }
       return '<code>' + code + '</code>';
     });
+    s = linkify(s);
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (m, label, url) {
       const href = safeUrl(url);
       if (!href) return label;
