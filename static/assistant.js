@@ -88,9 +88,43 @@
     return s;
   }
 
+  // 站内路径与网址：即使模型输出的是裸链接（含单独放在行内代码里的），也渲染成可点击超链
+  const LINK_PREFIX = '(?:https?:\\/\\/|\\/(?:student|teacher|admin)(?:\\/|#))';
+  const LINK_CHARS = '[^\\s<>"\'（）()【】，。；！!、]+';
+  const LINK_URL_RE = new RegExp('^' + LINK_PREFIX + LINK_CHARS + '$');
+  const LINK_TEXT_RE = new RegExp('(^|[\\s（【：、])(' + LINK_PREFIX + LINK_CHARS + ')', 'g');
+
+  function linkHtml(url, label) {
+    const href = safeUrl(url);
+    if (!href) return '';
+    return '<a href="' + href + '" target="_blank" rel="noopener noreferrer">'
+      + (label || url) + '</a>';
+  }
+
+  function linkify(html) {
+    // 按标签切分，只处理文本节点，避免重复处理 <a href="..."> 里的地址
+    return String(html).split(/(<[^>]*>)/g).map(function (part, index) {
+      if (index % 2) return part;
+      return part.replace(LINK_TEXT_RE, function (match, prefix, url) {
+        // 句末可能紧跟英文标点，取链接时去掉尾部标点、其余原样保留
+        const clean = url.replace(/[.,;:]+$/, '');
+        const tail = url.slice(clean.length);
+        const anchor = linkHtml(clean);
+        return anchor ? prefix + anchor + tail : match;
+      });
+    }).join('');
+  }
+
   function inlineMarkdown(escaped) {
-    let s = escaped;
-    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    let s = linkify(escaped);
+    s = s.replace(/`([^`]+)`/g, function (m, code) {
+      const url = code.trim();
+      if (LINK_URL_RE.test(url)) {
+        const anchor = linkHtml(url);
+        if (anchor) return anchor;
+      }
+      return '<code>' + code + '</code>';
+    });
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (m, label, url) {
       const href = safeUrl(url);
       if (!href) return label;
