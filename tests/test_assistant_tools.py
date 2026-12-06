@@ -455,6 +455,25 @@ class AssistantToolsTest(unittest.TestCase):
         self.assertEqual({item["source"] for item in only_notebook["questions"]},
                          {"notebook_bank", "notebook_school"})
 
+    def test_reply_appends_missing_question_links(self):
+        trace = [{"tool": "my_wrong_questions", "result": json.dumps({
+            "questions": [
+                {"material": "杨浦化学一模", "no": "3",
+                 "url": "/student/bank/questions/abc"},
+                {"material": "杨浦化学一模", "no": "4",
+                 "url": "/student/bank/questions/def"},
+                {"material": "杨浦化学一模", "no": "4",
+                 "url": "/student/bank/questions/def"},
+            ]}, ensure_ascii=False)}]
+        text = assistant._link_appendix(
+            "错题 2 道。\n- [第三题](/student/bank/questions/abc)", trace)
+        self.assertEqual(text.count("/student/bank/questions/abc"), 1)
+        self.assertIn("[杨浦化学一模 4题](/student/bank/questions/def)", text)
+        self.assertEqual(text.count("/student/bank/questions/def"), 1)
+
+        untouched = assistant._link_appendix("没有工具结果", [{"tool": "my_report"}])
+        self.assertEqual(untouched, "没有工具结果")
+
     def test_role_tools_are_scoped(self):
         student_names = {t["name"] for t in assistant.tools_for_role("student")}
         self.assertIn("my_report", student_names)

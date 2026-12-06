@@ -78,13 +78,13 @@
     });
   }
 
-  // 只放行 http/https/mailto 与相对地址，阻止 javascript:/data: 等协议
+  // 只放行 http/https/mailto 与站内绝对路径/锚点，阻止 javascript:/data: 及 url 等占位词
   function safeUrl(url) {
     const s = String(url || '').trim();
     if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(s);
-    if (scheme && !/^(https?|mailto)$/i.test(scheme[1])) return '';
-    if (!scheme && (s.indexOf('//') === 0 || s.indexOf('\\') >= 0)) return '';
+    if (scheme) return /^(https?|mailto)$/i.test(scheme[1]) ? s : '';
+    if (s.indexOf('\\') >= 0 || !/^[\/#]/.test(s) || s.indexOf('//') === 0) return '';
     return s;
   }
 
@@ -113,8 +113,9 @@
       }
       if (skip) return part;
       return part.replace(LINK_TEXT_RE, function (match, prefix, url) {
-        // 句末可能紧跟英文标点，取链接时去掉尾部标点、其余原样保留
-        const clean = url.replace(/[.,;:]+$/, '');
+        // 句末可能紧跟英文标点或残缺 HTML 实体，取链接时去掉尾部杂物、其余原样保留
+        const clean = url.replace(/(?:&(?:gt|lt|amp|quot|#\d+);?)+$/, '')
+          .replace(/[.,;:]+$/, '');
         const tail = url.slice(clean.length);
         const anchor = linkHtml(clean);
         return anchor ? prefix + anchor + tail : match;

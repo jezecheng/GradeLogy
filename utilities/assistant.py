@@ -2149,8 +2149,9 @@ STUDENT_SYSTEM_PROMPT = (
     "2. 问「怎么交作业」「怎么看批改」等操作问题时先调用 ask_help，再按学生手册回答；"
     "不要把老师的内部复核状态说成学生已经可见。\n"
     "3. 老师未发布批改结果时，明确说「老师还没有发布」，不要编造分数或逐题结论。\n"
-    "4. 回答错题分析时，按知识点聚类给结论，并附上具体题目的链接；链接必须写成 Markdown 形式"
-    "「[题号或题名](url)」，url 直接用工具返回的地址，不要只输出裸路径或只报数字。\n"
+    "4. 回答错题分析时，按知识点聚类给结论，并附上具体题目的链接。链接写成 Markdown 形式，"
+    "地址必须原样复制工具返回的 url 字段，例如「[第五题 酸碱反应](/student/bank/questions/NzMx...)」；"
+    "禁止把 url、链接 等占位词当作地址，也不要只输出裸路径或只报题号。\n"
     "5. 回答控制在 200 字以内，用短句和列表；不要输出 JSON。"
 )
 
@@ -2196,6 +2197,34 @@ def _assistant_thinking_options(cfg):
     return {}
 
 
+def _link_appendix(text, trace):
+    """模型偶尔把链接地址写成占位词或漏写时，用工具结果补上准确的题目链接。"""
+    items, seen = [], set()
+    for step in trace:
+        if step.get("tool") != "my_wrong_questions":
+            continue
+        try:
+            data = json.loads(step.get("result") or "{}")
+        except (TypeError, ValueError):
+            continue
+        for q in (data.get("questions") or []) if isinstance(data, dict) else []:
+            url = str(q.get("url") or "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            label = " ".join(part for part in (
+                str(q.get("material") or "").strip(),
+                f"{q['no']}题" if str(q.get("no") or "").strip() else "",
+            ) if part)
+            items.append((label or "题目", url))
+    missing = [(label, url) for label, url in items if url not in text]
+    if not missing:
+        return text
+    lines = ["", "**题目链接**"]
+    lines += [f"- [{label}]({url})" for label, url in missing]
+    return (text.rstrip() + "\n" + "\n".join(lines)).strip()
+
+
 def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
     """跑工具调用循环，返回 (回答文本, 调用轨迹, 错误)。cfg 来自 llm.resolve_config。
 
@@ -2223,7 +2252,7 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
                 return "", trace, err
             calls = msg.get("tool_calls") or []
             if not calls:
-                return (msg.get("content") or "").strip(), trace, ""
+                return _link_appendix((msg.get("content") or "").strip(), trace), trace, ""
             msgs.append({"role": "assistant", "content": msg.get("content") or "",
                          "tool_calls": calls})
             for call in calls:
@@ -2239,4 +2268,5 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90):
                              "content": result})
     except RuntimeError as e:
         return "", trace, str(e)
-    return "这个问题需要查太多步，先给你到这里的结论；可以再问我更具体一点。", trace, ""
+    return _link_appendix(
+        "这个问题需要查太多步，先给你到这里的结论；可以再问我更具体一点。", trace), trace, ""
