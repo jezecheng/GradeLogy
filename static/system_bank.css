@@ -96,6 +96,8 @@
 .bank-paper-summary h1, .bank-heading p, .bank-meta .chip { overflow-wrap: anywhere; }
 .bank-meta .chip { max-width: 100%; white-space: normal; }
 .bank-workspace a:focus-visible, .bank-workspace summary:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
+.bank-danger-details summary { cursor: pointer; font-size: 17px; font-weight: 700; }
+.bank-danger-details[open] summary { margin-bottom: 8px; }
 @media (max-width: 1000px) {
   .bank-layout, .bank-import-layout { grid-template-columns: 1fr; }
   .bank-catalog { position: static; max-height: 320px; }

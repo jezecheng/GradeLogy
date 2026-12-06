@@ -111,8 +111,8 @@
 </section>
 
 {% if g.user.role == 'admin' %}
-<section class="card" aria-labelledby="delete-paper-title">
-  <h2 id="delete-paper-title" class="danger-text">危险操作：删除整卷</h2>
+<details class="card bank-danger-details">
+  <summary class="danger-text">危险操作：删除整卷</summary>
   <p>此操作不可撤销，将删除这份共享试卷、全部母题和小问、题目标签、学生在题库中的收录及该卷附件（PDF 与题图）。不会删除课程考试、批改记录或 AI 用量历史。正在解构或生成资料的试卷不能删除。</p>
   <form method="post" action="{{ url_for('system_bank_paper_delete', pid=paper.id) }}" autocomplete="off">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -120,7 +120,7 @@
     <input id="confirm-delete-paper-title" name="confirm_title" type="text" maxlength="200" required>
     <button class="danger" type="submit">永久删除整卷</button>
   </form>
-</section>
+</details>
 {% endif %}
 
 {% if paper.source_type == 'pdf' %}{% include '_system_bank_pipeline.html' %}{% endif %}
