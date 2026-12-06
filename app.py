@@ -440,6 +440,12 @@ def _datetime_local(value):
     return _format_display_time(value, "legacy", "%Y-%m-%dT%H:%M")
 
 
+@_routes.template_filter("ai_marks")
+def _ai_marks_filter(value):
+    """把数据库里的 JSON 标记文本转成模板可渲染的标记列表。"""
+    return ai_marks.normalize(value)
+
+
 def _deadline_storage(value):
     """把 datetime-local 中的北京时间写成带 +08:00 的明确时间戳。"""
     if not value:
@@ -5597,6 +5603,14 @@ def _save_grading_result(db, sid, gen, answer_pages=None):
                "report_md='',report_detail='',feedback='',grader='',score='',ai_summary=?, "
                "updated_at=CURRENT_TIMESTAMP WHERE id=?",
                (json.dumps(summary, ensure_ascii=False) if summary else "", sid))
+    # 真实调用 AI 批阅后自动附加模型标记；演示模式没有 model，不写入。
+    model = str(gen.get("model") or "").strip()
+    if model:
+        row = db.execute("SELECT ai_marks FROM submissions WHERE id=?", (sid,)).fetchone()
+        marks, _changed = ai_marks.add(row["ai_marks"] if row else [], model=model,
+                                       source="grade")
+        db.execute("UPDATE submissions SET ai_marks=? WHERE id=?",
+                   (ai_marks.dump(marks), sid))
     db.commit()
 
 
@@ -9983,6 +9997,9 @@ def run_grading(teacher_id, file_name, answer_pdf="", scope="", answer_pages=Non
         max_tokens=_get_max_tokens(teacher_id, "max_tokens_grading"))
     gen["summary"] = _build_summary(gen["questions"], gen.get("weak_points") or [],
                                     gen.get("evaluation", ""), gen.get("errors") or [])
+    if not gen.get("error"):
+        # 真实调用了模型，记录本次批阅所用模型，供页面展示与后续筛选。
+        gen["model"] = model
     return gen
 
 

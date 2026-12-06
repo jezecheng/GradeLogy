@@ -1209,8 +1209,12 @@ def list_papers(db, *, q="", subject="", year=0, exam_type="", page=1, per_page=
         clauses.append("instr(lower(title || char(10) || description), lower(?))>0")
         params.append(word)
     sql = "FROM system_bank_papers" + (" WHERE " + " AND ".join(clauses) if clauses else "")
-    return _paginate(db, sql, params, order="year DESC,created_at DESC,id DESC", page=page, per_page=per_page,
-                     select="id,title,subject,year,exam_type,description,question_count,exam_date,created_at,source_type,workflow_status")
+    result = _paginate(db, sql, params, order="year DESC,created_at DESC,id DESC", page=page, per_page=per_page,
+                       select="id,title,subject,year,exam_type,description,question_count,exam_date,"
+                              "created_at,source_type,workflow_status,ai_marks")
+    for row in result["rows"]:
+        row["ai_marks"] = ai_marks.normalize(row.get("ai_marks"))
+    return result
 
 
 def paper_questions(db, paper_id, *, page=1, per_page=20):

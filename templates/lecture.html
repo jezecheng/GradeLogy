@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ hw.title }}{% endblock %}
 {% block content %}
+{% from "_ai_marks.html" import mark_icons %}
 {% macro difficulty_widget(question_key, question_no) %}
 {% set assessment = difficulty_by_key.get(question_key) %}
 {% set rating = assessment.rating if assessment else none %}
@@ -192,6 +193,7 @@
     <p class="muted small danger-text">上次后台批阅失败：{{ job.error }}</p>
     {% endif %}
     {% if s.grader and not grading_active %}<p class="muted small">批改来源：{{ s.grader }} · 更新于 {{ s.updated_at|localtime }}</p>{% endif %}
+    {% if s.ai_marks|ai_marks %}<p class="muted small ai-mark-row">AI 批改模型 {{ mark_icons(s.ai_marks|ai_marks) }}</p>{% endif %}
     {% if s.feedback and not grading_active %}
     <details class="sub-feedback-toggle">
       <summary class="small" style="cursor:pointer; color:#4a6fa5; margin-top:4px; user-select:none">

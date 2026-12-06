@@ -124,6 +124,9 @@ class ExamWorkspaceTest(unittest.TestCase):
         self.assertIn("Claude Opus 4.5", html)
         self.assertIn("ai-mark-menu", html)
         self.assertIn("claude.svg", html)
+        with self.app.test_request_context():
+            course_url = a.url_for("course_detail", cid=10)
+        self.assertIn("claude.svg", self.client.get(course_url).text)
         post_marks(action="remove", vendor="anthropic", model="Claude Opus 4.5")
         self.assertEqual(json.loads(self.exam()["ai_marks"]), [])
 

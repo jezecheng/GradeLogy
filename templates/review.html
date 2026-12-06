@@ -2,6 +2,7 @@
 {% block title %}人工复核 - {{ sub.display_name }}{% endblock %}
 {% block body_class %}review-workspace{% endblock %}
 {% block content %}
+{% from "_ai_marks.html" import mark_badges %}
 {% set summary = sub.ai_summary|fromjson %}
 {% set job_status = grade_job.status if grade_job else '' %}
 {% set report_build_active = report_operation and report_operation.status in ('queued', 'running') %}
@@ -120,6 +121,9 @@
   <a class="back-button" href="{{ url_for('lecture_detail', hid=hw.id) }}">← 返回 {{ hw.title }}</a>
 </nav>
 <h1>人工复核：{{ sub.display_name }}</h1>
+{% if sub.ai_marks|ai_marks %}
+<p class="ai-mark-row"><span class="muted small">AI 批改模型</span>{{ mark_badges(sub.ai_marks|ai_marks) }}</p>
+{% endif %}
 <p class="muted">
   {{ sub.username }} · {{ hw.title }} · 提交于 {{ sub.created_at|localtime }}
   · <a href="{{ pdf_url }}" target="_blank" data-pdf-toggle>查看原始扫描件{% if pdf_files|length > 1 %}（1/{{ pdf_files|length }}）{% endif %}</a>

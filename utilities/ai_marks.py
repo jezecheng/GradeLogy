@@ -72,7 +72,7 @@ _MODEL_HINTS = (
     ("meta", ("llama",)),
     ("mistral", ("mistral", "mixtral")),
 )
-SOURCE_LABELS = {"manual": "手动标记", "review": "答案核对"}
+SOURCE_LABELS = {"manual": "手动标记", "review": "答案核对", "grade": "作业批改"}
 
 
 def _now():

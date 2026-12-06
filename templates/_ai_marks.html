@@ -1,6 +1,6 @@
 {# AI 厂商/模型校验标记的展示与整卷手动附加下拉。 #}
 {% macro _source_text(mark) -%}
-{{ '手动标记' if mark.source == 'manual' else ('答案核对' if mark.source == 'review' else '标记') }}
+{{ {'manual': '手动标记', 'review': '答案核对', 'grade': '作业批改'}.get(mark.source, '标记') }}
 {%- endmacro %}
 
 {% macro _logo(mark, alt='') -%}

@@ -108,6 +108,33 @@ class AutoGradeFlowTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "待批改")
 
+    def test_auto_grade_records_model_mark_and_demo_does_not(self):
+        payload = self.payload()
+        payload["model"] = "google/gemini-3-pro"
+        with mock.patch.object(a, "get_setting", side_effect=self.setting), \
+                mock.patch.object(a, "run_grading", return_value=payload):
+            self.upload(self.student)
+        with self.app.app_context():
+            db = a.get_db()
+            row = db.execute("SELECT id, ai_marks FROM submissions").fetchone()
+            marks = a.ai_marks.normalize(row["ai_marks"])
+            self.assertEqual(len(marks), 1)
+            self.assertEqual(marks[0]["vendor"], "google")
+            self.assertEqual(marks[0]["model"], "gemini-3-pro")
+            self.assertEqual(marks[0]["source"], "grade")
+            # 演示模式不调用模型，重批不会改动已有标记。
+            a._save_grading_result(db, row["id"], {
+                "questions": [{"no": "1", "verdict": "对", "comment": "演示"}],
+                "summary": {}, "demo": True})
+            again = db.execute("SELECT ai_marks FROM submissions WHERE id=?",
+                               (row["id"],)).fetchone()["ai_marks"]
+            self.assertEqual(a.ai_marks.normalize(again), marks)
+        page = self.teacher.get(self.url("lecture_detail", hid=100)).get_data(as_text=True)
+        self.assertIn("ai-logos/gemini.svg", page)
+        review = self.teacher.get(self.url("submission_review", sid=row["id"])).get_data(
+            as_text=True)
+        self.assertIn("ai-logos/gemini.svg", review)
+
     def test_upload_stays_pending_without_scope(self):
         with self.app.app_context():
             db = a.get_db()

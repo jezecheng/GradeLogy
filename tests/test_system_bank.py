@@ -429,6 +429,8 @@ def test_paper_ai_marks_manual_add_dedupe_and_remove(bank_app, manifest, client_
     assert [mark["model"] for mark in marks] == ["Gemini 3 Pro"]
     html = teacher.get(route_url("system_bank_paper", pid=pid)).get_data(as_text=True)
     assert "Gemini 3 Pro" in html and "ai-mark-menu" in html and "gemini.svg" in html
+    listing = teacher.get(route_url("system_bank")).get_data(as_text=True)
+    assert "Gemini 3 Pro" in listing and "gemini.svg" in listing
     teacher.post(url, data={"_csrf": "regression-token", "action": "remove",
                             "vendor": "google", "model": "Gemini 3 Pro"})
     with bank_app.app_context():

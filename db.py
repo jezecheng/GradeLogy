@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS submissions(
   report_published INTEGER DEFAULT 0,
   review_skipped INTEGER DEFAULT 0,
   prior_attempts INTEGER NOT NULL DEFAULT 0,
+  ai_marks TEXT NOT NULL DEFAULT '[]',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS questions(
@@ -731,6 +732,10 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。
+    sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
+    if "ai_marks" not in sub_cols:
+        con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
     _migrate_bank_pdf_schema(con)
     # 系统题库可编辑后，原始导入摘要与当前版本分开；旧索引与学生收录不重建。
     bank_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_papers)")}

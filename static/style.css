@@ -1716,6 +1716,8 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
   line-height: 1.4; color: #344054; }
 .ai-mark-chip.is-icon { padding: 4px; }
 .ai-mark-logo { width: 14px; height: 14px; flex: none; }
+.bank-paper-marks { margin: 6px 0 0; }
+.exam-table-marks { margin-left: 8px; }
 .ai-mark-text { white-space: nowrap; }
 .ai-mark-remove-form { display: inline; margin: 0; }
 .ai-mark-remove { border: 0; background: transparent; color: #98a2b3; cursor: pointer;
