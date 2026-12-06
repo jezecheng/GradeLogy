@@ -464,8 +464,8 @@ def csrf_token():
     return token
 
 
-# 无需 CSRF 校验的端点：健康检查（只读）、静态资源
-CSRF_EXEMPT = {"healthz", "static"}
+# 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP HTTP 端点
+CSRF_EXEMPT = {"healthz", "static", "mcp_http"}
 
 
 def _ajax_request():
@@ -12379,6 +12379,94 @@ def create_app(config_overrides=None):
     app.jinja_env.globals["ai_status_label"] = AI_STATUS_LABEL.get
     app.jinja_env.globals["ai_usage_text"] = _ai_usage_text
     app.jinja_env.globals["compact_number"] = _compact_number
+
+    # ------------------------------------------------------------------
+    # 临时 MCP HTTP 端点：在现有 7000 端口上暴露 JSON-RPC over HTTP POST
+    # 与 stdio mcp_server.py 共用 assistant 层，不重复实现工具逻辑。
+    # 鉴权：Bearer Token（环境变量 MCP_BEARER_TOKEN），身份：MCP_USER。
+    # ------------------------------------------------------------------
+    _mcp_identity_cache = {}  # {username: (user_id, role)}
+
+    def _mcp_identity():
+        username = os.environ.get("MCP_USER") or os.environ.get("GRADELOGY_USER") or ""
+        if not username:
+            raise RuntimeError("未配置 MCP_USER（老师或管理员账号）")
+        cached = _mcp_identity_cache.get(username)
+        if cached:
+            return cached
+        con = sqlite3.connect(cfg.DB_PATH)
+        try:
+            row = con.execute("SELECT id,role FROM users WHERE username=?",
+                              (username,)).fetchone()
+        finally:
+            con.close()
+        if not row:
+            raise LookupError(f"MCP_USER={username} 账号不存在")
+        if row[1] not in ("teacher", "admin"):
+            raise PermissionError(f"MCP_USER={username} 角色 {row[1]} 无 MCP 权限")
+        _mcp_identity_cache[username] = (row[0], row[1])
+        return row[0], row[1]
+
+    def _mcp_respond(req, user_id, role):
+        method = req.get("method", "")
+        rid = req.get("id")
+        if method == "initialize":
+            return {"protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "gradelogy-http", "version": "0.1.0"}}
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": assistant.tools_for_role(role)}
+        if method == "tools/call":
+            params = req.get("params") or {}
+            text = assistant.call_tool(
+                params.get("name", ""), params.get("arguments") or {},
+                user_id, role=role)
+            return {"content": [{"type": "text", "text": text}], "isError": False}
+        return None  # 通知类请求无响应
+
+    @app.route("/mcp", methods=["POST"])
+    def mcp_http():
+        expected_token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
+        if expected_token:
+            auth = request.headers.get("Authorization", "")
+            if not auth.startswith("Bearer ") or auth[7:].strip() != expected_token:
+                return jsonify(jsonrpc="2.0", id=None,
+                               error={"code": -32001, "message": "未授权"}), 401
+        try:
+            user_id, role = _mcp_identity()
+        except RuntimeError as e:
+            return jsonify(jsonrpc="2.0", id=None,
+                           error={"code": -32002, "message": str(e)}), 503
+
+        payload = request.get_json(silent=True)
+        if payload is None:
+            return jsonify(jsonrpc="2.0", id=None,
+                           error={"code": -32700, "message": "JSON 解析失败"}), 400
+
+        def _handle_one(req):
+            rid = req.get("id") if isinstance(req, dict) else None
+            try:
+                result = _mcp_respond(req, user_id, role)
+            except Exception as e:
+                return {"jsonrpc": "2.0", "id": rid,
+                        "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
+            if result is None:
+                return None  # notification
+            return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+        if isinstance(payload, list):
+            out = [_handle_one(r) for r in payload if isinstance(r, dict)]
+            out = [o for o in out if o is not None]
+            if not out:
+                return ("", 204)
+            return jsonify(out)
+        single = _handle_one(payload)
+        if single is None:
+            return ("", 204)
+        return jsonify(single)
+
     return app
 
 
