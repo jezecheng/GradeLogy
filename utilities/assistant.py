@@ -13,12 +13,15 @@ import os
 import re
 import sqlite3
 from datetime import timedelta
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import config
 from utilities import ai_marks
 from utilities import llm
+from utilities import student_bank as student_bank_tools
+from utilities import student_school_exams as school_exams
 from utilities import system_bank as bank
+from utilities import tags as tag_utils
 from utilities.time_utils import beijing_wall_now, format_beijing_time
 
 DB_PATH = config.DB_PATH
@@ -1123,6 +1126,334 @@ def my_exam_scores(student_id, course=None):
         db.close()
 
 
+# ---------- 学生错题汇总（作业 / 考试 / 错题本） ----------
+def _tags_for_question(tag_map, no):
+    """按题号取讲次标签，兼容「3.」「第3题」「3(1)」等写法。"""
+    key = str(no or "").strip()
+    tags = tag_map.get(key)
+    if tags:
+        return list(tags)
+    m = re.match(r"\s*(?:第\s*)?(\d+)", key)
+    if not m:
+        return []
+    for tag_no, values in tag_map.items():
+        other = re.match(r"\s*(?:第\s*)?(\d+)", str(tag_no or ""))
+        if other and other.group(1) == m.group(1):
+            return list(values)
+    return []
+
+
+def _selected_keys(raw):
+    try:
+        keys = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return set()
+    return {str(key) for key in keys if str(key).strip()}
+
+
+def _tags_in_selection(question, keys):
+    """只取学生勾选小问范围内的知识点；勾选已失效时退回整题。"""
+    valid = {part["key"] for part in bank.walk_parts(question["data"])}
+    keys = {key for key in keys if key in valid}
+    if not keys:
+        return sorted({tag for part in bank.walk_parts(question["data"])
+                       for tag in part.get("tags") or []})
+    covered = student_bank_tools.covered_part_keys(question, keys)
+    return sorted({tag for part in bank.walk_parts(question["data"])
+                   if part["key"] in covered for tag in part.get("tags") or []})
+
+
+def _exam_publication_index(db, exam_id):
+    """最新一份发布给学生的考试试卷：返回 (发布ID, {题目key: 题目})。"""
+    row = db.execute(
+        "SELECT id, questions_json, include_answers, include_solutions "
+        "FROM exam_publications WHERE exam_id=? AND visibility='students' "
+        "ORDER BY id DESC LIMIT 1", (exam_id,)).fetchone()
+    if not row:
+        return None, {}
+    try:
+        parts = school_exams.publication_questions(
+            json.loads(row["questions_json"] or "[]"),
+            include_answers=bool(row["include_answers"]),
+            include_solutions=bool(row["include_solutions"]))
+    except (TypeError, ValueError):
+        return None, {}
+    return row["id"], {part["key"]: part for part in parts}
+
+
+def _wrong_analysis(records, clusters, counts):
+    """基于错题记录生成可解释的简要分析，不推断没有数据支撑的结论。"""
+    if not records:
+        return ["没有找到你的错题记录：可能老师还没发布作业批改、考试成绩还没录入，"
+                "或错题本里还没有勾选题目。"]
+    lines = [f"共 {counts['total']} 道：作业批改 {counts['homework']}、考试批改 "
+             f"{counts['exam']}、自己勾选的错题本 {counts['notebook']}；"
+             f"判错 {counts['wrong']}、半对 {counts['partial']}。"]
+    if counts["unreviewed"]:
+        lines.append(f"其中 {counts['unreviewed']} 道还没标记复习，"
+                     "建议先去错题本按知识点逐题过一遍。")
+    if clusters:
+        top = clusters[0]
+        sources = "、".join(f"{name}{num}道" for name, num in top["sources"].items())
+        lines.append(f"最集中的知识点是「{top['tag']}」，共 {top['count']} 道"
+                     f"（{sources}），优先回看这个知识点的概念和典型题。")
+        cross = next((item for item in clusters[:5]
+                      if len(item["sources"]) >= 2 and item["tag"] != top["tag"]), None)
+        if cross:
+            lines.append(f"「{cross['tag']}」在多个来源反复出现，说明不是单次失误，"
+                         "建议做几道同类题巩固。")
+    if counts["partial"]:
+        lines.append(f"半对 {counts['partial']} 道，通常丢在步骤或细节上；"
+                     "对照答案检查中间过程和书写规范。")
+    if counts["notebook"]:
+        lines.append("错题本收录是你主动勾选的题，平台不判断对错，复习时可结合相似题。")
+    return lines[:6]
+
+
+def my_wrong_questions(student_id, course=None, source="", limit=30):
+    """汇总错题：已发布作业批改、已录入成绩的考试、自己勾选的题库/真题错题本。"""
+    db = _db()
+    try:
+        try:
+            limit = max(5, min(int(limit or 30), 60))
+        except (TypeError, ValueError):
+            limit = 30
+        source = str(source or "").strip().lower()
+        course_id, course_subject = 0, ""
+        if str(course or "").strip():
+            c = _student_course(db, student_id, course)
+            if not c:
+                return {"error": f"没有找到课程「{course}」，可先用 my_courses 查看自己的课程"}
+            course_id, course_subject = c["id"], c.get("subject") or ""
+
+        records = []
+        counts = {"homework": 0, "exam": 0, "notebook": 0}
+
+        # 1) 作业批改：老师已发布、每讲最新一次提交中的错 / 半对
+        if source in ("", "homework"):
+            sql = ("SELECT q.id, q.no, q.verdict, s.created_at AS submitted_at, "
+                   "s.lecture_id, l.title AS lecture_title, l.course_id, c.name AS course_name, "
+                   "CASE WHEN r.status='reviewed' THEN 1 ELSE 0 END AS student_reviewed "
+                   "FROM questions q JOIN submissions s ON s.id=q.submission_id "
+                   "JOIN lectures l ON l.id=s.lecture_id JOIN courses c ON c.id=l.course_id "
+                   "JOIN enrollments en ON en.course_id=l.course_id AND en.student_id=s.student_id "
+                   "LEFT JOIN student_question_reviews r "
+                   "  ON r.question_id=q.id AND r.student_id=s.student_id "
+                   "WHERE s.student_id=? AND q.verdict IN ('错','半对') "
+                   "AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
+                   "  WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id) "
+                   "AND s.report_published=1")
+            params = [student_id]
+            if course_id:
+                sql += " AND l.course_id=?"
+                params.append(course_id)
+            sql += " ORDER BY s.created_at DESC, q.id"
+            tag_maps = {}
+            for row in _rows(db.execute(sql, params)):
+                tag_map = tag_maps.get(row["lecture_id"])
+                if tag_map is None:
+                    tag_map = tag_utils.lecture_tags_by_key(db, row["lecture_id"])
+                    tag_maps[row["lecture_id"]] = tag_map
+                records.append({
+                    "source": "homework", "source_label": "作业批改",
+                    "course": row["course_name"], "material": row["lecture_title"],
+                    "no": str(row["no"]), "verdict": row["verdict"],
+                    "tags": _tags_for_question(tag_map, row["no"]),
+                    "reviewed": bool(row["student_reviewed"]),
+                    "date": str(row["submitted_at"] or "")[:10],
+                    "url": f"/student/lecture/{row['lecture_id']}#question-{row['id']}",
+                    "stem": "",
+                })
+                counts["homework"] += 1
+
+        # 2) 考试批改：成绩已录入（即已发布）的逐题小分与标签
+        if source in ("", "exam"):
+            sql = ("SELECT r.exam_id, r.question_key, r.question_no, r.verdict, r.tag, "
+                   "e.title AS exam_title, e.exam_date, e.course_id, c.name AS course_name "
+                   "FROM exam_tag_results r "
+                   "JOIN exams e ON e.id=r.exam_id AND e.course_id=r.course_id "
+                   "JOIN courses c ON c.id=e.course_id "
+                   "JOIN enrollments en ON en.course_id=e.course_id AND en.student_id=r.student_id "
+                   "JOIN exam_scores s ON s.exam_id=r.exam_id AND s.student_id=r.student_id "
+                   "  AND s.status='recorded' "
+                   "WHERE r.student_id=? AND r.verdict IN ('错','半对')")
+            params = [student_id]
+            if course_id:
+                sql += " AND r.course_id=?"
+                params.append(course_id)
+            sql += " ORDER BY e.exam_date DESC, e.id DESC, r.question_no"
+            grouped = {}
+            for row in _rows(db.execute(sql, params)):
+                key = (row["exam_id"], row["question_key"] or f"no:{row['question_no']}")
+                item = grouped.get(key)
+                if item is None:
+                    item = grouped[key] = {
+                        "exam_id": row["exam_id"], "question_key": row["question_key"],
+                        "no": str(row["question_no"]), "verdict": row["verdict"],
+                        "tags": set(), "course": row["course_name"],
+                        "material": row["exam_title"],
+                        "date": str(row["exam_date"] or "")[:10],
+                    }
+                if row["verdict"] == "错":
+                    item["verdict"] = "错"
+                if str(row["tag"] or "").strip():
+                    item["tags"].add(str(row["tag"]).strip())
+            exam_records = {}
+            for key, item in grouped.items():
+                pid, parts = _exam_publication_index(db, item["exam_id"])
+                part = parts.get(str(item["question_key"])) if parts else None
+                if pid and part:
+                    url = (f"/student/bank/school/papers/{pid}/question"
+                           f"?key={quote(str(part['key']), safe='')}")
+                    stem = _cut(part.get("stem", ""), 80)
+                else:
+                    # 没有发布给学生的试卷时，退到首页考试成绩区
+                    url, stem = "/student#exam-scores", ""
+                record = {
+                    "source": "exam", "source_label": "考试批改",
+                    "course": item["course"], "material": item["material"],
+                    "no": item["no"], "verdict": item["verdict"],
+                    "tags": sorted(item["tags"]), "reviewed": None,
+                    "date": item["date"], "url": url, "stem": stem,
+                }
+                records.append(record)
+                exam_records[key] = record
+                counts["exam"] += 1
+        else:
+            exam_records = {}
+
+        # 3) 自己勾选的错题本：系统题库 + 校内考试真题；与考试小分重复时合并
+        if source in ("", "notebook"):
+            sql = ("SELECT b.*, p.title AS paper_title, p.subject, "
+                   "r.selected_parts, r.status AS review_status, r.created_at AS saved_at "
+                   "FROM student_bank_question_reviews r "
+                   "JOIN system_bank_questions b ON b.id=r.question_id "
+                   "JOIN system_bank_papers p ON p.id=b.paper_id "
+                   "WHERE r.student_id=?")
+            params = [student_id]
+            if course_subject:
+                sql += " AND p.subject=?"
+                params.append(course_subject)
+            sql += " ORDER BY r.created_at DESC, r.id DESC"
+            for row in _rows(db.execute(sql, params)):
+                question = bank._question_view(row)
+                records.append({
+                    "source": "notebook_bank", "source_label": "题库错题本",
+                    "course": row["subject"], "material": row["paper_title"],
+                    "no": str(row["question_no"]), "verdict": "",
+                    "tags": _tags_in_selection(question, _selected_keys(row["selected_parts"])),
+                    "reviewed": row["review_status"] in ("reviewed", "mastered"),
+                    "date": str(row["saved_at"] or "")[:10],
+                    "url": f"/student/bank/questions/{row['id']}",
+                    "stem": _cut(row["stem"], 80),
+                })
+                counts["notebook"] += 1
+
+            sql = ("SELECT r.exam_id, r.publication_id, r.source_key, r.selected_parts, "
+                   "r.status AS review_status, r.created_at AS saved_at, "
+                   "p.questions_json, p.include_answers, p.include_solutions, "
+                   "e.title AS exam_title, e.exam_date, e.course_id, c.name AS course_name "
+                   "FROM student_exam_question_reviews r "
+                   "JOIN exam_publications p ON p.id=r.publication_id "
+                   "  AND p.visibility='students' "
+                   "JOIN exams e ON e.id=r.exam_id AND e.id=p.exam_id "
+                   "JOIN courses c ON c.id=e.course_id "
+                   "JOIN enrollments en ON en.course_id=e.course_id "
+                   "  AND en.student_id=r.student_id "
+                   "WHERE r.student_id=?")
+            params = [student_id]
+            if course_id:
+                sql += " AND e.course_id=?"
+                params.append(course_id)
+            sql += " ORDER BY r.created_at DESC, r.id DESC"
+            part_cache = {}
+            for row in _rows(db.execute(sql, params)):
+                pid = row["publication_id"]
+                parts = part_cache.get(pid)
+                if parts is None:
+                    try:
+                        parts = {part["key"]: part for part in school_exams.publication_questions(
+                            json.loads(row["questions_json"] or "[]"),
+                            include_answers=bool(row["include_answers"]),
+                            include_solutions=bool(row["include_solutions"]))}
+                    except (TypeError, ValueError):
+                        parts = {}
+                    part_cache[pid] = parts
+                part = parts.get(row["source_key"])
+                if not part:
+                    continue
+                question = {"data": part}
+                tags = _tags_in_selection(question, _selected_keys(row["selected_parts"]))
+                reviewed = row["review_status"] in ("reviewed", "mastered")
+                dup_key = (row["exam_id"], row["source_key"])
+                if dup_key in exam_records:
+                    existing = exam_records[dup_key]
+                    existing["tags"] = sorted(set(existing["tags"]) | set(tags))
+                    existing["sources"] = ["考试批改", "错题本收录"]
+                    if reviewed:
+                        existing["reviewed"] = True
+                    continue
+                records.append({
+                    "source": "notebook_school", "source_label": "真题错题本",
+                    "course": row["course_name"], "material": row["exam_title"],
+                    "no": part.get("source_no") or part.get("no") or "",
+                    "verdict": "", "tags": tags, "reviewed": reviewed,
+                    "date": str(row["saved_at"] or "")[:10],
+                    "url": (f"/student/bank/school/papers/{pid}/question"
+                            f"?key={quote(str(part['key']), safe='')}"),
+                    "stem": _cut(part.get("stem", ""), 80),
+                })
+                counts["notebook"] += 1
+
+        for record in records:
+            record.setdefault("sources", [record["source_label"]])
+
+        records.sort(key=lambda item: item["date"] or "", reverse=True)
+        summary = {
+            "total": len(records),
+            "homework": counts["homework"],
+            "exam": counts["exam"],
+            "notebook": counts["notebook"],
+            "wrong": sum(1 for item in records if item["verdict"] == "错"),
+            "partial": sum(1 for item in records if item["verdict"] == "半对"),
+            "unreviewed": sum(1 for item in records if item["reviewed"] is False),
+        }
+
+        cluster_map = {}
+        for index, record in enumerate(records):
+            for tag in record["tags"]:
+                cluster = cluster_map.setdefault(tag, {
+                    "tag": tag, "count": 0, "wrong": 0, "partial": 0,
+                    "sources": {}, "question_ids": []})
+                cluster["count"] += 1
+                if record["verdict"] == "错":
+                    cluster["wrong"] += 1
+                elif record["verdict"] == "半对":
+                    cluster["partial"] += 1
+                # 同一题在考试小分和错题本重复出现时只按主来源计一次，避免聚类数量虚高
+                name = record["source_label"]
+                cluster["sources"][name] = cluster["sources"].get(name, 0) + 1
+                cluster["question_ids"].append(index)
+        clusters = sorted(cluster_map.values(),
+                          key=lambda item: (item["count"], item["wrong"]), reverse=True)[:10]
+        for cluster in clusters:
+            cluster["examples"] = [
+                {"no": records[index]["no"], "material": records[index]["material"],
+                 "url": records[index]["url"]}
+                for index in cluster["question_ids"][:3]]
+            cluster.pop("question_ids", None)
+
+        return {
+            "summary": summary,
+            "clusters": clusters,
+            "questions": records[:limit],
+            "truncated": max(0, len(records) - limit),
+            "analysis": _wrong_analysis(records, clusters, summary),
+        }
+    finally:
+        db.close()
+
+
 # ---------- 管理员工具 ----------
 def admin_overview():
     """系统整体情况：用户、课程、作业、提交与批改进度。"""
@@ -1519,6 +1850,13 @@ STUDENT_TOOLS = [
           ["course"]),
      _spec("my_exam_scores", "查看自己的考试状态、成绩、满分与老师评语；区分待录入、缺考和已录入。",
           {"course": {"type": "string", "description": "课程名称或 ID，可省略"}}, []),
+    _spec("my_wrong_questions", "汇总自己的错题：已发布作业批改、已录入成绩的考试、自己勾选的题库/真题错题本。"
+                                "返回每道题的定位链接、知识点聚类和简要分析；回答「我的错题」「错题分析」"
+                                "「薄弱点」时优先调用。",
+          {"course": {"type": "string", "description": "课程名称或 ID，可省略"},
+           "source": {"type": "string", "description": "可选：homework 作业批改 / exam 考试批改 / notebook 自己勾选的错题本"},
+           "limit": {"type": "integer", "description": "最多返回的错题条数，默认 30，最大 60"}},
+          []),
 ]
 
 ADMIN_TOOLS = [
@@ -1681,6 +2019,9 @@ def _call_student_tool(name, args, student_id):
             out = my_report(student_id, args.get("course", ""), args.get("lecture"))
         elif name == "my_exam_scores":
             out = my_exam_scores(student_id, args.get("course") or None)
+        elif name == "my_wrong_questions":
+            out = my_wrong_questions(student_id, args.get("course") or None,
+                                     args.get("source") or "", args.get("limit") or 30)
         else:
             out = {"error": f"未知工具 {name}"}
     except Exception as e:
@@ -1778,11 +2119,14 @@ STUDENT_SYSTEM_PROMPT = (
     "绝不能提供其他学生的成绩、批改或名单。\n"
     "规则：\n"
     "1. 问「我还有什么作业没交」「我的批改结果」「成绩」时先调用 my_pending / "
-    "my_lectures / my_report / my_exam_scores，不要凭空猜测。\n"
+    "my_lectures / my_report / my_exam_scores，不要凭空猜测。"
+    "问「我的错题」「错题分析」「薄弱点」时先调用 my_wrong_questions：错题来源包括已发布作业批改、"
+    "已录入成绩的考试、自己勾选的题库/真题错题本。\n"
     "2. 问「怎么交作业」「怎么看批改」等操作问题时先调用 ask_help，再按学生手册回答；"
     "不要把老师的内部复核状态说成学生已经可见。\n"
     "3. 老师未发布批改结果时，明确说「老师还没有发布」，不要编造分数或逐题结论。\n"
-    "4. 回答控制在 200 字以内，用短句和列表；不要输出 JSON。"
+    "4. 回答错题分析时，按知识点聚类给结论，并附上具体题目的链接（url），不要只报数字或泛泛而谈。\n"
+    "5. 回答控制在 200 字以内，用短句和列表；不要输出 JSON。"
 )
 
 ADMIN_SYSTEM_PROMPT = (

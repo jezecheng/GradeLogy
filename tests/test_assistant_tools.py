@@ -397,6 +397,61 @@ class AssistantToolsTest(unittest.TestCase):
     def test_student_cannot_read_other_course(self):
         self.assertIn("error", assistant.my_lectures(2, "别的课"))
         self.assertIn("error", assistant.my_report(2, "别的课"))
+        self.assertIn("error", assistant.my_wrong_questions(2, "别的课"))
+
+    def test_student_wrong_questions_cover_homework_exam_and_notebooks(self):
+        with sqlite3.connect(assistant.DB_PATH) as con:
+            con.execute("INSERT INTO question_tags(lecture_id,question_key,question_no,tag)"
+                        " VALUES(20,'k2','2','行列式')")
+            con.execute(
+                "INSERT INTO exam_publications(id,exam_id,teacher_id,md_content,html_content,"
+                "content_hash,visibility,include_answers,include_solutions,questions_json)"
+                " VALUES(80,40,1,'# 期中','<h1>期中</h1>','hash','students',1,1,?)",
+                (json.dumps([{"key": "q1", "no": "1", "stem": "求三阶行列式的值",
+                              "tags": ["行列式"]}], ensure_ascii=False),))
+            con.executemany(
+                "INSERT INTO exam_tag_results(exam_id,student_id,course_id,question_no,"
+                "question_key,tag,verdict) VALUES(?,?,?,?,?,?,?)",
+                [(40, 2, 10, "1", "q1", "行列式", "错"),
+                 (40, 2, 10, "1", "q1", "矩阵", "半对")])
+            con.execute(
+                "INSERT INTO student_exam_question_reviews(student_id,exam_id,publication_id,"
+                "source_key,status) VALUES(2,40,80,'q1','reviewed')")
+            con.execute(
+                "INSERT INTO student_bank_question_reviews(student_id,question_id,status,"
+                "selected_parts) VALUES(2,70,'open',?)", (json.dumps(["q1.1"]),))
+
+        out = assistant.my_wrong_questions(2)
+        summary = out["summary"]
+        self.assertEqual((summary["total"], summary["homework"], summary["exam"],
+                          summary["notebook"]), (3, 1, 1, 1))
+        self.assertEqual((summary["wrong"], summary["partial"], summary["unreviewed"]),
+                         (2, 0, 2))
+
+        by_source = {}
+        for item in out["questions"]:
+            by_source.setdefault(item["source"], []).append(item)
+        self.assertTrue(by_source["homework"][0]["url"].startswith(
+            "/student/lecture/20#question-"))
+        exam = by_source["exam"][0]
+        # 考试小分与校内错题本收录指向同一题：合并为一条，标签取并集
+        self.assertEqual(exam["url"], "/student/bank/school/papers/80/question?key=q1")
+        self.assertEqual(exam["sources"], ["考试批改", "错题本收录"])
+        self.assertEqual(sorted(exam["tags"]), ["矩阵", "行列式"])
+        self.assertTrue(exam["reviewed"])
+        notebook = by_source["notebook_bank"][0]
+        self.assertEqual(notebook["url"], "/student/bank/questions/70")
+        self.assertEqual(notebook["tags"], ["氧化还原"])
+
+        clusters = {item["tag"]: item for item in out["clusters"]}
+        self.assertEqual(clusters["行列式"]["count"], 2)
+        self.assertEqual(clusters["行列式"]["sources"], {"作业批改": 1, "考试批改": 1})
+        self.assertTrue(out["analysis"])
+
+        only_notebook = assistant.my_wrong_questions(2, source="notebook")
+        self.assertEqual(only_notebook["summary"]["total"], 2)
+        self.assertEqual({item["source"] for item in only_notebook["questions"]},
+                         {"notebook_bank", "notebook_school"})
 
     def test_role_tools_are_scoped(self):
         student_names = {t["name"] for t in assistant.tools_for_role("student")}
