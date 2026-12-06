@@ -26,7 +26,8 @@ class AssistantToolsTest(unittest.TestCase):
             [(1, "teacher1", "x", "张老师", "teacher"),
              (2, "stu1", "x", "李一", "student"),
              (3, "stu2", "x", "王二", "student"),
-             (4, "teacher2", "x", "别的老师", "teacher")])
+             (4, "teacher2", "x", "别的老师", "teacher"),
+             (5, "admin1", "x", "管理员", "admin")])
         con.executemany("INSERT INTO courses(id,name,teacher_id) VALUES(?,?,?)",
                         [(10, "线性代数", 1), (11, "别的课", 4)])
         con.executemany("INSERT INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
@@ -62,6 +63,43 @@ class AssistantToolsTest(unittest.TestCase):
              (52, 4, "grade", "别人的提示词", "不该看到", 0)])
         con.execute("INSERT INTO lesson_plans(course_id,title,content)"
                     " VALUES(10,'第一讲课案','行列式定义与性质')")
+        con.executemany(
+            "INSERT INTO system_bank_papers(id,title,subject,year,exam_type,description,"
+            "exam_date,full_score,question_count,source_type,storage_key,assets_json,"
+            "package_name,package_sha256,content_hash,imported_by)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(60, "2026 静安化学一模", "化学", 2026, "一模", "合成卷 A", "2026-01-10", 100,
+              2, "zip", "paper_a", '[{"name":"exam.pdf","kind":"exam_pdf","sha256":"abc"}]',
+              "a.zip", "a" * 64, "b" * 64, 1),
+             (61, "2026 浦东化学二模", "化学", 2026, "二模", "合成卷 B", "2026-04-10", 100,
+              1, "zip", "paper_b", "[]", "b.zip", "c" * 64, "d" * 64, 1)])
+        con.executemany(
+            "INSERT INTO system_bank_questions(id,paper_id,source_key,ordinal,question_no,"
+            "stem,answer,question_json,difficulty,difficulty_source,search_text)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            [(70, 60, "q1", 1, "1", "配平氧化还原反应。", "2Fe3+ + 2I- = 2Fe2+ + I2",
+              json.dumps({"key": "q1", "no": "1", "stem": "配平氧化还原反应。",
+                          "answer": "2Fe3+ + 2I- = 2Fe2+ + I2",
+                          "solution": "按化合价升降配平。", "tags": ["氧化还原"],
+                          "difficulty": 3,
+                          "subquestions": [{"key": "q1.1", "no": "(1)", "stem": "标出化合价。",
+                                            "answer": "Fe:+3", "tags": ["氧化还原"]}]},
+                         ensure_ascii=False),
+              3, "package", "配平 氧化还原 化合价"),
+             (71, 60, "q2", 2, "2", "判断化学平衡移动方向。", "向右移动",
+              json.dumps({"key": "q2", "no": "2", "stem": "判断化学平衡移动方向。",
+                          "answer": "向右移动", "tags": ["化学平衡"], "difficulty": 3},
+                         ensure_ascii=False),
+              3, "package", "化学平衡 移动方向"),
+             (72, 61, "q1", 1, "1", "氧化还原反应中电子转移数目。", "2 mol",
+              json.dumps({"key": "q1", "no": "1", "stem": "氧化还原反应中电子转移数目。",
+                          "answer": "2 mol", "tags": ["氧化还原"], "difficulty": 4},
+                         ensure_ascii=False),
+              4, "package", "氧化还原 电子转移")])
+        con.executemany(
+            "INSERT INTO system_bank_question_tags(question_id,part_key,tag,category)"
+            " VALUES(?,?,?,?)",
+            [(70, "q1", "氧化还原", "化学"), (72, "q1", "氧化还原", "化学")])
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         con.execute("INSERT INTO ai_operations(teacher_id,operation_type,submission_id,"
                     "status,started_at) VALUES(1,'grade',31,'running',?)", (now,))
@@ -341,14 +379,62 @@ class AssistantToolsTest(unittest.TestCase):
         student_names = {t["name"] for t in assistant.tools_for_role("student")}
         self.assertIn("my_report", student_names)
         self.assertNotIn("list_courses", student_names)
+        self.assertNotIn("get_bank_question", student_names)
         admin_names = {t["name"] for t in assistant.tools_for_role("admin")}
         self.assertIn("admin_overview", admin_names)
+        self.assertIn("get_bank_question", admin_names)
         self.assertNotIn("student_report", admin_names)
+        self.assertIn("get_bank_question",
+                      {t["name"] for t in assistant.tools_for_role("teacher")})
+
+    def test_bank_tools_read_papers_questions_and_search(self):
+        overview = assistant.bank_overview()
+        self.assertEqual(overview["stats"], {"papers": 2, "subjects": 1, "questions": 3})
+        self.assertEqual(overview["tree"][0]["name"], "化学")
+
+        listed = assistant.list_bank_papers(subject="化学", year=2026)
+        self.assertEqual(listed["total"], 2)
+        self.assertEqual(listed["rows"][0]["title"], "2026 浦东化学二模")
+
+        paper = assistant.get_bank_paper("静安", per_page=1)
+        self.assertEqual(paper["id"], 60)
+        self.assertEqual(paper["questions_total"], 2)
+        self.assertEqual(paper["questions"][0]["index_code"], "SBQ-000070")
+        self.assertEqual(paper["questions"][0]["part_count"], 2)
+        self.assertTrue(paper["questions"][0]["has_solution"])
+        self.assertEqual(paper["assets"][0]["name"], "exam.pdf")
+
+        question = assistant.get_bank_question("SBQ-000070")
+        self.assertEqual(question["paper"]["id"], 60)
+        self.assertEqual(question["data"]["subquestions"][0]["answer"], "Fe:+3")
+        self.assertEqual(question["tag_details"],
+                         [{"part_key": "q1", "tag": "氧化还原", "category": "化学"}])
+        self.assertEqual([item["id"] for item in question["related"]], [72])
+        self.assertTrue(question["related"][0]["reasons"])
+
+        found = assistant.search_bank_questions(tags="氧化还原")
+        self.assertEqual(found["total"], 2)
+        precise = assistant.search_bank_questions(
+            keyword="配平", difficulty_min=3, difficulty_max=3)
+        self.assertEqual([row["id"] for row in precise["rows"]], [70])
+
+        text = assistant.call_tool("bank_overview", {}, 5, "admin")
+        self.assertEqual(json.loads(text)["stats"]["papers"], 2)
+
+    def test_bank_tool_errors_are_reported_without_raising(self):
+        missing = json.loads(assistant.call_tool(
+            "get_bank_paper", {"paper": 9999}, 1, "teacher"))
+        self.assertIn("error", missing)
+        bad_id = json.loads(assistant.call_tool(
+            "get_bank_question", {"question": "not-an-id"}, 1, "teacher"))
+        self.assertIn("error", bad_id)
+        denied = json.loads(assistant.call_tool("bank_overview", {}, 2, "student"))
+        self.assertIn("error", denied)
 
     def test_admin_tools(self):
         overview = assistant.admin_overview()
         self.assertEqual(overview["counts"]["courses"], 2)
-        self.assertEqual(overview["counts"]["users"], 4)
+        self.assertEqual(overview["counts"]["users"], 5)
         self.assertEqual(len(assistant.admin_list_users(role="teacher")["users"]), 2)
         courses = {c["name"]: c for c in assistant.admin_list_courses()["courses"]}
         self.assertEqual(courses["线性代数"]["students"], 2)

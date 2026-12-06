@@ -19,7 +19,7 @@ AI 批改是入口，GradeLogy 更重要的价值是把批改结果变成可追�
 | **学科知识图谱** | 教材 / 考纲 / 讲义自动沉淀为概念与前置关系；所有教师可浏览并关联到有权限的课程，图谱编辑仍按协作权限控制。支持防环、体检、治理建议和运营指标。内置 11 学科 K12 知识图谱（[cn-math-taxonomy](#第三方知识图谱集成)）。 |
 | **根因分析底座** | 知识点标签的横向 / 纵向分析与图谱前置关系结合，目标是从「这题错了」走到「哪个前置概念没掌握」。 |
 | **全角色数字助手** | 管理员、老师、学生有各自的只读助手与工具；老师课程数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制（默认开启全局访问，生产隔离部署应设为 `0`）。 |
-| **MCP 只读工具集** | 内置 17 个教师 MCP 工具，可查询课程、讲次、成绩、批阅状态、AI 用量和操作手册；服务用固定教师账号启动，不含写操作。 |
+| **MCP 只读工具集** | 内置 17 个教师工具、5 个系统题库工具和管理员工具，可查询课程、讲次、成绩、批阅状态、AI 用量、操作手册、试卷与试题；服务用固定教师或管理员账号启动，不含写操作。 |
 | **可运维的单体** | 每日自动备份、整站导出恢复、一致性检查、日志轮转、Docker 部署，数据与附件同源迁移。 |
 
 知识图谱的设计取舍、当前进度与后续路线见 [知识图谱模块说明](docs/knowledge_graph.md)。代码与数据流见[架构说明](docs/architecture.md)，部署参数见[配置参考](docs/configuration.md)，完整验证见[测试指南](docs/testing.md)。
@@ -75,7 +75,7 @@ sh run-local.sh
 - **知识点标签与薄弱点分析**：保存作业范围不会调用 AI 或自动生成标签；教师可单独生成/编辑标签。完成批阅后可按标签做横向分析（同一讲全班共性问题）与纵向分析（同一学生跨讲次反复出错的知识点）。两类分析均有系统默认提示词，可复制 / 编辑，并在课程页按课程选择
 - **学科知识图谱**：上传教材、考纲或讲义，由 AI 增量抽取概念和关系；支持分层可视化、出处追踪、防环、体检、分类及协作权限。回滚须通过状态校验，避免覆盖后续成果。详见 [知识图谱模块说明](docs/knowledge_graph.md)。
 - **Digital Assistant 数字助手**：管理员、教师、学生登录后都有角色对应的助手，可用自然语言查询各自可见的数据并检索本角色正式手册；历史维护记录、设计草案和其他角色手册不参与操作步骤检索。数据查询按角色和归属过滤，只读；助手对话不进入 AI 用量、模型请求或应用访问日志。
-- **MCP 服务目录**：内置 `mcp_server.py`（stdio），可向 Trae、Claude Desktop、Cursor 等 MCP 客户端开放 `ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope` 17 个只读工具；仅允许教师账号，不提供写操作。`GRADELOGY_TEACHER` 固定该 MCP 进程的教师身份；`TEMPORARY_GLOBAL_TEACHER_ACCESS` 默认为开启，设为 `0` 后按课程成员关系过滤。接入前请评估学生成绩等数据是否可提供给该 MCP 客户端
+- **MCP 服务目录**：内置 `mcp_server.py`（stdio），可向 Trae、Claude Desktop、Cursor 等 MCP 客户端开放只读工具。教师工具含 `ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`；系统题库工具含 `bank_overview`、`list_bank_papers`、`get_bank_paper`、`get_bank_question`、`search_bank_questions`，便于外部 AI 校验试卷和试题并形成报告。仅允许教师或管理员账号，不提供写操作。`GRADELOGY_USER` 固定该 MCP 进程的身份（兼容旧的 `GRADELOGY_TEACHER`）；`TEMPORARY_GLOBAL_TEACHER_ACCESS` 默认为开启，设为 `0` 后教师按课程成员关系过滤。接入前请评估学生成绩等数据是否可提供给该 MCP 客户端
 - **人工复核与报告发布**：复核页逐题自动保存，也可按题批量复核；完成后生成报告。报告页单份发布或讲次页批量发布统一公开报告、逐题结果和错题/薄弱点；复核本身不公开，重新批阅先隐藏旧结果
 - **学习可视化与复习**：课程雷达/趋势、讲次迷你图谱、图谱热力图、最多 5 项前置复习建议、私人文字/图片订正与错题打印；图表统计口径和权限限制见手册及审计
 - **试卷与图谱迁移**：考试资料 ZIP 1.1 默认保留请求次数、模型与 Token 履历，可选原始 AI 请求/响应；导入履历单独展示、不重复计入本地消费，兼容旧包。另有试卷 Markdown/HTML/PNG 与发布快照；图谱迁移支持资料、治理历史和用量。均不能替代整站备份，见[考试包格式](docs/exam-package.md)

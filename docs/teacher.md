@@ -810,7 +810,7 @@ ETA 规则：
       "command": "/绝对路径/.venv/bin/python",
       "args": ["/绝对路径/mcp_server.py"],
       "env": {
-        "GRADELOGY_TEACHER": "teacher1",
+        "GRADELOGY_USER": "teacher1",
         "DATA_DIR": "/绝对路径/数据目录",
         "TEMPORARY_GLOBAL_TEACHER_ACCESS": "1"
       }
@@ -819,15 +819,16 @@ ETA 规则：
 }
 ```
 
-- 工具与页面助手完全相同：`ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`
+- 工具与页面助手相同：`ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`
+- 系统题库只读工具：`bank_overview`（题库概况）、`list_bank_papers`（按科目/年份/考试类型/关键词列试卷）、`get_bank_paper`（试卷元数据、附件清单与分页题目清单）、`get_bank_question`（母题全文、小问、答案、解法、标签分类、难度与相似题）、`search_bank_questions`（按关键词/标签/难度/分类检索）。外部 AI 可用这些工具校验试卷与试题并形成报告，不会调用模型或产生 AI 费用
 - 其中 `ask_help` 是教师手册检索入口：问操作或前置条件时应先调用它。结果明确要求按「必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态」回答，并区分手动/自动批阅、复核/报告/发布；资料未说明的条件不得推测。检索源为教师流程表、老师手册和知识图谱说明，不包含历史审阅记录
 - 更新并拉取代码后，需让 MCP 进程指向新版仓库，并在 WorkBuddy/其他 MCP 客户端中重载或重启该服务器，使新版工具描述重新初始化；`ask_help` 随调用读取本地正式手册
-- 只对老师账号开放：`GRADELOGY_TEACHER` 填的不是老师账号时，进程直接退出
-- 一个 MCP 进程固定使用一个 `GRADELOGY_TEACHER` 身份；不是每个 WorkBuddy 用户单独授权，勿把共享 MCP 服务误当成用户级鉴权
+- 只对老师和管理员账号开放：`GRADELOGY_USER` 填的不是 teacher / admin 时，进程直接退出。旧的 `GRADELOGY_TEACHER` 仍可作为变量名使用
+- 一个 MCP 进程固定使用一个 `GRADELOGY_USER` 身份；不是每个 WorkBuddy 用户单独授权，勿把共享 MCP 服务误当成用户级鉴权
 - 只读，不含任何写操作；数据库路径默认取 `DATA_DIR/data.sqlite`，可用 `DB_PATH` 覆盖
 - 必须指向已经初始化的实际数据目录；`run-local.sh` 默认用 `data/local/`，而不是仓库根目录。MCP 不会代替应用建库/迁移
-- 启动只检查账号存在及 teacher 角色，当前不核验密码/active，也不持续检查账号启停。停用或回收老师时，应同时停止/撤销相应 MCP 进程与客户端访问，不能只依赖网页停用
-- MCP 教师数据范围同样受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制，默认开启全局访问；设置为 `0` 后按课程成员关系过滤。连接含学生成绩和作业信息的数据前应先确认客户端、账户及部署环境的访问边界
+- 启动只检查账号存在及 teacher / admin 角色，当前不核验密码/active，也不持续检查账号启停。停用或回收账号时，应同时停止/撤销相应 MCP 进程与客户端访问，不能只依赖网页停用
+- MCP 教师工具的数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制，默认开启全局访问；设置为 `0` 后按课程成员关系过滤。系统题库工具只读全局题库，不受该开关影响。连接含学生成绩和作业信息的数据前应先确认客户端、账户及部署环境的访问边界
 
 ## 常见问题
 

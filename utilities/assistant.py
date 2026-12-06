@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import config
 from utilities import llm
+from utilities import system_bank as bank
 from utilities.time_utils import beijing_wall_now, format_beijing_time
 
 DB_PATH = config.DB_PATH
@@ -1239,6 +1240,160 @@ def admin_ai_usage(days=7):
         db.close()
 
 
+# ---------- 系统题库只读查询（供外部 AI 校验、形成报告） ----------
+def _bank_year(value):
+    if value in (None, "", 0):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError("年份必须是四位数字") from None
+
+
+def _bank_paper_row(db, value):
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ValueError("请提供试卷 ID 或标题")
+    if text.isdigit():
+        paper = bank.get_paper(db, int(text))
+    else:
+        row = db.execute(
+            "SELECT * FROM system_bank_papers WHERE instr(lower(title), lower(?))>0 "
+            "ORDER BY year DESC,id DESC LIMIT 1", (text,)).fetchone()
+        paper = dict(row) if row else None
+    if paper is None:
+        raise LookupError(f"未找到试卷：{text}")
+    return paper
+
+
+def _bank_question_id(value):
+    text = str(value if value is not None else "").strip()
+    match = re.fullmatch(r"(?:SBQ-)?(\d+)", text, re.IGNORECASE)
+    if not match:
+        raise ValueError("题目 ID 需要是数字或 SBQ-000123 形式")
+    return int(match.group(1))
+
+
+def _bank_question_summary(item):
+    parts = list(bank.walk_parts(item.get("data") or {}))
+    summary = {
+        "id": item["id"],
+        "index_code": item["index_code"],
+        "question_no": item["question_no"],
+        "stem": item["stem"],
+        "answer": item["answer"],
+        "difficulty": item["difficulty"],
+        "difficulty_source": item["difficulty_source"],
+        "tags": item["tags"],
+        "part_count": len(parts),
+        "image_count": sum(len(part.get("stem_images") or []) + len(part.get("answer_images") or [])
+                           for part in parts),
+        "has_solution": any((part.get("solution") or "").strip() for part in parts),
+    }
+    for key in ("paper_id", "paper_title", "subject", "year", "exam_type"):
+        if key in item:
+            summary[key] = item[key]
+    return summary
+
+
+def bank_overview():
+    db = _db()
+    try:
+        return {"stats": bank.stats(db), "tree": bank.tree(db)}
+    finally:
+        db.close()
+
+
+def list_bank_papers(keyword="", subject="", year=None, exam_type="", page=1, per_page=20):
+    db = _db()
+    try:
+        result = bank.list_papers(db, q=keyword or "", subject=subject or "",
+                                  year=_bank_year(year), exam_type=exam_type or "",
+                                  page=page or 1, per_page=per_page or 20)
+        result["filters"] = {"keyword": keyword or "", "subject": subject or "",
+                             "year": _bank_year(year), "exam_type": exam_type or ""}
+        return result
+    finally:
+        db.close()
+
+
+def get_bank_paper(paper, include_questions=True, page=1, per_page=50):
+    db = _db()
+    try:
+        row = _bank_paper_row(db, paper)
+        out = {key: row[key] for key in (
+            "id", "title", "subject", "year", "exam_type", "description", "exam_date",
+            "full_score", "question_count", "source_type", "workflow_status",
+            "created_at", "updated_at")}
+        try:
+            assets = json.loads(row.get("assets_json") or "[]")
+        except (TypeError, ValueError):
+            assets = []
+        out["assets"] = [{"name": asset.get("name", ""), "kind": asset.get("kind", ""),
+                          "sha256": asset.get("sha256", "")}
+                         for asset in assets if isinstance(asset, dict)]
+        if include_questions:
+            result = bank.paper_questions(db, row["id"], page=page or 1,
+                                          per_page=per_page or 50)
+            out["questions"] = [_bank_question_summary(item) for item in result["rows"]]
+            out["questions_total"] = result["total"]
+            out["questions_page"] = result["page"]
+            out["questions_pages"] = result["pages"]
+        return out
+    finally:
+        db.close()
+
+
+def get_bank_question(question, include_related=True):
+    db = _db()
+    try:
+        qid = _bank_question_id(question)
+        item = bank.get_question(db, qid)
+        if item is None:
+            raise LookupError(f"未找到题目：{question}")
+        out = _bank_question_summary(item)
+        out["data"] = item["data"]
+        out["tag_details"] = [dict(row) for row in db.execute(
+            "SELECT part_key,tag,category FROM system_bank_question_tags "
+            "WHERE question_id=? ORDER BY part_key,tag", (qid,))]
+        paper = bank.get_paper(db, item["paper_id"])
+        if paper:
+            out["paper"] = {key: paper[key] for key in (
+                "id", "title", "subject", "year", "exam_type", "exam_date",
+                "full_score", "source_type")}
+        if include_related:
+            out["related"] = bank.related_questions(db, item, limit=5)
+        return out
+    finally:
+        db.close()
+
+
+def search_bank_questions(keyword="", tags=None, difficulty_min=None, difficulty_max=None,
+                          subject="", year=None, exam_type="", page=1, per_page=20):
+    db = _db()
+    try:
+        if tags is None:
+            tag_values = []
+        elif isinstance(tags, str):
+            tag_values = [tag for tag in re.split(r"[,，、\s]+", tags) if tag]
+        else:
+            tag_values = list(tags)
+        result = bank.search_questions(
+            db, q=keyword or "", tags=tag_values,
+            difficulty_min=difficulty_min, difficulty_max=difficulty_max,
+            subject=subject or "", year=_bank_year(year), exam_type=exam_type or "",
+            page=page or 1, per_page=per_page or 20)
+        result["rows"] = [_bank_question_summary(item) for item in result["rows"]]
+        result["filters"] = {"keyword": keyword or "", "tags": tag_values,
+                             "difficulty_min": difficulty_min,
+                             "difficulty_max": difficulty_max,
+                             "subject": subject or "", "year": _bank_year(year),
+                             "exam_type": exam_type or ""}
+        return result
+    finally:
+        db.close()
+
+
 # ---------- 工具注册表 ----------
 def _spec(name, desc, props, required):
     return {"name": name, "description": desc,
@@ -1353,6 +1508,47 @@ ADMIN_TOOLS = [
           {"days": {"type": "integer", "description": "统计最近多少天，默认 7，最大 90"}}, []),
 ]
 
+BANK_TOOLS = [
+    _spec("bank_overview", "系统题库只读概况：试卷数、题目数、科目/年份/考试类型分布。"
+                           "外部 AI 校验题库前可先调用它了解数据规模。",
+          {}, []),
+    _spec("list_bank_papers", "按科目、年份、考试类型或标题关键词列出系统题库试卷（只读，分页）。",
+          {"keyword": {"type": "string", "description": "标题或描述关键词，可省略"},
+           "subject": {"type": "string", "description": "科目，如「化学」，可省略"},
+           "year": {"type": "integer", "description": "年份，如 2026，可省略"},
+           "exam_type": {"type": "string", "description": "考试类型，如「一模」，可省略"},
+           "page": {"type": "integer", "description": "页码，默认 1"},
+           "per_page": {"type": "integer", "description": "每页条数，默认 20，最大 100"}},
+          []),
+    _spec("get_bank_paper", "读取一份系统题库试卷的元数据、附件清单与题目清单（含题干、答案、标签、"
+                            "难度、是否有解析），用于外部 AI 校验并形成报告。题目清单分页返回。",
+          {"paper": {"type": "string", "description": "试卷 ID 或标题关键词"},
+           "include_questions": {"type": "boolean", "description": "是否返回题目清单，默认 true"},
+           "page": {"type": "integer", "description": "题目页码，默认 1"},
+           "per_page": {"type": "integer", "description": "每页题目数，默认 50，最大 100"}},
+          ["paper"]),
+    _spec("get_bank_question", "按题目 ID 或 SBQ 索引读取一道母题的完整内容：小问、答案、解法、知识点及分类、"
+                               "难度、置信度、所属试卷和相似题。用于逐题校验。",
+          {"question": {"type": "string", "description": "题目 ID 或 SBQ-000123"},
+           "include_related": {"type": "boolean", "description": "是否附带相似题，默认 true"}},
+          ["question"]),
+    _spec("search_bank_questions", "在系统题库中按关键词、知识点标签、难度、科目/年份/考试类型检索母题，"
+                                   "返回题目摘要（含答案、标签、难度），用于批量抽查和报告取证。",
+          {"keyword": {"type": "string", "description": "题干/答案关键词，可省略"},
+           "tags": {"type": "string", "description": "知识点标签，多个用逗号分隔，需同时命中"},
+           "difficulty_min": {"type": "number", "description": "最低难度 1～5，可省略"},
+           "difficulty_max": {"type": "number", "description": "最高难度 1～5，可省略"},
+           "subject": {"type": "string", "description": "科目，可省略"},
+           "year": {"type": "integer", "description": "年份，可省略"},
+           "exam_type": {"type": "string", "description": "考试类型，可省略"},
+           "page": {"type": "integer", "description": "页码，默认 1"},
+           "per_page": {"type": "integer", "description": "每页条数，默认 20，最大 100"}},
+          []),
+]
+BANK_TOOL_NAMES = {tool["name"] for tool in BANK_TOOLS}
+TOOLS = [*TOOLS, *BANK_TOOLS]
+ADMIN_TOOLS = [*ADMIN_TOOLS, *BANK_TOOLS]
+
 ROLE_TOOLS = {"teacher": TOOLS, "student": STUDENT_TOOLS, "admin": ADMIN_TOOLS}
 
 
@@ -1364,6 +1560,8 @@ def call_tool(name, args, user_id, role="teacher"):
     """执行工具，返回可直接给模型/客户端读的 JSON 文本。"""
     if role == "student":
         return _call_student_tool(name, args, user_id)
+    if name in BANK_TOOL_NAMES:
+        return _call_bank_tool(name, args)
     if role == "admin":
         return _call_admin_tool(name, args, user_id)
     return _call_teacher_tool(name, args, user_id)
@@ -1371,6 +1569,39 @@ def call_tool(name, args, user_id, role="teacher"):
 
 def _pack(out):
     return json.dumps(out, ensure_ascii=False)
+
+
+def _call_bank_tool(name, args):
+    try:
+        if name == "bank_overview":
+            out = bank_overview()
+        elif name == "list_bank_papers":
+            out = list_bank_papers(
+                keyword=args.get("keyword") or "", subject=args.get("subject") or "",
+                year=args.get("year"), exam_type=args.get("exam_type") or "",
+                page=args.get("page") or 1, per_page=args.get("per_page") or 20)
+        elif name == "get_bank_paper":
+            out = get_bank_paper(
+                args.get("paper"), include_questions=args.get("include_questions", True),
+                page=args.get("page") or 1, per_page=args.get("per_page") or 50)
+        elif name == "get_bank_question":
+            out = get_bank_question(
+                args.get("question"), include_related=args.get("include_related", True))
+        elif name == "search_bank_questions":
+            out = search_bank_questions(
+                keyword=args.get("keyword") or "", tags=args.get("tags"),
+                difficulty_min=args.get("difficulty_min"),
+                difficulty_max=args.get("difficulty_max"),
+                subject=args.get("subject") or "", year=args.get("year"),
+                exam_type=args.get("exam_type") or "",
+                page=args.get("page") or 1, per_page=args.get("per_page") or 20)
+        else:
+            out = {"error": f"未知的题库工具：{name}"}
+    except (ValueError, LookupError) as exc:
+        out = {"error": str(exc)}
+    except Exception as exc:  # 查询失败不中断 MCP 会话
+        out = {"error": f"{type(exc).__name__}: {exc}"}
+    return _pack(out)
 
 
 def _call_student_tool(name, args, student_id):

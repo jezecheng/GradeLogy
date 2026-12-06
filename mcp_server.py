@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""GradeLogy MCP 服务器（stdio）：把课程数据以只读工具的形式提供给 AI 客户端。
+"""GradeLogy MCP 服务器（stdio）：把课程和系统题库数据以只读工具的形式提供给 AI 客户端。
 
 用法：在 MCP 客户端（Trae / Claude Desktop / Cursor）里配置
 
@@ -8,15 +8,16 @@
         "gradelogy": {
           "command": "/path/to/.venv/bin/python",
           "args": ["/path/to/mcp_server.py"],
-          "env": { "GRADELOGY_TEACHER": "teacher1" }
+          "env": { "GRADELOGY_USER": "teacher1" }
         }
       }
     }
 
-只对老师账号开放：启动时校验 users.role='teacher'，否则直接退出。一个进程
-固定使用 GRADELOGY_TEACHER，不提供 MCP 用户级登录或身份映射。
-教师工具课程范围由 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制（默认开启全局课程访问；
-设为 0 后按课程成员关系过滤）。不提供任何写操作。
+对老师和管理员账号开放：启动时校验 users.role，允许 teacher / admin，否则直接退出。
+一个进程固定使用 GRADELOGY_USER（兼容旧变量 GRADELOGY_TEACHER），不提供 MCP 用户级
+登录或身份映射。老师工具课程范围由 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制（默认开启
+全局课程访问；设为 0 后按课程成员关系过滤）。系统题库工具（bank_*）为只读查询，
+便于外部 AI 校验试卷与试题并形成报告。不提供任何写操作。
 """
 import json
 import os
@@ -28,14 +29,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 from utilities import assistant
 
-SERVER_INFO = {"name": "gradelogy", "version": "0.1.0"}
+SERVER_INFO = {"name": "gradelogy", "version": "0.2.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 
-def _teacher_id():
-    username = os.environ.get("GRADELOGY_TEACHER", "").strip()
+def _identity():
+    username = (os.environ.get("GRADELOGY_USER")
+                or os.environ.get("GRADELOGY_TEACHER") or "").strip()
     if not username:
-        sys.stderr.write("缺少环境变量 GRADELOGY_TEACHER（老师登录名），例如 GRADELOGY_TEACHER=teacher1\n")
+        sys.stderr.write("缺少环境变量 GRADELOGY_USER（老师或管理员登录名），"
+                         "例如 GRADELOGY_USER=teacher1\n")
         sys.exit(1)
     if not os.path.exists(config.DB_PATH):
         sys.stderr.write(f"数据库不存在：{config.DB_PATH}\n")
@@ -48,10 +51,10 @@ def _teacher_id():
     if not row:
         sys.stderr.write(f"账号不存在：{username}\n")
         sys.exit(1)
-    if row[1] != "teacher":
-        sys.stderr.write(f"该 MCP 服务器只对老师开放，{username} 的角色是 {row[1]}\n")
+    if row[1] not in ("teacher", "admin"):
+        sys.stderr.write(f"该 MCP 服务器只对老师和管理员开放，{username} 的角色是 {row[1]}\n")
         sys.exit(1)
-    return row[0]
+    return row[0], row[1]
 
 
 def _send(payload):
@@ -59,7 +62,7 @@ def _send(payload):
     sys.stdout.flush()
 
 
-def _handle(req, teacher_id):
+def _handle(req, user_id, role):
     method = req.get("method", "")
     rid = req.get("id")
 
@@ -71,12 +74,13 @@ def _handle(req, teacher_id):
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": assistant.TOOLS}}
+        return {"jsonrpc": "2.0", "id": rid,
+                "result": {"tools": assistant.tools_for_role(role)}}
     if method == "tools/call":
         params = req.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        text = assistant.call_tool(name, args, teacher_id)
+        text = assistant.call_tool(name, args, user_id, role=role)
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "content": [{"type": "text", "text": text}],
             "isError": False}}
@@ -87,7 +91,7 @@ def _handle(req, teacher_id):
 
 
 def main():
-    teacher_id = _teacher_id()
+    user_id, role = _identity()
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -99,7 +103,7 @@ def main():
                    "error": {"code": -32700, "message": "JSON 解析失败"}})
             continue
         try:
-            resp = _handle(req, teacher_id)
+            resp = _handle(req, user_id, role)
         except Exception as e:  # 单次失败不应让整个服务退出
             resp = {"jsonrpc": "2.0", "id": req.get("id"),
                     "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
