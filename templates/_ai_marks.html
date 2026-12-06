@@ -1,0 +1,52 @@
+{# AI 厂商/模型校验标记的展示与整卷手动附加下拉。 #}
+{% macro _source_text(mark) -%}
+{{ '手动标记' if mark.source == 'manual' else ('答案核对' if mark.source == 'review' else '标记') }}
+{%- endmacro %}
+
+{% macro _logo(mark, alt='') -%}
+<img class="ai-mark-logo" src="{{ url_for('static', filename='ai-logos/' ~ mark.logo) }}"
+     alt="{{ alt or mark.vendor_name }}" loading="lazy">
+{%- endmacro %}
+
+{# 题号旁的紧凑图标：只显示厂商 logo，悬停看厂商、模型与来源。 #}
+{% macro mark_icons(marks) %}
+{% if marks %}
+<span class="ai-marks">{% for mark in marks %}<span class="ai-mark-chip is-icon"
+  title="{{ mark.vendor_name }} · {{ mark.model }} · {{ _source_text(mark) }}{% if mark.by %} · {{ mark.by }}{% endif %}">{{ _logo(mark) }}</span>{% endfor %}</span>
+{% endif %}
+{% endmacro %}
+
+{# 卷头/母题详情的完整标记；remove_url 存在时每个标记带移除按钮。 #}
+{% macro mark_badges(marks, remove_url=None, hidden=None) %}
+{% if marks %}
+<span class="ai-marks">{% for mark in marks %}<span class="ai-mark-chip"
+  title="{{ mark.vendor_name }} · {{ mark.model }} · {{ _source_text(mark) }}{% if mark.by %} · {{ mark.by }}{% endif %}{% if mark.at %} · {{ mark.at }}{% endif %}">{{ _logo(mark) }}<span class="ai-mark-text">{{ mark.model }}</span>{% if remove_url %}<form method="post" action="{{ remove_url }}" class="ai-mark-remove-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="remove">
+    <input type="hidden" name="vendor" value="{{ mark.vendor }}">
+    <input type="hidden" name="model" value="{{ mark.model }}">
+    {% for name, value in (hidden or {}).items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <button type="submit" class="ai-mark-remove" title="移除标记" aria-label="移除 {{ mark.vendor_name }} {{ mark.model }}">✕</button>
+  </form>{% endif %}</span>{% endfor %}</span>
+{% endif %}
+{% endmacro %}
+
+{# 整卷手动附加：下拉菜单按厂商分组列出主流模型。 #}
+{% macro mark_picker(action, vendors, hidden=None, label='+ AI 校验标记') %}
+<details class="ai-mark-picker">
+  <summary class="ai-mark-trigger">{{ label }}</summary>
+  <form method="post" action="{{ action }}" class="ai-mark-menu">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="add">
+    {% for name, value in (hidden or {}).items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {% for vendor in vendors %}
+    <div class="ai-mark-group">
+      <span class="ai-mark-vendor">{{ _logo(vendor) }}{{ vendor.name }}</span>
+      <div class="ai-mark-models">
+        {% for model in vendor.models %}<button type="submit" name="mark" value="{{ vendor.id }}|{{ model }}">{{ model }}</button>{% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </form>
+</details>
+{% endmacro %}

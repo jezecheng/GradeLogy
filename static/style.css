@@ -1707,3 +1707,34 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .student-scores-table .action-cell { white-space: nowrap; }
 .student-scores-table .action-cell .btn { padding: 4px 8px; margin-right: 4px; }
 .answer-sheet-cell .btn { padding: 2px 8px; font-size: 12px; }
+
+/* ---------- AI 厂商/模型校验标记 ---------- */
+.ai-mark-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 14px; }
+.ai-marks { display: inline-flex; flex-wrap: wrap; gap: 6px; vertical-align: middle; }
+.ai-mark-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  border: 1px solid #e4e7ec; border-radius: 999px; background: #f8fafc; font-size: 12px;
+  line-height: 1.4; color: #344054; }
+.ai-mark-chip.is-icon { padding: 4px; }
+.ai-mark-logo { width: 14px; height: 14px; flex: none; }
+.ai-mark-text { white-space: nowrap; }
+.ai-mark-remove-form { display: inline; margin: 0; }
+.ai-mark-remove { border: 0; background: transparent; color: #98a2b3; cursor: pointer;
+  padding: 0 0 0 2px; font-size: 12px; line-height: 1; }
+.ai-mark-remove:hover { color: #d92d20; }
+.ai-mark-picker { position: relative; display: inline-block; }
+.ai-mark-trigger { cursor: pointer; list-style: none; border: 1px dashed #cbd5e1;
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; color: #475467; background: #fff; user-select: none; }
+.ai-mark-trigger::-webkit-details-marker { display: none; }
+.ai-mark-picker[open] .ai-mark-trigger { border-color: #2563eb; color: #1d4ed8; }
+.ai-mark-menu { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0;
+  width: 420px; max-width: min(92vw, 420px); max-height: 360px; overflow: auto; padding: 10px;
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(16, 24, 40, .14); }
+.ai-mark-group { display: grid; grid-template-columns: 120px 1fr; gap: 8px;
+  padding: 7px 4px; border-bottom: 1px solid #f2f4f7; }
+.ai-mark-group:last-child { border-bottom: 0; }
+.ai-mark-vendor { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #344054; }
+.ai-mark-models { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-mark-models button { border: 1px solid #e4e7ec; background: #f8fafc; border-radius: 999px;
+  padding: 3px 9px; font-size: 12px; color: #344054; cursor: pointer; }
+.ai-mark-models button:hover { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }

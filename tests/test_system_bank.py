@@ -413,6 +413,28 @@ def test_http_import_and_teacher_editing_pages(bank_app, manifest, client_for, r
     assert admin.get(route_url("system_bank_import")).status_code == 200
 
 
+def test_paper_ai_marks_manual_add_dedupe_and_remove(bank_app, manifest, client_for, route_url):
+    admin, teacher = client_for(1), client_for(2)
+    response = admin.post(route_url("system_bank_import"), data={"_csrf": "regression-token",
+                          "package": (io.BytesIO(package(manifest)), "合成.zip")})
+    assert response.status_code == 302
+    with bank_app.app_context():
+        pid = a.get_db().execute("SELECT id FROM system_bank_papers").fetchone()[0]
+    url = route_url("system_bank_paper_ai_marks", pid=pid)
+    teacher.post(url, data={"_csrf": "regression-token", "action": "add", "mark": "google|Gemini 3 Pro"})
+    teacher.post(url, data={"_csrf": "regression-token", "action": "add", "mark": "google|Gemini 3 Pro"})
+    teacher.post(url, data={"_csrf": "regression-token", "action": "add", "mark": "google|不存在模型"})
+    with bank_app.app_context():
+        marks = bank.get_paper(a.get_db(), pid)["ai_marks"]
+    assert [mark["model"] for mark in marks] == ["Gemini 3 Pro"]
+    html = teacher.get(route_url("system_bank_paper", pid=pid)).get_data(as_text=True)
+    assert "Gemini 3 Pro" in html and "ai-mark-menu" in html and "gemini.svg" in html
+    teacher.post(url, data={"_csrf": "regression-token", "action": "remove",
+                            "vendor": "google", "model": "Gemini 3 Pro"})
+    with bank_app.app_context():
+        assert bank.get_paper(a.get_db(), pid)["ai_marks"] == []
+
+
 def test_related_questions_use_tags_methods_and_degrade(bank_app, client_for, route_url):
     manifest = {"version": "1.0", "exam": {"title": "2025 年物理相关题测试", "subject": "物理",
                 "year": 2025, "exam_type": "模拟考试", "full_score": 100}, "files": {}, "images": [],

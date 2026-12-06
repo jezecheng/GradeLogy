@@ -12,7 +12,30 @@ from datetime import datetime
 from unittest import mock
 
 from db import SCHEMA
+from utilities import ai_marks
 from utilities import assistant
+
+
+class AiMarksTest(unittest.TestCase):
+    def test_add_dedupe_remove_and_catalog(self):
+        marks, changed = ai_marks.add([], vendor="google", model="Gemini 3 Pro")
+        self.assertTrue(changed)
+        self.assertEqual(marks[0]["logo"], "gemini.svg")
+        again, changed = ai_marks.add(marks, model="gemini-3-pro")
+        self.assertFalse(changed)
+        self.assertEqual(len(again), 1)
+        self.assertTrue(ai_marks.is_catalog_model("google", "Gemini 3 Pro"))
+        self.assertFalse(ai_marks.is_catalog_model("google", "拼错的模型"))
+        kept, removed = ai_marks.remove(again, vendor="google", model="Gemini 3 Pro")
+        self.assertTrue(removed)
+        self.assertEqual(kept, [])
+        self.assertEqual(ai_marks.split_selection("openai|GPT-5"), ("openai", "GPT-5"))
+
+    def test_normalize_accepts_legacy_string_list(self):
+        marks = ai_marks.normalize('["gemini-3-flash", "unknown-model"]')
+        self.assertEqual(marks[0]["vendor"], "google")
+        self.assertEqual(marks[1]["vendor"], "other")
+        self.assertEqual(marks[1]["logo"], "generic.svg")
 
 
 class AssistantToolsTest(unittest.TestCase):
@@ -427,6 +450,8 @@ class AssistantToolsTest(unittest.TestCase):
             note="价态判断错误", model="gemini-3-flash", reviewer_id=1)
         self.assertFalse(first["applied"])
         self.assertEqual(first["previous_answer"], "Fe:+3")
+        self.assertEqual(first["ai_marks"][0]["vendor"], "google")
+        self.assertEqual(first["ai_marks"][0]["source"], "review")
 
         applied = assistant.review_bank_answer(
             "70", part_key="q1.1", verdict="wrong", answer="Fe:+2",
@@ -436,6 +461,12 @@ class AssistantToolsTest(unittest.TestCase):
         self.assertEqual(question["data"]["subquestions"][0]["answer"], "Fe:+2")
         self.assertEqual(question["answers"][1]["part_key"], "q1.1")
         self.assertEqual(len(question["answer_reviews"]), 2)
+        # 同一模型重复核对只保留一个标记；题目与整卷同时打标。
+        self.assertEqual([mark["model"] for mark in question["ai_marks"]], ["gemini-3-flash"])
+        paper = assistant.get_bank_paper("静安")
+        self.assertEqual(len(paper["ai_marks"]), 1)
+        self.assertEqual(paper["ai_marks"][0]["vendor"], "google")
+        self.assertEqual(paper["questions"][0]["ai_marks"][0]["model"], "gemini-3-flash")
 
         listed = assistant.list_bank_answer_reviews(paper="静安")
         self.assertEqual(listed["total"], 2)

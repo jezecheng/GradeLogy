@@ -12,6 +12,7 @@ from flask import (Response, abort, flash, g, redirect, render_template, request
 
 import config as cfg
 from db import get_db
+from utilities import ai_marks
 from utilities import system_bank as bank
 from utilities import system_bank_workflow as workflow
 from utilities.pdfgrade import MAX_FILE_MB, MAX_PAGES, pdf_page_count, render_page_jpeg
@@ -141,7 +142,8 @@ def register(registry, deps):
         context = dict(
             paper=paper, questions=questions, pipeline=pipeline, can_edit=not pipeline["active"],
             selection_items=db.execute("SELECT id,question_no,stem FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (pid,)).fetchall(),
-            return_page=questions["page"], max_upload_mb=cfg.get("MAX_UPLOAD_MB"))
+            return_page=questions["page"], max_upload_mb=cfg.get("MAX_UPLOAD_MB"),
+            ai_vendors=ai_marks.AI_VENDORS)
         context.update(extra)
         return render_template("system_bank_paper.html", **context), status
 
@@ -380,6 +382,34 @@ def register(registry, deps):
     @role_required("admin", "teacher")
     def system_bank_paper(pid):
         return render_paper(pid)
+
+    @registry.route("/system-bank/papers/<oid:pid>/ai-marks", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_paper_ai_marks(pid):
+        """整卷手动附加/移除 AI 校验标记；一个模型对应一个标记。"""
+        db = get_db()
+        paper = bank.get_paper(db, pid)
+        if paper is None:
+            abort(404)
+        page = request.form.get("page", type=int) or 1
+        if request.form.get("action") == "remove":
+            vendor = request.form.get("vendor", "")
+            model = request.form.get("model", "")
+            marks, removed = ai_marks.remove(paper.get("ai_marks"), vendor=vendor, model=model)
+            message = "已移除该 AI 校验标记" if removed else "该标记已不存在"
+        else:
+            vendor, model = ai_marks.split_selection(request.form.get("mark", ""))
+            if not ai_marks.is_catalog_model(vendor, model):
+                flash("请从下拉菜单选择受支持的 AI 厂商与模型")
+                return redirect(url_for("system_bank_paper", pid=pid, page=page))
+            marks, changed = ai_marks.add(paper.get("ai_marks"), vendor=vendor, model=model,
+                                          source="manual", by=g.user["username"])
+            message = "已添加 AI 校验标记" if changed else "该模型已标记过这份试卷"
+        db.execute("UPDATE system_bank_papers SET ai_marks=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                   (ai_marks.dump(marks), pid))
+        db.commit()
+        flash(message)
+        return redirect(url_for("system_bank_paper", pid=pid, page=page))
 
     @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")

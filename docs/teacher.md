@@ -822,6 +822,7 @@ ETA 规则：
 - 工具与页面助手相同：`ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`
 - 系统题库工具：只读的 `bank_overview`（题库概况）、`list_bank_papers`（按科目/年份/考试类型/关键词列试卷）、`get_bank_paper`（试卷元数据、附件清单与分页题目清单）、`get_bank_question`（母题全文、小问、答案、解法、标签分类、难度、相似题与已有审阅记录）、`search_bank_questions`（按关键词/标签/难度/分类检索）；写/审阅工具 `review_bank_answer`（记录一次答案核对，`verdict` 取 correct/wrong/missing/uncertain；`apply=true` 且提供 `answer` 时把答案写回题库）与 `list_bank_answer_reviews`（分页查询审阅记录，可按题目、试卷、结论过滤）。外部 AI 可用前五个工具校验试卷与试题并形成报告，用后两个工具留下核对记录或补齐缺失答案；工具本身不调用模型，不产生 AI 费用
 - 答案写回会更新题目的 `answer` 与检索文本，并在 `system_bank_answer_reviews` 保留核对前后的答案、结论、说明、模型和审阅人；写回要求该试卷当前可编辑（未处于解析/生成排队中），否则返回冲突
+- 每次核对都会按 `model` 给该母题和整份试卷追加 AI 校验标记（厂商 + 模型，来源为「答案核对」）；同一厂商与模型重复核对只保留一个标记。题库试卷页和课程考试页另提供「+ AI 校验标记」下拉，可整卷手动附加主流厂商/模型，或点击标记上的 ✕ 移除
 - 其中 `ask_help` 是教师手册检索入口：问操作或前置条件时应先调用它。结果明确要求按「必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态」回答，并区分手动/自动批阅、复核/报告/发布；资料未说明的条件不得推测。检索源为教师流程表、老师手册和知识图谱说明，不包含历史审阅记录
 - 更新并拉取代码后，需让 MCP 进程指向新版仓库，并在 WorkBuddy/其他 MCP 客户端中重载或重启该服务器，使新版工具描述重新初始化；`ask_help` 随调用读取本地正式手册
 - 只对老师和管理员账号开放：`GRADELOGY_USER` 填的不是 teacher / admin 时，进程直接退出。旧的 `GRADELOGY_TEACHER` 仍可作为变量名使用

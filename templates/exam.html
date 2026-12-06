@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ai_marks.html" import mark_icons, mark_badges, mark_picker %}
 {% block title %}{{ exam.title }}{% endblock %}
 {% block body_class %}exam-workspace{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='exam_workspace.css') }}">{% endblock %}
@@ -184,6 +185,10 @@
   · 满分 {{ '%g'|format(exam.full_score|float) }}
   {% if exam.description %} · {{ exam.description }}{% endif %}
 </p>
+<div class="ai-mark-row">
+  {{ mark_badges(exam_marks, remove_url=url_for('exam_ai_marks', eid=exam.id)) }}
+  {{ mark_picker(url_for('exam_ai_marks', eid=exam.id), ai_vendors) }}
+</div>
 
 {# ---------- 试卷/答案 PDF 上传区（独立于作业） ---------- #}
 <div class="card">
@@ -394,6 +399,7 @@
         </td>
         <td class="mono">
           <div class="question-no">{{ q.source_no or q.no or parent_index }}</div>
+          {{ mark_icons(q.ai_marks) }}
           {# 只在无小问的母题上显示信心指数 #}
           {% if not parts %}
           {{ question_confidence(q) }}
@@ -460,6 +466,7 @@
         </td>
         <td class="mono muted">
           <div class="question-no">{{ part.source_no or part.no or loop.index }}</div>
+          {{ mark_icons(part.ai_marks) }}
           {# 小问的信心指数 #}
           {{ question_confidence(part) }}
           {{ question_analysis(part) }}

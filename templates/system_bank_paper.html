@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_system_bank_question.html" import confidence_info, generation_details %}
 {% from "_system_bank_question_form.html" import question_form %}
+{% from "_ai_marks.html" import mark_icons, mark_badges, mark_picker %}
 {% block title %}{{ paper.title }} - 系统题库{% endblock %}
 {% block body_class %}bank-workspace exam-workspace{% endblock %}
 {% block extra_head %}
@@ -87,6 +88,10 @@
   {% if paper.description %} · {{ paper.description }}{% endif %}
   · 导入于 {{ paper.created_at|localtime }}
 </p>
+<div class="ai-mark-row">
+  {{ mark_badges(paper.ai_marks, remove_url=url_for('system_bank_paper_ai_marks', pid=paper.id), hidden={'page': questions.page}) }}
+  {{ mark_picker(url_for('system_bank_paper_ai_marks', pid=paper.id), ai_vendors, hidden={'page': questions.page}) }}
+</div>
 
 <section class="card">
   <div class="card-head"><h2>试卷与答案</h2></div>
@@ -153,6 +158,7 @@
         <td class="mono">
           <div class="question-no">{{ q.question_no }}</div>
           <a class="bank-index" href="{{ url_for('system_bank_question', qid=q.id) }}" title="打开完整母题与稳定索引">{{ q.index_code }} ↗</a>
+          {{ mark_icons(q.ai_marks) }}
           {{ confidence_info(q.data, paper) }}
         </td>
         <td>

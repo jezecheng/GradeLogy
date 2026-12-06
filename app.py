@@ -57,6 +57,7 @@ from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            fetch_tokenhub_prices, parse_tokenhub_prices,
                            start_model_sync, tokenhub_suitable_model_ids)
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
+from utilities import ai_marks
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
 from utilities import ai_task_queue
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
@@ -4354,6 +4355,13 @@ def exam_detail(eid):
         selected_keys = _json.loads(exam["scope_selected"] or "[]")
     except (TypeError, ValueError):
         selected_keys = []
+    # 母题与小问的 AI 校验标记；旧数据未回填时按空列表展示。
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            candidate["ai_marks"] = ai_marks.normalize(candidate.get("ai_marks"))
+            for part in candidate.get("subquestions") or []:
+                if isinstance(part, dict):
+                    part["ai_marks"] = ai_marks.normalize(part.get("ai_marks"))
     scope_items = _scope_items(candidates, selected_keys) if candidates else []
     parse_operation = db.execute("SELECT progress_log,metadata_json,status FROM ai_operations "
                                   "WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis') ORDER BY id DESC LIMIT 1",
@@ -4362,7 +4370,34 @@ def exam_detail(eid):
     return render_template("exam.html", exam=exam, course=course, rows=rows,
                            candidates=candidates, scope_items=scope_items, parse_operation=parse_operation,
                            image_stats=_exam_image_counts(candidates),
-                           image_threshold=cfg.get("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE"))
+                           image_threshold=cfg.get("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE"),
+                           exam_marks=ai_marks.normalize(exam["ai_marks"]),
+                           ai_vendors=ai_marks.AI_VENDORS)
+
+
+@_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])
+@role_required("teacher")
+def exam_ai_marks(eid):
+    """整卷手动附加/移除 AI 校验标记。"""
+    db = get_db()
+    exam = own_exam(eid)
+    current = ai_marks.normalize(exam["ai_marks"])
+    if request.form.get("action") == "remove":
+        marks, removed = ai_marks.remove(current, request.form.get("vendor", ""),
+                                         request.form.get("model", ""))
+        message = "已移除该 AI 校验标记" if removed else "该标记已不存在"
+    else:
+        vendor, model = ai_marks.split_selection(request.form.get("mark", ""))
+        if not ai_marks.is_catalog_model(vendor, model):
+            flash("请从下拉菜单选择受支持的 AI 厂商与模型")
+            return redirect(url_for("exam_detail", eid=eid))
+        marks, changed = ai_marks.add(current, vendor=vendor, model=model,
+                                      source="manual", by=g.user["username"])
+        message = "已添加 AI 校验标记" if changed else "该模型已标记过这份试卷"
+    db.execute("UPDATE exams SET ai_marks=? WHERE id=?", (ai_marks.dump(marks), eid))
+    db.commit()
+    flash(message)
+    return redirect(url_for("exam_detail", eid=eid))
 
 
 # ---------------------------------------------------------------------------

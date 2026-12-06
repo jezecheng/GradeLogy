@@ -109,6 +109,24 @@ class ExamWorkspaceTest(unittest.TestCase):
                   "file": (io.BytesIO(content if content is not None else synthetic_image()), filename)},
             content_type="multipart/form-data")
 
+    def test_exam_ai_marks_manual_add_dedupe_and_remove(self):
+        def post_marks(**data):
+            return self.client.post("/exam/20/ai-marks",
+                                    headers={"X-CSRF-Token": "exam-workspace-token"}, data=data)
+
+        self.assertEqual(post_marks(action="add", mark="anthropic|Claude Opus 4.5").status_code, 302)
+        post_marks(action="add", mark="anthropic|claude-opus-4-5")
+        post_marks(action="add", mark="anthropic|不存在模型")
+        marks = json.loads(self.exam()["ai_marks"])
+        self.assertEqual([mark["model"] for mark in marks], ["Claude Opus 4.5"])
+        self.assertEqual(marks[0]["vendor"], "anthropic")
+        html = self.client.get("/exam/20").text
+        self.assertIn("Claude Opus 4.5", html)
+        self.assertIn("ai-mark-menu", html)
+        self.assertIn("claude.svg", html)
+        post_marks(action="remove", vendor="anthropic", model="Claude Opus 4.5")
+        self.assertEqual(json.loads(self.exam()["ai_marks"]), [])
+
     def test_page_has_preview_links_and_capture_buttons_for_parent_and_subquestions(self):
         class Controls(HTMLParser):
             def __init__(self):

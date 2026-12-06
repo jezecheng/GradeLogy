@@ -22,6 +22,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 
 import config as cfg
+from utilities import ai_marks
 from utilities.uploads import MAGIC_HEADS
 from utilities.exam_analysis import confidence
 
@@ -755,11 +756,16 @@ def _save_import(db, root, staging, exam, questions, assets, pdfs,
 
 def get_paper(db, paper_id):
     row = db.execute("SELECT * FROM system_bank_papers WHERE id=?", (paper_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    paper = dict(row)
+    paper["ai_marks"] = ai_marks.normalize(paper.get("ai_marks"))
+    return paper
 
 
 def _question_view(row):
     item = dict(row)
+    item["ai_marks"] = ai_marks.normalize(item.get("ai_marks"))
     item["data"] = json.loads(item["question_json"])
     for part in walk_parts(item["data"]):
         part["stem_confidence"] = confidence(part.get("stem_confidence"))
@@ -835,13 +841,26 @@ def record_answer_review(db, question_id, *, verdict, part_key="", answer=None, 
         (question_id, target["key"], verdict, previous, reviewed,
          _text(note, "审阅说明", limit=5000), _text(model, "模型名称", limit=100),
          reviewer_id, reviewer["username"], applied))
+    # 外部 AI 核对即视为该模型校验过这道母题与整卷，按厂商+模型去重。
+    marks = ai_marks.normalize(row["ai_marks"])
+    if model.strip():
+        marks, changed = ai_marks.add(row["ai_marks"], model=model, source="review",
+                                      by=reviewer["username"])
+        if changed:
+            db.execute("UPDATE system_bank_questions SET ai_marks=? WHERE id=?",
+                       (ai_marks.dump(marks), question_id))
+        paper_marks, paper_changed = ai_marks.add(paper.get("ai_marks"), model=model,
+                                                  source="review", by=reviewer["username"])
+        if paper_changed:
+            db.execute("UPDATE system_bank_papers SET ai_marks=? WHERE id=?",
+                       (ai_marks.dump(paper_marks), paper["id"]))
     db.commit()
     return {"review_id": cursor.lastrowid, "question_id": question_id,
             "index_code": f"SBQ-{question_id:06d}", "paper_id": paper["id"],
             "paper_title": paper["title"], "part_key": target["key"],
             "question_no": target["no"], "verdict": verdict, "previous_answer": previous,
             "reviewed_answer": reviewed, "applied": bool(applied),
-            "reviewer": reviewer["username"], "model": model}
+            "reviewer": reviewer["username"], "model": model, "ai_marks": marks}
 
 
 def answer_reviews(db, *, question_id=None, paper_id=None, verdict="", page=1, per_page=50):

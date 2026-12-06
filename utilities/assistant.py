@@ -16,6 +16,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 import config
+from utilities import ai_marks
 from utilities import llm
 from utilities import system_bank as bank
 from utilities.time_utils import beijing_wall_now, format_beijing_time
@@ -1290,6 +1291,7 @@ def _bank_question_summary(item):
                            for part in parts),
         "has_solution": any((part.get("solution") or "").strip() for part in parts),
         "missing_answers": sum(1 for part in parts if not (part.get("answer") or "").strip()),
+        "ai_marks": item.get("ai_marks") or [],
     }
     for key in ("paper_id", "paper_title", "subject", "year", "exam_type"):
         if key in item:
@@ -1326,6 +1328,7 @@ def get_bank_paper(paper, include_questions=True, page=1, per_page=50):
             "id", "title", "subject", "year", "exam_type", "description", "exam_date",
             "full_score", "question_count", "source_type", "workflow_status",
             "created_at", "updated_at")}
+        out["ai_marks"] = ai_marks.normalize(row.get("ai_marks"))
         try:
             assets = json.loads(row.get("assets_json") or "[]")
         except (TypeError, ValueError):
@@ -1364,6 +1367,7 @@ def get_bank_question(question, include_related=True):
             out["paper"] = {key: paper[key] for key in (
                 "id", "title", "subject", "year", "exam_type", "exam_date",
                 "full_score", "source_type")}
+            out["paper"]["ai_marks"] = paper.get("ai_marks") or []
         if include_related:
             out["related"] = bank.related_questions(db, item, limit=5)
         return out

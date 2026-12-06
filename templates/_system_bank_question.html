@@ -1,3 +1,4 @@
+{% from "_ai_marks.html" import mark_badges %}
 {% macro confidence_info(part, paper) %}
 {% if paper.source_type == 'pdf' or part.stem_confidence is not none or part.analysis_confidence is not none %}
 <div class="bank-confidence">
@@ -75,7 +76,7 @@
 <article class="card bank-question" id="question-{{ question.id }}">
   <header class="bank-question-head">
     <h2>第 {{ question.question_no }} 题</h2>
-    <div class="bank-question-actions"><a class="bank-index" href="{{ url_for('system_bank_question', qid=question.id) }}" title="打开完整母题与稳定索引">{{ question.index_code }} ↗</a>{% if can_edit %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_question_edit', qid=question.id) }}">编辑母题</a>{% endif %}</div>
+    <div class="bank-question-actions">{{ mark_badges(question.ai_marks) }}<a class="bank-index" href="{{ url_for('system_bank_question', qid=question.id) }}" title="打开完整母题与稳定索引">{{ question.index_code }} ↗</a>{% if can_edit %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_question_edit', qid=question.id) }}">编辑母题</a>{% endif %}</div>
   </header>
   <div class="bank-meta">
     {% for tag in question.tags %}<span class="chip">{{ tag }}</span>{% endfor %}

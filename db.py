@@ -4,6 +4,7 @@
 app.py 只通过 get_db() 取连接，不再自己持有建表语句；
 后续引入仓储层或切换数据库时，只需改这一个模块。
 """
+import json
 import logging
 import os
 import re
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS exams(
   description TEXT DEFAULT '',
   exam_date TEXT DEFAULT '',
   full_score REAL DEFAULT 100,
+  ai_marks TEXT NOT NULL DEFAULT '[]',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS exam_scores(
   exam_id INTEGER NOT NULL REFERENCES exams(id),
@@ -125,6 +127,7 @@ CREATE TABLE IF NOT EXISTS system_bank_papers(
   workflow_selected TEXT NOT NULL DEFAULT '[]',
   generation_started INTEGER NOT NULL DEFAULT 0,
   pdf_pages INTEGER NOT NULL DEFAULT 0,
+  ai_marks TEXT NOT NULL DEFAULT '[]',
   imported_by INTEGER NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -143,6 +146,7 @@ CREATE TABLE IF NOT EXISTS system_bank_questions(
   difficulty_source TEXT NOT NULL DEFAULT 'unknown'
     CHECK(difficulty_source IN ('package','subquestions','unknown')),
   search_text TEXT NOT NULL DEFAULT '',
+  ai_marks TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(paper_id, source_key),
@@ -672,6 +676,34 @@ def _migrate_bank_pdf_schema(con):
         raise
 
 
+def _backfill_exam_ai_marks(con):
+    """给课程考试已有母题与小问补空 ai_marks 字段，保留其他 JSON 内容不变。"""
+    for row in con.execute("SELECT id, scope_candidates FROM exams").fetchall():
+        try:
+            candidates = json.loads(row[1] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(candidates, list):
+            continue
+        changed = False
+
+        def fill(item):
+            nonlocal changed
+            if not isinstance(item, dict):
+                return
+            if "ai_marks" not in item:
+                item["ai_marks"] = []
+                changed = True
+            for part in item.get("subquestions") or []:
+                fill(part)
+
+        for candidate in candidates:
+            fill(candidate)
+        if changed:
+            con.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+                        (json.dumps(candidates, ensure_ascii=False), row[0]))
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -720,6 +752,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if "updated_at" not in cols:
             con.execute(f"ALTER TABLE {table} ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+        # AI 厂商/模型校验标记：JSON 列表，允许多个模型同时标记同一份试卷或母题。
+        if "ai_marks" not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
         con.execute(f"UPDATE {table} SET updated_at=created_at WHERE updated_at=''")
     # 轻量迁移：AI 调试日志只保存原始载荷索引，历史记录不回填虚假载荷。
     operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
@@ -1041,6 +1076,11 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 外部试卷 AI 履历只作来源快照，不写入本地用量表或恢复后台任务。
     if "ai_history" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN ai_history TEXT NOT NULL DEFAULT ''")
+    # 整卷 AI 校验标记；题目与子问的标记保存在 scope_candidates JSON 内。
+    # 仅在首次加列时回填，避免每次启动都解析全部试卷 JSON。
+    if "ai_marks" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
+        _backfill_exam_ai_marks(con)
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(
