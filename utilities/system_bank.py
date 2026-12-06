@@ -784,6 +784,84 @@ def get_question(db, question_id):
     return _question_view(row) if row else None
 
 
+ANSWER_REVIEW_VERDICTS = ("correct", "wrong", "missing", "uncertain")
+
+
+def answer_slots(question):
+    """母题及小问的答案槽位，便于外部 AI 定位缺失答案。"""
+    return [{"part_key": part["key"], "question_no": part["no"], "answer": part["answer"],
+             "has_answer": bool(part["answer"].strip())} for part in walk_parts(question)]
+
+
+def record_answer_review(db, question_id, *, verdict, part_key="", answer=None, note="",
+                         model="", reviewer_id, apply=False):
+    """记录一次答案核对；apply=True 且有非空答案时同时写回题库。"""
+    if verdict not in ANSWER_REVIEW_VERDICTS:
+        raise PackageError("verdict 必须是 " + " / ".join(ANSWER_REVIEW_VERDICTS))
+    reviewer = db.execute("SELECT username,role,active FROM users WHERE id=?",
+                          (reviewer_id,)).fetchone()
+    if not reviewer or reviewer["role"] not in ("admin", "teacher") or not reviewer["active"]:
+        raise PackageError("只有启用的管理员或教师可以审阅系统题库答案")
+    row = db.execute("SELECT * FROM system_bank_questions WHERE id=?",
+                     (question_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"题目不存在：{question_id}")
+    paper = get_paper(db, row["paper_id"])
+    ensure_editable(paper)
+    question = json.loads(row["question_json"])
+    target = question
+    if part_key:
+        target = next((part for part in walk_parts(question) if part["key"] == part_key), None)
+        if target is None:
+            keys = "、".join(part["key"] for part in walk_parts(question))
+            raise LookupError(f"题目内没有 part_key={part_key}；可用：{keys}")
+    previous = target["answer"]
+    reviewed = _text(answer, "审阅答案", limit=50000)
+    if apply and not reviewed:
+        raise PackageError("apply=true 时必须提供非空 answer")
+    applied = 0
+    if apply:
+        target["answer"] = reviewed
+        normalized = _questions([question])[0]
+        data = normalized["data"]
+        db.execute("UPDATE system_bank_questions SET answer=?,question_json=?,search_text=?,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                   (data["answer"], _json(data), normalized["search_text"], question_id))
+        applied = 1
+    cursor = db.execute(
+        "INSERT INTO system_bank_answer_reviews(question_id,part_key,verdict,previous_answer,"
+        "reviewed_answer,note,model,reviewer_id,reviewer,applied) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (question_id, target["key"], verdict, previous, reviewed,
+         _text(note, "审阅说明", limit=5000), _text(model, "模型名称", limit=100),
+         reviewer_id, reviewer["username"], applied))
+    db.commit()
+    return {"review_id": cursor.lastrowid, "question_id": question_id,
+            "index_code": f"SBQ-{question_id:06d}", "paper_id": paper["id"],
+            "paper_title": paper["title"], "part_key": target["key"],
+            "question_no": target["no"], "verdict": verdict, "previous_answer": previous,
+            "reviewed_answer": reviewed, "applied": bool(applied),
+            "reviewer": reviewer["username"], "model": model}
+
+
+def answer_reviews(db, *, question_id=None, paper_id=None, verdict="", page=1, per_page=50):
+    clauses, params = [], []
+    if question_id:
+        clauses.append("r.question_id=?")
+        params.append(question_id)
+    if paper_id:
+        clauses.append("q.paper_id=?")
+        params.append(paper_id)
+    if verdict:
+        clauses.append("r.verdict=?")
+        params.append(verdict)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return _paginate(db, "FROM system_bank_answer_reviews r JOIN system_bank_questions q "
+                         "ON q.id=r.question_id" + where, params,
+                     order="r.id DESC", page=page, per_page=per_page,
+                     select="r.*,q.paper_id,q.question_no")
+
+
 def _check_edit_version(paper, expected_version):
     if not isinstance(expected_version, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_version):
         raise PackageError("缺少有效的编辑版本，请重新打开编辑页面")

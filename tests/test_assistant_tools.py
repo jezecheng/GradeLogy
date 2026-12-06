@@ -421,6 +421,46 @@ class AssistantToolsTest(unittest.TestCase):
         text = assistant.call_tool("bank_overview", {}, 5, "admin")
         self.assertEqual(json.loads(text)["stats"]["papers"], 2)
 
+    def test_bank_answer_review_records_and_applies_fix(self):
+        first = assistant.review_bank_answer(
+            "SBQ-000070", part_key="q1.1", verdict="wrong", answer="Fe:+2",
+            note="价态判断错误", model="gemini-3-flash", reviewer_id=1)
+        self.assertFalse(first["applied"])
+        self.assertEqual(first["previous_answer"], "Fe:+3")
+
+        applied = assistant.review_bank_answer(
+            "70", part_key="q1.1", verdict="wrong", answer="Fe:+2",
+            model="gemini-3-flash", apply=True, reviewer_id=1)
+        self.assertTrue(applied["applied"])
+        question = assistant.get_bank_question("SBQ-000070")
+        self.assertEqual(question["data"]["subquestions"][0]["answer"], "Fe:+2")
+        self.assertEqual(question["answers"][1]["part_key"], "q1.1")
+        self.assertEqual(len(question["answer_reviews"]), 2)
+
+        listed = assistant.list_bank_answer_reviews(paper="静安")
+        self.assertEqual(listed["total"], 2)
+        self.assertEqual(listed["rows"][0]["reviewer"], "teacher1")
+        self.assertEqual(len(assistant.list_bank_answer_reviews(verdict="correct")["rows"]), 0)
+
+        missing = assistant.review_bank_answer(
+            "71", verdict="missing", answer="向左移动", apply=True, reviewer_id=1)
+        self.assertTrue(missing["applied"])
+        self.assertEqual(assistant.get_bank_question(71)["answer"], "向左移动")
+
+    def test_bank_answer_review_rejects_bad_input_and_students(self):
+        bad_part = json.loads(assistant.call_tool(
+            "review_bank_answer", {"question": 70, "part_key": "q9", "verdict": "wrong"}, 1))
+        self.assertIn("error", bad_part)
+        bad_verdict = json.loads(assistant.call_tool(
+            "review_bank_answer", {"question": 70, "verdict": "maybe"}, 1))
+        self.assertIn("error", bad_verdict)
+        no_answer = json.loads(assistant.call_tool(
+            "review_bank_answer", {"question": 70, "verdict": "wrong", "apply": True}, 1))
+        self.assertIn("error", no_answer)
+        denied = json.loads(assistant.call_tool(
+            "review_bank_answer", {"question": 70, "verdict": "correct"}, 2, "student"))
+        self.assertIn("error", denied)
+
     def test_bank_tool_errors_are_reported_without_raising(self):
         missing = json.loads(assistant.call_tool(
             "get_bank_paper", {"paper": 9999}, 1, "teacher"))

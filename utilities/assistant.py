@@ -1289,6 +1289,7 @@ def _bank_question_summary(item):
         "image_count": sum(len(part.get("stem_images") or []) + len(part.get("answer_images") or [])
                            for part in parts),
         "has_solution": any((part.get("solution") or "").strip() for part in parts),
+        "missing_answers": sum(1 for part in parts if not (part.get("answer") or "").strip()),
     }
     for key in ("paper_id", "paper_title", "subject", "year", "exam_type"):
         if key in item:
@@ -1353,9 +1354,11 @@ def get_bank_question(question, include_related=True):
             raise LookupError(f"未找到题目：{question}")
         out = _bank_question_summary(item)
         out["data"] = item["data"]
+        out["answers"] = bank.answer_slots(item["data"])
         out["tag_details"] = [dict(row) for row in db.execute(
             "SELECT part_key,tag,category FROM system_bank_question_tags "
             "WHERE question_id=? ORDER BY part_key,tag", (qid,))]
+        out["answer_reviews"] = bank.answer_reviews(db, question_id=qid, per_page=10)["rows"]
         paper = bank.get_paper(db, item["paper_id"])
         if paper:
             out["paper"] = {key: paper[key] for key in (
@@ -1390,6 +1393,29 @@ def search_bank_questions(keyword="", tags=None, difficulty_min=None, difficulty
                              "subject": subject or "", "year": _bank_year(year),
                              "exam_type": exam_type or ""}
         return result
+    finally:
+        db.close()
+
+
+def review_bank_answer(question, part_key="", verdict="uncertain", answer="", note="",
+                       model="", apply=False, reviewer_id=None):
+    db = _db()
+    try:
+        return bank.record_answer_review(
+            db, _bank_question_id(question), verdict=verdict, part_key=part_key or "",
+            answer=answer or None, note=note or "", model=model or "",
+            reviewer_id=reviewer_id, apply=bool(apply))
+    finally:
+        db.close()
+
+
+def list_bank_answer_reviews(question="", paper="", verdict="", page=1, per_page=50):
+    db = _db()
+    try:
+        qid = _bank_question_id(question) if question else None
+        pid = _bank_paper_row(db, paper)["id"] if paper else None
+        return bank.answer_reviews(db, question_id=qid, paper_id=pid, verdict=verdict or "",
+                                   page=page or 1, per_page=per_page or 50)
     finally:
         db.close()
 
@@ -1544,6 +1570,28 @@ BANK_TOOLS = [
            "page": {"type": "integer", "description": "页码，默认 1"},
            "per_page": {"type": "integer", "description": "每页条数，默认 20，最大 100"}},
           []),
+    _spec("review_bank_answer", "记录一次答案核对结果并留下审阅记录（写操作）。"
+                               "verdict 取 correct/wrong/missing/uncertain；apply=true 且提供 answer 时"
+                               "会把答案写回题库。外部 AI 用它核对既有答案或补齐缺失答案。",
+          {"question": {"type": "string", "description": "题目 ID 或 SBQ-000123"},
+           "part_key": {"type": "string",
+                        "description": "母题或小问的 key，留空表示母题；见 get_bank_question 的 answers"},
+           "verdict": {"type": "string", "enum": ["correct", "wrong", "missing", "uncertain"],
+                       "description": "核对结论：正确 / 错误 / 缺失 / 存疑"},
+           "answer": {"type": "string", "description": "建议答案；apply=true 时写入题库"},
+           "note": {"type": "string", "description": "核对依据或说明，可省略"},
+           "model": {"type": "string", "description": "执行核对的模型，如 gemini-3-flash"},
+           "apply": {"type": "boolean", "description": "是否把 answer 写回题库，默认 false"}},
+          ["question", "verdict"]),
+    _spec("list_bank_answer_reviews", "查询系统题库的答案审阅记录（只读，分页），"
+                                      "可按题目、试卷或结论过滤，用于避免重复核对及生成报告。",
+          {"question": {"type": "string", "description": "题目 ID 或 SBQ-000123，可省略"},
+           "paper": {"type": "string", "description": "试卷 ID 或标题关键词，可省略"},
+           "verdict": {"type": "string", "enum": ["correct", "wrong", "missing", "uncertain"],
+                       "description": "只看某种核对结论，可省略"},
+           "page": {"type": "integer", "description": "页码，默认 1"},
+           "per_page": {"type": "integer", "description": "每页条数，默认 50，最大 100"}},
+          []),
 ]
 BANK_TOOL_NAMES = {tool["name"] for tool in BANK_TOOLS}
 TOOLS = [*TOOLS, *BANK_TOOLS]
@@ -1561,7 +1609,7 @@ def call_tool(name, args, user_id, role="teacher"):
     if role == "student":
         return _call_student_tool(name, args, user_id)
     if name in BANK_TOOL_NAMES:
-        return _call_bank_tool(name, args)
+        return _call_bank_tool(name, args, user_id)
     if role == "admin":
         return _call_admin_tool(name, args, user_id)
     return _call_teacher_tool(name, args, user_id)
@@ -1571,7 +1619,7 @@ def _pack(out):
     return json.dumps(out, ensure_ascii=False)
 
 
-def _call_bank_tool(name, args):
+def _call_bank_tool(name, args, user_id):
     try:
         if name == "bank_overview":
             out = bank_overview()
@@ -1595,6 +1643,17 @@ def _call_bank_tool(name, args):
                 subject=args.get("subject") or "", year=args.get("year"),
                 exam_type=args.get("exam_type") or "",
                 page=args.get("page") or 1, per_page=args.get("per_page") or 20)
+        elif name == "review_bank_answer":
+            out = review_bank_answer(
+                args.get("question"), part_key=args.get("part_key") or "",
+                verdict=args.get("verdict") or "uncertain", answer=args.get("answer") or "",
+                note=args.get("note") or "", model=args.get("model") or "",
+                apply=args.get("apply", False), reviewer_id=user_id)
+        elif name == "list_bank_answer_reviews":
+            out = list_bank_answer_reviews(
+                question=args.get("question") or "", paper=args.get("paper") or "",
+                verdict=args.get("verdict") or "", page=args.get("page") or 1,
+                per_page=args.get("per_page") or 50)
         else:
             out = {"error": f"未知的题库工具：{name}"}
     except (ValueError, LookupError) as exc:

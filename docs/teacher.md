@@ -801,7 +801,7 @@ ETA 规则：
 
 ## 在外部 AI 客户端里使用（MCP）
 
-仓库根目录的 `mcp_server.py` 是一个 stdio 只读 MCP 服务器，可挂到 Trae、Claude Desktop、Cursor 或其他支持 stdio MCP 的客户端。客户端需能在 GradeLogy 数据库所在环境启动 Python 进程；WorkBuddy 等产品需先确认 MCP 客户端是否支持 stdio。部署在云端的客户端不能直接读取本机 SQLite，需另行提供受认证的远程 MCP 接入：
+仓库根目录的 `mcp_server.py` 是一个 stdio MCP 服务器，可挂到 Trae、Claude Desktop、Cursor 或其他支持 stdio MCP 的客户端。客户端需能在 GradeLogy 数据库所在环境启动 Python 进程；WorkBuddy 等产品需先确认 MCP 客户端是否支持 stdio。部署在云端的客户端不能直接读取本机 SQLite，可改用 Flask 自带的 HTTP `/mcp` 端点（见下节）。
 
 ```json
 {
@@ -820,15 +820,31 @@ ETA 规则：
 ```
 
 - 工具与页面助手相同：`ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`
-- 系统题库只读工具：`bank_overview`（题库概况）、`list_bank_papers`（按科目/年份/考试类型/关键词列试卷）、`get_bank_paper`（试卷元数据、附件清单与分页题目清单）、`get_bank_question`（母题全文、小问、答案、解法、标签分类、难度与相似题）、`search_bank_questions`（按关键词/标签/难度/分类检索）。外部 AI 可用这些工具校验试卷与试题并形成报告，不会调用模型或产生 AI 费用
+- 系统题库工具：只读的 `bank_overview`（题库概况）、`list_bank_papers`（按科目/年份/考试类型/关键词列试卷）、`get_bank_paper`（试卷元数据、附件清单与分页题目清单）、`get_bank_question`（母题全文、小问、答案、解法、标签分类、难度、相似题与已有审阅记录）、`search_bank_questions`（按关键词/标签/难度/分类检索）；写/审阅工具 `review_bank_answer`（记录一次答案核对，`verdict` 取 correct/wrong/missing/uncertain；`apply=true` 且提供 `answer` 时把答案写回题库）与 `list_bank_answer_reviews`（分页查询审阅记录，可按题目、试卷、结论过滤）。外部 AI 可用前五个工具校验试卷与试题并形成报告，用后两个工具留下核对记录或补齐缺失答案；工具本身不调用模型，不产生 AI 费用
+- 答案写回会更新题目的 `answer` 与检索文本，并在 `system_bank_answer_reviews` 保留核对前后的答案、结论、说明、模型和审阅人；写回要求该试卷当前可编辑（未处于解析/生成排队中），否则返回冲突
 - 其中 `ask_help` 是教师手册检索入口：问操作或前置条件时应先调用它。结果明确要求按「必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态」回答，并区分手动/自动批阅、复核/报告/发布；资料未说明的条件不得推测。检索源为教师流程表、老师手册和知识图谱说明，不包含历史审阅记录
 - 更新并拉取代码后，需让 MCP 进程指向新版仓库，并在 WorkBuddy/其他 MCP 客户端中重载或重启该服务器，使新版工具描述重新初始化；`ask_help` 随调用读取本地正式手册
 - 只对老师和管理员账号开放：`GRADELOGY_USER` 填的不是 teacher / admin 时，进程直接退出。旧的 `GRADELOGY_TEACHER` 仍可作为变量名使用
 - 一个 MCP 进程固定使用一个 `GRADELOGY_USER` 身份；不是每个 WorkBuddy 用户单独授权，勿把共享 MCP 服务误当成用户级鉴权
-- 只读，不含任何写操作；数据库路径默认取 `DATA_DIR/data.sqlite`，可用 `DB_PATH` 覆盖
+- 数据库路径默认取 `DATA_DIR/data.sqlite`，可用 `DB_PATH` 覆盖
 - 必须指向已经初始化的实际数据目录；`run-local.sh` 默认用 `data/local/`，而不是仓库根目录。MCP 不会代替应用建库/迁移
 - 启动只检查账号存在及 teacher / admin 角色，当前不核验密码/active，也不持续检查账号启停。停用或回收账号时，应同时停止/撤销相应 MCP 进程与客户端访问，不能只依赖网页停用
-- MCP 教师工具的数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制，默认开启全局访问；设置为 `0` 后按课程成员关系过滤。系统题库工具只读全局题库，不受该开关影响。连接含学生成绩和作业信息的数据前应先确认客户端、账户及部署环境的访问边界
+- MCP 教师工具的数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制，默认开启全局访问；设置为 `0` 后按课程成员关系过滤。系统题库工具读取全局题库，不受该开关影响。连接含学生成绩和作业信息的数据前应先确认客户端、账户及部署环境的访问边界
+
+### HTTP `/mcp` 端点
+
+Flask 在现有端口上暴露 JSON-RPC 2.0 over HTTP POST 的 `/mcp`，与 stdio 共用同一套工具，适合云端或无法启动本地进程的客户端：
+
+```bash
+curl -s -X POST http://127.0.0.1:7000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+- 支持 `initialize`、`ping`、`tools/list`、`tools/call`（以及批量请求）
+- 默认**不校验** Bearer Token，可被外部直接调用；设置环境变量 `MCP_BEARER_TOKEN` 后才要求 `Authorization: Bearer <token>`，不匹配返回 401
+- 身份取 `MCP_USER`（兼容 `GRADELOGY_USER`）；未配置时回退到首个启用的管理员。身份不可用或角色不是 teacher/admin 返回 503
+- 与 stdio 一样，同一端点的所有调用共用该身份；不需要 token 时，任何能访问该端口的人都能读取相应的教学数据，部署时应通过安全组/防火墙限制来源 IP，或设置 `MCP_BEARER_TOKEN` 收紧
 
 ## 常见问题
 

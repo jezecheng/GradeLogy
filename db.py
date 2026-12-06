@@ -156,6 +156,21 @@ CREATE TABLE IF NOT EXISTS system_bank_question_tags(
   category TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(question_id, part_key, tag));
 CREATE INDEX IF NOT EXISTS idx_system_bank_tag ON system_bank_question_tags(tag, question_id);
+-- 外部 AI 核对答案的审阅记录；applied=1 表示已把建议答案写回题库。
+CREATE TABLE IF NOT EXISTS system_bank_answer_reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES system_bank_questions(id) ON DELETE CASCADE,
+  part_key TEXT NOT NULL,
+  verdict TEXT NOT NULL CHECK(verdict IN ('correct','wrong','missing','uncertain')),
+  previous_answer TEXT NOT NULL DEFAULT '',
+  reviewed_answer TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  reviewer_id INTEGER REFERENCES users(id),
+  reviewer TEXT NOT NULL DEFAULT '',
+  applied INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_system_bank_answer_review ON system_bank_answer_reviews(question_id, id);
 -- 为未来学生自主选题预留：与讲次批改题目的复习标记分开，首次收录为待复习。
 CREATE TABLE IF NOT EXISTS student_bank_question_reviews(
   id INTEGER PRIMARY KEY AUTOINCREMENT,

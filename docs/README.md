@@ -34,7 +34,7 @@
 
 开发/测试/配置文档不进入角色操作助手检索；用户功能与已知限制应同步写进正式角色手册，而不是只放在审计报告里。
 
-部署说明必须与 Docker Compose、`wsgi:app`、数据目录、权限环境变量和实际 Actions workflow 保持一致。外部 MCP 说明必须与 `mcp_server.py` 的 stdio 传输、固定教师身份、只读工具及数据范围一致。
+部署说明必须与 Docker Compose、`wsgi:app`、数据目录、权限环境变量和实际 Actions workflow 保持一致。外部 MCP 说明必须与 `mcp_server.py` 的 stdio 传输、Flask `/mcp` HTTP 端点、固定教师/管理员身份、工具（含题库答案核对写工具）及数据范围、可选 Bearer Token 一致。
 
 ## 历史记录和方案
 

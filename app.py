@@ -12383,28 +12383,32 @@ def create_app(config_overrides=None):
     # ------------------------------------------------------------------
     # 临时 MCP HTTP 端点：在现有 7000 端口上暴露 JSON-RPC over HTTP POST
     # 与 stdio mcp_server.py 共用 assistant 层，不重复实现工具逻辑。
-    # 鉴权：Bearer Token（环境变量 MCP_BEARER_TOKEN），身份：MCP_USER。
+    # 默认不鉴权（外部可直连）；如需临时收紧，设置 MCP_BEARER_TOKEN 即强制 Bearer。
+    # 身份：MCP_USER / GRADELOGY_USER，未配置时回退到首个启用的管理员。
     # ------------------------------------------------------------------
     _mcp_identity_cache = {}  # {username: (user_id, role)}
 
     def _mcp_identity():
         username = os.environ.get("MCP_USER") or os.environ.get("GRADELOGY_USER") or ""
-        if not username:
-            raise RuntimeError("未配置 MCP_USER（老师或管理员账号）")
-        cached = _mcp_identity_cache.get(username)
+        cache_key = username or "<first-admin>"
+        cached = _mcp_identity_cache.get(cache_key)
         if cached:
             return cached
         con = sqlite3.connect(cfg.DB_PATH)
         try:
-            row = con.execute("SELECT id,role FROM users WHERE username=?",
-                              (username,)).fetchone()
+            if username:
+                row = con.execute("SELECT id,role FROM users WHERE username=?",
+                                  (username,)).fetchone()
+            else:
+                row = con.execute("SELECT id,role FROM users WHERE role='admin' AND active=1 "
+                                  "ORDER BY id LIMIT 1").fetchone()
         finally:
             con.close()
         if not row:
-            raise LookupError(f"MCP_USER={username} 账号不存在")
+            raise LookupError("没有可用的 MCP 身份（请配置 MCP_USER 或先创建启用的管理员）")
         if row[1] not in ("teacher", "admin"):
-            raise PermissionError(f"MCP_USER={username} 角色 {row[1]} 无 MCP 权限")
-        _mcp_identity_cache[username] = (row[0], row[1])
+            raise PermissionError(f"MCP 身份 {username or row[0]} 的角色 {row[1]} 无权限")
+        _mcp_identity_cache[cache_key] = (row[0], row[1])
         return row[0], row[1]
 
     def _mcp_respond(req, user_id, role):
@@ -12436,7 +12440,7 @@ def create_app(config_overrides=None):
                                error={"code": -32001, "message": "未授权"}), 401
         try:
             user_id, role = _mcp_identity()
-        except RuntimeError as e:
+        except (LookupError, PermissionError) as e:
             return jsonify(jsonrpc="2.0", id=None,
                            error={"code": -32002, "message": str(e)}), 503
 

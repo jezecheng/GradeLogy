@@ -35,7 +35,7 @@
 | `utilities/cn_taxonomy_import.py`、`kg_seed.py` | 离线 K12 快照转换与首次启动种子导入 |
 | `utilities/uploads.py`、`deletion.py`、`sessions.py` | 附件白名单、教学记录删除、会话与恢复后的失效 |
 | `utilities/tags.py`、`report.py`、`teacher_views.py` | 标签统计、报告安全渲染、教师待办汇总 |
-| `utilities/assistant.py`、`mcp_server.py` | 按角色只读工具和正式手册检索；MCP 使用固定教师身份、stdio |
+| `utilities/assistant.py`、`mcp_server.py`、`app.py`（`/mcp`） | 按角色工具和正式手册检索；stdio 与 HTTP `/mcp` 共用工具层，固定教师/管理员身份，题库含答案核对写工具 |
 | `utilities/ai_debug.py`、`logview.py` | 模型载荷安全副本、调试包、分类日志读取 |
 | `templates/`、`static/`、`tests/` | 页面、交互及隔离回归测试 |
 
