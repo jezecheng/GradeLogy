@@ -124,6 +124,8 @@
 
   function inlineMarkdown(escaped) {
     let s = escaped;
+    // CommonMark 允许 [标题](<地址>) 用尖括号包裹地址，先归一化，避免尖括号混进链接
+    s = s.replace(/\]\(\s*(?:&lt;|<)\s*([^)\s<>]+)\s*(?:&gt;|>)\s*\)/g, ']($1)');
     s = s.replace(/`([^`]+)`/g, function (m, code) {
       const url = code.trim();
       if (LINK_URL_RE.test(url)) {
