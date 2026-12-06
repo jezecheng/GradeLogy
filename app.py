@@ -5335,7 +5335,8 @@ def exam_export_page(eid):
     # 获取已发布的版本
     publications = db.execute("""
         SELECT id, visibility, include_answers, include_solutions, content_hash, created_at
-        FROM exam_publications WHERE exam_id=? ORDER BY created_at DESC LIMIT 10
+        FROM exam_publications WHERE exam_id=? AND visibility<>'self'
+        ORDER BY created_at DESC LIMIT 10
     """, (eid,)).fetchall()
     
     return render_template("exam_export.html", exam=exam, course=course,
@@ -5344,6 +5345,20 @@ def exam_export_page(eid):
                            missing_items=missing_items[:10], publications=publications,
                            parent_items=parent_items,
                            global_teacher_access=cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True))
+
+
+@_routes.route("/exam/<int:eid>/self-select", methods=["POST"])
+@role_required("teacher")
+def exam_self_select(eid):
+    """允许学生在资料/成绩发布前浏览已导入题干并自选错题（默认关闭）。"""
+    own_exam(eid)
+    enabled = request.form.get("enabled") == "1"
+    db = get_db()
+    db.execute("UPDATE exams SET student_self_select=? WHERE id=?", (1 if enabled else 0, eid))
+    db.commit()
+    flash("已允许学生自选错题（仅题干、配图与知识点，不含答案和解析）" if enabled
+          else "已关闭学生自选错题")
+    return redirect(url_for("exam_export_page", eid=eid))
 
 
 @_routes.route("/exam/<int:eid>/export/preview")

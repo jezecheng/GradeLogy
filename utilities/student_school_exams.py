@@ -6,6 +6,9 @@ from pathlib import PurePosixPath
 from utilities import student_bank as student
 from utilities import system_bank as bank
 
+# 老师开启「允许学生自选错题」后，用这份不含答案的发布快照承载未发布考试。
+SELF_VISIBILITY = "self"
+
 
 def _images(value):
     values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
@@ -63,15 +66,73 @@ def publication_questions(questions, *, include_answers, include_solutions):
     return [normalize(question, f"q{index}") for index, question in enumerate(questions)]
 
 
+def _self_questions(exam):
+    """从老师已导入的题目生成公开字段快照；结构异常时不开放。"""
+    try:
+        candidates = json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    try:
+        return publication_questions(candidates, include_answers=False, include_solutions=False)
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def _self_teacher_id(db, course_id):
+    row = db.execute("SELECT teacher_id FROM course_teachers WHERE course_id=? "
+                     "ORDER BY teacher_id LIMIT 1", (course_id,)).fetchone()
+    if not row:
+        row = db.execute("SELECT id FROM users WHERE role='teacher' ORDER BY id LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
+def ensure_self_publication(db, exam):
+    """维护「学生自选」快照；内容未变化时不写库，返回 (发布ID, 题目数)。"""
+    existing = db.execute(
+        "SELECT id,content_hash FROM exam_publications WHERE exam_id=? AND visibility=? "
+        "ORDER BY id DESC LIMIT 1", (exam["id"], SELF_VISIBILITY)).fetchone()
+    questions = _self_questions(exam)
+    if questions is None:
+        if not existing:
+            return None
+        stored = db.execute("SELECT questions_json FROM exam_publications WHERE id=?",
+                            (existing["id"],)).fetchone()[0]
+        return existing["id"], len(json.loads(stored or "[]"))
+    payload = json.dumps(questions, ensure_ascii=False, sort_keys=True)
+    content_hash = hashlib.sha256(payload.encode()).hexdigest()[:16]
+    if existing:
+        if existing["content_hash"] != content_hash:
+            db.execute("UPDATE exam_publications SET content_hash=?,questions_json=?,"
+                       "include_answers=0,include_solutions=0,created_at=datetime('now','+8 hours') "
+                       "WHERE id=?", (content_hash, payload, existing["id"]))
+        return existing["id"], len(questions)
+    teacher_id = _self_teacher_id(db, exam["course_id"])
+    if not teacher_id:
+        return None
+    cursor = db.execute(
+        "INSERT INTO exam_publications(exam_id,teacher_id,md_content,html_content,content_hash,"
+        "visibility,include_answers,include_solutions,questions_json,created_at) "
+        "VALUES(?,?,?,?,?,?,0,0,?,datetime('now','+8 hours'))",
+        (exam["id"], teacher_id, "", "", content_hash, SELF_VISIBILITY, payload))
+    return cursor.lastrowid, len(questions)
+
+
 def get_publication(db, student_id, pid):
     row = db.execute(
-        "SELECT p.*,e.title,e.course_id,e.exam_date,c.name AS course_name,c.subject "
+        "SELECT p.*,e.title,e.course_id,e.exam_date,e.student_self_select,"
+        "c.name AS course_name,c.subject "
         "FROM exam_publications p JOIN exams e ON e.id=p.exam_id JOIN courses c ON c.id=e.course_id "
         "JOIN enrollments n ON n.course_id=c.id AND n.student_id=? "
-        "WHERE p.id=? AND p.visibility='students'", (student_id, pid)).fetchone()
+        "WHERE p.id=? AND (p.visibility='students' OR (p.visibility=? AND e.student_self_select=1))",
+        (student_id, pid, SELF_VISIBILITY)).fetchone()
     if not row:
         return None
     pub = dict(row)
+    if pub["visibility"] == SELF_VISIBILITY:
+        pub["include_answers"] = 0
+        pub["include_solutions"] = 0
     try:
         pub["questions"] = publication_questions(json.loads(pub["questions_json"] or "[]"),
                                                 include_answers=bool(pub["include_answers"]),
@@ -98,9 +159,20 @@ def list_exams(db, student_id, *, course=0, subject="", q="", page=1):
         "LEFT JOIN exam_publications p ON p.id=(SELECT MAX(p2.id) FROM exam_publications p2 "
         "WHERE p2.exam_id=e.id AND p2.visibility='students') WHERE " + " AND ".join(clauses), params,
         order="e.exam_date DESC,e.id DESC", page=page, per_page=20,
-        select="e.id,e.title,e.exam_date,e.course_id,c.name AS course_name,c.subject,p.id AS publication_id,p.questions_json")
+        select="e.id,e.title,e.exam_date,e.course_id,c.name AS course_name,c.subject,"
+               "e.student_self_select,e.scope_candidates,p.id AS publication_id,p.questions_json")
     for row in result["rows"]:
-        row["question_count"] = len(json.loads(row.pop("questions_json") or "[]"))
+        exam = {"id": row["id"], "course_id": row["course_id"],
+                "student_self_select": row["student_self_select"],
+                "scope_candidates": row.pop("scope_candidates")}
+        questions_json = row.pop("questions_json")
+        row["self_publication_id"] = None
+        if exam["student_self_select"] and not row["publication_id"]:
+            ensured = ensure_self_publication(db, exam)
+            if ensured:
+                row["self_publication_id"], row["question_count"] = ensured
+                continue
+        row["question_count"] = len(json.loads(questions_json or "[]"))
     return result
 
 
@@ -154,7 +226,8 @@ def save_selection(db, student_id, pub, question, keys, *, revision, version):
 
 
 def notebook(db, student_id, *, status="", subject="", q="", page=1):
-    clauses, params = ["r.student_id=?", "p.visibility='students'"], [student_id]
+    clauses, params = ["r.student_id=?",
+                       "(p.visibility='students' OR (p.visibility=? AND e.student_self_select=1))"], [student_id, SELF_VISIBILITY]
     if status:
         clauses.append("r.status=?")
         params.append(status)

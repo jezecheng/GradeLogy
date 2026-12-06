@@ -1187,18 +1187,26 @@ def _tags_in_selection(question, keys):
 
 
 def _exam_publication_index(db, exam_id):
-    """最新一份发布给学生的考试试卷：返回 (发布ID, {题目key: 题目})。"""
+    """最新一份学生可见的考试试卷：返回 (发布ID, {题目key: 题目})。
+
+    优先正式发布给学生的版本；没有时，仅在老师开启自选错题后使用自选快照，
+    且始终不返回答案与解析。
+    """
     row = db.execute(
-        "SELECT id, questions_json, include_answers, include_solutions "
-        "FROM exam_publications WHERE exam_id=? AND visibility='students' "
-        "ORDER BY id DESC LIMIT 1", (exam_id,)).fetchone()
+        "SELECT p.id, p.visibility, p.questions_json, p.include_answers, p.include_solutions "
+        "FROM exam_publications p JOIN exams e ON e.id=p.exam_id "
+        "WHERE p.exam_id=? AND (p.visibility='students' "
+        "  OR (p.visibility='self' AND e.student_self_select=1)) "
+        "ORDER BY CASE p.visibility WHEN 'students' THEN 0 ELSE 1 END, p.id DESC LIMIT 1",
+        (exam_id,)).fetchone()
     if not row:
         return None, {}
+    self_only = row["visibility"] == "self"
     try:
         parts = school_exams.publication_questions(
             json.loads(row["questions_json"] or "[]"),
-            include_answers=bool(row["include_answers"]),
-            include_solutions=bool(row["include_solutions"]))
+            include_answers=bool(row["include_answers"]) and not self_only,
+            include_solutions=bool(row["include_solutions"]) and not self_only)
     except (TypeError, ValueError):
         return None, {}
     return row["id"], {part["key"]: part for part in parts}
@@ -1378,9 +1386,10 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                    "p.questions_json, p.include_answers, p.include_solutions, "
                    "e.title AS exam_title, e.exam_date, e.course_id, c.name AS course_name "
                    "FROM student_exam_question_reviews r "
+                   "JOIN exams e ON e.id=r.exam_id "
                    "JOIN exam_publications p ON p.id=r.publication_id "
-                   "  AND p.visibility='students' "
-                   "JOIN exams e ON e.id=r.exam_id AND e.id=p.exam_id "
+                   "  AND (p.visibility='students' "
+                   "       OR (p.visibility='self' AND e.student_self_select=1)) "
                    "JOIN courses c ON c.id=e.course_id "
                    "JOIN enrollments en ON en.course_id=e.course_id "
                    "  AND en.student_id=r.student_id "

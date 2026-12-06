@@ -33,6 +33,22 @@
 
 <div class="card">
   <div class="card-head">
+    <h2>学生自选错题</h2>
+  </div>
+  <form method="post" action="{{ url_for('exam_self_select', eid=exam.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <p class="small muted">开启后，即使成绩和试卷资料尚未发布，本班学生也能浏览老师已导入的题干、配图与知识点，并勾选错题进入个人错题本。答案、解析和评分点不会展示。</p>
+    <div class="checkbox-group">
+      <label><input type="checkbox" name="enabled" value="1" {% if exam.student_self_select %}checked{% endif %}> 允许学生自选错题（默认关闭）</label>
+    </div>
+    <div class="button-group">
+      <button type="submit" class="ghost small">保存自选错题设置</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-head">
     <h2>导出设置</h2>
   </div>
   

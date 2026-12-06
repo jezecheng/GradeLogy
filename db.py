@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS exams(
   exam_date TEXT DEFAULT '',
   full_score REAL DEFAULT 100,
   ai_marks TEXT NOT NULL DEFAULT '[]',
+  student_self_select INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS exam_scores(
   exam_id INTEGER NOT NULL REFERENCES exams(id),
@@ -1145,6 +1146,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     if "ai_marks" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
         _backfill_exam_ai_marks(con)
+    # 老师开启后，学生可在成绩/资料发布前浏览已导入题干并自选错题。
+    if "student_self_select" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN student_self_select INTEGER NOT NULL DEFAULT 0")
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(

@@ -227,6 +227,55 @@ def test_deleted_publication_or_student_cleans_school_collection(school_paper, c
         db.commit()
 
 
+def test_teacher_switch_enables_self_select_for_unpublished_exam(school_paper, client_for, route_url, teaching_app):
+    client = client_for(3)
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("DELETE FROM exam_publications WHERE exam_id=50")
+        db.commit()
+    # 默认关闭：未发布资料的考试不提供题目入口
+    html = client.get(route_url("student_school_exams")).get_data(as_text=True)
+    assert "待老师发布资料" in html and "可自选错题" not in html
+    response = client_for(2).post(route_url("exam_self_select", eid=50),
+                                  data={"_csrf": "regression-token", "enabled": "1"})
+    assert response.status_code == 302
+    html = client.get(route_url("student_school_exams")).get_data(as_text=True)
+    assert "可自选错题（资料未发布）" in html
+    with teaching_app.app_context():
+        db = a.get_db()
+        pid = db.execute("SELECT id FROM exam_publications WHERE exam_id=50 AND visibility='self'").fetchone()[0]
+        pub = school.get_publication(db, 3, pid)
+    assert pub["include_answers"] == 0 and pub["include_solutions"] == 0
+    assert {part["key"] for part in pub["questions"]} == {"q0", "q1"}
+    html = client.get(route_url("student_school_paper", pid=pid)).get_data(as_text=True)
+    assert "校内母题公共条件" in html and "UNSELECTED_PRIVATE_STEM" in html
+    assert "PRIVATE_ANSWER" not in html and "PRIVATE_SOLUTION" not in html
+    assert "school-answer.png" not in html
+    assert {item["attrs"]["value"] for item in SelectionHeaders(html).inputs} == {"q0", "q0.1", "q0.2", "q1"}
+    paper = {"pid": pid, "version": pub["version"]}
+    assert collect(client, route_url, paper, ["q0.1"]).json["keys"] == ["q0.1"]
+    assert "本班期中真题" in client.get(route_url("student_school_notebook")).get_data(as_text=True)
+    # 非本班学生不能通过自选快照访问
+    assert client_for(5).get(route_url("student_school_paper", pid=pid)).status_code == 404
+    # 关闭开关后立即隐藏，已收录记录也不再展示
+    client_for(2).post(route_url("exam_self_select", eid=50), data={"_csrf": "regression-token"})
+    assert client.get(route_url("student_school_paper", pid=pid)).status_code == 404
+    assert "本班期中真题" not in client.get(route_url("student_school_notebook")).get_data(as_text=True)
+
+
+def test_self_select_hides_invalid_draft(school_paper, client_for, route_url, teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("DELETE FROM exam_publications WHERE exam_id=50")
+        bad = json.loads(json.dumps(school_paper["candidates"]))
+        bad[0]["subquestions"][0]["key"] = "q0"
+        db.execute("UPDATE exams SET scope_candidates=?,student_self_select=1 WHERE id=50",
+                   (json.dumps(bad),))
+        db.commit()
+    html = client_for(3).get(route_url("student_school_exams")).get_data(as_text=True)
+    assert "待老师发布资料" in html and "可自选错题" not in html
+
+
 def test_invalid_publish_structure_fails_without_partial_publication(school_paper, client_for, route_url, teaching_app):
     bad = school_paper["candidates"][:1]
     bad[0]["subquestions"][0]["key"] = "q0"
