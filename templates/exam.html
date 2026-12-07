@@ -1586,7 +1586,7 @@
         // 母题勾选 = 包含母题本身 + 所有子小题
         keys.push(key);
         document.querySelectorAll('tr.scope-child-row[data-parent-row="' + key + '"] input.scope-row-check').forEach(function (cc) {
-          if (!cc.checked) keys.push(cc.dataset.scopeKey);
+          keys.push(cc.dataset.scopeKey);
         });
       } else if (rowType === 'child') {
         keys.push(key);

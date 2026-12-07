@@ -520,6 +520,53 @@ _BIO_EXAM_GRADING_RULES = (
 
 
 # ---------------------------------------------------------------------------
+# 跨学科变体（上海中考跨学科案例分析：地理 + 生物/物理/化学等）
+# ---------------------------------------------------------------------------
+
+_CROSS_GRADE_RULE_3 = (
+    "3. 跨学科作答必须检查：材料信息提取是否完整、学科知识调用是否准确、"
+    "跨学科关联是否合理、结论是否有材料支撑；地名、生物名称、数据、单位须准确。\n"
+)
+
+_CROSS_GRADE_RULE_9 = (
+    "9. 跨学科答案中地名、生物名称、数据、单位保持准确；"
+    "涉及计算时写出必要过程，数据带单位。\n"
+)
+
+_CROSS_GRADE_RULE_10 = (
+    "10. 跨学科主观题：先核对学生的答案要点。若学科术语准确、多角度完整、"
+    "关联逻辑合理且结论有材料支撑，判「对」；若基本正确但缺少某一学科角度或表述不完整，"
+    "判「半对」并指出问题；若学科概念错误或结论与材料矛盾，判「错」并给出正确答案。"
+)
+
+_CROSS_REPORT_LATEX = "跨学科答案中地名、生物名称、数据、单位必须准确，计算题写出必要过程。"
+
+_CROSS_QUICK_NOTE_ROLE = "跨学科老师"
+
+_CROSS_QUICK_NOTE_LATEX = "5. 地名、生物名称、数据和单位保持准确，计算题写出必要过程。"
+
+_CROSS_SCOPE_LATEX = "6. 跨学科题目中地名、生物名称、数据、单位保持准确，计算题写出必要过程。\n"
+
+_CROSS_SUMMARY_LATEX = "地名、生物名称、数据、单位必须准确，计算题写出必要过程。"
+
+_CROSS_EXAM_ANALYSIS_RULES = (
+    "9. 跨学科案例分析：先提取材料中的关键信息，再调用地理、生物、物理、化学等学科知识，"
+    "建立“现象—原理—结论”的关联。\n"
+    "10. 答案分点作答：每点写清“材料依据 + 学科原理 + 结论”，结论必须有材料支撑。\n"
+    "11. 多学科角度题：逐一列出各学科角度，避免只从一个学科作答。\n"
+    "12. 数据、地名、生物名称、单位保持准确；涉及计算时写出必要过程。"
+)
+
+_CROSS_EXAM_GRADING_RULES = (
+    "跨学科专项检查：\n"
+    "- 材料信息提取：关键信息是否完整、准确\n"
+    "- 学科知识调用：术语、原理是否正确\n"
+    "- 跨学科关联：多学科角度是否齐全、逻辑是否合理\n"
+    "- 结论与表达：结论是否有材料支撑、分点是否清晰、数据单位是否准确"
+)
+
+
+# ---------------------------------------------------------------------------
 # 学科注册表
 # ---------------------------------------------------------------------------
 
@@ -644,11 +691,27 @@ SUBJECT_VARIANTS = {
         "exam_analysis_rules": _GEO_EXAM_ANALYSIS_RULES,
         "exam_grading_rules": _GEO_EXAM_GRADING_RULES,
     },
+    "跨学科": {
+        "grade_rule_3": _CROSS_GRADE_RULE_3,
+        "grade_rule_9": _CROSS_GRADE_RULE_9,
+        "grade_rule_10": _CROSS_GRADE_RULE_10,
+        "report_latex_rule": _CROSS_REPORT_LATEX,
+        "quick_note_role": _CROSS_QUICK_NOTE_ROLE,
+        "quick_note_latex_rule": _CROSS_QUICK_NOTE_LATEX,
+        "scope_latex_rule": _CROSS_SCOPE_LATEX,
+        "summary_latex_rule": _CROSS_SUMMARY_LATEX,
+        "grade_tolerance_prefix": "",
+        "exam_analysis_rules": _CROSS_EXAM_ANALYSIS_RULES,
+        "exam_grading_rules": _CROSS_EXAM_GRADING_RULES,
+    },
 }
 
 # 兼容旧数据：初中化学 -> 化学
 SUBJECT_VARIANTS["初中化学"] = SUBJECT_VARIANTS["化学"]
 SUBJECT_VARIANTS["初中物理"] = SUBJECT_VARIANTS["物理"]
+SUBJECT_VARIANTS["初中跨学科"] = SUBJECT_VARIANTS["跨学科"]
+SUBJECT_VARIANTS["跨学科案例分析"] = SUBJECT_VARIANTS["跨学科"]
+SUBJECT_VARIANTS["道德与法治"] = SUBJECT_VARIANTS["道法"]
 
 # 默认学科（当 subject 参数缺失或未注册时回退到此）
 DEFAULT_SUBJECT = "物理"
@@ -664,5 +727,5 @@ def get_subject_variant(subject):
 def supported_subjects():
     """返回所有已注册学科的名称列表（排除兼容别名）。"""
     # 返回正式学科名，排除兼容别名
-    exclude = {"初中化学", "初中物理"}
+    exclude = {"初中化学", "初中物理", "初中跨学科", "跨学科案例分析", "道德与法治"}
     return [s for s in SUBJECT_VARIANTS.keys() if s not in exclude]

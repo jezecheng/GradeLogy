@@ -34,7 +34,7 @@ MAX_PARTS = 5000
 MAX_DEPTH = 4
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 SUBJECTS = ("数学", "语文", "英语", "物理", "化学", "生物", "历史", "地理",
-            "道德与法治", "科学", "思想政治")
+            "道德与法治", "科学", "思想政治", "跨学科")
 EXAM_TYPES = ("高考", "中考", "模拟考试", "期中考试", "期末考试", "月考", "学业水平考试", "竞赛")
 PAPER_EDIT_FIELDS = ("title", "subject", "year", "exam_type", "description", "exam_date", "full_score")
 QUESTION_EDIT_FIELDS = ("source_no", "stem", "answer", "solution", "method", "hint", "tags", "difficulty", "needs_image")

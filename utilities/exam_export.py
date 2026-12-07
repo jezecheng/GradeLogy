@@ -58,6 +58,13 @@ SUBJECT_FORMATS = {
         "tags_label": "考点",
         "difficulty_label": "难度",
     },
+    "跨学科": {
+        "answer_label": "参考答案",
+        "solution_label": "分析过程",
+        "method_label": "分析思路",
+        "tags_label": "考查能力",
+        "difficulty_label": "难度",
+    },
     "default": {
         "answer_label": "答案",
         "solution_label": "解题步骤",

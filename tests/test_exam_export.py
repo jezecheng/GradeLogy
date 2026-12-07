@@ -156,6 +156,11 @@ class ExamExportTest(unittest.TestCase):
         fmt = exam_export.get_subject_format("语文")
         self.assertEqual(fmt["answer_label"], "参考答案")
         
+        # Cross-disciplinary
+        fmt = exam_export.get_subject_format("跨学科")
+        self.assertEqual(fmt["answer_label"], "参考答案")
+        self.assertEqual(fmt["solution_label"], "分析过程")
+
         # Unknown subject falls back to default
         fmt = exam_export.get_subject_format("未知学科")
         self.assertEqual(fmt["answer_label"], "答案")

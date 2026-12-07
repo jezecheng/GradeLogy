@@ -179,7 +179,8 @@ def similar_questions(db, question, *, keys=(), paper=None):
     subject = paper["subject"]
     # 校内课程可能使用“初中物理”等名称，题库分类使用“物理”；仅归一化已知学科前缀。
     aliases = {prefix + name: name for prefix in ("初中", "高中")
-               for name in ("物理", "化学", "数学", "英语", "语文", "生物", "历史", "地理", "政治")}
+               for name in ("物理", "化学", "数学", "英语", "语文", "生物", "历史", "地理",
+                            "政治", "跨学科")}
     subject = aliases.get(subject, subject)
     candidates = db.execute(
         "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "

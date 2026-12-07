@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from utilities import student_bank as student
 from utilities import system_bank as bank
 
-# 老师开启「允许学生自选错题」后，用这份不含答案的发布快照承载未发布考试。
+# 老师导入题目后即用这份不含答案的快照向本班学生开放，无需正式发布。
 SELF_VISIBILITY = "self"
 
 
@@ -113,11 +113,11 @@ def ensure_self_publication(db, exam):
 
 def get_publication(db, student_id, pid):
     row = db.execute(
-        "SELECT p.*,e.title,e.course_id,e.exam_date,e.student_self_select,"
+        "SELECT p.*,e.title,e.course_id,e.exam_date,"
         "c.name AS course_name,c.subject "
         "FROM exam_publications p JOIN exams e ON e.id=p.exam_id JOIN courses c ON c.id=e.course_id "
         "JOIN enrollments n ON n.course_id=c.id AND n.student_id=? "
-        "WHERE p.id=? AND (p.visibility='students' OR (p.visibility=? AND e.student_self_select=1))",
+        "WHERE p.id=? AND (p.visibility='students' OR p.visibility=?)",
         (student_id, pid, SELF_VISIBILITY)).fetchone()
     if not row:
         return None
@@ -152,17 +152,18 @@ def list_exams(db, student_id, *, course=0, subject="", q="", page=1):
         "WHERE p2.exam_id=e.id AND p2.visibility='students') WHERE " + " AND ".join(clauses), params,
         order="e.exam_date DESC,e.id DESC", page=page, per_page=20,
         select="e.id,e.title,e.exam_date,e.course_id,c.name AS course_name,c.subject,"
-               "e.student_self_select,e.scope_candidates,p.id AS publication_id,p.questions_json")
+               "e.scope_candidates,p.id AS publication_id,p.questions_json")
     for row in result["rows"]:
         exam = {"id": row["id"], "course_id": row["course_id"],
-                "student_self_select": row["student_self_select"],
                 "scope_candidates": row.pop("scope_candidates")}
         questions_json = row.pop("questions_json")
         row["self_publication_id"] = None
-        if exam["student_self_select"] and not row["publication_id"]:
+        # 没有正式发布（或正式版本没有题目）时，直接向已入班学生开放不含答案的题目快照。
+        if not row["publication_id"] or not json.loads(questions_json or "[]"):
             ensured = ensure_self_publication(db, exam)
             if ensured:
                 row["self_publication_id"], row["question_count"] = ensured
+                row["publication_id"] = None
                 continue
         row["question_count"] = len(json.loads(questions_json or "[]"))
     return result
@@ -219,7 +220,7 @@ def save_selection(db, student_id, pub, question, keys, *, revision, version):
 
 def notebook(db, student_id, *, status="", subject="", q="", page=1):
     clauses, params = ["r.student_id=?",
-                       "(p.visibility='students' OR (p.visibility=? AND e.student_self_select=1))"], [student_id, SELF_VISIBILITY]
+                       "(p.visibility='students' OR p.visibility=?)"], [student_id, SELF_VISIBILITY]
     if status:
         clauses.append("r.status=?")
         params.append(status)

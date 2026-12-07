@@ -1628,14 +1628,13 @@ def _tags_in_selection(question, keys):
 def _exam_publication_index(db, exam_id):
     """最新一份学生可见的考试试卷：返回 (发布ID, {题目key: 题目})。
 
-    优先正式发布给学生的版本；没有时，仅在老师开启自选错题后使用自选快照，
+    优先正式发布给学生的版本；没有时使用老师已导入题目的自选快照，
     且始终不返回答案与解析。
     """
     row = db.execute(
         "SELECT p.id, p.visibility, p.questions_json, p.include_answers, p.include_solutions "
-        "FROM exam_publications p JOIN exams e ON e.id=p.exam_id "
-        "WHERE p.exam_id=? AND (p.visibility='students' "
-        "  OR (p.visibility='self' AND e.student_self_select=1)) "
+        "FROM exam_publications p "
+        "WHERE p.exam_id=? AND p.visibility IN ('students','self') "
         "ORDER BY CASE p.visibility WHEN 'students' THEN 0 ELSE 1 END, p.id DESC LIMIT 1",
         (exam_id,)).fetchone()
     if not row:
@@ -1827,8 +1826,7 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
                    "FROM student_exam_question_reviews r "
                    "JOIN exams e ON e.id=r.exam_id "
                    "JOIN exam_publications p ON p.id=r.publication_id "
-                   "  AND (p.visibility='students' "
-                   "       OR (p.visibility='self' AND e.student_self_select=1)) "
+                   "  AND p.visibility IN ('students','self') "
                    "JOIN courses c ON c.id=e.course_id "
                    "JOIN enrollments en ON en.course_id=e.course_id "
                    "  AND en.student_id=r.student_id "
@@ -2027,7 +2025,7 @@ def search_my_library_questions(student_id, query, subject="", source="", limit=
             publications = db.execute(
                 "SELECT p.id FROM exam_publications p JOIN exams e ON e.id=p.exam_id "
                 "JOIN enrollments n ON n.course_id=e.course_id AND n.student_id=? "
-                "WHERE p.visibility='students' OR (p.visibility='self' AND e.student_self_select=1) "
+                "WHERE p.visibility IN ('students','self') "
                 "ORDER BY p.id DESC", (student_id,)).fetchall()
             for row in publications:
                 pub = school_exams.get_publication(db, student_id, row["id"])

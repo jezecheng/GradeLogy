@@ -6,7 +6,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="bank-breadcrumb"><a href="{{ url_for('student_school_notebook') if reviewing else url_for('student_school_exams') }}">{{ '校内考试错题本' if reviewing else '校内考试真题' }}</a><span> / </span><span>{{ publication.title }}</span></nav>
-<div class="bank-heading"><div><h1>{{ publication.title }}</h1><p class="muted">{{ publication.course_name }} · {{ publication.subject }} · {{ publication.exam_date or '日期未填写' }} · 老师已发布的题目版本</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_school_notebook') }}">查看校内考试错题本</a></div>
+<div class="bank-heading"><div><h1>{{ publication.title }}</h1><p class="muted">{{ publication.course_name }} · {{ publication.subject }} · {{ publication.exam_date or '日期未填写' }} · 老师导入的题目版本</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_school_notebook') }}">查看校内考试错题本</a></div>
 {% include "_student_bank_sources.html" %}
 {% if selection_error %}<p class="bank-error" role="alert">{{ selection_error }}</p>{% endif %}
 <div class="sb-context-note">在行首勾选母题或小问，点击标题可单独折叠。{{ '本发布版本包含参考答案。' if publication.include_answers else '老师尚未在此版本公开答案，仅展示试题。' }}教师后续草稿不会自动覆盖这份资料。</div>

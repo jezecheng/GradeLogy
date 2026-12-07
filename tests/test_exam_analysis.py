@@ -315,6 +315,196 @@ class ExamAnalysisTest(unittest.TestCase):
         status = analysis.apply_analysis([q], "q0", dict(q), signature, data, "", self.root)
         self.assertEqual(status, "done")  # Should auto-apply without review
 
+    def test_chinese_analysis_prompt_treats_parent_as_corpus_and_reverses_from_answer(self):
+        q = dict(self.question, stem="分析第③段画线句的表达效果", answer="运用比喻，生动形象地写出……")
+        wire = {"key": "q0", **result(),
+                "answer_review": {"status": "correct", "verified_answer": q["answer"],
+                                  "discrepancy": "", "reasoning": "回扣原文验证", "suggestion": ""}}
+        parent = {"stem": "阅读下文，完成第8-12题。\\n母爱，渗透在米囤与圌里……"}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", q, parent, "url", "key", "model", self.root, subject="语文")
+        self.assertEqual(error, "")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("语料", prompt)
+        self.assertIn("回到语料哪一处", prompt)
+        self.assertIn("根据答案反推解题思路", prompt)
+        self.assertIn("审题", prompt)
+
+    def test_chinese_composition_auto_answer_requires_two_or_three_review_levels(self):
+        q = dict(self.question, stem="请以《竟然还有一条路》为题，写一篇600字左右的文章。", answer="")
+        wire = {"key": "q0", **result(),
+                "verified_answer": "层次一：抓“竟然”“还有”“路”……\\n层次二：由实入虚……\\n层次三：思辨转折……",
+                "scoring_points": [{"point": "审题立意", "score": 10, "keywords": ["竟然", "还有", "路"]}],
+                "grading_rules": {"partial_credit": "略", "common_errors": ["偏题"], "equivalent_answers": []}}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", q, None, "url", "key", "model", self.root, subject="语文", auto_answer=True)
+        self.assertEqual(error, "")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("上海中考", prompt)
+        self.assertIn("审题", prompt)
+        self.assertIn("2-3 个层次", prompt)
+        self.assertIn("不要写完整范文", prompt)
+        self.assertIn("层次一", prompt)
+        self.assertIn("层次三", prompt)
+        self.assertTrue(data["verified_answer"])
+
+    def test_chinese_batch_analysis_uses_corpus_batch_prompt(self):
+        parent = {"key": "p", "stem": "阅读下文，完成第8-12题。\\n材料一……材料二……"}
+        child = dict(self.question, key="q0", stem="第⑧段引用梁启超的话有什么作用？")
+        wire = {"results": [{"key": "q0", **result()}]}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            results = analysis.analyze_question_batch(
+                parent, [("q0", child)], "url", "key", "model", self.root, subject="语文")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("共享语料", prompt)
+        self.assertIn("results", prompt)
+        self.assertIn("附着", prompt)
+        self.assertEqual(results["q0"][1], "")
+
+    def test_chinese_batch_auto_answer_generates_verified_answer_per_question(self):
+        parent = {"key": "p", "stem": "阅读下文，完成第13-16题。\\n母爱，渗透在米囤与圌里……"}
+        child = dict(self.question, key="q0", stem="第⑬段画线句有什么表达效果？", answer="")
+        wire = {"results": [{"key": "q0", **result(), "verified_answer": "运用细节描写……"}]}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            results = analysis.analyze_question_batch(
+                parent, [("q0", child)], "url", "key", "model", self.root, subject="语文", auto_answer=True)
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("verified_answer", prompt)
+        self.assertIn("2-3 个层次", prompt)
+        self.assertEqual(results["q0"][1], "")
+        self.assertEqual(results["q0"][0]["verified_answer"], "运用细节描写……")
+
+    def test_non_chinese_subject_keeps_generic_analysis_prompt(self):
+        wire = {"key": "q0", **result()}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", self.question, None, "url", "key", "model", self.root, subject="物理")
+        self.assertEqual(error, "")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("数学式", prompt)
+        self.assertNotIn("共享语料", prompt)
+
+    def test_chinese_prompt_catalog_returns_chinese_variants(self):
+        from utilities import prompts_catalog
+        self.assertIn("语料", prompts_catalog.get_prompt_content("exam_analysis_prompt", "语文"))
+        self.assertIn("审题", prompts_catalog.get_prompt_content("exam_auto_answer_prompt", "语文"))
+        self.assertIn("共享语料", prompts_catalog.get_prompt_content("exam_batch_analysis_prompt", "语文"))
+        self.assertIn("共享语料", prompts_catalog.get_prompt_content("exam_batch_auto_answer_prompt", "语文"))
+        self.assertIn("数学式", prompts_catalog.get_prompt_content("exam_analysis_prompt", "物理"))
+
+    def test_cross_subject_analysis_prompt_uses_case_material_and_score_dimensions(self):
+        q = dict(self.question, stem="结合图1和表1，分析甲、乙两地茭白产量差异的原因。",
+                 answer="甲地地势低、气温高，有利于菰黑粉菌繁殖。")
+        wire = {"key": "q0", **result(),
+                "answer_review": {"status": "correct", "verified_answer": q["answer"],
+                                  "discrepancy": "", "reasoning": "按角度与理由匹配得分点",
+                                  "suggestion": ""}}
+        parent = {"stem": "阅读下列资料，回答第42~48题。\\n德宏州引种茭白……"}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", q, parent, "url", "key", "model", self.root, subject="跨学科")
+        self.assertEqual(error, "")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("案例材料", prompt)
+        self.assertIn("信息提取与处理", prompt)
+        self.assertIn("问题分析与质疑", prompt)
+        self.assertIn("结论阐释与创新", prompt)
+        self.assertIn("根据答案反推解题思路", prompt)
+        self.assertIn("结合教师标准答案", prompt)
+        self.assertIn("初中阶段", prompt)
+
+    def test_cross_subject_batch_prompt_treats_parent_as_shared_material(self):
+        parent = {"key": "p", "stem": "阅读下列资料，回答第42~48题。\\n茭白生长适温是10~30℃……"}
+        child = dict(self.question, key="q0", stem="甲地一月均温约____℃，原因是____。")
+        wire = {"results": [{"key": "q0", **result()}]}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            results = analysis.analyze_question_batch(
+                parent, [("q0", child)], "url", "key", "model", self.root, subject="跨学科")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("共享材料", prompt)
+        self.assertIn("results", prompt)
+        self.assertIn("附着", prompt)
+        self.assertIn("结合教师标准答案", prompt)
+        self.assertIn("初中阶段", prompt)
+        self.assertEqual(results["q0"][1], "")
+
+    def test_cross_subject_batch_auto_answer_generates_verified_answer(self):
+        parent = {"key": "p", "stem": "阅读下列资料，回答第42~47题。\\n黄芪根富含多糖、皂苷……"}
+        child = dict(self.question, key="q0", stem="乙、丙两地黄芪根药效成分差异的原因。", answer="")
+        wire = {"results": [{"key": "q0", **result(),
+                             "verified_answer": "丙地降水多、气温高，有利于黄芪生长。"}]}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            results = analysis.analyze_question_batch(
+                parent, [("q0", child)], "url", "key", "model", self.root,
+                subject="跨学科", auto_answer=True)
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("verified_answer", prompt)
+        self.assertIn("信息提取与处理", prompt)
+        self.assertIn("初中阶段", prompt)
+        self.assertEqual(results["q0"][1], "")
+        self.assertEqual(results["q0"][0]["verified_answer"], "丙地降水多、气温高，有利于黄芪生长。")
+
+    def test_cross_subject_prompt_catalog_returns_cross_variants(self):
+        from utilities import prompts_catalog
+        self.assertIn("案例材料", prompts_catalog.get_prompt_content("exam_analysis_prompt", "跨学科"))
+        self.assertIn("信息提取与处理", prompts_catalog.get_prompt_content("exam_auto_answer_prompt", "跨学科"))
+        self.assertIn("共享材料", prompts_catalog.get_prompt_content("exam_batch_analysis_prompt", "跨学科"))
+        self.assertIn("共享材料", prompts_catalog.get_prompt_content("exam_batch_auto_answer_prompt", "跨学科"))
+        self.assertIn("数学式", prompts_catalog.get_prompt_content("exam_analysis_prompt", "物理"))
+
+    def test_daofa_analysis_prompt_uses_textbook_and_reverses_from_answer(self):
+        q = dict(self.question, stem="有同学认为，以上法律保障和实现了人民民主。请从“民主与法治”角度对此观点作出解释。",
+                 answer="观点正确。法治是民主的保障，民主与法治相辅相成。")
+        wire = {"key": "q0", **result()}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", q, None, "url", "key", "model", self.root, subject="道法")
+        self.assertEqual(error, "")
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("沪教版", prompt)
+        self.assertIn("六至九年级", prompt)
+        self.assertIn("教材", prompt)
+        self.assertIn("根据答案反推解题思路", prompt)
+        self.assertIn("结合教师标准答案", prompt)
+        self.assertIn("辨析", prompt)
+        self.assertIn("不得使用高中", prompt)
+
+    def test_daofa_alias_subject_dispatches_same_prompt(self):
+        q = dict(self.question, stem="《指南》限制了我们使用人工智能的自由吗？", answer="不赞同。")
+        wire = {"key": "q0", **result()}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", q, None, "url", "key", "model", self.root, subject="道德与法治")
+        self.assertEqual(error, "")
+        self.assertIn("沪教版", chat.call_args.args[3][0]["text"])
+
+    def test_daofa_batch_auto_answer_generates_verified_answer(self):
+        parent = {"key": "p", "stem": "发展社会主义民主。扬帆小组探究了中国共产党带领人民探索民主的伟大进程。"}
+        child = dict(self.question, key="q0", stem="中国共产党始终以争取和实现____为己任。", answer="")
+        wire = {"results": [{"key": "q0", **result(),
+                             "verified_answer": "民族独立和人民解放、国家富强和人民幸福。"}]}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            results = analysis.analyze_question_batch(
+                parent, [("q0", child)], "url", "key", "model", self.root,
+                subject="道法", auto_answer=True)
+        prompt = chat.call_args.args[3][0]["text"]
+        self.assertIn("沪教版", prompt)
+        self.assertIn("六至九年级", prompt)
+        self.assertIn("verified_answer", prompt)
+        self.assertIn("results", prompt)
+        self.assertEqual(results["q0"][1], "")
+        self.assertEqual(results["q0"][0]["verified_answer"], "民族独立和人民解放、国家富强和人民幸福。")
+
+    def test_daofa_prompt_catalog_returns_daofa_variants(self):
+        from utilities import prompts_catalog
+        self.assertIn("沪教版", prompts_catalog.get_prompt_content("exam_analysis_prompt", "道法"))
+        self.assertIn("六至九年级", prompts_catalog.get_prompt_content("exam_auto_answer_prompt", "道法"))
+        self.assertIn("沪教版", prompts_catalog.get_prompt_content("exam_batch_analysis_prompt", "道法"))
+        self.assertIn("沪教版", prompts_catalog.get_prompt_content("exam_batch_auto_answer_prompt", "道德与法治"))
+        self.assertIn("数学式", prompts_catalog.get_prompt_content("exam_analysis_prompt", "物理"))
+
 
 class ExamAnalysisWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -455,6 +645,21 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("补齐", response.json["error"])
         queue.submit.assert_not_called()
+
+    def test_batch_regeneration_expands_mother_into_subquestions(self):
+        from tests import patch_sync_queue
+        patch_sync_queue(self)
+        mother = {"key": "q1", "no": "2", "stem": "阅读材料", "stem_confidence": 96,
+                  "subquestions": [dict(self.question, key="q1.1", no="(1)"),
+                                   dict(self.question, key="q1.2", no="(2)")]}
+        self.save([mother])
+        results = {"q1.1": (result(), ""), "q1.2": (result(), "")}
+        with mock.patch.object(analysis, "analyze_question_batch", return_value=results) as batch:
+            response = self.client.post("/exam/20/scope/regenerate", json={"question_keys": ["q1"]},
+                                        headers={"X-CSRF-Token": "analysis-token"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(batch.call_count, 1)
+        self.assertEqual([key for key, _ in batch.call_args.args[1]], ["q1.1", "q1.2"])
 
     def test_a_string_confirmation_cannot_accidentally_certify_inputs(self):
         with mock.patch.object(a, "_ai_task_queue") as queue:

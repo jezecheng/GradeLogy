@@ -51,7 +51,7 @@ def register(registry, role_required):
         course = request.args.get("course", 0, type=int) or 0
         result = school.list_exams(db, g.user["id"], course=course, subject=filters["subject"], q=filters["q"],
                                   page=request.args.get("page", 1, type=int) or 1)
-        db.commit()  # 老师开启自选后，首次浏览会生成/刷新不含答案的题目快照
+        db.commit()  # 首次浏览会为已导入题目生成/刷新不含答案的快照
         courses = db.execute("SELECT c.id,c.name,c.subject FROM courses c JOIN enrollments n ON n.course_id=c.id "
                              "WHERE n.student_id=? ORDER BY c.name", (g.user["id"],)).fetchall()
         return render_template("student_school_exams.html", result=result, courses=courses, course_filter=course,

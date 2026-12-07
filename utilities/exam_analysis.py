@@ -140,6 +140,35 @@ BATCH_ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提�
 """
 
 
+def _analysis_prompt(subject="", *, batch=False, auto_answer=False):
+    """按学科选择考试解析/答案生成提示词；语文、道法、跨学科使用专用版本。"""
+    if "语文" in str(subject or ""):
+        from . import prompts_chinese
+        if batch:
+            return (prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                    else prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT)
+        return (prompts_chinese.CHINESE_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                else prompts_chinese.CHINESE_ANALYSIS_PROMPT)
+    _subject = str(subject or "")
+    if "道法" in _subject or "道德与法治" in _subject:
+        from . import prompts_daofa
+        if batch:
+            return (prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                    else prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT)
+        return (prompts_daofa.DAOFA_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                else prompts_daofa.DAOFA_ANALYSIS_PROMPT)
+    if "跨学科" in str(subject or ""):
+        from . import prompts_cross
+        if batch:
+            return (prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                    else prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT)
+        return (prompts_cross.CROSS_ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer
+                else prompts_cross.CROSS_ANALYSIS_PROMPT)
+    if batch:
+        return ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else BATCH_ANALYSIS_PROMPT
+    return ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else ANALYSIS_PROMPT
+
+
 def confidence(value):
     """Missing, malformed and non-finite values stay unknown, not a guessed 80%."""
     if isinstance(value, bool):
@@ -330,7 +359,7 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     if question.get("grading_rules") and not auto_answer:
         data["grading_rules"] = question["grading_rules"]
 
-    prompt = ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else ANALYSIS_PROMPT
+    prompt = _analysis_prompt(subject, auto_answer=auto_answer)
     content = [{"type": "text", "text": prompt},
                {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     # 尝试加载配图，但配图缺失不阻塞分析
@@ -463,8 +492,8 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
         "questions": questions_data,
     }
     
-    # auto_answer 模式用专用 prompt
-    batch_prompt_src = ANALYSIS_PROMPT_AUTO_ANSWER if auto_answer else BATCH_ANALYSIS_PROMPT
+    # auto_answer 模式用专用 prompt；语文使用阅读语料 + 小问的批量版本
+    batch_prompt_src = _analysis_prompt(subject, batch=True, auto_answer=auto_answer)
     content = [{"type": "text", "text": batch_prompt_src},
                {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     

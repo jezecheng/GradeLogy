@@ -1187,7 +1187,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     if "ai_marks" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
         _backfill_exam_ai_marks(con)
-    # 老师开启后，学生可在成绩/资料发布前浏览已导入题干并自选错题。
+    # 历史字段：保留列以兼容旧库；学生可见的题目快照已不再依赖该开关。
     if "student_self_select" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN student_self_select INTEGER NOT NULL DEFAULT 0")
     con.execute("""

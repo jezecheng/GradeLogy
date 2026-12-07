@@ -5409,8 +5409,9 @@ def exam_scope_edit(eid):
 def exam_scope_regenerate(eid):
     """对指定题目强制触发重新分析。
 
-    校验规则：所有 force_keys 对应题目必须满足题干+答案文字存在、confidence 有效≥阈值、
-    配图路径安全；inputs_confirmed=True 可豁免 confidence 要求但不能豁免配图存在性。
+    母题本身不单独分析：勾选母题时会展开为全部小问。
+    小问必须满足题干+答案文字存在、confidence 有效≥阈值、配图路径安全；
+    inputs_confirmed=True 可豁免 confidence 要求但不能豁免配图存在性。
     """
     import json as _json
     exam = own_exam(eid)
@@ -5430,18 +5431,40 @@ def exam_scope_regenerate(eid):
         candidates = _json.loads(exam["scope_candidates"] or "[]")
     except (TypeError, ValueError):
         return jsonify({"error": "题目数据异常"}), 500
-    # 校验所有 key 都存在且 readiness 通过
+    # 校验所有 key 都存在且 readiness 通过；母题容器展开为其全部小问
     idx = question_index(candidates)
     storage_dir = _upload_dir()
+
+    def expand_question(question, key):
+        parts = question.get("subquestions") or []
+        if not parts:
+            return [key]
+        keys = []
+        for number, part in enumerate(parts if isinstance(parts, list) else [], 1):
+            if isinstance(part, dict):
+                keys.extend(expand_question(part, str(part.get("key") or f"{key}.{number}")))
+        return keys
+
+    expanded, seen = [], set()
     for qk in force:
         pair = idx.get(qk)
         if not pair:
             return jsonify({"error": f"未找到题目 {qk}"}), 404
         question, parent = pair
-        ok, reason = analysis.readiness(question, parent=parent, storage_dir=storage_dir)
-        if not ok:
-            return jsonify({"error": f"题目 {qk} 需补齐条件才能重新分析：{reason}"}), 400
-    queued = _queue_exam_analysis(eid, force_keys=force)
+        if question.get("subquestions"):
+            targets = expand_question(question, qk)
+        else:
+            ok, reason = analysis.readiness(question, parent=parent, storage_dir=storage_dir)
+            if not ok:
+                return jsonify({"error": f"题目 {qk} 需补齐条件才能重新分析：{reason}"}), 400
+            targets = [qk]
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                expanded.append(target)
+    if not expanded:
+        return jsonify({"error": "所选母题没有可重新生成的小问"}), 400
+    queued = _queue_exam_analysis(eid, force_keys=tuple(expanded))
     if not queued.get("queued"):
         return jsonify({"error": queued.get("error") or queued.get("reason")}), 409
     return jsonify({"ok": True, **queued})
@@ -5847,20 +5870,6 @@ def exam_export_page(eid):
                            missing_items=missing_items[:10], publications=publications,
                            parent_items=parent_items,
                            global_teacher_access=cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True))
-
-
-@_routes.route("/exam/<int:eid>/self-select", methods=["POST"])
-@role_required("teacher")
-def exam_self_select(eid):
-    """允许学生在资料/成绩发布前浏览已导入题干并自选错题（默认关闭）。"""
-    own_exam(eid)
-    enabled = request.form.get("enabled") == "1"
-    db = get_db()
-    db.execute("UPDATE exams SET student_self_select=? WHERE id=?", (1 if enabled else 0, eid))
-    db.commit()
-    flash("已允许学生自选错题（仅题干、配图与知识点，不含答案和解析）" if enabled
-          else "已关闭学生自选错题")
-    return redirect(url_for("exam_export_page", eid=eid))
 
 
 @_routes.route("/exam/<int:eid>/export/preview")

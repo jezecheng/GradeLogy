@@ -26,7 +26,7 @@ def _static(value):
 def _get_exam_prompt(name):
     """从 exam_parse.py 或 exam_analysis.py 获取提示词。"""
     try:
-        if name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
+        if name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT", "ANALYSIS_PROMPT_AUTO_ANSWER"):
             from . import exam_analysis
             return getattr(exam_analysis, name, f"[{name} 未找到]")
         if name == "IMAGE_MATCH_PROMPT":
@@ -101,18 +101,59 @@ def _get_grading_prompt(name):
 
 
 def _get_exam_prompt_with_subject(name, subject=None):
-    """获取考试提示词，附加学科特定规则。"""
+    """获取考试提示词，附加学科特定规则；语文使用专用提示词。"""
     try:
+        from .prompts_subjects import get_subject_variant, DEFAULT_SUBJECT
+        actual_subject = subject or DEFAULT_SUBJECT
+
+        # 语文的解析/答案生成使用独立提示词，不再在通用提示词上拼接规则
+        if "语文" in actual_subject:
+            from . import prompts_chinese
+            chinese_prompts = {
+                "ANALYSIS_PROMPT": prompts_chinese.CHINESE_ANALYSIS_PROMPT,
+                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_chinese.CHINESE_ANALYSIS_PROMPT_AUTO_ANSWER,
+                "BATCH_ANALYSIS_PROMPT": prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT,
+                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
+            }
+            if name in chinese_prompts:
+                return chinese_prompts[name]
+
+        # 道法（道德与法治）的解析/答案生成使用独立提示词，依据沪教版六至九年级教材
+        if "道法" in actual_subject or "道德与法治" in actual_subject:
+            from . import prompts_daofa
+            daofa_prompts = {
+                "ANALYSIS_PROMPT": prompts_daofa.DAOFA_ANALYSIS_PROMPT,
+                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_daofa.DAOFA_ANALYSIS_PROMPT_AUTO_ANSWER,
+                "BATCH_ANALYSIS_PROMPT": prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT,
+                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
+            }
+            if name in daofa_prompts:
+                return daofa_prompts[name]
+
+        # 跨学科案例分析的解析/答案生成使用独立提示词
+        if "跨学科" in actual_subject:
+            from . import prompts_cross
+            cross_prompts = {
+                "ANALYSIS_PROMPT": prompts_cross.CROSS_ANALYSIS_PROMPT,
+                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_cross.CROSS_ANALYSIS_PROMPT_AUTO_ANSWER,
+                "BATCH_ANALYSIS_PROMPT": prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT,
+                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
+            }
+            if name in cross_prompts:
+                return cross_prompts[name]
+
+        # 通用学科的批量答案生成复用单题答案生成提示词
+        if name == "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER":
+            name = "ANALYSIS_PROMPT_AUTO_ANSWER"
+
         # 获取基础提示词
         base_prompt = _get_exam_prompt(name)
         if base_prompt.startswith("["):
             return base_prompt  # 加载失败
-        
+
         # 获取学科特定规则
-        from .prompts_subjects import get_subject_variant, DEFAULT_SUBJECT
-        actual_subject = subject or DEFAULT_SUBJECT
         variant = get_subject_variant(actual_subject)
-        
+
         # 附加学科规则（如果有）
         exam_rules = variant.get("exam_analysis_rules", "")
         if exam_rules and name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
@@ -234,6 +275,14 @@ PROMPT_CATALOG = [
         "category": "考试",
         "has_subject_variant": True,
         "builder": lambda subject=None: _get_exam_prompt_with_subject("ANALYSIS_PROMPT", subject),
+    },
+    {
+        "key": "exam_auto_answer_prompt",
+        "name": "答案生成提示词（无标准答案）",
+        "description": "无教师标准答案时，AI 独立生成参考答案、评分要点与解题思路；语文含阅读语料回扣与作文审题分层，道法依据沪教版六至九年级教材，跨学科含材料证据链与三维度评分",
+        "category": "考试",
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_exam_prompt_with_subject("ANALYSIS_PROMPT_AUTO_ANSWER", subject),
     },
     {
         "key": "image_match_prompt",
@@ -391,6 +440,14 @@ PROMPT_CATALOG = [
         "category": "考试",
         "has_subject_variant": True,
         "builder": lambda subject=None: _get_exam_prompt_with_subject("BATCH_ANALYSIS_PROMPT", subject),
+    },
+    {
+        "key": "exam_batch_auto_answer_prompt",
+        "name": "批量答案生成提示词（无标准答案）",
+        "description": "无教师标准答案时，按母题材料批量生成各小问的参考答案、评分要点与解题思路；语文、道法、跨学科使用专用批量版本",
+        "category": "考试",
+        "has_subject_variant": True,
+        "builder": lambda subject=None: _get_exam_prompt_with_subject("BATCH_ANALYSIS_PROMPT_AUTO_ANSWER", subject),
     },
 ]
 
