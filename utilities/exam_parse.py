@@ -641,6 +641,8 @@ def _parse_answers(raw):
 def exam_answer_extract_text(answer_text, questions, api_url, api_key, model,
                              max_tokens=32768, usage_hook=None):
     """从教师版答案 DOCX 的纯文字中提取答案，返回 (answers_dict, error)。"""
+    import json as _json
+
     chunks = _text_chunks(answer_text)
     if not chunks:
         return None, "答案 DOCX 中没有可解析的文字"
