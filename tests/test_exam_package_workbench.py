@@ -200,3 +200,26 @@ def test_scope_parse_text_returns_normalized_questions():
     assert error == ""
     assert questions and questions[0]["stem"] == "合成题干"
     assert questions[0]["no"] == "1"
+
+
+def test_exam_delete_clears_related_ai_operations(teaching_app, client_for):
+    """删除考试包后，其关联的排队/历史 AI 任务不应留在队列中。"""
+    eid, cid = create_workspace_exam(teaching_app, "待删除草稿", [make_question()])
+    with teaching_app.app_context():
+        db = a.get_db()
+        scope_op = a._start_ai_operation(2, "exam_scope", "test-model", course_id=cid,
+                                         resource_key=f"exam:{eid}", status="queued")
+        db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, scope_op["id"]))
+        a._start_ai_operation(2, "exam_grading", "test-model", course_id=cid,
+                              resource_key=f"exam_grading:{eid}:5", status="failed")
+        db.commit()
+
+    resp = client_for(2).post(f"/exam/{eid}/delete", data={"_csrf": "regression-token"})
+    assert resp.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT COUNT(*) FROM exams WHERE id=?", (eid,)).fetchone()[0] == 0
+        remaining = db.execute(
+            "SELECT COUNT(*) FROM ai_operations WHERE exam_id=? OR resource_key=? OR resource_key LIKE ?",
+            (eid, f"exam:{eid}", f"exam_grading:{eid}:%")).fetchone()[0]
+        assert remaining == 0

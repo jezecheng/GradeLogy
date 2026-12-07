@@ -9,14 +9,16 @@
   <div class="small muted exam-ocr-confidence" data-ocr-confidence>
     题干 {{ (q.stem_confidence|string ~ '%') if q.get('stem_confidence') is not none else '未知' }}<br>
     答案 {{ (q.answer_confidence|string ~ '%') if q.get('answer_confidence') is not none else '未知' }}
+    {% if q.get('inputs_confirmed') %}<br><span class="review-hint" title="教师已人工确认，不再受识别信心门槛限制">✓ 已人工确认</span>{% endif %}
   </div>
 {% endmacro %}
 {% macro question_analysis(q) %}
   {% set state = q.get('analysis_status','waiting') %}
+  {% set manual_ok = q.get('inputs_confirmed') or q.get('confirmed') %}
   {% set stem_conf = q.get('stem_confidence') %}
   {% set answer_conf = q.get('answer_confidence') %}
-  {% set low_stem = stem_conf is not none and stem_conf < 90 %}
-  {% set low_answer = answer_conf is not none and answer_conf < 90 %}
+  {% set low_stem = not manual_ok and stem_conf is not none and stem_conf < 90 %}
+  {% set low_answer = not manual_ok and answer_conf is not none and answer_conf < 90 %}
   {% set has_low_conf = low_stem or low_answer %}
   <div class="small exam-analysis-state {{ 'low-confidence' if has_low_conf else '' }}" data-analysis-state="{{ state }}" title="{{ q.analysis_reason or '' }}">
     {{ {'done':'✓ 已自动分析','needs_review':'⚠ 建议复核','failed':'分析失败','waiting':'待分析'}.get(state,'正在分析') }}
@@ -404,6 +406,7 @@
   <div class="scope-batch-bar" hidden data-exam-id="{{ exam.id }}">
     <span class="small muted">已选 <strong data-batch-count>0</strong> 小题</span>
     <button type="button" class="small ghost" data-batch-select-none>全不选</button>
+    <button type="button" class="small ghost" data-batch-confirm>✅ 人工确认（跳过识别信心检查）</button>
     <button type="button" class="small ghost" data-batch-regenerate>🔄 批量重新生成（只更新难度、知识点、解题步骤）</button>
     <button type="button" class="small ghost" data-batch-delete>🗑 删除选中（勾选母题会连同全部小问一起删除）</button>
     <span class="small muted" data-batch-hint></span>
@@ -452,8 +455,12 @@
           {% if not parts %}{{ question_analysis(q) }}{% endif %}
         </td>
         <td>
-          {# 重新生成按钮 #}
           {% if not parts %}
+          {# 人工确认：低信心时解锁分析 #}
+          <button type="button" class="confirm-btn small{% if q.get('inputs_confirmed') or q.get('confirmed') %} confirmed{% endif %}"
+                  data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}"
+                  title="已核对题干、答案与附图，允许进入 AI 分析">{{ '✓ 已确认' if q.get('inputs_confirmed') or q.get('confirmed') else '待确认' }}</button>
+          {# 重新生成按钮 #}
           <button type="button" class="regen-btn small" data-exam-id="{{ exam.id }}" data-question-key="{{ qkey }}" 
                   title="AI 重新生成难度、知识点、解题步骤">🔄</button>
           {% endif %}
@@ -517,6 +524,10 @@
           {{ question_analysis(part) }}
         </td>
         <td>
+          {# 人工确认：低信心时解锁分析 #}
+          <button type="button" class="confirm-btn small{% if part.get('inputs_confirmed') or part.get('confirmed') %} confirmed{% endif %}"
+                  data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}"
+                  title="已核对题干、答案与附图，允许进入 AI 分析">{{ '✓ 已确认' if part.get('inputs_confirmed') or part.get('confirmed') else '待确认' }}</button>
           {# 重新生成按钮 #}
           <button type="button" class="regen-btn small" data-exam-id="{{ exam.id }}" data-question-key="{{ part_key }}" 
                   title="AI 重新生成难度、知识点、解题步骤">🔄</button>
@@ -1461,6 +1472,42 @@
     });
   });
 
+  // ============ 人工确认（低信心解锁分析） ============
+  document.querySelectorAll('.confirm-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      if (btn.classList.contains('confirmed')) return;
+      var examId = btn.dataset.examId;
+      var questionKey = btn.dataset.questionKey;
+      var original = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳';
+      fetch('/exam/' + examId + '/scope/edit', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_key: questionKey, field: 'confirmed', value: true})
+      }).then(function (r) {
+        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '确认失败'); return data; });
+      }).then(function (data) {
+        btn.disabled = false;
+        btn.classList.add('confirmed');
+        btn.textContent = '✓ 已确认';
+        btn.title = '已人工确认，可进入 AI 分析';
+        var row = btn.closest('tr');
+        var regen = row ? row.querySelector('.regen-btn') : null;
+        if (regen) regen.style.display = 'none';
+        if (data.analysis_queued) {
+          if (window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
+        } else if (data.analysis_note) {
+          alert('已确认，但暂未分析：' + data.analysis_note);
+        }
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = original;
+        alert('确认失败：' + e.message);
+      });
+    });
+  });
+
   // ============ AI 重新生成 ============
   document.querySelectorAll('.regen-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -1651,6 +1698,44 @@
     batchBar.querySelector('[data-batch-select-none]').addEventListener('click', function () {
       document.querySelectorAll('.scope-row-check').forEach(function (cb) { cb.checked = false; });
       updateBatchBar();
+    });
+
+    // 批量人工确认：低信心题跳过门槛并直接分析
+    batchBar.querySelector('[data-batch-confirm]').addEventListener('click', function () {
+      var examId = batchBar.dataset.examId;
+      var keys = collectCheckedKeys();
+      if (!keys.length) return;
+      if (!confirm('确认已核对选中 ' + keys.length + ' 道题的题干、答案与附图？\n确认后将跳过识别信心检查并开始 AI 分析。')) return;
+
+      var btn = this;
+      btn.disabled = true;
+      var origText = btn.textContent;
+      btn.textContent = '⏳ 确认中...';
+      if (batchHintEl) batchHintEl.textContent = '正在确认并入队 ' + keys.length + ' 道题...';
+
+      fetch('/exam/' + examId + '/scope/confirm', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_keys: keys})
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '请求失败'); return d; });
+      }).then(function (data) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        if (data.analysis_queued) {
+          if (batchHintEl) batchHintEl.textContent = '已确认并入队，稍后自动刷新...';
+          if (window.gradeLogyWatchExamAnalysis) window.gradeLogyWatchExamAnalysis(examId);
+        } else if (data.ok) {
+          if (batchHintEl) batchHintEl.textContent = '✓ 已确认';
+          setTimeout(function () { location.reload(); }, 500);
+        } else {
+          alert('确认失败：' + (data.error || data.reason || '未知原因'));
+        }
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        alert('批量确认失败：' + e.message);
+      });
     });
 
     // 批量重新生成

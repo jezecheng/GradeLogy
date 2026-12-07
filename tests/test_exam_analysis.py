@@ -92,6 +92,15 @@ class ExamAnalysisTest(unittest.TestCase):
         q["stem_image"] = "missing.png"
         self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
 
+    def test_manual_confirmation_silences_low_confidence_review_reason(self):
+        """人工确认后，答案 55% 也不应再提示复核或阻塞分析。"""
+        q = dict(self.question, stem_confidence=96, answer_confidence=55)
+        self.assertTrue(analysis.needs_review(q)[0])
+        self.assertFalse(analysis.readiness(q, storage_dir=self.root)[0])
+        q["inputs_confirmed"] = True
+        self.assertFalse(analysis.needs_review(q)[0])
+        self.assertTrue(analysis.readiness(q, storage_dir=self.root)[0])
+
     def test_child_inherits_common_stem_and_images_from_parent(self):
         parent = {"key": "p", "stem": "公共条件", "stem_confidence": 95, "stem_image": "shared.png",
                   "stem_image_meta": {"status": "attached", "confidence": 96},
@@ -620,6 +629,23 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
             self.assertEqual(q["analysis_status"], "done")
             self.edit("confirmed", True)
             self.assertEqual(model.call_count, 1)
+
+    def test_batch_confirm_unlocks_low_confidence_questions(self):
+        from tests import patch_sync_queue
+        patch_sync_queue(self)
+        second = dict(self.question, key="q1", no="2")
+        for item in (self.question, second):
+            item.update(stem_confidence=96, answer_confidence=55,
+                        inputs_confirmed=False, confirmed=False)
+        self.save([self.question, second])
+        with mock.patch.object(analysis, "analyze_question", return_value=(result(), "")) as model:
+            response = self.client.post("/exam/20/scope/confirm",
+                                        json={"question_keys": ["q0", "q1"]},
+                                        headers={"X-CSRF-Token": "analysis-token"})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json["analysis_queued"])
+            self.assertEqual(model.call_count, 2)
+        self.assertTrue(all(q["inputs_confirmed"] for q in self.saved()))
 
     def test_text_edits_invalidate_confidence_and_manual_metadata_is_protected(self):
         self.question.update(confirmed=True, inputs_confirmed=True, analysis_status="done")

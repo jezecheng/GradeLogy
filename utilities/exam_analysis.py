@@ -289,21 +289,23 @@ def needs_review(question, parent=None):
     """
     limit = threshold()
     reasons = []
-    
-    # 信心值检查
-    stem_conf = confidence(question.get("stem_confidence")) or 0
-    answer_conf = confidence(question.get("answer_confidence")) or 0
-    
-    if stem_conf < limit:
-        reasons.append(f"题干识别信心 {stem_conf}% < {limit}%")
-    if answer_conf < limit:
-        reasons.append(f"答案识别信心 {answer_conf}% < {limit}%")
-    
-    # 母题信心检查
-    if parent and str(parent.get("stem") or "").strip():
-        parent_conf = confidence(parent.get("stem_confidence")) or 0
-        if parent_conf < limit and parent_conf > 0:
-            reasons.append(f"母题信心 {parent_conf}% < {limit}%")
+    manual_ok = bool(question.get("inputs_confirmed"))
+
+    # 信心值检查（教师人工确认后不再提示）
+    if not manual_ok:
+        stem_conf = confidence(question.get("stem_confidence")) or 0
+        answer_conf = confidence(question.get("answer_confidence")) or 0
+
+        if stem_conf < limit:
+            reasons.append(f"题干识别信心 {stem_conf}% < {limit}%")
+        if answer_conf < limit:
+            reasons.append(f"答案识别信心 {answer_conf}% < {limit}%")
+
+        # 母题信心检查
+        if parent and str(parent.get("stem") or "").strip():
+            parent_conf = confidence(parent.get("stem_confidence")) or 0
+            if parent_conf < limit and parent_conf > 0:
+                reasons.append(f"母题信心 {parent_conf}% < {limit}%")
     
     # 配图需求检查（标记需要但未提供的配图）
     if question.get("needs_image") and not image_paths(question, "stem_image"):

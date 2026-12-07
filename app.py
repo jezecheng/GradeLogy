@@ -5404,6 +5404,66 @@ def exam_scope_edit(eid):
                     "analysis_note": queued.get("error") or queued.get("reason", "")})
 
 
+@_routes.route("/exam/<int:eid>/scope/confirm", methods=["POST"])
+@role_required("teacher")
+def exam_scope_confirm(eid):
+    """批量人工确认题目输入：跳过识别信心门槛并触发分析。"""
+    import json as _json
+
+    db = get_db()
+    exam = own_exam(eid)
+    data = request.get_json(silent=True) or {}
+    raw_keys = data.get("question_keys")
+    if not isinstance(raw_keys, list) or not raw_keys:
+        single = str(data.get("question_key") or "").strip()
+        raw_keys = [single] if single else []
+    keys = [str(key).strip() for key in raw_keys if str(key).strip()]
+    if not keys or len(keys) > 100:
+        return jsonify({"error": "请选择 1～100 道题目"}), 400
+
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+    if not isinstance(candidates, list):
+        return jsonify({"error": "题目数据异常"}), 500
+
+    from utilities.exam_images import question_index
+
+    idx = question_index(candidates)
+    targets = []
+
+    def mark_confirmed(question, key):
+        """标记人工确认；母题递归到全部小问，只把叶子加入分析队列。"""
+        question["confirmed"] = True
+        question["inputs_confirmed"] = True
+        parts = question.get("subquestions") or []
+        if not parts:
+            targets.append(key)
+            return
+        for number, part in enumerate(parts, 1):
+            if isinstance(part, dict):
+                mark_confirmed(part, str(part.get("key") or f"{key}.{number}"))
+
+    for key in keys:
+        pair = idx.get(key)
+        if not pair:
+            return jsonify({"error": f"未找到题目 {key}"}), 404
+        mark_confirmed(pair[0], key)
+
+    targets = list(dict.fromkeys(targets))
+    if not targets:
+        return jsonify({"error": "所选题目没有可确认的小问"}), 400
+
+    db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+               (_json.dumps(candidates, ensure_ascii=False), eid))
+    db.commit()
+    queued = _queue_exam_analysis(eid, force_keys=tuple(targets))
+    if not queued.get("queued"):
+        return jsonify({"error": queued.get("error") or queued.get("reason")}), 409
+    return jsonify({"ok": True, "analysis_queued": True})
+
+
 @_routes.route("/exam/<int:eid>/scope/regenerate", methods=["POST"])
 @role_required("teacher")
 def exam_scope_regenerate(eid):
@@ -6092,6 +6152,10 @@ def exam_delete(eid):
     from utilities.exam_wrong import clear_exam_results
     clear_exam_results(db, eid)
     db.execute("DELETE FROM exam_scores WHERE exam_id=?", (eid,))
+    # 清理该考试包关联的后台任务，避免删除后仍残留在任务队列与历史中
+    db.execute(
+        "DELETE FROM ai_operations WHERE exam_id=? OR resource_key=? OR resource_key LIKE ?",
+        (eid, f"exam:{eid}", f"exam_grading:{eid}:%"))
     db.execute("DELETE FROM exams WHERE id=?", (eid,))
     db.commit()
     course = db.execute("SELECT workspace_owner_id FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
