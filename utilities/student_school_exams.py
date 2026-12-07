@@ -36,11 +36,7 @@ def publication_questions(questions, *, include_answers, include_solutions):
                 "stem_images": _images(raw.get("stem_images") or raw.get("stem_image")),
                 "answer": "", "solution": "", "method": "", "answer_images": [], "tags": [],
                 "difficulty": None, "method_tags": [], "subquestions": []}
-        tags = raw.get("tags") or []
-        if isinstance(tags, str):
-            tags = [tags]
-        if isinstance(tags, list):
-            item["tags"] = [tag[:120] for tag in tags if isinstance(tag, str)][:50]
+        item["tags"] = bank.tag_names(raw.get("tags"))[:50]
         difficulty = raw.get("difficulty")
         if type(difficulty) in (int, float) and 1 <= difficulty <= 5:
             item["difficulty"] = difficulty
@@ -50,11 +46,7 @@ def publication_questions(questions, *, include_answers, include_solutions):
             if include_solutions:
                 for field in ("solution", "method"):
                     item[field] = str(raw.get(field) or "")[:50000]
-                methods = raw.get("method_tags") or []
-                if isinstance(methods, str):
-                    methods = [methods]
-                if isinstance(methods, list):
-                    item["method_tags"] = [tag[:120] for tag in methods if isinstance(tag, str)][:50]
+                item["method_tags"] = bank.tag_names(raw.get("method_tags"))[:50]
         children = raw.get("subquestions") or []
         if not isinstance(children, list):
             raise ValueError("考试发布的小问结构无效")

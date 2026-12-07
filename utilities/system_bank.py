@@ -245,6 +245,34 @@ def _tags(raw):
     return result
 
 
+def _read_tag_entries(raw):
+    """兼容已存储的文字/对象标签；读取时忽略坏项，不改库或放宽导入校验。"""
+    values = [raw] if isinstance(raw, (str, dict)) else raw if isinstance(raw, (list, tuple)) else []
+    result, seen = [], set()
+    for value in values:
+        category = ""
+        if isinstance(value, dict):
+            category = value.get("category")
+            value = value.get("tag") or value.get("name")
+        try:
+            tag = _text(value, "知识点标签", required=True, limit=120)
+        except PackageError:
+            continue
+        try:
+            category = _text(category, "知识点分类", limit=80)
+        except PackageError:
+            category = ""
+        if tag not in seen:
+            seen.add(tag)
+            result.append((tag, category))
+    return result
+
+
+def tag_names(raw):
+    """给展示、编辑表单、相似题和助手提供稳定去重的标签文字列表。"""
+    return [tag for tag, _ in _read_tag_entries(raw)]
+
+
 def walk_parts(question):
     """母题与小问顺序遍历；只用于经过导入校验的结构。"""
     yield question
@@ -771,6 +799,10 @@ def _question_view(row):
     item["ai_marks"] = ai_marks.normalize(item.get("ai_marks"))
     item["data"] = json.loads(item["question_json"])
     for part in walk_parts(item["data"]):
+        # 老 ZIP/历史 AI 写回可能保留 {tag/name, category}；所有角色共用
+        # 同一份文字视图，避免 set()/join() 因对象、空项或标量而崩溃。
+        part["tags"] = tag_names(part.get("tags"))
+        part["method_tags"] = tag_names(part.get("method_tags"))
         part["stem_confidence"] = confidence(part.get("stem_confidence"))
         part["analysis_confidence"] = confidence(part.get("analysis_confidence"))
         if not isinstance(part.get("ai_confidences"), dict):
@@ -907,17 +939,9 @@ def _editable_questions(db, paper_id):
     for row in rows:
         question = json.loads(row["question_json"])
         for part in walk_parts(question):
-            # ZIP 导入的 question_json 里 tags 可能已经是 {"tag","category"} dict 列表，
-            # _persist 刚写出来的是纯字符串列表。两种格式都先 normalize 成字符串再查 categories。
-            raw_tags = part.get("tags") or []
-            normalized = []
-            for raw in raw_tags:
-                if isinstance(raw, dict):
-                    normalized.append(raw.get("tag") or raw.get("name") or "")
-                else:
-                    normalized.append(str(raw))
-            part["tags"] = [{"tag": tag, "category": categories.get((row["id"], part["key"], tag), "")}
-                            for tag in normalized if tag]
+            # 编辑/导出仍保留分类，关系表优先，缺少索引时沿用历史对象中的分类。
+            part["tags"] = [{"tag": tag, "category": categories.get((row["id"], part["key"], tag), category)}
+                            for tag, category in _read_tag_entries(part.get("tags"))]
         data.append(question)
     return rows, data
 
@@ -1289,9 +1313,7 @@ def _part_method_tags(question):
     """汇总母题内所有小问的解法标签与短解法名称，用于同解法关联。"""
     tags, methods = set(), set()
     for part in walk_parts(question or {}):
-        for tag in part.get("method_tags") or []:
-            if isinstance(tag, str) and tag.strip():
-                tags.add(tag.strip())
+        tags.update(tag_names(part.get("method_tags")))
         method = part.get("method")
         if isinstance(method, str):
             normalized = re.sub(r"\s+", "", method)

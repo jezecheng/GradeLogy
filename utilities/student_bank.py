@@ -171,8 +171,8 @@ def similar_questions(db, question, *, keys=(), paper=None):
 
         gather(question["data"])
         own_parts = relevant
-    own_tags = {tag for part in own_parts for tag in part.get("tags") or []}
-    own_methods = {tag for part in own_parts for tag in part.get("method_tags") or [] if isinstance(tag, str)}
+    own_tags = {tag for part in own_parts for tag in bank.tag_names(part.get("tags"))}
+    own_methods = {tag for part in own_parts for tag in bank.tag_names(part.get("method_tags"))}
     difficulties = [float(part["difficulty"]) for part in own_parts if part.get("difficulty")]
     difficulty = max(difficulties) if difficulties else question.get("difficulty")
     paper = paper if paper is not None else bank.get_paper(db, question["paper_id"])
@@ -183,7 +183,7 @@ def similar_questions(db, question, *, keys=(), paper=None):
     ranked = []
     for row in candidates:
         item = bank._question_view(row)
-        methods = {tag for part in bank.walk_parts(item["data"]) for tag in part.get("method_tags") or [] if isinstance(tag, str)}
+        methods = {tag for part in bank.walk_parts(item["data"]) for tag in bank.tag_names(part.get("method_tags"))}
         shared_tags, shared_methods = own_tags & set(item["tags"]), own_methods & methods
         if own_tags or own_methods:
             if not shared_tags and not shared_methods:

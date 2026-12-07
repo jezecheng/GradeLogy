@@ -38,8 +38,8 @@ STRUCTURE_FIELDS = ("key", "no", "source_no", "stem", "hint", "needs_image", "st
 COMPLETENESS_CHECKS = (
     ("answer",          lambda p: bool((p.get("answer") or "").strip()),                  "答案"),
     ("solution",        lambda p: bool((p.get("solution") or "").strip()),                "解析"),
-    ("tags",            lambda p: bool([t for t in (p.get("tags") or []) if t]),            "知识点标签"),
-    ("method_tags",     lambda p: bool([t for t in (p.get("method_tags") or []) if t]),    "方法论标签"),
+    ("tags",            lambda p: bool(bank.tag_names(p.get("tags"))),                    "知识点标签"),
+    ("method_tags",     lambda p: bool(bank.tag_names(p.get("method_tags"))),             "方法论标签"),
     ("difficulty",      lambda p: isinstance(p.get("difficulty"), int) and 1 <= p.get("difficulty", 0) <= 5, "难度评级"),
 )
 COMPLETENESS_FIELDS = ("completeness_issues", "is_complete")
@@ -555,7 +555,7 @@ def _field_already_filled(part, field):
     if field in ("answer", "solution", "difficulty_reason", "method"):
         return bool(str(value).strip())
     if field in ("tags", "method_tags"):
-        return bool([t for t in (value or []) if t])
+        return bool(bank.tag_names(value))
     if field == "scoring_points":
         return bool([p for p in (value or []) if p])
     if field == "grading_rules":
@@ -714,14 +714,8 @@ def _apply_tags_only(mother, results, model, fill_only=False):
     这是纯标签增强，不动 analysis_status / ai_confidences / analysis_suggestion 等 AI 批阅状态。
     ``fill_only=True`` 时只填充空着的标签，已有标签保持原样（补齐流程默认不覆盖人工/AI 已有内容）。
     """
-    def _tag_str(tag):
-        """把 tags/method_tags 里的元素统一成可 hash 的字符串（兼容老 ZIP 的 {tag, category} dict 格式）。"""
-        if isinstance(tag, dict):
-            return (tag.get("tag") or tag.get("name") or "").strip()
-        return str(tag).strip() if tag else ""
-
     def _has_tags(values):
-        return any(_tag_str(tag) for tag in values or [])
+        return bool(bank.tag_names(values))
 
     for part, _ in _leaves(mother):
         r = results.get(part["key"])
@@ -739,9 +733,8 @@ def _apply_tags_only(mother, results, model, fill_only=False):
     if mother.get("subquestions"):
         top_tags, seen = [], set()
         for part in bank.walk_parts(mother):
-            for raw_tag in part.get("tags") or []:
-                t = _tag_str(raw_tag)
-                if not t or t in seen:
+            for t in bank.tag_names(part.get("tags")):
+                if t in seen:
                     continue
                 seen.add(t)
                 top_tags.append(t)
@@ -884,8 +877,8 @@ def run_complement(db, operation, reservation, endpoint, finish, progress):
                 # 生成后仍缺标签（或原本只缺标签）的小问 → 轻量 tagify 补标签
                 tag_only_keys = {part["key"] for part, _ in _leaves(candidate)
                                  if (only_keys is None or part["key"] in only_keys)
-                                 and (not [t for t in (part.get("tags") or []) if t]
-                                      or not [t for t in (part.get("method_tags") or []) if t])
+                                 and (not bank.tag_names(part.get("tags"))
+                                      or not bank.tag_names(part.get("method_tags")))
                                  and (part.get("answer") or "").strip()
                                  and (part.get("solution") or "").strip()}
                 if tag_only_keys:
@@ -971,7 +964,11 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
                "by_issue": {}, "papers_incomplete": 0}
     label_map = {key: label for key, _, label in COMPLETENESS_CHECKS}
     for pid in paper_ids:
-        _, raw = bank._editable_questions(db, pid)
+        # 只增补完整性字段：不能把 _editable_questions 的临时分类对象写回
+        # question_json，否则一次全量扫描会改变每张试卷的标签存储格式。
+        rows = db.execute("SELECT id,question_json FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal",
+                          (pid,)).fetchall()
+        raw = [json.loads(row["question_json"]) for row in rows]
         paper_has_incomplete = False
         for mother in raw:
             complete = _apply_completeness(mother)
@@ -988,13 +985,9 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
                         summary["by_issue"][issue] = summary["by_issue"].get(issue, 0) + 1
         if paper_has_incomplete:
             summary["papers_incomplete"] += 1
-        for mother in raw:
-            qid = db.execute("SELECT id FROM system_bank_questions WHERE paper_id=? AND source_key=?",
-                             (pid, mother["key"])).fetchone()
-            if not qid:
-                continue
+        for row, mother in zip(rows, raw):
             db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                       (bank._json(mother), qid[0]))
+                        (bank._json(mother), row["id"]))
         db.commit()
         if progress:
             progress(None, f"试卷 {pid}：{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整")
@@ -1119,6 +1112,7 @@ def export_material(db, paper, upload_dir, output):
     def clean(part):
         item = {field: part[field] for field in public if field in part and field != "subquestions"}
         item["tags"] = [tag for tag, _ in bank._tags(part.get("tags"))]
+        item["method_tags"] = bank.tag_names(part.get("method_tags"))
         item["subquestions"] = [clean(child) for child in part.get("subquestions") or []]
         if isinstance(part.get("analysis_suggestion"), dict):
             try:

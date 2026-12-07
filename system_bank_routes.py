@@ -43,7 +43,7 @@ def _editor_parts(question, form=None):
     for index, (part, depth) in enumerate(_parts_with_depth(question["data"])):
         prefix = f"part_{index}_"
         values = dict(part)
-        tags_text = "\n".join(part.get("tags") or [])
+        tags_text = "\n".join(bank.tag_names(part.get("tags")))
         keep = {field: part[field] for field in bank.IMAGE_FIELDS}
         if form is not None:
             for field in bank.QUESTION_EDIT_FIELDS:

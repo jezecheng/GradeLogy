@@ -1181,10 +1181,10 @@ def _tags_in_selection(question, keys):
     keys = {key for key in keys if key in valid}
     if not keys:
         return sorted({tag for part in bank.walk_parts(question["data"])
-                       for tag in part.get("tags") or []})
+                       for tag in bank.tag_names(part.get("tags"))})
     covered = student_bank_tools.covered_part_keys(question, keys)
     return sorted({tag for part in bank.walk_parts(question["data"])
-                   if part["key"] in covered for tag in part.get("tags") or []})
+                   if part["key"] in covered for tag in bank.tag_names(part.get("tags"))})
 
 
 def _exam_publication_index(db, exam_id):

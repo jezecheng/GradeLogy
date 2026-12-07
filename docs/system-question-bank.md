@@ -132,6 +132,7 @@ physics-batch.zip
 - 试卷按年份、新近导入排序并分页；母题按原卷顺序展示，每页 20 道。小问随母题展示，不另计索引数量。
 - 每道母题有永久 `SBQ-xxxxxx` 索引及签名详情地址；详情保留公共题干、全部小问、答案、解析和附图。
 - 母题标签汇集本题及小问标签，并在关系表保留标签来自哪个 `part_key`。母题有难度时直接采用；否则取已标注小问中的最高难度，并明确显示「最高小问难度」。全部未标注时为未知。
+- 兼容历史题目 JSON 中的标签文字与 `{tag/name, category}` 对象：教师/管理员浏览、编辑、导出，以及学生检索、错题本、相似题与助手共用文字标签视图。读取不改写数据库、版本或学生收录；无法使用的历史标签项忽略，新导入仍严格校验。完整性扫描只增补完整性字段，不改变题目标签格式。
 
 教师维护 UI 提供**试卷搜索**；学生「题库练习」另提供题干关键词与分类搜索。知识点 / 难度服务仍可供内部检索，当前学生筛选 UI 不包含多标签或难度区间。
 
@@ -194,4 +195,4 @@ physics-batch.zip
 
 配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500）、`SYSTEM_BANK_MAX_BATCH_PAPERS`（默认 20），两份 Compose 均已传入；前置代理的上传上限须相应调整。第一阶段同步处理，不提供异步批次、大事务或全站恢复。详细配置见[配置参考](configuration.md)。
 
-实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`，完整测试入口见[测试指南](testing.md)。
+实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`、`tests/test_bank_tag_compatibility.py`，完整测试入口见[测试指南](testing.md)。
