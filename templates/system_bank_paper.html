@@ -138,8 +138,21 @@
     <span class="muted small">按原卷顺序 · 可直接截图、粘贴或删除附图{% if can_edit %}；点「编辑本题」修改文字{% endif %}</span>
   </div>
   {% if can_edit %}<span hidden data-bank-paper-version="{{ paper.content_hash }}"></span>{% endif %}
+  {% if g.user.role in ('admin', 'teacher') and paper.source_type in ('pdf', 'zip') and paper.question_count %}
+  <div class="bank-complement-bar">
+    <label class="small"><input type="checkbox" data-complement-select-all> 全选</label>
+    <span class="muted small" data-complement-count>未选择</span>
+    <form id="complement-form" method="post" action="{{ url_for('system_bank_complement', pid=paper.id) }}" autocomplete="off">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="bank-button" {% if not can_edit %}disabled title="试卷正在处理中，请等待当前任务结束"{% else %}title="只填补空白字段：已有答案/解析/难度/标签保持不变；缺失答案会生成；同时补全标签"{% endif %}>🧩 补齐选中项缺失内容</button>
+    </form>
+    <span class="muted small">默认不修改已有答案；只生成缺失的答案、解析、步骤、知识点/方法论标签与难度，并计入 AI 用量</span>
+  </div>
+  {% endif %}
   <table class="scope-table exam-scope-table bank-scope-table">
+    {% set complement_ready = g.user.role in ('admin', 'teacher') and paper.source_type in ('pdf', 'zip') and paper.question_count and can_edit %}
     <colgroup>
+      <col style="width:30px">
       <col style="width:84px">
       <col style="width:96px">
       <col style="width:35%">
@@ -148,7 +161,7 @@
       <col style="width:72px">
     </colgroup>
     <thead>
-      <tr><th>题号</th><th>操作</th><th>题干</th><th>标准答案 / 解题步骤</th><th>知识点 / 核心方法论</th><th>难度</th></tr>
+      <tr><th></th><th>题号</th><th>操作</th><th>题干</th><th>标准答案 / 解题步骤</th><th>知识点 / 核心方法论</th><th>难度</th></tr>
     </thead>
     <tbody>
       {% for q in questions.rows %}
@@ -157,6 +170,7 @@
       {% set is_open = open_editor is defined and open_editor == q.id %}
       {% set form_parts = edit_error_parts if is_open and edit_error_parts is defined else q.edit_parts %}
       <tr id="question-{{ q.id }}" class="scope-parent-row" data-question-key="{{ q.id }}">
+        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ q.id }}" form="complement-form" title="勾选整道母题（含全部小问）">{% endif %}</td>
         <td class="mono">
           <div class="question-no">{{ q.question_no }}</div>
           <a class="bank-index" href="{{ url_for('system_bank_question', qid=q.id) }}" title="打开完整母题与稳定索引">{{ q.index_code }} ↗</a>
@@ -190,6 +204,7 @@
       </tr>
       {% for part in children %}
       <tr class="scope-child-row" data-parent-row="question-{{ q.id }}">
+        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ part.key }}" form="complement-form" title="只补齐这个小问">{% endif %}</td>
         <td class="mono muted">
           <div class="question-no">{{ part.source_no }}</div>
           {{ confidence_info(part, paper) }}
@@ -203,7 +218,7 @@
       {% endfor %}
       {% if can_edit %}
       <tr class="bank-inline-editor-row" id="{{ form_key }}" {% if not is_open %}hidden{% endif %}>
-        <td colspan="6">
+        <td colspan="7">
           <div class="bank-inline-editor-head"><strong>编辑第 {{ q.question_no }} 题</strong><span class="muted small">修改题干、答案、解析、标签与附图；小问一并保存。</span></div>
           {{ question_form(q, paper, form_parts, paper.content_hash, form_key,
              url_for('system_bank_question_edit', qid=q.id), submit_label='保存本题',
@@ -293,6 +308,44 @@
       alert('删除失败：' + error.message);
     });
   });
+  // 勾选母题/小问 → 批量补齐缺失内容（只填空字段，不覆盖已有答案）
+  (function () {
+    var form = document.getElementById('complement-form');
+    if (!form) return;
+    var countLabel = document.querySelector('[data-complement-count]');
+    var selectAll = document.querySelector('[data-complement-select-all]');
+    function boxes() {
+      return Array.prototype.slice.call(document.querySelectorAll('input[name="selected"][form="complement-form"]'));
+    }
+    function sync() {
+      var list = boxes();
+      var checked = list.filter(function (box) { return box.checked; });
+      if (countLabel) countLabel.textContent = checked.length ? ('已选 ' + checked.length + ' 项') : '未选择';
+      if (selectAll) {
+        selectAll.checked = list.length > 0 && checked.length === list.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < list.length;
+      }
+    }
+    document.addEventListener('change', function (event) {
+      var target = event.target;
+      if (target && target.name === 'selected' && target.getAttribute('form') === 'complement-form') sync();
+    });
+    if (selectAll) {
+      selectAll.addEventListener('change', function () {
+        boxes().forEach(function (box) { box.checked = selectAll.checked; });
+        sync();
+      });
+    }
+    form.addEventListener('submit', function (event) {
+      if (!boxes().some(function (box) { return box.checked; })) {
+        event.preventDefault();
+        alert('请先勾选需要补齐的母题或小问');
+        return;
+      }
+      if (!confirm('将只补齐缺失内容，不覆盖已有答案与会话中的手工修改。确认提交？')) event.preventDefault();
+    });
+    sync();
+  })();
 })();
 </script>
 {% endblock %}

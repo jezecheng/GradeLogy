@@ -92,7 +92,8 @@ class AiTaskQueue:
                 with self._app_context():
                     db = self._get_db()
                     try:
-                        if operation.get("operation_type") in ("bank_deconstruct", "bank_generate"):
+                        if operation.get("operation_type") in ("bank_deconstruct", "bank_generate",
+                                                               "bank_complement", "bank_tagify"):
                             changed = db.execute("UPDATE ai_operations SET status='running' WHERE id=? AND status='queued'",
                                                  (operation["id"],)).rowcount
                             db.commit()

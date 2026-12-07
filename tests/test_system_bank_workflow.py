@@ -613,3 +613,101 @@ def test_parse_commit_failure_rolls_back_indices_and_new_figures(workflow_app, d
     assert paper["workflow_status"] == "parse_failed" and questions == []
     directory = Path(workflow_app.config["STORAGE_DIR"]) / "system_bank" / paper["storage_key"]
     assert {path.name for path in directory.iterdir()} == {"exam.pdf"}
+
+
+def _complement(client, route_url, paper, values):
+    return client.post(route_url("system_bank_complement", pid=paper["id"]),
+                       data={"_csrf": "regression-token", "selected": [str(v) for v in values]})
+
+
+def _usage_chat(keys_log):
+    def chat(*args, **kwargs):
+        payload = json.loads(args[3][1]["text"])
+        keys = [leaf["key"] for leaf in payload["leaves"]]
+        keys_log.append(keys)
+        kwargs["usage_hook"]({"attempt": 1, "status": "success", "prompt_tokens": 10, "completion_tokens": 2,
+                              "total_tokens": 12, "model": "model-test", "stage": kwargs["stage"]})
+        return json.dumps({"results": [generated(key) for key in keys]}), "stop", ""
+    return mock.Mock(side_effect=chat)
+
+
+def test_complement_fills_only_missing_fields_keeps_existing_and_counts_usage(workflow_app, deferred_queue, fake_deconstruction, client_for, route_url, monkeypatch):
+    paper, questions = finish_deconstruction(workflow_app, client_for(2), route_url, deferred_queue)
+    data = question_form(workflow_app, questions[0]["id"], {"q0": {"answer": "人工答案", "solution": "人工解析",
+                                                                 "tags": ["人工标签"], "difficulty": 4,
+                                                                 "method_tags": ["人工方法"]}})
+    assert client_for(6).post(route_url("system_bank_question_edit", qid=questions[0]["id"]), data=data).status_code == 302
+    paper, questions = state(workflow_app)
+    keys_log = []
+    monkeypatch.setattr(flow.llm, "chat", _usage_chat(keys_log))
+    response = _complement(client_for(2), route_url, paper, [questions[0]["id"], questions[1]["id"]])
+    assert response.status_code == 302
+    assert state(workflow_app)[0]["workflow_status"] == "complement_queued"
+    deferred_queue.run()
+    current, after = state(workflow_app)
+    assert current["workflow_status"] == "ready" and current["workflow_error"] in (None, "")
+    # 只对仍有缺失项的小问调用模型：q0 缺方法论标签，q1 两个小问全空
+    assert keys_log == [["q0"], ["q1.1", "q1.2"]]
+    # 已有内容一律保留，只补空字段
+    assert after[0]["answer"] == "人工答案" and after[0]["tags"] == ["人工标签"]
+    assert after[0]["difficulty"] == 4 and after[0]["data"]["method_tags"] == ["代入计算"]
+    for child in after[1]["data"]["subquestions"]:
+        assert child["answer"] == "AI 参考答案" and child["method_tags"] == ["代入计算"]
+        assert child["is_complete"] is True and child["completeness_issues"] == []
+    assert after[1]["tags"] == ["函数分析"] and after[1]["data"]["is_complete"] is True
+    with workflow_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT total_tokens FROM ai_usage_events").fetchone()[0] >= 12
+        assert db.execute("SELECT COUNT(*) FROM ai_operations WHERE operation_type='bank_complement'").fetchone()[0] == 1
+
+
+def test_complement_part_selection_touches_only_checked_leaf(workflow_app, deferred_queue, fake_deconstruction, client_for, route_url, monkeypatch):
+    paper, questions = finish_deconstruction(workflow_app, client_for(2), route_url, deferred_queue)
+    keys_log = []
+    monkeypatch.setattr(flow.llm, "chat", _usage_chat(keys_log))
+    response = _complement(client_for(2), route_url, paper, [questions[1]["data"]["subquestions"][1]["key"]])
+    assert response.status_code == 302
+    deferred_queue.run()
+    current, after = state(workflow_app)
+    assert current["workflow_status"] == "ready"
+    first, second = after[1]["data"]["subquestions"]
+    assert first["answer"] == "" and first["tags"] == []
+    assert second["answer"] == "AI 参考答案" and second["tags"] == ["函数分析"]
+
+
+@pytest.mark.parametrize("values", [[], ["foreign.key"], ["0"], ["x" * 500]])
+def test_complement_rejects_empty_or_foreign_selection(workflow_app, deferred_queue, fake_deconstruction, client_for, route_url, values):
+    paper, questions = finish_deconstruction(workflow_app, client_for(2), route_url, deferred_queue)
+    before = len(deferred_queue.jobs)
+    response = _complement(client_for(2), route_url, paper, values)
+    assert response.status_code == 400
+    assert len(deferred_queue.jobs) == before
+    assert state(workflow_app)[0]["workflow_status"] == "review"
+
+
+def test_complement_failure_marks_paper_and_keeps_successful_mother(workflow_app, deferred_queue, fake_deconstruction, client_for, route_url, monkeypatch):
+    paper, questions = finish_deconstruction(workflow_app, client_for(2), route_url, deferred_queue)
+    def generate(mother, *args, **kwargs):
+        if mother["key"] == "q1":
+            raise RuntimeError("synthetic complement failure")
+        return {"q0": flow.normalize_result(generated("q0"))}
+    monkeypatch.setattr(flow, "generate_mother", generate)
+    response = _complement(client_for(6), route_url, paper, [q["id"] for q in questions])
+    assert response.status_code == 302
+    operation = deferred_queue.run()
+    current, after = state(workflow_app)
+    assert current["workflow_status"] == "complement_failed" and operation["finished"]
+    assert "部分母题补齐失败" in (current["workflow_error"] or "")
+    assert after[0]["answer"] == "AI 参考答案"
+    assert after[1]["data"]["analysis_status"] == "failed"
+    assert all(child["answer"] == "" for child in after[1]["data"]["subquestions"])
+
+
+def test_paper_page_offers_complement_checkboxes_for_teacher_and_admin(workflow_app, deferred_queue, fake_deconstruction, client_for, route_url):
+    paper, questions = finish_deconstruction(workflow_app, client_for(2), route_url, deferred_queue)
+    for role_id in (2, 6):
+        page = client_for(role_id).get(route_url("system_bank_paper", pid=paper["id"])).get_data(as_text=True)
+        assert "补齐选中项缺失内容" in page
+        assert 'id="complement-form"' in page
+        assert 'form="complement-form"' in page and f'value="{questions[0]["id"]}"' in page
+        assert f'value="{questions[1]["data"]["subquestions"][0]["key"]}"' in page

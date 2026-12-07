@@ -20,11 +20,14 @@ from . import exam_parse, llm, system_bank as bank
 from .exam_analysis import confidence, _image_path
 from .pdfgrade import MAX_FILE_MB, MAX_PAGES, _image_part, pdf_page_count
 
-BUSY = {"parse_queued", "parsing", "generation_queued", "generating", "tagify_queued", "tagifying"}
+BUSY = {"parse_queued", "parsing", "generation_queued", "generating",
+        "complement_queued", "complementing", "tagify_queued", "tagifying"}
 STATUS_LABELS = {"uploaded": "待解构", "parse_queued": "解构排队中", "parsing": "正在解构试卷",
                  "review": "解构完成 · 停留待教师核对", "parse_failed": "解构失败，可手动重试",
                  "generation_queued": "资料生成排队中", "generating": "正在生成所选母题资料",
                  "generation_failed": "部分生成失败，已保存结果保留",
+                 "complement_queued": "补齐排队中", "complementing": "正在补齐所选母题/小问的缺失内容",
+                 "complement_failed": "部分补齐失败，已保存结果保留",
                  "tagify_queued": "打标签排队中", "tagifying": "正在为已有答案解析的母题补全知识点标签",
                  "tagify_failed": "部分母题标签生成失败，已有结果保留",
                  "ready": "本次资料生成结束 · 未选母题保持原状"}
@@ -151,6 +154,35 @@ def _selected_ids(values):
     return ids
 
 
+def _complement_selection(values):
+    """解析补齐选择：纯数字/整数=母题 row id，其他字符串=叶子小问 key。返回 (mother_ids, part_keys)。"""
+    if not isinstance(values, (list, tuple)) or not values:
+        raise bank.PackageError(f"请先勾选需要补齐的母题或小问（1～{MAX_SELECTED} 项）")
+    if len(values) > MAX_SELECTED:
+        raise bank.PackageError(f"单次最多选择 {MAX_SELECTED} 项")
+    mother_ids, part_keys = [], []
+    for value in values:
+        if isinstance(value, bool):
+            raise bank.PackageError("勾选内容无效")
+        if isinstance(value, int) or (isinstance(value, str) and re.fullmatch(r"[0-9]+", value)):
+            qid = int(value)
+            if qid <= 0:
+                raise bank.PackageError("勾选内容无效")
+            if qid not in mother_ids:
+                mother_ids.append(qid)
+        elif isinstance(value, str) and value.strip():
+            key = value.strip()
+            if len(key) > 200:
+                raise bank.PackageError("小问选择无效")
+            if key not in part_keys:
+                part_keys.append(key)
+        else:
+            raise bank.PackageError("勾选内容无效")
+    if not mother_ids and not part_keys:
+        raise bank.PackageError("请先勾选需要补齐的母题或小问")
+    return mother_ids, part_keys
+
+
 def _leaves(mother):
     def walk(part, ancestors):
         if part.get("subquestions"):
@@ -209,6 +241,20 @@ def reserve(db, paper_id, user_id, phase, *, selected=None, version=None, confir
             ids = _selected_ids(selected)
         else:
             ids = []
+    elif phase == "complement":
+        if paper["source_type"] not in ("pdf", "zip"):
+            raise bank.PackageError("仅支持 PDF / ZIP 来源试卷补齐内容")
+        if not paper["question_count"]:
+            raise bank.PackageError("试卷尚未解构，无法补齐内容")
+        mother_ids, part_keys = _complement_selection(selected)
+        rows, raw = bank._editable_questions(db, paper_id)
+        indexed = {row["id"]: question for row, question in zip(rows, raw)}
+        if not set(mother_ids).issubset(indexed):
+            raise bank.PackageError("所选母题不属于当前试卷")
+        known_keys = {part["key"] for question in indexed.values() for part, _ in _leaves(question)}
+        if not set(part_keys).issubset(known_keys):
+            raise bank.PackageError("所选小问不属于当前试卷")
+        ids = [*mother_ids, *part_keys]
     else:
         raise bank.PackageError("工作流阶段无效")
     token = secrets.token_hex(16)
@@ -222,11 +268,13 @@ def reserve(db, paper_id, user_id, phase, *, selected=None, version=None, confir
             status = "parse_queued"
         elif phase == "tagify":
             status = "tagify_queued"
+        elif phase == "complement":
+            status = "complement_queued"
         else:
             status = "generation_queued"
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token=?,workflow_error='',"
                    "workflow_operation_id=0,workflow_selected=?,generation_started=? WHERE id=?",
-                   (status, token, bank._json(ids), 1 if phase == "generate" else current["generation_started"], paper_id))
+                   (status, token, bank._json(ids), 1 if phase in ("generate", "complement") else current["generation_started"], paper_id))
         db.commit()
     except BaseException:
         db.rollback()
@@ -255,7 +303,8 @@ def _owns(db, reservation, operation=None):
 
 def fail(db, reservation, error, *, operation=None, finish=None, enqueue_failure=False):
     db.rollback()
-    status = "parse_failed" if reservation["phase"] == "parse" else "generation_failed"
+    status = {"parse": "parse_failed", "complement": "complement_failed",
+              "tagify": "tagify_failed"}.get(reservation["phase"], "generation_failed")
     db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_error=?,workflow_token='',"
                "generation_started=CASE WHEN ? THEN ? ELSE generation_started END WHERE id=? AND workflow_token=?",
                (status, str(error)[:1000], int(enqueue_failure), reservation["generation_started_before"],
@@ -271,7 +320,8 @@ def fail(db, reservation, error, *, operation=None, finish=None, enqueue_failure
 
 def _start(db, reservation, operation):
     _owns(db, reservation, operation)
-    status = "parsing" if reservation["phase"] == "parse" else "generating"
+    status = {"parse": "parsing", "complement": "complementing",
+              "tagify": "tagifying"}.get(reservation["phase"], "generating")
     db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_operation_id=? WHERE id=? AND workflow_token=?",
                (status, operation["id"], reservation["paper_id"], reservation["token"]))
     db.commit()
@@ -497,23 +547,56 @@ def generate_mother(mother, subject, directory, endpoint, usage_hook):
     return {item["key"]: normalize_result(item) for item in results}
 
 
-def _apply_results(mother, results, signature, model):
+def _field_already_filled(part, field):
+    """判断 part 里某个 GENERATED_FIELDS 项是否已有有效值。complement 模式下用来跳过已有内容。"""
+    value = part.get(field)
+    if value is None:
+        return False
+    if field in ("answer", "solution", "difficulty_reason", "method"):
+        return bool(str(value).strip())
+    if field in ("tags", "method_tags"):
+        return bool([t for t in (value or []) if t])
+    if field == "scoring_points":
+        return bool([p for p in (value or []) if p])
+    if field == "grading_rules":
+        return bool(value) and isinstance(value, dict) and any(bool(v) for v in value.values())
+    if field == "full_score":
+        return isinstance(value, (int, float)) and value > 0
+    if field == "difficulty":
+        return isinstance(value, int) and 1 <= value <= 5
+    return True  # 未知字段一律当作已有
+
+
+def _apply_results(mother, results, signature, model, complement=False, only_keys=None):
+    """写回 AI 生成结果。complement=True 时只填空字段，完全保留已有内容（含 answer）。
+
+    only_keys 非空时只处理这些叶子小问（勾选了具体小问的补齐场景）。
+    """
     threshold = int(cfg.get("EXAM_ANALYSIS_AUTO_CONFIDENCE", 90))
     pending = False
     for part, _ in _leaves(mother):
-        result = results[part["key"]]
+        if only_keys is not None and part["key"] not in only_keys:
+            continue
+        result = results.get(part["key"])
+        if not result:
+            continue
+        # 信心、模型、signature 这些元数据每次都覆盖（反映本次调用结果）
         part.update(analysis_confidence=result["confidence"], ai_confidences=result["confidences"],
                     generation_model=model, generation_input_signature=signature, analysis_reviewed=False)
         low = (result["confidence"] is None or result["confidence"] < threshold or not result["answer_consistent"] or
                any(value is None or value < threshold for value in result["confidences"].values()) or bool(result["issues"]))
         if low:
             pending = True
+            # complement 模式下 needs_review 也只把建议附上去，已有字段不动
             part.update(analysis_status="needs_review", analysis_suggestion=result,
                         analysis_reason="；".join(result["issues"]) or "AI 信心不足/未知，请教师核对并采用建议")
         else:
             for field in GENERATED_FIELDS:
-                if field not in (part.get("manual_metadata_fields") or []):
-                    part[field] = copy.deepcopy(result[field])
+                if field in (part.get("manual_metadata_fields") or []):
+                    continue  # 教师手改字段永远不覆盖
+                if complement and _field_already_filled(part, field):
+                    continue  # 补齐模式：已有有效值就不动
+                part[field] = copy.deepcopy(result[field])
             part.update(analysis_status="done", analysis_reason="", ai_generated=True)
             part.pop("analysis_suggestion", None)
     if mother.get("subquestions"):
@@ -524,7 +607,13 @@ def _apply_results(mother, results, signature, model):
     return "needs_review" if pending else "done"
 
 
-def run_generate(db, operation, reservation, endpoint, finish, progress):
+def run_generate(db, operation, reservation, endpoint, finish, progress, complement=False):
+    """为所选母题（含全部小问）生成资料。
+
+    complement=True 时走补齐模式：只填空字段，完全保留已有内容（含 answer）。
+    complement=False（默认）时完整覆盖所有 GENERATED_FIELDS。
+    两种模式都计入 ai_operations（LLM usage hook 自动上报）。
+    """
     summary = {"done": 0, "needs_review": 0, "failed": 0}
     try:
         _start(db, reservation, operation)
@@ -541,7 +630,7 @@ def run_generate(db, operation, reservation, endpoint, finish, progress):
             try:
                 results = generate_mother(copy.deepcopy(mother), paper["subject"], directory, endpoint, operation.get("usage_hook"))
                 candidate = copy.deepcopy(mother)
-                status = _apply_results(candidate, results, signature, endpoint[2])
+                status = _apply_results(candidate, results, signature, endpoint[2], complement=complement)
                 raw[position] = mother = candidate
             except Exception as exc:
                 status = "failed"
@@ -575,11 +664,13 @@ method_tags 为 1～5 个方法论/解题方法标签（例如"等效替代法""
 """
 
 
-def generate_tags_only(mother, subject, endpoint, usage_hook):
+def generate_tags_only(mother, subject, endpoint, usage_hook, only_keys=None):
     """只为已有答案+解析的小问生成 tags / method_tags，不改其他字段。"""
     leaves = _leaves(mother)
     data = {"subject": subject, "leaves": []}
     for part, ancestors in leaves:
+        if only_keys is not None and part["key"] not in only_keys:
+            continue
         answer = (part.get("answer") or "").strip()
         solution = (part.get("solution") or "").strip()
         if not answer or not solution:
@@ -617,10 +708,11 @@ def generate_tags_only(mother, subject, endpoint, usage_hook):
     return out
 
 
-def _apply_tags_only(mother, results, model):
+def _apply_tags_only(mother, results, model, fill_only=False):
     """把 generate_tags_only 的写回 parts.tags / parts.method_tags，聚合母题顶层 tags。
 
     这是纯标签增强，不动 analysis_status / ai_confidences / analysis_suggestion 等 AI 批阅状态。
+    ``fill_only=True`` 时只填充空着的标签，已有标签保持原样（补齐流程默认不覆盖人工/AI 已有内容）。
     """
     def _tag_str(tag):
         """把 tags/method_tags 里的元素统一成可 hash 的字符串（兼容老 ZIP 的 {tag, category} dict 格式）。"""
@@ -628,12 +720,21 @@ def _apply_tags_only(mother, results, model):
             return (tag.get("tag") or tag.get("name") or "").strip()
         return str(tag).strip() if tag else ""
 
+    def _has_tags(values):
+        return any(_tag_str(tag) for tag in values or [])
+
     for part, _ in _leaves(mother):
         r = results.get(part["key"])
         if not r:
             continue  # AI 没返回或小问没 qualify，保留旧值
-        part["tags"] = r["tags"]
-        part["method_tags"] = r["method_tags"]
+        if fill_only:
+            if not _has_tags(part.get("tags")):
+                part["tags"] = list(r["tags"])
+            if not _has_tags(part.get("method_tags")):
+                part["method_tags"] = list(r["method_tags"])
+        else:
+            part["tags"] = r["tags"]
+            part["method_tags"] = r["method_tags"]
         part["tagified_by"] = model
     if mother.get("subquestions"):
         top_tags, seen = [], set()
@@ -710,6 +811,104 @@ def run_tagify(db, operation, reservation, endpoint, finish, progress):
         error = "部分母题标签生成失败，已有结果保留" if summary["failed"] else ""
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
                    ("tagify_failed" if summary["failed"] else "ready", error,
+                    reservation["paper_id"], reservation["token"]))
+        finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
+        db.commit()
+    except Exception as exc:
+        message = str(exc).replace(endpoint[1], "[REDACTED]") if endpoint[1] else str(exc)
+        fail(db, reservation, message, operation=operation, finish=finish)
+
+
+def run_complement(db, operation, reservation, endpoint, finish, progress):
+    """为勾选的母题/小问补齐缺失内容，默认不修改任何已有字段（含答案）。
+
+    - 勾选母题：处理该母题下全部小问；勾选小问：只处理这些小问。
+    - 只填空白字段；已有 answer / solution / difficulty / tags 等一律保留。
+    - 缺答案等实质内容时走 generate_mother（一次覆盖整道母题，prompt 里补空）；
+      只缺标签且已有答案+解析时走轻量 generate_tags_only，节省额度。
+    - 两种 LLM 调用都通过 usage_hook 计入 ai_operations 用量统计。
+    - 写回后重算 completeness_issues / is_complete，不完整标记随补齐即时消除。
+    """
+    summary = {"done": 0, "needs_review": 0, "skipped": 0, "failed": 0, "tagified": 0}
+    try:
+        _start(db, reservation, operation)
+        paper = _owns(db, reservation, operation)
+        rows, raw = bank._editable_questions(db, paper["id"])
+        try:
+            assets = json.loads(paper.get("assets_json") or "[]")
+        except Exception:
+            assets = []
+        directory, _, hashes = bank._material_assets(paper, cfg.get("STORAGE_DIR"))
+        indexed = {row["id"]: question for row, question in zip(rows, raw)}
+        mother_ids, part_keys = _complement_selection(reservation["selected"])
+        targets = {}
+        for qid in mother_ids:
+            if qid in indexed:
+                targets[qid] = None  # None 表示该母题全部小问
+        if part_keys:
+            wanted = set(part_keys)
+            for row_id, question in indexed.items():
+                hit = {part["key"] for part, _ in _leaves(question) if part["key"] in wanted}
+                if not hit:
+                    continue
+                if targets.get(row_id, set()) is None:
+                    continue  # 已按母题整体补齐
+                targets[row_id] = targets.get(row_id, set()) | hit
+        if not targets:
+            progress(operation, "没有找到可补齐的母题/小问")
+        else:
+            progress(operation, f"共 {len(targets)} 道母题需要补齐缺失内容")
+        for qid, only_keys in targets.items():
+            paper = _owns(db, reservation, operation)
+            position = next((i for i, row in enumerate(rows) if row["id"] == qid), None)
+            if position is None:
+                raise StaleJob("所选母题已变化")
+            mother = raw[position]
+            scope = [part for part, _ in _leaves(mother) if only_keys is None or part["key"] in only_keys]
+            if not any(_check_part_completeness(part) for part in scope):
+                summary["skipped"] += 1
+                progress(operation, f"母题 {mother['source_no']}：所选小问已完整，跳过")
+                continue
+            progress(operation, f"正在补齐母题 {mother['source_no']}（{len(scope)} 个小问）")
+            try:
+                candidate = copy.deepcopy(mother)
+                status = "done"
+                needs_generate = any(set(_check_part_completeness(part)) - {"tags", "method_tags"}
+                                     for part in scope)
+                if needs_generate:
+                    signature = input_signature(candidate, hashes)
+                    results = generate_mother(copy.deepcopy(mother), paper["subject"], directory, endpoint,
+                                              operation.get("usage_hook"))
+                    status = _apply_results(candidate, results, signature, endpoint[2],
+                                            complement=True, only_keys=only_keys)
+                # 生成后仍缺标签（或原本只缺标签）的小问 → 轻量 tagify 补标签
+                tag_only_keys = {part["key"] for part, _ in _leaves(candidate)
+                                 if (only_keys is None or part["key"] in only_keys)
+                                 and (not [t for t in (part.get("tags") or []) if t]
+                                      or not [t for t in (part.get("method_tags") or []) if t])
+                                 and (part.get("answer") or "").strip()
+                                 and (part.get("solution") or "").strip()}
+                if tag_only_keys:
+                    tag_results = generate_tags_only(copy.deepcopy(candidate), paper["subject"], endpoint,
+                                                     operation.get("usage_hook"), only_keys=tag_only_keys)
+                    if tag_results:
+                        _apply_tags_only(candidate, tag_results, endpoint[2], fill_only=True)
+                        summary["tagified"] += 1
+                _apply_completeness(candidate)
+                raw[position] = mother = candidate
+            except Exception as exc:
+                status = "failed"
+                message = str(exc).replace(endpoint[1], "[REDACTED]") if endpoint[1] else str(exc)
+                mother.update(analysis_status="failed", analysis_reason=message[:500])
+            _persist(db, paper, raw, assets, actor=reservation["actor"], reservation=reservation,
+                     operation=operation, changed_keys={mother["key"]})
+            summary[status] += 1
+            progress(operation, f"母题 {mother['source_no']}：{ {'done':'已补齐缺失内容','needs_review':'已补齐但建议人工复核','failed':'补齐失败，原内容保留'}[status] }")
+        db.execute("BEGIN IMMEDIATE")
+        _owns(db, reservation, operation)
+        error = "部分母题补齐失败，已保存的其他母题保留，请手动选择失败项重试" if summary["failed"] else ""
+        db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
+                   ("complement_failed" if summary["failed"] else "ready", error,
                     reservation["paper_id"], reservation["token"]))
         finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
         db.commit()

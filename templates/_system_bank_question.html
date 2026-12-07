@@ -10,11 +10,12 @@
 {%- endmacro %}
 
 {% macro confidence_info(part, paper) %}
-{% if paper.source_type == 'pdf' or part.stem_confidence is not none or part.analysis_confidence is not none or part.get('completeness_issues') is defined %}
+{% set sim = part.get('stem_image_meta') or {} %}
+{% if paper.source_type == 'pdf' or part.get('stem_confidence') is not none or part.get('analysis_confidence') is not none or part.get('completeness_issues') is not none %}
 <div class="bank-confidence">
-  <span>文字识别：{% if part.get('stem_source') == 'manual' %}人工修订（不沿用旧 OCR 信心）{% elif part.stem_confidence is not none %}{{ part.stem_confidence }}%{% else %}未知{% endif %}</span>
-  <span>配图：{% if part.stem_image_meta.get('status') == 'manual' %}人工附图{% elif part.stem_image_meta.get('confidence') is not none %}{{ part.stem_image_meta.confidence }}%{% elif part.get('needs_image') %}需核对/补图{% else %}无需配图{% endif %}</span>
-  {% if part.analysis_status %}<span>AI 资料：{{ {'done':'已生成','needs_review':'待人工复核','reviewed':'人工已采用','failed':'生成失败','stale':'旧资料需重新生成'}.get(part.analysis_status, part.analysis_status) }} · 整体信心 {{ (part.analysis_confidence|string ~ '%') if part.analysis_confidence is not none else '未知' }}</span>{% endif %}
+  <span>文字识别：{% if part.get('stem_source') == 'manual' %}人工修订（不沿用旧 OCR 信心）{% elif part.get('stem_confidence') is not none %}{{ part.stem_confidence }}%{% else %}未知{% endif %}</span>
+  <span>配图：{% if sim.get('status') == 'manual' %}人工附图{% elif sim.get('confidence') is not none %}{{ sim.confidence }}%{% elif part.get('needs_image') %}需核对/补图{% else %}无需配图{% endif %}</span>
+  {% if part.analysis_status %}<span>AI 资料：{{ {'done':'已生成','needs_review':'待人工复核','reviewed':'人工已采用','failed':'生成失败','stale':'旧资料需重新生成'}.get(part.analysis_status, part.analysis_status) }} · 整体信心 {{ (part.get('analysis_confidence')|string ~ '%') if part.get('analysis_confidence') is not none else '未知' }}</span>{% endif %}
   {% if part.get('completeness_issues') is not none %}
   {%   set issues = part.completeness_issues %}
   {%   if issues %}

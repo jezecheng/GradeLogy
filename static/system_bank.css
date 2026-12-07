@@ -167,3 +167,10 @@
   .bank-question-layout { grid-template-columns: 1fr; }
   .bank-related { position: static; }
 }
+
+/* 勾选母题/小问批量补齐：工具栏 + 选择列 */
+.bank-complement-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 12px; margin: 0 0 12px; border: 1px solid #dbe4f0; border-radius: 10px; background: #f7faff; }
+.bank-complement-bar form { margin: 0; }
+.bank-complement-bar .bank-button { margin: 0; }
+.bank-scope-table .bank-select-cell { text-align: center; vertical-align: middle; }
+.bank-scope-table .bank-select-cell input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }

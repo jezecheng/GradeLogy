@@ -116,6 +116,9 @@ def register(registry, deps):
         elif phase == "tagify":
             runner_fn = workflow.run_tagify
             task_name = "bank_tagify"
+        elif phase == "complement":
+            runner_fn = workflow.run_complement
+            task_name = "bank_complement"
         else:
             runner_fn = workflow.run_generate
             task_name = "bank_generate"
@@ -311,6 +314,34 @@ def register(registry, deps):
         except (bank.PackageError, ValueError) as exc:
             abort(400, description=str(exc))
         flash(f"已提交知识点标签补全任务（{endpoint[2]}）；试卷进入处理队列后可在状态面板查看进度")
+        return redirect(url_for("system_bank_paper", pid=pid))
+
+    @registry.route("/system-bank/papers/<oid:pid>/complement", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_complement(pid):
+        """勾选母题/小问 → 批量补齐缺失内容，并补全知识点/方法论标签。
+
+        - 默认不覆盖已有 answer/solution/difficulty/tags 等字段，只填空
+        - 没有答案时会生成答案
+        - 勾选小问只处理该小问；勾选母题处理整道母题
+        - LLM 调用计入 ai_operations 用量统计
+        """
+        try:
+            payload = request.get_json(silent=True) or {}
+            values = payload.get("selected") if isinstance(payload, dict) and payload.get("selected") is not None else None
+            if values is None:
+                values = request.form.getlist("selected") or request.form.getlist("item")
+            selected = [value for value in values if str(value).strip()]
+            endpoint = ai_endpoint()
+            reservation = workflow.reserve(get_db(), pid, g.user["id"], "complement", selected=selected)
+            submit(reservation, endpoint)
+        except LookupError:
+            abort(404)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except (bank.PackageError, ValueError) as exc:
+            abort(400, description=str(exc))
+        flash(f"已提交补齐任务（{endpoint[2]}）：仅填充空白字段，已有答案等内容保持不变；缺少的标签会一并生成")
         return redirect(url_for("system_bank_paper", pid=pid))
 
     @registry.route("/system-bank/tagify/batch", methods=["POST"])
