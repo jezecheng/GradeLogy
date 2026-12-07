@@ -437,6 +437,44 @@ def test_paper_ai_marks_manual_add_dedupe_and_remove(bank_app, manifest, client_
         assert bank.get_paper(a.get_db(), pid)["ai_marks"] == []
 
 
+def test_batch_delete_questions_http_handles_parts_mothers_and_keeps_one(bank_app, manifest, client_for, route_url):
+    result = import_zip(bank_app, package(manifest))
+    teacher = client_for(2)
+    url = route_url("system_bank_questions_delete", pid=result.paper_id)
+    headers = {"X-CSRF-Token": "regression-token"}
+    with bank_app.app_context():
+        db = a.get_db()
+        version = bank.get_paper(db, result.paper_id)["content_hash"]
+        mother_id = db.execute("SELECT id FROM system_bank_questions WHERE paper_id=? AND source_key='q1'",
+                               (result.paper_id,)).fetchone()[0]
+    response = teacher.post(url, json={"selected": ["part:q1.1"], "version": version}, headers=headers)
+    assert response.status_code == 200 and response.get_json()["deleted_parts"] == 1
+    with bank_app.app_context():
+        db = a.get_db()
+        paper = bank.get_paper(db, result.paper_id)
+        parts = bank.paper_questions(db, result.paper_id)["rows"][1]["data"]["subquestions"]
+        assert [part["key"] for part in parts] == ["q1.2"] and paper["question_count"] == 2
+        assert not db.execute("SELECT 1 FROM system_bank_question_tags WHERE question_id=? AND part_key='q1.1'",
+                              (mother_id,)).fetchone()
+        version = paper["content_hash"]
+    response = teacher.post(url, json={"selected": [f"mother:{mother_id}"], "version": version}, headers=headers)
+    assert response.status_code == 200 and response.get_json()["deleted_mothers"] == 1
+    with bank_app.app_context():
+        db = a.get_db()
+        assert bank.get_paper(db, result.paper_id)["question_count"] == 1
+        assert db.execute("SELECT COUNT(*) FROM system_bank_questions WHERE paper_id=?",
+                          (result.paper_id,)).fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM system_bank_question_tags WHERE question_id=?",
+                          (mother_id,)).fetchone()[0] == 0
+        remaining = db.execute("SELECT id FROM system_bank_questions WHERE paper_id=?",
+                               (result.paper_id,)).fetchone()[0]
+        current = bank.get_paper(db, result.paper_id)["content_hash"]
+    assert teacher.post(url, json={"selected": [f"mother:{mother_id}"], "version": version},
+                        headers=headers).status_code == 409
+    response = teacher.post(url, json={"selected": [f"mother:{remaining}"], "version": current}, headers=headers)
+    assert response.status_code == 400 and "至少保留" in response.get_json()["error"]
+
+
 def test_related_questions_use_tags_methods_and_degrade(bank_app, client_for, route_url):
     manifest = {"version": "1.0", "exam": {"title": "2025 年物理相关题测试", "subject": "物理",
                 "year": 2025, "exam_type": "模拟考试", "full_score": 100}, "files": {}, "images": [],

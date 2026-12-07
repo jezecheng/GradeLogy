@@ -109,6 +109,27 @@ class ExamWorkspaceTest(unittest.TestCase):
                   "file": (io.BytesIO(content if content is not None else synthetic_image()), filename)},
             content_type="multipart/form-data")
 
+    def test_batch_delete_questions_and_mother_subtree(self):
+        def delete(keys):
+            return self.client.post("/exam/20/scope/delete",
+                                    headers={"X-CSRF-Token": "exam-workspace-token"},
+                                    json={"question_keys": keys})
+
+        response = delete(["2.1"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["deleted_parts"], 1)
+        candidates = json.loads(self.exam()["scope_candidates"])
+        self.assertEqual(len(candidates[1]["subquestions"]), 1)
+        self.assertEqual(json.loads(self.exam()["scope_selected"]), ["1", "2.2"])
+        response = delete(["2"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.get_json()["deleted_mothers"],
+                          response.get_json()["deleted_parts"]), (1, 1))
+        self.assertEqual([item["key"] for item in json.loads(self.exam()["scope_candidates"])], ["1"])
+        self.assertEqual(json.loads(self.exam()["scope_selected"]), ["1"])
+        self.assertEqual(delete(["1"]).status_code, 400)
+        self.assertEqual(json.loads(self.exam()["scope_candidates"])[0]["key"], "1")
+
     def test_exam_ai_marks_manual_add_dedupe_and_remove(self):
         def post_marks(**data):
             return self.client.post("/exam/20/ai-marks",

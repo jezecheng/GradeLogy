@@ -136,9 +136,13 @@
 {% if paper.source_type == 'pdf' %}{% include '_system_bank_pipeline.html' %}{% endif %}
 
 <div class="card">
+  {% set mother_parts_count = questions.rows|selectattr('data.subquestions')|list|length %}
   <div class="card-head">
     <h2>题目清单（{{ questions.total }} 道母题）</h2>
     <span class="muted small">按原卷顺序 · 可直接截图、粘贴或删除附图{% if can_edit %}；点「编辑本题」修改文字{% endif %}</span>
+    {% if mother_parts_count %}
+    <button type="button" class="ghost small" data-fold-mothers title="按母题折叠/展开全部小问">⊟ 折叠小问</button>
+    {% endif %}
   </div>
   {% if can_edit %}<span hidden data-bank-paper-version="{{ paper.content_hash }}"></span>{% endif %}
   {% if g.user.role in ('admin', 'teacher') and paper.source_type in ('pdf', 'zip') and paper.question_count %}
@@ -152,11 +156,11 @@
     {% if can_edit %}{{ mark_picker(url_for('system_bank_selected_ai_marks', pid=paper.id), ai_vendors,
        hidden={'version': paper.content_hash, 'page': questions.page},
        label='给选中项添加 AI 标记', form_id='bank-marks-form') }}<span class="muted small" data-bank-mark-count>未选择</span>{% endif %}
+    {% if can_edit %}<button type="button" class="bank-button bank-button-secondary" data-bank-delete title="删除勾选的母题或小问；勾选母题会连同全部小问一起删除">🗑 删除选中</button>{% endif %}
     <span class="muted small">默认不修改已有答案；只生成缺失的答案、解析、步骤、知识点/方法论标签与难度，并计入 AI 用量</span>
   </div>
   {% endif %}
   <table class="scope-table exam-scope-table bank-scope-table">
-    {% set complement_ready = g.user.role in ('admin', 'teacher') and paper.source_type in ('pdf', 'zip') and paper.question_count and can_edit %}
     <colgroup>
       <col style="width:30px">
       <col style="width:84px">
@@ -176,9 +180,12 @@
       {% set is_open = open_editor is defined and open_editor == q.id %}
       {% set form_parts = edit_error_parts if is_open and edit_error_parts is defined else q.edit_parts %}
       <tr id="question-{{ q.id }}" class="scope-parent-row" data-question-key="{{ q.id }}">
-        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ q.id }}" form="complement-form" data-bank-mark-value="mother:{{ q.id }}" title="勾选整道母题（含全部小问）">{% endif %}</td>
+        <td class="bank-select-cell">{% if can_edit %}<input type="checkbox" name="selected" value="{{ q.id }}" form="complement-form" data-bank-mark-value="mother:{{ q.id }}" title="勾选整道母题（含全部小问）">{% endif %}</td>
         <td class="mono">
           <div class="question-no">{{ q.question_no }}</div>
+          {% if children %}
+          <button type="button" class="mother-fold-btn" data-mother-fold="question-{{ q.id }}" aria-expanded="true" title="折叠该母题的小问">▾</button>
+          {% endif %}
           <a class="bank-index" href="{{ url_for('system_bank_question', qid=q.id) }}" title="打开完整母题与稳定索引">{{ q.index_code }} ↗</a>
           {{ metadata_badges(q) }}
           {{ confidence_info(q.data, paper) }}
@@ -210,7 +217,7 @@
       </tr>
       {% for part in children %}
       <tr class="scope-child-row" data-parent-row="question-{{ q.id }}">
-        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ part.key }}" form="complement-form" data-bank-mark-value="part:{{ part.key }}" title="勾选这个小问（若有子题则包含全部后代）">{% endif %}</td>
+        <td class="bank-select-cell">{% if can_edit %}<input type="checkbox" name="selected" value="{{ part.key }}" form="complement-form" data-bank-mark-value="part:{{ part.key }}" title="勾选这个小问（若有子题则包含全部后代）">{% endif %}</td>
         <td class="mono muted">
           <div class="question-no">{{ part.source_no }}</div>
           {{ metadata_badges(part) }}
@@ -355,6 +362,70 @@
       if (!confirm('将只补齐缺失内容，不覆盖已有答案与会话中的手工修改。确认提交？')) event.preventDefault();
     });
     sync();
+  })();
+  // 勾选母题/小问 → 批量删除（勾选母题会连同其全部小问一起删除）
+  (function () {
+    var button = document.querySelector('[data-bank-delete]');
+    if (!button) return;
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    button.addEventListener('click', function () {
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('input[name="selected"][form="complement-form"]'));
+      var selected = boxes.filter(function (box) { return box.checked; }).map(function (box) {
+        return box.dataset.bankMarkValue || box.value;
+      });
+      if (!selected.length) { alert('请先勾选需要删除的母题或小问'); return; }
+      if (!confirm('确定删除选中的 ' + selected.length + ' 个题目位置吗？\n勾选母题会连同其全部小问一起删除；删除后不可恢复，且至少保留一道母题。')) return;
+      var payload = { selected: selected };
+      if (versionBox) payload.version = versionBox.dataset.bankPaperVersion;
+      button.disabled = true;
+      var original = button.textContent;
+      button.textContent = '⏳ 删除中...';
+      fetch('{{ url_for("system_bank_questions_delete", pid=paper.id) }}', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': meta ? meta.content : '', Accept: 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (!response.ok) throw new Error(data.error || '删除失败，请稍后重试');
+          return data;
+        });
+      }).then(function () {
+        location.reload();
+      }).catch(function (error) {
+        button.disabled = false;
+        button.textContent = original;
+        alert('删除失败：' + error.message);
+      });
+    });
+  })();
+  // 按母题折叠/展开小问
+  (function () {
+    var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-mother-fold]'));
+    if (!buttons.length) return;
+
+    function setFolded(btn, folded) {
+      document.querySelectorAll('tr.scope-child-row[data-parent-row="' + btn.dataset.motherFold + '"]')
+        .forEach(function (row) { row.hidden = folded; });
+      btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+      btn.textContent = folded ? '▸' : '▾';
+      btn.title = folded ? '展开该母题的小问' : '折叠该母题的小问';
+    }
+
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        setFolded(btn, btn.getAttribute('aria-expanded') === 'true');
+      });
+    });
+
+    var allBtn = document.querySelector('[data-fold-mothers]');
+    if (allBtn) {
+      allBtn.addEventListener('click', function () {
+        var fold = allBtn.dataset.folded !== '1';
+        buttons.forEach(function (btn) { setFolded(btn, fold); });
+        allBtn.dataset.folded = fold ? '1' : '0';
+        allBtn.textContent = fold ? '⊞ 展开小问' : '⊟ 折叠小问';
+      });
+    }
   })();
 })();
 </script>

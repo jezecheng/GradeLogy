@@ -5447,6 +5447,106 @@ def exam_scope_regenerate(eid):
     return jsonify({"ok": True, **queued})
 
 
+@_routes.route("/exam/<int:eid>/scope/delete", methods=["POST"])
+@role_required("teacher")
+def exam_scope_delete(eid):
+    """批量删除题目；勾选母题会连同其全部小问一起删除。"""
+    import json as _json
+    exam = own_exam(eid)
+    data = request.get_json(silent=True) or {}
+    raw_keys = data.get("question_keys")
+    if not isinstance(raw_keys, list) or not raw_keys:
+        return jsonify({"error": "请先勾选需要删除的题目"}), 400
+    keys = {str(key).strip() for key in raw_keys if str(key).strip()}
+    if not keys or len(keys) > 100:
+        return jsonify({"error": "请选择 1～100 道题目"}), 400
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+        selected = _json.loads(exam["scope_selected"] or "[]")
+    except (TypeError, ValueError):
+        return jsonify({"error": "题目数据异常"}), 500
+    if not isinstance(candidates, list) or not isinstance(selected, list):
+        return jsonify({"error": "题目数据异常"}), 500
+
+    def part_key(part, parent_key, index):
+        return str(part.get("key") or f"{parent_key}.{index}").strip()
+
+    def collect_part_keys(items, prefix):
+        result = set()
+        for index, part in enumerate(items, 1):
+            if not isinstance(part, dict):
+                continue
+            key = part_key(part, prefix, index)
+            result.add(key)
+            result.update(collect_part_keys(part.get("subquestions") or [], key))
+        return result
+
+    def remember_part_keys(items, prefix, mapping):
+        for index, part in enumerate(items, 1):
+            if not isinstance(part, dict):
+                continue
+            key = part_key(part, prefix, index)
+            mapping[id(part)] = key
+            remember_part_keys(part.get("subquestions") or [], key, mapping)
+        return mapping
+
+    def stabilize_part_keys(items, prefix, mapping):
+        """为原本靠位置兜底的子题固定旧 key，避免删除兄弟题后 key 漂移。"""
+        for index, part in enumerate(items, 1):
+            if not isinstance(part, dict):
+                continue
+            key = str(part.get("key") or "").strip()
+            if not key:
+                part["key"] = mapping.get(id(part)) or part_key(part, prefix, index)
+            stabilize_part_keys(part.get("subquestions") or [], str(part.get("key")), mapping)
+
+    def prune_parts(items, prefix):
+        kept = []
+        for index, part in enumerate(items, 1):
+            if not isinstance(part, dict):
+                kept.append(part)
+                continue
+            key = part_key(part, prefix, index)
+            if key in keys:
+                removed_keys.add(key)
+                removed_keys.update(collect_part_keys(part.get("subquestions") or [], key))
+                continue
+            part["subquestions"] = prune_parts(part.get("subquestions") or [], key)
+            kept.append(part)
+        return kept
+
+    removed_keys, deleted_mothers = set(), 0
+    new_candidates = []
+    for parent in candidates:
+        if not isinstance(parent, dict):
+            continue
+        parent_key = str(parent.get("key") or parent.get("no") or "").strip()
+        parts = parent.get("subquestions") or []
+        original_keys = remember_part_keys(parts, parent_key, {})
+        if parent_key in keys:
+            removed_keys.add(parent_key)
+            removed_keys.update(original_keys.values())
+            deleted_mothers += 1
+            continue
+        parent["subquestions"] = prune_parts(parts, parent_key)
+        if keys.intersection(original_keys.values()):
+            stabilize_part_keys(parent["subquestions"], parent_key, original_keys)
+        new_candidates.append(parent)
+    if not removed_keys:
+        return jsonify({"error": "未找到要删除的题目"}), 404
+    if not new_candidates:
+        return jsonify({"error": "不能删除全部试题，请至少保留一道"}), 400
+
+    new_selected = [key for key in selected if str(key) not in removed_keys]
+    db = get_db()
+    db.execute("UPDATE exams SET scope_candidates=?,scope_selected=? WHERE id=?",
+               (_json.dumps(new_candidates, ensure_ascii=False),
+                _json.dumps(new_selected, ensure_ascii=False), eid))
+    db.commit()
+    return jsonify({"ok": True, "deleted_mothers": deleted_mothers,
+                    "deleted_parts": len(removed_keys) - deleted_mothers})
+
+
 @_routes.route("/exam/<int:eid>/scope/delete-image", methods=["POST"])
 @role_required("teacher")
 def exam_scope_delete_image(eid):

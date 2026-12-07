@@ -1078,6 +1078,107 @@ def add_selected_ai_marks(db, paper_id, selected, *, vendor, model, edited_by,
             "changed_questions": len(changed_questions), "version": version}
 
 
+def _remove_selected_parts(question, selected_keys, removed_keys):
+    """递归移除 key 命中的子题，并收集被删子树里的全部 key。"""
+    kept = []
+    for child in question.get("subquestions") or []:
+        if child.get("key") in selected_keys:
+            removed_keys.update(part["key"] for part in walk_parts(child))
+            continue
+        _remove_selected_parts(child, selected_keys, removed_keys)
+        kept.append(child)
+    question["subquestions"] = kept
+
+
+def delete_questions(db, paper_id, selected, *, deleted_by, expected_version):
+    """按明确勾选删除母题或小问；勾选母题即连同其全部小问一起删除。"""
+    if db.in_transaction:
+        raise RuntimeError("删除题库题目之前必须先提交已有事务")
+    _require_editor(db, deleted_by)
+    if not isinstance(selected, (list, tuple)) or not 1 <= len(selected) <= 100:
+        raise PackageError("请明确选择 1～100 道母题或小问")
+    if any(not isinstance(value, str) or len(value) > 140 for value in selected):
+        raise PackageError("题目选择无效")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        _require_editor(db, deleted_by)
+        paper = get_paper(db, paper_id)
+        if paper is None:
+            raise LookupError("试卷不存在")
+        _check_edit_version(paper, expected_version)
+        ensure_editable(paper)
+        rows = db.execute("SELECT id,question_json FROM system_bank_questions "
+                          "WHERE paper_id=? ORDER BY ordinal", (paper_id,)).fetchall()
+        raw = {row["id"]: json.loads(row["question_json"]) for row in rows}
+        targets = {}
+        for qid, mother in raw.items():
+            targets[f"mother:{qid}"] = ("mother", qid, mother)
+            for part in walk_parts(mother):
+                if part is mother:
+                    continue
+                targets[f"part:{part['key']}"] = ("part", qid, part)
+        if not set(selected).issubset(targets):
+            raise PackageError("所选母题或小问不属于当前页面的试卷/母题")
+        delete_mother_ids, delete_parts = set(), {}
+        for value in dict.fromkeys(selected):
+            kind, qid, part = targets[value]
+            if kind == "mother":
+                delete_mother_ids.add(qid)
+            else:
+                delete_parts.setdefault(qid, set()).add(part["key"])
+        remaining = [qid for qid in raw if qid not in delete_mother_ids]
+        if not remaining:
+            raise PackageError("不能删除试卷的全部母题，请至少保留一道母题")
+        deleted_parts = 0
+        for qid, keys in delete_parts.items():
+            if qid in delete_mother_ids:
+                continue
+            removed_keys = set()
+            _remove_selected_parts(raw[qid], keys, removed_keys)
+            if not removed_keys:
+                continue
+            deleted_parts += len(removed_keys)
+            item = _questions([raw[qid]])[0]
+            q = item["data"]
+            db.execute("UPDATE system_bank_questions SET question_no=?,stem=?,answer=?,question_json=?,"
+                       "difficulty=?,difficulty_source=?,search_text=?,updated_at=CURRENT_TIMESTAMP "
+                       "WHERE id=? AND paper_id=?",
+                       (q["source_no"], q["stem"], q["answer"], _json(q), item["difficulty"],
+                        item["difficulty_source"], item["search_text"], qid, paper_id))
+            db.execute("DELETE FROM system_bank_question_tags WHERE question_id=?", (qid,))
+            db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
+                           [(qid, *tag) for tag in item["tag_rows"]])
+            # 学生在个人题库里勾选过被删小问时同步收敛，避免残留失效 key。
+            for review in db.execute("SELECT id,selected_parts FROM student_bank_question_reviews "
+                                     "WHERE question_id=?", (qid,)):
+                try:
+                    parts = json.loads(review["selected_parts"] or "[]")
+                except (TypeError, ValueError):
+                    parts = []
+                if not isinstance(parts, list):
+                    continue
+                kept = [key for key in parts if str(key) not in removed_keys]
+                if len(kept) != len(parts):
+                    db.execute("UPDATE student_bank_question_reviews SET selected_parts=?,"
+                               "updated_at=CURRENT_TIMESTAMP WHERE id=?", (_json(kept), review["id"]))
+        for qid in delete_mother_ids:
+            db.execute("DELETE FROM student_bank_question_reviews WHERE question_id=?", (qid,))
+            db.execute("DELETE FROM system_bank_question_tags WHERE question_id=?", (qid,))
+            db.execute("DELETE FROM system_bank_questions WHERE id=? AND paper_id=?", (qid, paper_id))
+        current = get_paper(db, paper_id)
+        if current is None:
+            raise LookupError("试卷不存在")
+        version = metadata_content_hash(db, current)
+        db.execute("UPDATE system_bank_papers SET question_count=?,content_hash=?,updated_at=CURRENT_TIMESTAMP "
+                   "WHERE id=?", (len(remaining), version, paper_id))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return {"deleted_mothers": len(delete_mother_ids), "deleted_parts": deleted_parts,
+            "remaining_mothers": len(remaining), "version": version}
+
+
 def _editable_questions(db, paper_id):
     rows = db.execute("SELECT * FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal", (paper_id,)).fetchall()
     categories = {(row["question_id"], row["part_key"], row["tag"]): row["category"] for row in db.execute(

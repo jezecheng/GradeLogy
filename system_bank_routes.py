@@ -600,6 +600,43 @@ def register(registry, deps):
             abort(404)
         return selected_ai_marks(question["paper_id"], qid)
 
+    @registry.route("/system-bank/papers/<oid:pid>/questions/delete", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_questions_delete(pid):
+        """批量删除勾选的母题或小问；勾选母题即连同其全部小问一起删除。"""
+        if request.is_json:
+            payload = request.get_json(silent=True) or {}
+            if not isinstance(payload, dict):
+                abort(400, description="删除请求必须是对象")
+            selected = payload.get("selected", [])
+            version = payload.get("version", "")
+        else:
+            selected = request.form.getlist("selected")
+            version = request.form.get("version", "")
+        try:
+            result = bank.delete_questions(get_db(), pid, selected,
+                                           deleted_by=g.user["id"], expected_version=version)
+        except LookupError:
+            if request.is_json:
+                return jsonify({"error": "试卷不存在"}), 404
+            abort(404)
+        except bank.EditConflict as exc:
+            if request.is_json:
+                return jsonify({"error": str(exc)}), 409
+            abort(409, description=str(exc))
+        except bank.PackageError as exc:
+            if request.is_json:
+                return jsonify({"error": str(exc)}), 400
+            abort(400, description=str(exc))
+        log.info("题库批量删除 user=%s paper=%s mothers=%s parts=%s",
+                 g.user["id"], pid, result["deleted_mothers"], result["deleted_parts"])
+        if request.is_json:
+            return jsonify(ok=True, **result)
+        flash(f"已删除 {result['deleted_mothers']} 道母题、{result['deleted_parts']} 个小问；"
+              f"其余题目与学生个人收录保持可用。")
+        return redirect(url_for("system_bank_paper", pid=pid,
+                                page=request.form.get("page", 1, type=int) or 1))
+
     @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")
     def system_bank_paper_edit(pid):

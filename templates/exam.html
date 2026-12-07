@@ -387,11 +387,15 @@
 {# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
 {% set is_processing = exam.parse_status in ('queued', 'running') %}
 {% if candidates %}
+{% set mother_parts_count = candidates|selectattr('subquestions')|list|length %}
 <div class="card {% if is_processing %}processing-locked{% endif %}">
   <div class="card-head">
     <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
     {% if is_processing %}<span class="processing-hint">⏳ 分析进行中，编辑已暂时锁定</span>{% endif %}
     <div class="btn-group">
+      {% if mother_parts_count %}
+      <button type="button" class="btn secondary small" data-fold-mothers title="按母题折叠/展开全部小问">⊟ 折叠小问</button>
+      {% endif %}
       <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small" title="导出 PDF、题目、附图与 AI 用量履历；原始请求和响应可选">📦 导出数据包</a>
       <a href="{{ url_for('exam_export_page', eid=exam.id) }}" class="btn secondary small">📤 导出试卷</a>
     </div>
@@ -401,6 +405,7 @@
     <span class="small muted">已选 <strong data-batch-count>0</strong> 小题</span>
     <button type="button" class="small ghost" data-batch-select-none>全不选</button>
     <button type="button" class="small ghost" data-batch-regenerate>🔄 批量重新生成（只更新难度、知识点、解题步骤）</button>
+    <button type="button" class="small ghost" data-batch-delete>🗑 删除选中（勾选母题会连同全部小问一起删除）</button>
     <span class="small muted" data-batch-hint></span>
   </div>
   <table class="scope-table exam-scope-table">
@@ -436,6 +441,9 @@
         </td>
         <td class="mono">
           <div class="question-no">{{ q.source_no or q.no or parent_index }}</div>
+          {% if parts %}
+          <button type="button" class="mother-fold-btn" data-mother-fold="{{ qkey }}" aria-expanded="true" title="折叠该母题的小问">▾</button>
+          {% endif %}
           {{ mark_icons(q.ai_marks) }}
           {# 只在无小问的母题上显示信心指数 #}
           {% if not parts %}
@@ -1682,6 +1690,35 @@
         alert('批量生成失败：' + e.message);
       });
     });
+
+    // 批量删除（勾选母题会连同其全部小问一起删除）
+    batchBar.querySelector('[data-batch-delete]').addEventListener('click', function () {
+      var examId = batchBar.dataset.examId;
+      var keys = collectCheckedKeys();
+      if (!keys.length) return;
+      if (!confirm('确定删除选中的 ' + keys.length + ' 个题目位置吗？\n勾选母题会连同其全部小问一起删除；删除后不可恢复，且至少保留一道题。')) return;
+
+      var btn = this;
+      btn.disabled = true;
+      var origText = btn.textContent;
+      btn.textContent = '⏳ 删除中...';
+      if (batchHintEl) batchHintEl.textContent = '正在删除 ' + keys.length + ' 个题目位置...';
+
+      fetch('/exam/' + examId + '/scope/delete', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_keys: keys})
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || '请求失败'); return d; });
+      }).then(function (data) {
+        if (batchHintEl) batchHintEl.textContent = '✓ 已删除 ' + (data.deleted_mothers || 0) + ' 道母题、' + (data.deleted_parts || 0) + ' 个小问';
+        setTimeout(function () { location.reload(); }, 500);
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        alert('批量删除失败：' + e.message);
+      });
+    });
   }
 
   // 初始化：如果默认勾了就显示
@@ -1937,6 +1974,43 @@
   }
 })();
 </script>
+
+{# 题目清单：按母题折叠/展开小问 #}
+{% if candidates %}
+<script>
+(function () {
+  var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-mother-fold]'));
+  if (!buttons.length) return;
+
+  function childrenOf(key) {
+    return document.querySelectorAll('tr.scope-child-row[data-parent-row="' + key + '"]');
+  }
+
+  function setFolded(btn, folded) {
+    childrenOf(btn.dataset.motherFold).forEach(function (row) { row.hidden = folded; });
+    btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+    btn.textContent = folded ? '▸' : '▾';
+    btn.title = folded ? '展开该母题的小问' : '折叠该母题的小问';
+  }
+
+  buttons.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setFolded(btn, btn.getAttribute('aria-expanded') === 'true');
+    });
+  });
+
+  var allBtn = document.querySelector('[data-fold-mothers]');
+  if (allBtn) {
+    allBtn.addEventListener('click', function () {
+      var fold = allBtn.dataset.folded !== '1';
+      buttons.forEach(function (btn) { setFolded(btn, fold); });
+      allBtn.dataset.folded = fold ? '1' : '0';
+      allBtn.textContent = fold ? '⊞ 展开小问' : '⊟ 折叠小问';
+    });
+  }
+})();
+</script>
+{% endif %}
 
 {# ---------- 编辑考试主数据弹窗 ---------- #}
 <dialog id="exam-edit-dialog" class="modal">

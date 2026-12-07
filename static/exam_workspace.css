@@ -2,6 +2,10 @@
 .exam-workspace { --exam-preview-top: 72px; --exam-preview-width: clamp(440px, 34vw, 760px); }
 .exam-workspace .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .exam-workspace .card-head h2 { margin-bottom: 0; }
+/* 题目清单：母题小问折叠按钮 */
+.mother-fold-btn { margin-top: 4px; padding: 0 5px; min-width: 22px; border: 1px solid #d5dce8; border-radius: 4px; background: #fff; color: #1456f0; font-size: 12px; line-height: 20px; cursor: pointer; }
+.mother-fold-btn:hover { background: #edf3ff; border-color: #1456f0; }
+.mother-fold-btn:focus-visible { outline: 2px solid #1456f0; outline-offset: 1px; }
 .exam-analysis-state { margin-top: 8px; color: #8b4b00; }
 .exam-analysis-state[data-analysis-state="done"] { color: #18794e; }
 .exam-analysis-reason { margin-top: 4px; overflow-wrap: anywhere; }
