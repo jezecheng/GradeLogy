@@ -1,0 +1,5 @@
+{% macro review_control(question) %}
+<input type="hidden" name="review_checkbox" value="1">
+<label class="sb-reviewed-toggle"><input type="checkbox" name="reviewed" value="1" aria-label="第 {{ question.question_no }} 题已复习" {% if question.review and question.review.status == 'reviewed' %}checked{% endif %}><span>已复习</span></label>
+<button type="submit" class="ghost" data-review-save>保存复习状态</button>
+{% endmacro %}

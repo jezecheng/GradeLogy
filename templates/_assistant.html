@@ -4,9 +4,9 @@
 {% set _hint = {
   'admin': '可以问我：系统有多少用户和课程、AI 用量多少、某个管理功能怎么用。',
   'teacher': '可以问我：某次作业的完成情况、某个学生的批改结果、某个功能怎么用。',
-  'student': '可以问我：我还有什么作业没交、这次作业的批改结果、某道题为什么错。'
+  'student': '可以问我：汇总我的错题、分析知识点、查找有出处和链接的相似练习。主动收录不等于老师判错，已复习不等于已掌握。'
 }.get(_role, '可以问我系统怎么用，或查询你的数据。') %}
-{% set _hint = _hint ~ ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。' %}
+{% set _hint = _hint ~ (' 仅回答本平台操作、本人数据和库内题的学习讨论，不支持闲聊或库外试题。' if _role == 'student' else ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。') %}
 {% set _callout = {
   'admin': '系统数据、操作流程，问我最快',
   'teacher': '作业情况、批改结果，问我最快',
@@ -43,6 +43,7 @@
           {%- elif _role == 'admin' %}只读 · 系统概况与操作说明
           {%- else %}只读查询 · 仅你可见{% endif -%}
         </span>
+        <span class="muted small" id="assistant-model">当前模型：读取中…</span>
       </div>
       <div class="assistant-head-actions">
         <button type="button" class="btn-link assistant-font-choice" id="assistant-font-small"
@@ -53,11 +54,13 @@
         <button type="button" class="btn-link" id="assistant-close">收起</button>
       </div>
     </header>
+    {% if _role == 'student' %}<div class="assistant-question-context"><span id="assistant-question-label">可叙述题目特征定位库内题；不接受贴图或粘贴试题。</span><button type="button" class="btn-link" id="assistant-question-clear" hidden>换一道题</button></div>{% endif %}
     <div class="assistant-body" id="assistant-body">
       <p class="assistant-hint">{{ _hint }}</p>
     </div>
+    {% if _role == 'student' %}<div class="assistant-study-prompts" aria-label="错题复习快捷提问"><button type="button" class="ghost" data-assistant-prompt="请查询我自己的错题，区分主动收录和老师判错，按知识点汇总待复习内容并提供链接。">汇总我的错题</button><button type="button" class="ghost" data-assistant-prompt="我允许你从系统题库针对当前讨论的库内题查找3道相似练习；未选题时使用最近收录题。请调用相似题工具，提供真实题目链接、试卷出处和匹配理由。">找相似练习</button></div>{% endif %}
     <form class="assistant-form" id="assistant-form">
-      <textarea id="assistant-input" rows="2" placeholder="{% if _role == 'student' %}例如：我还有什么作业没交？{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+      <textarea id="assistant-input" rows="2" placeholder="{% if _role == 'student' %}描述库内题目特征，或说说你的解题思路…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
     </form>
   </section>

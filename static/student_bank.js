@@ -12,7 +12,7 @@
       var body = new FormData(form);
       var controls = Array.from(form.querySelectorAll('input[type="checkbox"],button'));
       var reviewCard = document.querySelector('[data-review-card="' + card.id + '"]');
-      if (reviewCard) controls.push(reviewCard.querySelector('button'));
+      if (reviewCard) controls.push.apply(controls, Array.from(reviewCard.querySelectorAll('button,input[type="checkbox"]')));
       pending = true;
       controls.forEach(function (control) { control.disabled = true; });
       form.setAttribute('aria-busy', 'true');
@@ -63,7 +63,8 @@
             reviewArea.hidden = !data.keys.length;
             reviewArea.querySelector('input[name="revision"]').value = data.revision;
             reviewArea.querySelector('input[name="status"]').value = data.status === 'reviewed' ? 'open' : 'reviewed';
-            reviewArea.querySelector('button').textContent = data.status === 'reviewed' ? '重新放入待复习' : '标记已复习';
+            var reviewed = reviewArea.querySelector('input[name="reviewed"]');
+            if (reviewed) reviewed.checked = data.status === 'reviewed';
           }
           // 不继续展示旧勾选范围算出的推荐；点击后按最新记录重新匹配。
           var similar = document.querySelector('.sb-similar[data-refresh-url]');
@@ -100,6 +101,16 @@
       var desired = Array.from(form.querySelectorAll('input[name="part_key"]:checked')).map(function (input) { return input.value; });
       if (pending || JSON.stringify(desired) !== JSON.stringify(saved)) { event.preventDefault(); event.returnValue = ''; }
     });
+  });
+  document.querySelectorAll('input[name="review_checkbox"]').forEach(function (marker) {
+    var form = marker.form;
+    var checkbox = form.querySelector('input[name="reviewed"]');
+    var button = form.querySelector('[data-review-save]');
+    // 原生表单保留 CSRF、版本冲突和保存提示；无 JS 可点击保存。
+    if (!form.requestSubmit || !checkbox) return;
+    if (button) button.hidden = true;
+    checkbox.addEventListener('change', function () { form.requestSubmit(); });
+    form.addEventListener('submit', function () { form.setAttribute('aria-busy', 'true'); });
   });
   function openFeedback() {
     var feedback = document.getElementById('feedback');

@@ -22,6 +22,36 @@
   const sizeKey = 'gradelogy.assistant.size.' + user;
   const fontKey = 'gradelogy.assistant.font.' + user;
   const hintText = root.dataset.hint || '可以问我系统怎么用，或查询你的数据。';
+  const modelLabel = document.getElementById('assistant-model');
+  const contextLabel = document.getElementById('assistant-question-label');
+  const contextClear = document.getElementById('assistant-question-clear');
+  const contextKey = key + '.question';
+  let questionContext = null;
+  try { questionContext = JSON.parse(sessionStorage.getItem(contextKey) || 'null'); } catch (e) { /* 忽略无效状态 */ }
+
+  function showQuestionContext() {
+    if (!contextLabel) return;
+    contextLabel.textContent = questionContext
+      ? '当前讨论：' + questionContext.material + ' 第 ' + questionContext.no + ' 题（库内）'
+      : '可叙述题目特征定位库内题；不接受贴图或粘贴试题。';
+    if (contextClear) contextClear.hidden = !questionContext;
+  }
+  function setQuestionContext(value) {
+    questionContext = value;
+    try { sessionStorage.setItem(contextKey, JSON.stringify(value)); } catch (e) { /* 忽略 */ }
+    showQuestionContext();
+  }
+  async function loadModel() {
+    if (!modelLabel) return;
+    try {
+      const response = await fetch('/assistant/config', { cache: 'no-store' });
+      if (!response.ok) throw new Error('配置不可用');
+      const config = await response.json();
+      modelLabel.textContent = '当前配置：' + (config.model || '未配置');
+    } catch (e) { modelLabel.textContent = '当前模型：暂无法读取'; }
+  }
+  if (contextClear) contextClear.addEventListener('click', function () { setQuestionContext(null); input.focus(); });
+  showQuestionContext();
   const FONT_SIZES = [15, 18];
 
   let messages = [];
@@ -50,6 +80,10 @@
     my_pending: '查未交作业',
     my_report: '查我的批改',
     my_exam_scores: '查我的成绩',
+    my_wrong_questions: '查我的错题与知识点',
+    my_similar_questions: '查相似练习与出处',
+    search_my_library_questions: '按叙述定位库内题',
+    my_library_question: '读取库内原题与解法',
     admin_overview: '查系统概况',
     admin_list_users: '查用户',
     admin_list_courses: '查全部课程',
@@ -292,10 +326,17 @@
     })();
   }
 
-  function bubble(role, text) {
+  function bubble(role, text, answerModel) {
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-' + role;
     if (role === 'assistant') {
+      if (answerModel) {
+        const credit = document.createElement('p');
+        credit.className = 'assistant-model-credit';
+        credit.textContent = '解答模型：' + answerModel;
+        credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
+        div.appendChild(credit);
+      }
       const md = document.createElement('div');
       md.className = 'assistant-md';
       md.innerHTML = renderMarkdown(text);
@@ -339,7 +380,7 @@
       body.appendChild(hint);
       return;
     }
-    messages.forEach(function (m) { bubble(m.role, m.content); });
+    messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model); });
   }
 
   function pending() {
@@ -373,7 +414,7 @@
           'Content-Type': 'application/json',
           'X-CSRF-Token': csrf ? csrf.content : ''
         },
-        body: JSON.stringify({ messages: messages.slice(-12) })
+        body: JSON.stringify({ messages: messages.slice(-12), question_url: questionContext ? questionContext.url : '' })
       });
       const data = await resp.json().catch(function () { return {}; });
       dot.remove();
@@ -383,8 +424,10 @@
       }
       chips(data.trace);
       const answer = data.reply || '（没有返回内容）';
-      messages.push({ role: 'assistant', content: answer });
-      bubble('assistant', answer);
+      if (data.configured_model && modelLabel) modelLabel.textContent = '当前配置：' + data.configured_model;
+      if (data.reference) setQuestionContext(data.reference);
+      messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model });
+      bubble('assistant', answer, data.answer_model);
       save();
     } catch (e) {
       dot.remove();
@@ -568,6 +611,7 @@
     markSeen();
     renderAll();
     input.focus();
+    loadModel();
   }
 
   function close() {
@@ -597,6 +641,22 @@
     fab.classList.remove('assistant-fab-attn');
   }
 
+  document.addEventListener('click', function (event) {
+    const trigger = event.target.closest('[data-assistant-question],[data-assistant-prompt]');
+    if (!trigger || root.dataset.role !== 'student') return;
+    const path = trigger.dataset.assistantQuestion;
+    const draft = path
+      ? '我正在复习' + (trigger.dataset.questionLabel || '这道题') + '。题目站内链接：' + path
+        + '\n请先读取参考题和我的收录范围，分析相关知识点。我允许你检索3道相似练习，提供真实题目链接、试卷出处和匹配理由。我的错误过程是：（请在发送前补充）。不要将主动收录当作老师判错。'
+      : trigger.dataset.assistantPrompt;
+    if (input.value.trim() && !window.confirm('替换尚未发送的提问草稿？')) return;
+    open();
+    if (path) setQuestionContext({url: path, material: trigger.dataset.questionMaterial || '库内题目', no: trigger.dataset.questionNo || ''});
+    input.value = draft;
+    input.focus();
+    // 只填草稿；由学生补充错误过程并确认发送，不自动调用 AI。
+  });
+
   fab.addEventListener('click', function () {
     if (panel.hidden) { open(); } else { close(); }
   });
@@ -611,6 +671,7 @@
   resetBtn.addEventListener('click', function () {
     if (!messages.length || confirm('清空当前对话？')) {
       messages = [];
+      setQuestionContext(null);
       save();
       renderAll();
     }

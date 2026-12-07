@@ -442,7 +442,7 @@ class AssistantToolsTest(unittest.TestCase):
         self.assertTrue(exam["reviewed"])
         notebook = by_source["notebook_bank"][0]
         self.assertEqual(notebook["url"],
-                         f"/student/bank/questions/{assistant._signed_id(70)}")
+                         f"/student/bank/questions/{assistant._signed_id(70)}?review=1")
         self.assertEqual(notebook["tags"], ["氧化还原"])
 
         clusters = {item["tag"]: item for item in out["clusters"]}

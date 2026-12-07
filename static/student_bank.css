@@ -66,6 +66,11 @@
 .sb-review-actions strong { font-size: 14px; }
 .sb-review-actions button { white-space: nowrap; }
 .sb-review-actions[hidden], .sb-status[hidden] { display: none; }
+.sb-reviewed-toggle { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 14px; margin: 0; border: 1px solid #bed1fc; border-radius: 8px; background: #f3f7ff; cursor: pointer; white-space: nowrap; font-size: 14px; }
+.sb-reviewed-toggle input { width: 20px; height: 20px; accent-color: #1456f0; }
+.sb-review-actions form, .sb-notebook-review form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.student-bank [data-review-save][hidden] { display: none; }
+.sb-card-footer [data-assistant-question] { font-size: 13px; padding: 6px 12px; }
 .sb-empty-icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; margin: 0 auto 14px; background: #eaf1ff; color: #1456f0; font-size: 24px; }
 .sb-feedback-form { scroll-margin-top: 24px; }
 .sb-feedback-form > summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; min-height: 44px; font-size: 15px; }

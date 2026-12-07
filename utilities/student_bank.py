@@ -176,10 +176,15 @@ def similar_questions(db, question, *, keys=(), paper=None):
     difficulties = [float(part["difficulty"]) for part in own_parts if part.get("difficulty")]
     difficulty = max(difficulties) if difficulties else question.get("difficulty")
     paper = paper if paper is not None else bank.get_paper(db, question["paper_id"])
+    subject = paper["subject"]
+    # 校内课程可能使用“初中物理”等名称，题库分类使用“物理”；仅归一化已知学科前缀。
+    aliases = {prefix + name: name for prefix in ("初中", "高中")
+               for name in ("物理", "化学", "数学", "英语", "语文", "生物", "历史", "地理", "政治")}
+    subject = aliases.get(subject, subject)
     candidates = db.execute(
         "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "
         "JOIN system_bank_papers p ON p.id=b.paper_id WHERE p.subject=? AND b.id<>?",
-        (paper["subject"], 0 if question.get("source") == "school" else question["id"])).fetchall()
+        (subject, 0 if question.get("source") == "school" else question["id"])).fetchall()
     ranked = []
     for row in candidates:
         item = bank._question_view(row)

@@ -1184,6 +1184,13 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .assistant-form textarea { resize: none; font-size: var(--assistant-font-size, 14px);
                            line-height: 1.45; }
 .assistant-form button { padding: 8px 14px; }
+.assistant-study-prompts { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px; background: #fff; border-top: 1px solid #eef0f3; }
+.assistant-study-prompts button { font-size: 12px; padding: 6px 10px; min-height: 32px; }
+.assistant-question-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #f0f5ff; color: #45546b; font-size: 12px; line-height: 1.5; }
+.assistant-question-context span { min-width: 0; overflow-wrap: anywhere; }
+.assistant-question-context button { flex: none; }
+.assistant-model-credit { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid #e3e8f1; color: #66758a; font-size: 11px; overflow-wrap: anywhere; }
+#assistant-model { overflow-wrap: anywhere; }
 @media (max-width: 520px) {
   .assistant-panel { left: 10px; right: 10px; width: auto; border-radius: 14px;
                      bottom: calc(84px + env(safe-area-inset-bottom));

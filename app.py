@@ -9605,16 +9605,32 @@ def knowledge_graph_member_remove(gid, uid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
+@_routes.route("/assistant/config")
+@role_required("admin", "teacher", "student")
+def assistant_config():
+    """仅公开助手的模型标识，不返回接口地址、密钥或老师身份。"""
+    cfg = llm.resolve_config(g.user["id"] if g.user["role"] == "teacher" else None)
+    cfg = cfg or {}
+    return jsonify(model=(cfg or {}).get("model") or "未配置",
+                   configured=bool(cfg.get("model") and cfg.get("api_url") and cfg.get("api_key"))), {"Cache-Control": "private, no-store"}
+
+
 @_routes.route("/assistant/chat", methods=["POST"])
 @role_required("admin", "teacher", "student")
 def assistant_chat():
     """右下角数字助手：只读查询；真实调用写入学生操作日志，便于改进 MCP 工具。"""
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+        return jsonify({"error": "只接受文字叙述；请描述库内题目特征或你的解题思路。"}), 400
+    if any(data.get(key) for key in ("images", "attachments", "files")):
+        return jsonify({"error": "暂不接受图片或附件讨论，请通过叙述定位库内题目。"}), 400
     msgs = []
     for m in (data.get("messages") or [])[-12:]:
         if not isinstance(m, dict):
             continue
-        role, content = m.get("role"), (m.get("content") or "").strip()
+        if not isinstance(m.get("content"), str):
+            return jsonify({"error": "只接受文字叙述，不接受图片或粘贴的多模态试题。"}), 400
+        role, content = m.get("role"), m["content"].strip()
         if role in ("user", "assistant") and content:
             msgs.append({"role": role, "content": content[:4000]})
     if not msgs or msgs[-1]["role"] != "user":
@@ -9627,8 +9643,16 @@ def assistant_chat():
     # 助手是交互式的，单次请求很小，不受「仅闲时批阅」限制
     usage_events = []
     started = time.perf_counter()
+    extra = {}
+    if role == "student" and data.get("question_url"):
+        if not isinstance(data["question_url"], str):
+            return jsonify({"error": "库内题目路径无效。"}), 400
+        extra["question_url"] = data["question_url"]
+        reference = assistant.my_library_question(g.user["id"], data["question_url"])
+        if reference.get("error"):
+            return jsonify({"error": reference["error"]}), 400
     reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role,
-                                        usage_hook=usage_events.append)
+                                        usage_hook=usage_events.append, **extra)
     duration_ms = (time.perf_counter() - started) * 1000
     model = (cfg or {}).get("model") or ""
     activity_log.record_assistant_call(
@@ -9641,7 +9665,17 @@ def assistant_chat():
                   duration_ms, err or "-")
     if err:
         return jsonify({"error": err, "trace": trace}), 502
-    return jsonify({"reply": reply, "trace": trace})
+    answer_model = next((event.get("model") for event in reversed(usage_events)
+                         if event.get("status") == "success" and event.get("model")), model)
+    reference = None
+    for step in trace:
+        if step.get("tool") == "my_library_question":
+            result = json.loads(step.get("result") or "{}")
+            if isinstance(result, dict) and not result.get("error"):
+                reference = {key: result.get(key) for key in ("material", "no", "url")}
+    return jsonify({"reply": reply, "trace": trace, "configured_model": model,
+                    "answer_model": answer_model, "reference": reference,
+                    "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"})
 
 
 def _probe_ai_config(api_url, api_key, model):

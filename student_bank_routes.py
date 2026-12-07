@@ -126,6 +126,8 @@ def register(registry, role_required):
     @role_required("student")
     def student_bank_review(qid):
         status = request.form.get("status")
+        if request.form.get("review_checkbox") == "1":
+            status = "reviewed" if request.form.get("reviewed") == "1" else "open"
         if status not in ("open", "reviewed"):
             abort(400)
         db = get_db()

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_student_bank_question.html" import mother_card with context %}
+{% from "_student_review_status.html" import review_control %}
 {% block title %}第 {{ question.question_no }} 题 - {{ paper.title }}{% endblock %}
 {% block body_class %}bank-workspace student-bank{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
@@ -10,7 +11,7 @@
 <div class="bank-question-layout">
   <section>
     {{ mother_card(question,paper,selectable=not reviewing,reviewing=reviewing) }}
-    <div class="card sb-review-actions" data-review-card="question-{{ question.id }}" {% if not question.review %}hidden{% endif %}><div><strong>管理自己的复习进度</strong><p class="muted small">复习状态仅影响自己的错题本，不代表考试成绩或已掌握。</p></div><form method="post" action="{{ url_for('student_bank_review',qid=question.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ question.review.revision if question.review else 0 }}"><input type="hidden" name="return_to" value="question"><input type="hidden" name="status" value="{{ 'open' if question.review and question.review.status == 'reviewed' else 'reviewed' }}"><button type="submit">{{ '重新放入待复习' if question.review and question.review.status == 'reviewed' else '标记已复习' }}</button></form></div>
+    <div class="card sb-review-actions" data-review-card="question-{{ question.id }}" {% if not question.review %}hidden{% endif %}><div><strong>管理自己的复习进度</strong><p class="muted small">复习状态仅影响自己的错题本，不代表考试成绩或已掌握。</p></div><form method="post" action="{{ url_for('student_bank_review',qid=question.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ question.review.revision if question.review else 0 }}"><input type="hidden" name="return_to" value="question"><input type="hidden" name="status" value="{{ 'open' if question.review and question.review.status == 'reviewed' else 'reviewed' }}">{{ review_control(question) }}</form></div>
     {% set draft = feedback_draft or {} %}
     <details class="card sb-feedback-form" id="feedback" {% if feedback_error %}open{% endif %}><summary><strong>标注试题 / 答案问题</strong><span class="muted small">提交给管理员与老师核实</span></summary>
       <p class="muted small">请指出具体错误、缺失条件或答案疑点。反馈不会直接修改题库，也不会改变你的复习状态。</p>
