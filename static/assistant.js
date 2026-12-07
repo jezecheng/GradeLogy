@@ -330,6 +330,10 @@
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-' + role;
     if (role === 'assistant') {
+      const md = document.createElement('div');
+      md.className = 'assistant-md';
+      md.innerHTML = renderMarkdown(text);
+      div.appendChild(md);
       if (answerModel) {
         const credit = document.createElement('p');
         credit.className = 'assistant-model-credit';
@@ -337,10 +341,6 @@
         credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
         div.appendChild(credit);
       }
-      const md = document.createElement('div');
-      md.className = 'assistant-md';
-      md.innerHTML = renderMarkdown(text);
-      div.appendChild(md);
     } else {
       div.textContent = text;
     }
