@@ -157,15 +157,42 @@ class ExamAnalysisTest(unittest.TestCase):
                 self.assertIsNone(data)
                 self.assertTrue(error)
 
-    def test_low_output_confidence_or_answer_conflict_is_a_draft_not_an_overwrite(self):
+    def test_low_output_confidence_still_writes_metadata_and_marks_review(self):
+        """答案存疑时也要生成标签/难度/解题步骤，只把状态标成待复核。"""
         for changes in ({"confidence": 89}, {"answer_consistent": False, "issues": ["答案与图中条件矛盾"]}):
-            q = dict(self.question, solution="老师已有步骤", difficulty=2)
-            signature = analysis.input_signature(q, storage_dir=self.root)
-            status = analysis.apply_analysis([q], "q0", dict(q), signature, {**result(), **changes}, "", self.root)
-            self.assertEqual(status, "needs_review")
-            self.assertEqual((q["solution"], q["difficulty"]), ("老师已有步骤", 2))
-            self.assertIn("analysis_suggestion", q)
-            self.assertFalse(q["confirmed"])
+            with self.subTest(changes=changes):
+                q = copy.deepcopy(self.question)
+                signature = analysis.input_signature(q, storage_dir=self.root)
+                status = analysis.apply_analysis([q], "q0", dict(q), signature, {**result(), **changes}, "", self.root)
+                self.assertEqual(status, "needs_review")
+                self.assertEqual(q["difficulty"], 4)
+                self.assertEqual(q["tags"], ["欧姆定律"])
+                self.assertEqual(q["method_tags"], ["等效变换", "守恒建模"])
+                self.assertTrue(q["solution"].startswith("1. 识别电路"))
+                self.assertEqual(q["analysis_status"], "needs_review")
+                self.assertTrue(q["analysis_reason"])
+                self.assertNotIn("analysis_suggestion", q)
+                self.assertFalse(q["confirmed"])
+
+    def test_low_output_confidence_does_not_overwrite_teacher_edited_fields(self):
+        """待复核状态下，教师手改过的字段和发起分析后又被修改的字段都不能被覆盖。"""
+        q = copy.deepcopy(self.question)
+        q["solution"] = "老师已有步骤"
+        analysis.mark_edited(q, "solution")
+        signature = analysis.input_signature(q, storage_dir=self.root)
+        status = analysis.apply_analysis([q], "q0", dict(q), signature, {**result(), "confidence": 89}, "", self.root)
+        self.assertEqual(status, "needs_review")
+        self.assertEqual(q["solution"], "老师已有步骤")
+        self.assertEqual(q["tags"], ["欧姆定律"])
+
+        changed = copy.deepcopy(self.question)
+        reference = copy.deepcopy(changed)
+        changed["method"] = "老师写的方法"
+        signature = analysis.input_signature(changed, storage_dir=self.root)
+        status = analysis.apply_analysis([changed], "q0", reference, signature,
+                                         {**result(), "confidence": 89}, "", self.root)
+        self.assertEqual(status, "needs_review")
+        self.assertEqual(changed["method"], "老师写的方法")
 
     def test_concurrent_input_and_teacher_metadata_changes_are_preserved(self):
         q = copy.deepcopy(self.question)

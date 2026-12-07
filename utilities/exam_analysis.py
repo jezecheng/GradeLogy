@@ -707,18 +707,21 @@ def apply_analysis(questions, key, reference, signature, result, error, storage_
     review_status = (result.get("answer_review") or {}).get("status", "correct")
     if review_status in ("suspicious", "likely_wrong", "wrong"):
         needs_review = True
-    if needs_review:
-        reason_parts = result["issues"][:]
-        if not result["answer_consistent"]:
-            reason_parts.insert(0, "标准答案可能存在问题")
-        question.update(analysis_status="needs_review", analysis_suggestion=result, confirmed=False,
-                        analysis_reason="；".join(reason_parts) or "生成建议信心不足或标准答案存在矛盾，请人工核对")
-        return "needs_review"
+    # 答案存疑或信心不足时也照常生成标签、难度与解题步骤，只把状态标成待复核，
+    # 避免整题元数据被跳过；教师手改字段或分析后又被修改的字段保持不动。
     manual = question.get("manual_metadata_fields") or []
     for field in ANALYSIS_FIELDS:
         if field not in manual and question.get(field) == reference.get(field):
             question[field] = result[field]
-    # 合并评分信息优化建议
+    if needs_review:
+        reason_parts = result["issues"][:]
+        if not result["answer_consistent"]:
+            reason_parts.insert(0, "标准答案可能存在问题")
+        question.update(analysis_status="needs_review", confirmed=False, ai_generated=True,
+                        analysis_reason="；".join(reason_parts) or "生成建议信心不足或标准答案存在矛盾，请人工核对")
+        question.pop("analysis_suggestion", None)
+        return "needs_review"
+    # 答案无误时才合并评分信息优化建议，存疑答案的评分点不落地
     _merge_grading_refinements(question, result, manual)
     question.update(analysis_status="done", analysis_reason="", ai_generated=True, confirmed=False)
     question.pop("analysis_suggestion", None)
