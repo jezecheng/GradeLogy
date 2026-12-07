@@ -7,7 +7,17 @@
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <div class="page-heading bank-heading">
   <div><h1>系统题库</h1><p class="muted">独立于课程 · ZIP 资料包 / 单试卷 PDF 导入 · 以母题建立索引</p></div>
-  <div class="bank-file-links"><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_feedbacks') }}">学生问题留言</a><a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a></div>
+  <div class="bank-file-links">
+    {% if g.user.role == 'admin' %}
+    <form method="post" action="{{ url_for('system_bank_completeness_scan') }}" style="display:inline" onsubmit="return confirm('确认扫描全部 {{ stats.papers }} 份试卷的内容完整性？（纯本地计算，不消耗 AI 配额）')">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="bank-button bank-button-secondary">🔎 完整性扫描（全量）</button>
+    </form>
+    {% endif %}
+    <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_feedbacks') }}">学生问题留言</a>
+    <a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a>
+    <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_import') }}">导入 ZIP 试卷</a>
+  </div>
 </div>
 <div class="bank-stats" aria-label="题库概览">
   <span><strong>{{ stats.subjects }}</strong> 个科目</span>
