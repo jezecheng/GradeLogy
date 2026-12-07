@@ -20,11 +20,14 @@ from . import exam_parse, llm, system_bank as bank
 from .exam_analysis import confidence, _image_path
 from .pdfgrade import MAX_FILE_MB, MAX_PAGES, _image_part, pdf_page_count
 
-BUSY = {"parse_queued", "parsing", "generation_queued", "generating"}
+BUSY = {"parse_queued", "parsing", "generation_queued", "generating", "tagify_queued", "tagifying"}
 STATUS_LABELS = {"uploaded": "待解构", "parse_queued": "解构排队中", "parsing": "正在解构试卷",
                  "review": "解构完成 · 停留待教师核对", "parse_failed": "解构失败，可手动重试",
                  "generation_queued": "资料生成排队中", "generating": "正在生成所选母题资料",
-                 "generation_failed": "部分生成失败，已保存结果保留", "ready": "本次资料生成结束 · 未选母题保持原状"}
+                 "generation_failed": "部分生成失败，已保存结果保留",
+                 "tagify_queued": "打标签排队中", "tagifying": "正在为已有答案解析的母题补全知识点标签",
+                 "tagify_failed": "部分母题标签生成失败，已有结果保留",
+                 "ready": "本次资料生成结束 · 未选母题保持原状"}
 GENERATED_FIELDS = ("answer", "solution", "difficulty", "difficulty_reason", "tags", "method", "method_tags",
                     "full_score", "scoring_points", "grading_rules")
 STRUCTURE_FIELDS = ("key", "no", "source_no", "stem", "hint", "needs_image", "stem_images", "subquestions")
@@ -169,8 +172,10 @@ def reserve(db, paper_id, user_id, phase, *, selected=None, version=None, confir
     paper = bank.get_paper(db, paper_id)
     if paper is None:
         raise LookupError("试卷不存在")
-    if paper["source_type"] != "pdf":
+    if phase in ("parse", "generate") and paper["source_type"] != "pdf":
         raise bank.PackageError("该入口仅用于单试卷 PDF 工作流")
+    if phase == "tagify" and paper["source_type"] not in ("pdf", "zip"):
+        raise bank.PackageError("仅支持 PDF / ZIP 来源试卷补全知识点标签")
     if paper["workflow_status"] in BUSY:
         raise bank.EditConflict("该试卷正在后台处理，不能跨教师重复入队")
     ids = []
@@ -189,6 +194,12 @@ def reserve(db, paper_id, user_id, phase, *, selected=None, version=None, confir
         directory, _, _ = bank._material_assets(paper, cfg.get("STORAGE_DIR"))
         for qid in ids:
             validate_inputs(indexed[qid], directory)
+    elif phase == "tagify":
+        # 支持显式选母题，或空选择让 runner 自己挑 qualify 的（answer + solution 都有）
+        if selected:
+            ids = _selected_ids(selected)
+        else:
+            ids = []
     else:
         raise bank.PackageError("工作流阶段无效")
     token = secrets.token_hex(16)
@@ -198,7 +209,12 @@ def reserve(db, paper_id, user_id, phase, *, selected=None, version=None, confir
         current = bank.get_paper(db, paper_id)
         if current["content_hash"] != paper["content_hash"] or current["workflow_status"] in BUSY:
             raise bank.EditConflict("试卷已变化或正在处理，请刷新后重新选择")
-        status = "parse_queued" if phase == "parse" else "generation_queued"
+        if phase == "parse":
+            status = "parse_queued"
+        elif phase == "tagify":
+            status = "tagify_queued"
+        else:
+            status = "generation_queued"
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token=?,workflow_error='',"
                    "workflow_operation_id=0,workflow_selected=?,generation_started=? WHERE id=?",
                    (status, token, bank._json(ids), 1 if phase == "generate" else current["generation_started"], paper_id))
@@ -495,6 +511,7 @@ def _apply_results(mother, results, signature, model):
         scores = [part.get("analysis_confidence") for part, _ in _leaves(mother)]
         mother["analysis_confidence"] = min(scores) if all(value is not None for value in scores) else None
         mother["analysis_status"] = "needs_review" if pending else "done"
+        mother["generation_model"] = model
     return "needs_review" if pending else "done"
 
 
@@ -530,6 +547,161 @@ def run_generate(db, operation, reservation, endpoint, finish, progress):
         error = "部分母题生成失败，已保存的其他母题保留，请手动选择失败项重试" if summary["failed"] else ""
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
                    ("generation_failed" if summary["failed"] else "ready", error, reservation["paper_id"], reservation["token"]))
+        finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
+        db.commit()
+    except Exception as exc:
+        message = str(exc).replace(endpoint[1], "[REDACTED]") if endpoint[1] else str(exc)
+        fail(db, reservation, message, operation=operation, finish=finish)
+
+
+TAGIFY_PROMPT = """你是学科知识点标注助理。输入是一整道母题及其所有小问的现有数据（stem / answer / solution / difficulty），
+资料已经存在，本次只为每个小问标注知识点 tags 和方法论 method_tags。
+不新建小问、不改题干、不改答案、不改解析；只输出 tags 和 method_tags 字段。
+tags 为 1～6 个具体的、可搜索的知识点标签（例如"液体压强的计算"而非"物理"），
+method_tags 为 1～5 个方法论/解题方法标签（例如"等效替代法""控制变量法""整体隔离"）。
+答案为客观题时也请根据考点标注知识点；答案/解析为空的小问返回 tags=[] method_tags=[]。
+标签要覆盖题干和解析共同体现的考点，不超过 20 字，避免泛化词如"综合应用""知识应用"。
+只返回合法 JSON：
+{"results":[{"key":"输入的叶子key","tags":["知识点标签"],"method_tags":["方法论标签"]}]}
+"""
+
+
+def generate_tags_only(mother, subject, endpoint, usage_hook):
+    """只为已有答案+解析的小问生成 tags / method_tags，不改其他字段。"""
+    leaves = _leaves(mother)
+    data = {"subject": subject, "leaves": []}
+    for part, ancestors in leaves:
+        answer = (part.get("answer") or "").strip()
+        solution = (part.get("solution") or "").strip()
+        if not answer or not solution:
+            # 没有现成资料的小问跳过，AI 拿不到依据
+            continue
+        leaf = {"key": part["key"], "source_no": part["source_no"],
+                "stem": part["stem"], "answer": answer, "solution": solution,
+                "ancestors": [{"key": node["key"], "stem": node.get("stem", "")} for node in ancestors]}
+        data["leaves"].append(leaf)
+    if not data["leaves"]:
+        # 整道母题没有任何 qualify 的小问，直接返回空字典让调用方跳过
+        return {}
+    content = [{"type": "text", "text": TAGIFY_PROMPT},
+               {"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
+    reply, finish, error = llm.chat(*endpoint, content, max_tokens=4096, timeout=120, retries=1,
+                                    usage_hook=usage_hook,
+                                    stage=f"system_bank.tagify:{mother['key']}")
+    if error or finish == "length":
+        raise bank.PackageError(error or "AI 输出被截断，该母题标签未更新")
+    value = llm.extract_json(reply)
+    results = value.get("results") if isinstance(value, dict) else None
+    if not isinstance(results, list):
+        raise bank.PackageError("AI 未按 results 数组返回")
+    out = {}
+    seen_keys = set()
+    for item in results:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        if item["key"] in seen_keys:
+            continue
+        seen_keys.add(item["key"])
+        tags = _labels(item.get("tags"), "知识点标签", 6, required=False)
+        method_tags = _labels(item.get("method_tags"), "方法论标签", 5, required=False)
+        out[item["key"]] = {"tags": tags, "method_tags": method_tags}
+    return out
+
+
+def _apply_tags_only(mother, results, model):
+    """把 generate_tags_only 的写回 parts.tags / parts.method_tags，聚合母题顶层 tags。
+
+    这是纯标签增强，不动 analysis_status / ai_confidences / analysis_suggestion 等 AI 批阅状态。
+    """
+    def _tag_str(tag):
+        """把 tags/method_tags 里的元素统一成可 hash 的字符串（兼容老 ZIP 的 {tag, category} dict 格式）。"""
+        if isinstance(tag, dict):
+            return (tag.get("tag") or tag.get("name") or "").strip()
+        return str(tag).strip() if tag else ""
+
+    for part, _ in _leaves(mother):
+        r = results.get(part["key"])
+        if not r:
+            continue  # AI 没返回或小问没 qualify，保留旧值
+        part["tags"] = r["tags"]
+        part["method_tags"] = r["method_tags"]
+        part["tagified_by"] = model
+    if mother.get("subquestions"):
+        top_tags, seen = [], set()
+        for part in bank.walk_parts(mother):
+            for raw_tag in part.get("tags") or []:
+                t = _tag_str(raw_tag)
+                if not t or t in seen:
+                    continue
+                seen.add(t)
+                top_tags.append(t)
+        mother["tags"] = top_tags
+        mother["tagified_by"] = model
+
+
+def run_tagify(db, operation, reservation, endpoint, finish, progress):
+    """为试卷中已有答案+解析的母题批量补全 tags / method_tags（不碰 answer/solution/difficulty 等）。"""
+    summary = {"done": 0, "skipped": 0, "failed": 0}
+    try:
+        _start(db, reservation, operation)
+        paper = _owns(db, reservation, operation)
+        rows, raw = bank._editable_questions(db, paper["id"])
+        # tagify 不碰附件，但 _persist 会校验母题引用的附图是否登记，需要从 assets_json 直接拼一份（跳过目录检查）
+        try:
+            assets = json.loads(paper.get("assets_json") or "[]")
+        except Exception:
+            assets = []
+        indexed = {row["id"]: question for row, question in zip(rows, raw)}
+        if reservation["selected"]:
+            ids = [qid for qid in reservation["selected"] if qid in indexed]
+        else:
+            # 空选择 = 所有母题里至少有一个小问带 answer + solution 的
+            ids = []
+            for row_id, question in indexed.items():
+                for part, _ in _leaves(question):
+                    if (part.get("answer") or "").strip() and (part.get("solution") or "").strip():
+                        ids.append(row_id)
+                        break
+        if not ids:
+            progress(operation, "没有符合条件的母题（需要已填写答案 + 解析）")
+            finish(operation, "success", "没有符合条件的母题", result=summary)
+            db.execute("BEGIN IMMEDIATE")
+            _owns(db, reservation, operation)
+            db.execute("UPDATE system_bank_papers SET workflow_status='ready',workflow_token='' WHERE id=? AND workflow_token=?",
+                       (reservation["paper_id"], reservation["token"]))
+            db.commit()
+            return
+        progress(operation, f"共 {len(ids)} 道母题需要补标签")
+        for qid in ids:
+            position = next((i for i, row in enumerate(rows) if row["id"] == qid), None)
+            if position is None:
+                raise StaleJob("所选母题已变化")
+            mother = raw[position]
+            try:
+                results = generate_tags_only(copy.deepcopy(mother), paper["subject"], endpoint,
+                                             operation.get("usage_hook"))
+                if not results:
+                    summary["skipped"] += 1
+                    progress(operation, f"母题 {mother['source_no']}：小问都没有现成答案+解析，跳过")
+                    continue
+                candidate = copy.deepcopy(mother)
+                _apply_tags_only(candidate, results, endpoint[2])
+                raw[position] = mother = candidate
+                _persist(db, paper, raw, assets, actor=reservation["actor"], reservation=reservation,
+                         operation=operation, changed_keys={mother["key"]})
+                summary["done"] += 1
+                progress(operation,
+                         f"母题 {mother['source_no']}：已为 {len([k for k, v in results.items() if v['tags']])} 个小问补充知识点标签")
+            except Exception as exc:
+                summary["failed"] += 1
+                message = str(exc).replace(endpoint[1], "[REDACTED]") if endpoint[1] else str(exc)
+                progress(operation, f"母题 {mother['source_no']}：标签生成失败 —— {message[:200]}")
+        db.execute("BEGIN IMMEDIATE")
+        _owns(db, reservation, operation)
+        error = "部分母题标签生成失败，已有结果保留" if summary["failed"] else ""
+        db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
+                   ("tagify_failed" if summary["failed"] else "ready", error,
+                    reservation["paper_id"], reservation["token"]))
         finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
         db.commit()
     except Exception as exc:

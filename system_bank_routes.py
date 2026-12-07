@@ -109,12 +109,21 @@ def register(registry, deps):
         return url, key, model
 
     def submit(reservation, endpoint):
-        runner_fn = workflow.run_parse if reservation["phase"] == "parse" else workflow.run_generate
+        phase = reservation["phase"]
+        if phase == "parse":
+            runner_fn = workflow.run_parse
+            task_name = "bank_deconstruct"
+        elif phase == "tagify":
+            runner_fn = workflow.run_tagify
+            task_name = "bank_tagify"
+        else:
+            runner_fn = workflow.run_generate
+            task_name = "bank_generate"
         def runner(database, operation):
             runner_fn(database, operation, reservation, endpoint, deps["finish_operation"], deps["progress"])
         try:
             operation, error = deps["submit_task"](
-                g.user["id"], "bank_deconstruct" if reservation["phase"] == "parse" else "bank_generate",
+                g.user["id"], task_name,
                 model=endpoint[2], runner=runner, resource_key=f"system_bank:{reservation['paper_id']}",
                 dedup_key=f"system_bank|{reservation['paper_id']}")
         except Exception:
@@ -123,7 +132,6 @@ def register(registry, deps):
         if error or not operation:
             workflow.fail(get_db(), reservation, error or "任务入队失败", enqueue_failure=True)
             raise bank.PackageError(error or "任务入队失败")
-        # 快速 worker 已完成时只保留其状态，不把停留点写回 queued。
         workflow.link_operation(get_db(), reservation, operation)
         return operation
 
@@ -280,6 +288,61 @@ def register(registry, deps):
             abort(400, description=str(exc))
         flash(f"已手动提交 {len(selected)} 道母题，按整道母题（含全部小问）生成资料；未选题目不调用 AI")
         return redirect(url_for("system_bank_paper", pid=pid))
+
+    @registry.route("/system-bank/papers/<oid:pid>/tagify", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_tagify(pid):
+        """为试卷中已有答案+解析的母题批量补全知识点 tags / method_tags。
+
+        - 使用教师配置的默认 AI 模型
+        - 不触碰 answer/solution/difficulty 等已有人工或 AI 字段
+        - 小问级 tags 直接写入 question_json.parts[i].tags，独立表同步刷新
+        - 模型名记录在 parts[i].tagified_by 和母题 .tagified_by
+        """
+        try:
+            selected = workflow._selected_ids(request.form.getlist("mother_id"))
+            endpoint = ai_endpoint()
+            reservation = workflow.reserve(get_db(), pid, g.user["id"], "tagify", selected=selected or None)
+            submit(reservation, endpoint)
+        except LookupError:
+            abort(404)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except (bank.PackageError, ValueError) as exc:
+            abort(400, description=str(exc))
+        flash(f"已提交知识点标签补全任务（{endpoint[2]}）；试卷进入处理队列后可在状态面板查看进度")
+        return redirect(url_for("system_bank_paper", pid=pid))
+
+    @registry.route("/system-bank/tagify/batch", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_tagify_batch():
+        """批量对系统题库全部试卷执行 tagify（每张独立排队，失败不影响下一张）。
+
+        仅选 workflow_status 非 BUSY、且至少有一道母题带 answer+solution 的试卷。
+        逐张调用 reserve(tagify) + submit，资源上每张独立 dedup_key，避免互锁。
+        """
+        db = get_db()
+        busy = workflow.BUSY
+        candidates = db.execute(f"""
+            SELECT id, title
+            FROM system_bank_papers
+            WHERE workflow_status NOT IN ({','.join('?' * len(busy))})
+            ORDER BY id""", tuple(sorted(busy))).fetchall()
+        queued = 0
+        skipped = 0
+        errors = []
+        endpoint = ai_endpoint()
+        for pid, title in candidates:
+            try:
+                reservation = workflow.reserve(db, pid, g.user["id"], "tagify", selected=None)
+                submit(reservation, endpoint)
+                queued += 1
+            except (bank.EditConflict, bank.PackageError, ValueError) as exc:
+                skipped += 1
+                errors.append(f"#{pid} {title[:20]}: {exc}")
+        flash(f"tagify 批量入队：{queued} 张试卷成功排队，{skipped} 张因状态冲突跳过" +
+              (f"（失败 {len(errors)}: {'; '.join(errors[:3])}）" if errors else ""))
+        return redirect(url_for("system_bank"))
 
     @registry.route("/system-bank/papers/<oid:pid>/workflow.json")
     @role_required("admin", "teacher")
