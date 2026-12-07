@@ -10,10 +10,11 @@
   <div><h1>系统题库</h1><p class="muted">独立于课程 · ZIP 资料包 / 单试卷 PDF 导入 · 以母题建立索引</p></div>
   <div class="bank-file-links">
     {% if g.user.role == 'admin' %}
-    <form method="post" action="{{ url_for('system_bank_completeness_scan') }}" style="display:inline" onsubmit="return confirm('确认扫描全部 {{ stats.papers }} 份试卷的内容完整性？（纯本地计算，不消耗 AI 配额）')">
+    <form method="post" action="{{ url_for('system_bank_completeness_scan') }}" style="display:inline" onsubmit="return confirm('确认扫描全部 {{ stats.papers }} 份试卷的内容完整性并查重？（不调用 AI、不自动删除）')">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <button type="submit" class="bank-button bank-button-secondary">🔎 完整性扫描（全量）</button>
+      <button type="submit" class="bank-button bank-button-secondary">🔎 完整性扫描与查重（全量）</button>
     </form>
+    <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_duplicates') }}">仅查重（只读）</a>
     {% endif %}
     <a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_feedbacks') }}">学生问题留言</a>
     <a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">单试卷 PDF 导入</a>

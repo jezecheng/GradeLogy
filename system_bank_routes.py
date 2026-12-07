@@ -14,6 +14,7 @@ import config as cfg
 from db import get_db
 from utilities import ai_marks
 from utilities import system_bank as bank
+from utilities import system_bank_duplicates as duplicates
 from utilities import system_bank_workflow as workflow
 from utilities.pdfgrade import MAX_FILE_MB, MAX_PAGES, pdf_page_count, render_page_jpeg
 
@@ -375,6 +376,14 @@ def register(registry, deps):
               (f"（失败 {len(errors)}: {'; '.join(errors[:3])}）" if errors else ""))
         return redirect(url_for("system_bank"))
 
+    @registry.route("/system-bank/duplicates")
+    @role_required("admin")
+    def system_bank_duplicates():
+        """只读核对入口：可直接查看候选，不运行完整性写回。"""
+        result = duplicates.find_duplicate_papers(get_db())
+        return render_template("system_bank_scan_result.html", summary=None, duplicate_report=result,
+                               target_label="只读查重（未运行完整性写回）", target_pid=None)
+
     @registry.route("/system-bank/completeness/scan", methods=["POST"])
     @role_required("admin")
     def system_bank_completeness_scan():
@@ -387,6 +396,8 @@ def register(registry, deps):
         db = get_db()
         pid_raw = request.form.get("pid") or request.args.get("pid")
         if pid_raw:
+            if not re.fullmatch(r"[1-9][0-9]{0,18}", pid_raw) or int(pid_raw) > 2 ** 63 - 1:
+                abort(400, description="试卷编号无效")
             paper_ids = [int(pid_raw)]
             title = db.execute("SELECT title FROM system_bank_papers WHERE id=?", (paper_ids[0],)).fetchone()
             if not title:
@@ -403,9 +414,9 @@ def register(registry, deps):
               f"{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整，"
               f"{summary['parts_incomplete']}/{summary['parts_total']} 个小问有缺失。"
               f"缺失项分布：{issue_str}")
-        if pid_raw:
-            return redirect(url_for("system_bank_paper", pid=int(pid_raw)))
-        return redirect(url_for("system_bank"))
+        return render_template("system_bank_scan_result.html", summary=summary,
+                               duplicate_report=summary["duplicates"], target_label=target_label,
+                               target_pid=paper_ids[0] if pid_raw else None)
 
     @registry.route("/system-bank/papers/<oid:pid>/workflow.json")
     @role_required("admin", "teacher")

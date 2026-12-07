@@ -121,7 +121,7 @@
 </section>
 
 {% if g.user.role == 'admin' %}
-<details class="card bank-danger-details">
+<details class="card bank-danger-details" id="paper-delete">
   <summary class="danger-text">危险操作：删除整卷</summary>
   <p>此操作不可撤销，将删除这份共享试卷、全部母题和小问、题目标签、学生在题库中的收录及该卷附件（PDF 与题图）。不会删除课程考试、批改记录或 AI 用量历史。正在解构或生成资料的试卷不能删除。</p>
   <form method="post" action="{{ url_for('system_bank_paper_delete', pid=paper.id) }}" autocomplete="off">
@@ -252,6 +252,8 @@
 <script>
 (function () {
   'use strict';
+  var deletion = document.getElementById('paper-delete');
+  if (deletion && location.hash === '#paper-delete') deletion.open = true;
   document.querySelectorAll('[data-bank-editor-toggle]').forEach(function (button) {
     var row = document.getElementById(button.getAttribute('data-bank-editor-toggle'));
     if (!row) return;

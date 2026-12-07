@@ -16,7 +16,7 @@ import zipfile
 from PIL import Image
 
 import config as cfg
-from . import ai_marks, exam_parse, llm, system_bank as bank
+from . import ai_marks, exam_parse, llm, system_bank as bank, system_bank_duplicates as duplicates
 from .exam_analysis import confidence, _image_path
 from .pdfgrade import MAX_FILE_MB, MAX_PAGES, _image_part, pdf_page_count
 
@@ -933,8 +933,8 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
     """
     _idle(db)
     summary = {"papers": len(paper_ids), "mothers_total": 0, "mothers_incomplete": 0,
-               "parts_total": 0, "parts_incomplete": 0,
-               "by_issue": {}, "papers_incomplete": 0}
+                "parts_total": 0, "parts_incomplete": 0,
+               "by_issue": {}, "papers_incomplete": 0, "unreadable_mothers": 0}
     label_map = {key: label for key, _, label in COMPLETENESS_CHECKS}
     for pid in paper_ids:
         # 只增补完整性字段：不能把 _editable_questions 的临时分类对象写回
@@ -944,10 +944,19 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("SELECT id,question_json FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal",
                               (pid,)).fetchall()
-            raw = [json.loads(row["question_json"]) for row in rows]
+            raw = []
             paper_has_incomplete = False
-            for mother in raw:
-                complete = _apply_completeness(mother)
+            for row in rows:
+                try:
+                    mother = json.loads(row["question_json"])
+                    complete = _apply_completeness(mother)
+                except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                    summary["unreadable_mothers"] += 1
+                    summary["mothers_total"] += 1
+                    summary["mothers_incomplete"] += 1
+                    paper_has_incomplete = True
+                    continue  # 保留原记录，由查重报告列出异常，不以空结构误判重复。
+                raw.append((row, mother))
                 summary["mothers_total"] += 1
                 if not complete:
                     summary["mothers_incomplete"] += 1
@@ -961,7 +970,7 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
                             summary["by_issue"][issue] = summary["by_issue"].get(issue, 0) + 1
             if paper_has_incomplete:
                 summary["papers_incomplete"] += 1
-            for row, mother in zip(rows, raw):
+            for row, mother in raw:
                 db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                            (bank._json(mother), row["id"]))
             db.commit()
@@ -971,6 +980,7 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
         if progress:
             progress(None, f"试卷 {pid}：{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整")
     summary["by_issue_cn"] = {label_map.get(k, k): v for k, v in summary["by_issue"].items()}
+    summary["duplicates"] = duplicates.find_duplicate_papers(db, target_ids=paper_ids)
     if finish:
         finish(None, "success", "", result=summary)
     return summary

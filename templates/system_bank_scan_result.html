@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_bank_metadata.html" import metadata_badges %}
+{% block title %}{{ '完整性扫描与查重结果' if summary else '试卷查重结果' }}{% endblock %}
+{% block body_class %}bank-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+<div class="bank-heading"><div><h1>{{ '完整性扫描与查重结果' if summary else '试卷查重结果' }}</h1><p class="muted">{{ target_label }} · 查重与全部 {{ duplicate_report.compared_papers }} 张试卷比较 · 不调用 AI</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('system_bank') }}">返回系统题库</a></div>
+<div class="bank-stats">
+  {% if summary %}
+  <span><strong>{{ summary.papers_incomplete }} / {{ summary.papers }}</strong> 张试卷不完整</span>
+  <span><strong>{{ summary.mothers_incomplete }} / {{ summary.mothers_total }}</strong> 道母题不完整</span>
+  {% endif %}
+  <span><strong>{{ duplicate_report.group_count }}</strong> 组重复候选</span>
+  <span><strong>{{ duplicate_report.paper_count }}</strong> 张试卷需核对</span>
+</div>
+{% if summary %}<section class="card"><h2>完整性结果</h2><p>{{ summary.parts_incomplete }} / {{ summary.parts_total }} 个可解析叶子小问有缺失。</p>
+{% if summary.unreadable_mothers %}<p class="bank-import-warning">{{ summary.unreadable_mothers }} 道母题无法解析，本次保留原记录、未改写；不把这些题目当作内容完整或重复题干，请先排查异常资料。</p>{% endif %}
+<div class="bank-meta">{% for label, count in summary.by_issue_cn.items() %}<span class="chip">{{ label }}：{{ count }} 处</span>{% else %}<span>未发现缺失项。</span>{% endfor %}</div>
+</section>{% endif %}
+<section class="card"><h2>试卷查重</h2>
+{% if duplicate_report.group_count %}<p>发现 {{ duplicate_report.group_count }} 组候选，涉及 {{ duplicate_report.paper_count }} 张试卷。请逐卷核对后手动清理。</p><button type="button" class="bank-button" data-duplicate-open>查看重复试卷</button>
+{% else %}<p>未发现重复试卷候选。</p>{% endif %}
+<p class="muted small">查重依据为资料包 / PDF 摘要、题干与小问结构，以及同分类卷名。候选不一定是可直接删除的相同版本；同一 PDF 也可能只收录了不同题目范围。</p>
+<form method="post" action="{{ url_for('system_bank_completeness_scan') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if target_pid %}<input type="hidden" name="pid" value="{{ target_pid }}">{% endif %}<button class="ghost" type="submit">清理后重新扫描</button></form>
+</section>
+{% if duplicate_report.warnings %}<section class="card bank-import-warning"><h2>无法完整比对的资料</h2><p>这些卷仍按可用依据检查；不会把损坏或缺失的题干/配图当作相同内容，请先排查异常记录。</p><ul>{% for item in duplicate_report.warnings %}<li>#{{ item.id }} {{ item.title }}：{{ item.message }}</li>{% endfor %}</ul></section>{% endif %}
+{% if duplicate_report.group_count %}
+<dialog id="bank-duplicate-dialog" class="bank-duplicate-dialog" open aria-labelledby="duplicate-title">
+  <div class="bank-heading"><h2 id="duplicate-title">重复试卷候选 · {{ duplicate_report.group_count }} 组</h2><button type="button" class="ghost" data-duplicate-close aria-label="关闭重复试卷列表">关闭</button></div>
+  <p class="bank-import-warning">不会自动删除或合并。删除整卷会同时清理其学生收录和附件；请特别核对有学生收录的版本。结果是扫描时快照，清理前请打开当前试卷确认。</p>
+  {% for group in duplicate_report.groups %}
+  <section class="bank-duplicate-group" data-duplicate-group>
+    <h3>第 {{ loop.index }} 组 · {{ group.papers|length }} 张试卷 · {{ '仅同名，待核对' if group.title_only else '有内容或同源匹配依据' }}</h3>
+    <ul class="bank-duplicate-reasons">{% for match in group.matches %}<li>{{ match.label }}：{% for pid in match.paper_ids %}#{{ pid }}{% if not loop.last %}、{% endif %}{% endfor %}</li>{% endfor %}</ul>
+    <div class="table-scroll"><table class="bank-duplicate-table"><thead><tr><th>试卷 / 分类</th><th>内容与标记</th><th>来源与时间</th><th>学生收录</th><th>手动核对</th></tr></thead><tbody>
+    {% for paper in group.papers %}<tr>
+      <td>{% if paper.comparison_warning %}<strong>#{{ paper.id }} {{ paper.title }}</strong>{% else %}<a href="{{ url_for('system_bank_paper', pid=paper.id) }}" target="_blank" rel="noopener"><strong>#{{ paper.id }} {{ paper.title }}</strong></a>{% endif %}<div class="muted small">{{ paper.subject }} · {{ paper.year }} · {{ paper.exam_type }}</div><div class="small {{ 'danger-text' if paper.title_only_match else 'muted' }}">{{ '仅同名，请核对版本' if paper.title_only_match else '有内容或同源匹配' }}</div>{% if paper.comparison_warning %}<p class="bank-import-warning small">{{ paper.comparison_warning }}</p>{% endif %}</td>
+      <td>{{ paper.question_count }} 道母题 · {{ paper.complete_questions }} 道完整<br>{{ metadata_badges(paper) }}</td>
+      <td><div class="small">{{ paper.package_name }}</div><div class="muted small">导入 {{ paper.created_at|localtime }}<br>更新 {{ paper.updated_at|localtime }}</div></td>
+      <td><strong>{{ paper.review_count }}</strong> 条 / {{ paper.student_count }} 位学生{% if paper.review_count %}<div class="danger-text small">删除会清理这些收录</div>{% endif %}</td>
+      <td>{% if paper.comparison_warning %}<span class="muted small">请先排查异常记录</span>{% else %}<a href="{{ url_for('system_bank_paper', pid=paper.id) }}" target="_blank" rel="noopener">打开试卷 ↗</a><br>{% if paper.busy %}<span class="muted small">后台处理中，暂不可删除</span>{% else %}<a class="danger-text" href="{{ url_for('system_bank_paper', pid=paper.id) }}#paper-delete" target="_blank" rel="noopener">前往删除确认 ↗</a>{% endif %}{% endif %}</td>
+    </tr>{% endfor %}</tbody></table></div>
+  </section>{% endfor %}
+  <button type="button" class="bank-button bank-button-secondary" data-duplicate-close>关闭，稍后核对</button>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>
+(function () {
+  var dialog = document.getElementById('bank-duplicate-dialog');
+  if (!dialog || typeof dialog.showModal !== 'function') return;
+  dialog.close(); dialog.showModal();
+  document.querySelectorAll('[data-duplicate-close]').forEach(function (button) { button.addEventListener('click', function () { dialog.close(); }); });
+  document.querySelector('[data-duplicate-open]').addEventListener('click', function () { if (!dialog.open) dialog.showModal(); });
+})();
+</script>{% endblock %}

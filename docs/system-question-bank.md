@@ -145,6 +145,18 @@ physics-batch.zip
 - 教师/管理员在整卷页勾选母题或小问，或打开母题详情后勾选本题任意层级，选择「给选中项添加 AI 标记」中的厂商与模型即可批量添加。选母题/中间小问包含全部后代；重叠或重复选择不重复写入，未选兄弟题不变。每次明确选择 1～100 项，空选择不默认标记整卷。此操作不调用 AI、不计 AI 用量。
 - 批量标记有角色、CSRF、页面范围、版本与工作流忙碌校验，失败整批回滚，保留题目 key、SBQ 索引、标签分类及学生收录。移除整卷直接标记不会抹去子题的同模型标记；子题仍存在时父级继续显示其并集。
 
+### 完整性扫描与试卷查重
+
+管理员点击「完整性扫描与查重（全量）」后，会显示扫描结果页；发现候选重复卷时自动弹出核对列表，可关闭后重新打开。不把长报告写入登录 cookie，也不调用 AI。
+
+也可使用「仅查重（只读）」或直接打开 `/system-bank/duplicates` 查看同一份核对弹窗，不执行完整性字段写回，适合先查看、后清理。
+
+- 比较全库，不受列表分页影响；定向扫描单卷时，也与全库比较，只展示包含该卷的候选组。
+- 依据包括同学科的原始资料包 / PDF 摘要、当前或原始结构资料摘要，以及同学科、年份、考试性质下的题干 / 小问结构 / 配图内容。题干比较忽略 key、显示题号、答案、标签、难度与 AI 标记，但保留大小写、运算符、上标及小问顺序，配图按已登记 SHA-256 比较。
+- 同分类的同名卷也列为**仅同名候选**；同一个 PDF 可能提取了不同题目范围，跨学科的综合卷分卷不会仅凭 PDF 相同而合并。每条匹配依据显示实际对应的卷 ID，不能据此假定候选组内所有版本都完全相同。
+- 列表显示试卷标题、分类、母题数 / 完整母题数、AI 标记、导入来源和时间，以及学生收录记录数 / 学生人数。无法解析的资料或缺少配图摘要会提示无法完整比对，不把缺失数据当作重复证据。
+- **不自动删除或合并。** 从「打开试卷」核对，或进入「前往删除确认」后按原有完整标题确认流程手动清理。后台处理中不提供删除入口。删除会清理该卷学生收录与附件，应优先核对有学生收录的版本；清理后重新扫描，旧结果仅代表扫描时快照。
+
 ### 教师共享编辑
 
 1. 试卷页点「编辑试卷信息」，修改标题、科目、年份、考试性质、考试日期、满分或说明；保存后分类树和试卷搜索同步更新。
@@ -204,4 +216,4 @@ physics-batch.zip
 
 配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500）、`SYSTEM_BANK_MAX_BATCH_PAPERS`（默认 20），两份 Compose 均已传入；前置代理的上传上限须相应调整。第一阶段同步处理，不提供异步批次、大事务或全站恢复。详细配置见[配置参考](configuration.md)。
 
-实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`、`tests/test_bank_tag_compatibility.py`、`tests/test_bank_metadata.py`、`tests/test_bank_readability.py`，完整测试入口见[测试指南](testing.md)。
+实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`utilities/system_bank_duplicates.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`、`tests/test_bank_tag_compatibility.py`、`tests/test_bank_metadata.py`、`tests/test_bank_readability.py`、`tests/test_system_bank_duplicates.py`，完整测试入口见[测试指南](testing.md)。
