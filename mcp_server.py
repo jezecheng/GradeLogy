@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""GradeLogy MCP 服务器（stdio）：把课程和系统题库数据以只读工具的形式提供给 AI 客户端。
+"""GradeLogy MCP 服务器（stdio）：把课程和系统题库数据以工具的形式提供给 AI 客户端。
 
 用法：在 MCP 客户端（Trae / Claude Desktop / Cursor）里配置
 
@@ -17,7 +17,9 @@
 一个进程固定使用 GRADELOGY_USER（兼容旧变量 GRADELOGY_TEACHER），不提供 MCP 用户级
 登录或身份映射。老师工具课程范围由 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制（默认开启
 全局课程访问；设为 0 后按课程成员关系过滤）。系统题库工具（bank_*）为只读查询，
-便于外部 AI 校验试卷与试题并形成报告。不提供任何写操作。
+便于外部 AI 校验试卷与试题并形成报告。考试包草稿工具（list_exam_drafts /
+get_exam_draft / update_exam_draft）允许外部 AI 读取草稿箱里的整卷，生成完成后按题目
+key 写回答案、讲解、难度、标签与附图（base64）；其余工具不提供写操作。
 """
 import json
 import os
@@ -29,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 from utilities import assistant
 
-SERVER_INFO = {"name": "gradelogy", "version": "0.2.0"}
+SERVER_INFO = {"name": "gradelogy", "version": "0.3.0"}
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -75,12 +77,12 @@ def _handle(req, user_id, role):
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid,
-                "result": {"tools": assistant.tools_for_role(role)}}
+                "result": {"tools": assistant.tools_for_role(role, surface="mcp")}}
     if method == "tools/call":
         params = req.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        text = assistant.call_tool(name, args, user_id, role=role)
+        text = assistant.call_tool(name, args, user_id, role=role, surface="mcp")
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "content": [{"type": "text", "text": text}],
             "isError": False}}

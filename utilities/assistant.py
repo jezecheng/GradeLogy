@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""数字助手的只读数据工具集 + 按角色检索当前操作手册。
+"""数字助手的数据工具集 + 按角色检索当前操作手册。
 
 同一份工具定义供两处复用：
 - mcp_server.py：对外的 MCP（stdio）服务，给外部 AI 客户端调用
@@ -7,8 +7,13 @@
 
 教师工具的课程范围受 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制；该开关默认开启，
 关闭后按课程成员关系过滤。学生与管理员工具分别按自身角色授权。
+教师端另有考试包草稿的整卷读取与补全回写工具（含图片 base64），供外部 AI 生成后写回草稿箱。
 """
+import base64
+import hashlib
+import io
 import json
+import mimetypes
 import os
 import re
 import sqlite3
@@ -17,9 +22,12 @@ from datetime import timedelta
 from urllib.parse import parse_qs, quote, urlsplit
 
 from itsdangerous import BadData, URLSafeSerializer
+from PIL import Image
 
 import config
 from utilities import ai_marks
+from utilities import exam_analysis
+from utilities import exam_images
 from utilities import llm
 from utilities import student_bank as student_bank_tools
 from utilities import student_school_exams as school_exams
@@ -151,7 +159,7 @@ def _course_scope_join(teacher_id, alias="c"):
 def _course(db, teacher_id, key):
     """按 ID 或名称定位当前权限范围内的课程。"""
     join, scope_params = _course_scope_join(teacher_id)
-    sql = f"SELECT c.* FROM courses c {join} WHERE "
+    sql = f"SELECT c.* FROM courses c {join} WHERE COALESCE(c.workspace_owner_id,0)=0 AND "
     key = str(key or "").strip()
     if key.isdigit():
         row = db.execute(sql + "c.id=?", (*scope_params, int(key))).fetchone()
@@ -280,7 +288,8 @@ def list_courses(teacher_id):
               (SELECT COUNT(*) FROM lectures h WHERE h.course_id=c.id) AS lectures,
               (SELECT COUNT(*) FROM exams x WHERE x.course_id=c.id) AS exams,
               (SELECT COUNT(*) FROM course_teachers t WHERE t.course_id=c.id) AS teachers
-            FROM courses c {join} ORDER BY c.id DESC""", scope_params))
+            FROM courses c {join} WHERE COALESCE(c.workspace_owner_id,0)=0
+            ORDER BY c.id DESC""", scope_params))
         return {"courses": rows}
     finally:
         db.close()
@@ -600,7 +609,8 @@ def pending_work(teacher_id, course=None, lecture=None, limit=50):
             join, scope_params = _course_scope_join(teacher_id)
             targets = _rows(db.execute(f"""
                 SELECT c.id, c.name FROM courses c
-                {join} ORDER BY c.id DESC""", scope_params))
+                {join} WHERE COALESCE(c.workspace_owner_id,0)=0
+                ORDER BY c.id DESC""", scope_params))
 
         buckets = {"not_submitted": [], "not_graded": [], "pending_review": []}
         counts = {"not_submitted": 0, "not_graded": 0, "pending_review": 0}
@@ -939,6 +949,434 @@ def lecture_scope(teacher_id, course, lecture):
             "ready_for_grading": bool(h["answer_pdf"]
                                       and (h["scope_selected"] or "").strip()),
         }
+    finally:
+        db.close()
+
+
+# ---------- 考试包工作台草稿：外部生成读取与补全回写 ----------
+_DRAFT_ENRICH_FIELDS = {"answer", *exam_analysis.ANALYSIS_FIELDS, *exam_analysis.GRADING_FIELDS}
+
+
+def _workspace_draft(db, teacher_id, key):
+    """按 ID 或标题定位当前教师自己的考试包草稿。"""
+    key = str(key or "").strip()
+    if not key:
+        raise LookupError("请提供考试包草稿 ID 或标题")
+    base = ("SELECT e.*, c.subject AS subject, c.name AS course_name "
+            "FROM exams e JOIN courses c ON c.id=e.course_id "
+            "WHERE COALESCE(c.workspace_owner_id,0)=?")
+    if key.isdigit():
+        row = db.execute(base + " AND e.id=?", (teacher_id, int(key))).fetchone()
+        if row:
+            return dict(row)
+    row = db.execute(base + " AND e.title LIKE ? ORDER BY e.id DESC LIMIT 1",
+                     (teacher_id, f"%{key}%")).fetchone()
+    if not row:
+        raise LookupError(f"未找到考试包草稿：{key}")
+    return dict(row)
+
+
+def _draft_questions(row):
+    try:
+        data = json.loads(row.get("scope_candidates") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _draft_status(row, questions=None):
+    questions = _draft_questions(row) if questions is None else questions
+    status = (row.get("parse_status") or "").strip()
+    if status in ("queued", "running"):
+        return "parsing"
+    if (row.get("parse_error") or "").strip():
+        return "failed"
+    if status == "done":
+        return "done"
+    return "incomplete" if questions else "empty"
+
+
+def _draft_summary(row, questions=None):
+    questions = _draft_questions(row) if questions is None else questions
+    total = 0
+    for item in questions:
+        subs = item.get("subquestions") or []
+        total += len(subs) if subs else 1
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "subject": row.get("subject") or "",
+        "description": _cut(row.get("description"), 300),
+        "exam_date": row.get("exam_date") or "",
+        "full_score": row.get("full_score"),
+        "status": _draft_status(row, questions),
+        "question_count": total,
+        "ai_marks": ai_marks.normalize(row.get("ai_marks")),
+        "created_at": format_beijing_time(row.get("created_at"), "UTC"),
+        "url": f"/exam/{_signed_id(row['id'])}",
+    }
+
+
+def list_exam_drafts(teacher_id):
+    """列出当前教师考试包工作台草稿箱里的整卷。"""
+    db = _db()
+    try:
+        rows = _rows(db.execute(
+            "SELECT e.*, c.subject AS subject, c.name AS course_name "
+            "FROM exams e JOIN courses c ON c.id=e.course_id "
+            "WHERE COALESCE(c.workspace_owner_id,0)=? ORDER BY e.id DESC",
+            (teacher_id,)))
+        return {"drafts": [_draft_summary(row) for row in rows]}
+    finally:
+        db.close()
+
+
+_DRAFT_IMAGE_FIELDS = ("stem_image", "answer_image")
+_DRAFT_IMAGE_EXT = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp"}
+
+
+def _draft_image_payload(storage_dir, relative):
+    """把草稿里的图片相对路径读成 base64 实体；越界或缺失时跳过。"""
+    if not storage_dir or not isinstance(relative, str) or not relative.strip():
+        return None
+    root = os.path.realpath(storage_dir)
+    full = os.path.realpath(os.path.join(root, *relative.strip().split("/")))
+    if os.path.commonpath((root, full)) != root or not os.path.isfile(full):
+        return None
+    try:
+        with open(full, "rb") as source:
+            data = source.read()
+    except OSError:
+        return None
+    return {
+        "path": relative,
+        "mime": mimetypes.guess_type(full)[0] or "image/jpeg",
+        "bytes": len(data),
+        "base64": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def _attach_draft_images(questions, storage_dir):
+    """给题目和小问补充 images.stem / images.answer 的 base64 实体。"""
+    stack = [item for item in questions if isinstance(item, dict)]
+    while stack:
+        question = stack.pop()
+        block = {}
+        for side, field in (("stem", "stem_image"), ("answer", "answer_image")):
+            payloads = []
+            for relative in exam_images.image_paths(question, field):
+                payload = _draft_image_payload(storage_dir, relative)
+                if payload:
+                    payloads.append(payload)
+            if payloads:
+                block[side] = payloads
+        if block:
+            question["images"] = block
+        stack.extend(item for item in question.get("subquestions") or []
+                     if isinstance(item, dict))
+
+
+def get_exam_draft(teacher_id, draft, images=False):
+    """读取一份草稿的整卷结构，供外部模型生成答案、讲解与标签。
+
+    images=True 时把已有图片转成 base64 实体，放在每道题的 images 字段：
+    {"stem": [{"path", "mime", "bytes", "base64"}], "answer": [...]}。
+    """
+    db = _db()
+    try:
+        row = _workspace_draft(db, teacher_id, draft)
+        questions = _draft_questions(row)
+        if images:
+            _attach_draft_images(questions, config.get("STORAGE_DIR") or "")
+        out = _draft_summary(row)
+        out["questions"] = questions
+        return out
+    finally:
+        db.close()
+
+
+def _draft_text(value, limit=8000):
+    if value is None:
+        return ""
+    if not isinstance(value, (str, int, float)):
+        raise ValueError("文本字段必须是字符串")
+    return str(value).strip()[:limit]
+
+
+def _draft_tags(value, limit=20):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = re.split(r"[,，、;；\s]+", value)
+    if not isinstance(value, list):
+        raise ValueError("标签必须是字符串数组")
+    tags = [str(item).strip()[:80] for item in value
+            if isinstance(item, (str, int, float)) and str(item).strip()]
+    return list(dict.fromkeys(tags))[:limit]
+
+
+def _draft_number(value, low, high, label):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label}必须是数字")
+    if not low <= number <= high:
+        raise ValueError(f"{label}必须在 {low}-{high} 之间")
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+def _draft_image_requests(patch):
+    """提取一条更新里的图片写入请求；空数组或 null 表示清空该字段。"""
+    requests = {}
+    block = patch.get("images")
+    if isinstance(block, dict):
+        for side, field in (("stem", "stem_image"), ("answer", "answer_image")):
+            if side in block:
+                requests[field] = block[side]
+    for field in _DRAFT_IMAGE_FIELDS:
+        if field in patch:
+            requests[field] = patch[field]
+        elif field + "s" in patch:
+            requests[field] = patch[field + "s"]
+    return requests
+
+
+def _save_draft_image(storage_dir, relative_dir, field, item):
+    """校验 base64 图片并落盘，返回写入草稿结构的相对路径。"""
+    if isinstance(item, dict):
+        text = item.get("base64") or item.get("data") or item.get("data_url") or ""
+    elif isinstance(item, str):
+        text = item
+    else:
+        raise ValueError(f"{field} 图片必须是 base64 字符串或包含 base64 的对象")
+    text = str(text).strip()
+    if text.lower().startswith("data:"):
+        _, _, text = text.partition(",")
+    text = "".join(text.split())
+    if not text:
+        raise ValueError(f"{field} 图片 base64 为空")
+    try:
+        data = base64.b64decode(text, validate=True)
+    except ValueError as exc:
+        raise ValueError(f"{field} 图片 base64 解码失败") from exc
+    limit_mb = int(config.get("MAX_UPLOAD_MB") or 20)
+    if len(data) > limit_mb * 1024 * 1024:
+        raise ValueError(f"{field} 单张图片不能超过 {limit_mb}MB")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image_format = (image.format or "").upper()
+            image.verify()
+    except Exception as exc:
+        raise ValueError(f"{field} 图片无法识别，请提供 PNG / JPG / GIF / WebP") from exc
+    ext = _DRAFT_IMAGE_EXT.get(image_format)
+    if not ext:
+        raise ValueError(f"{field} 图片格式不支持，请提供 PNG / JPG / GIF / WebP")
+    folder = relative_dir.strip("/")
+    root = os.path.realpath(storage_dir)
+    directory = os.path.realpath(os.path.join(root, *folder.split("/")))
+    if os.path.commonpath((root, directory)) != root:
+        raise ValueError("草稿图片目录非法")
+    name = f"{field}_api_{hashlib.sha256(data).hexdigest()[:24]}{ext}"
+    full = os.path.join(directory, name)
+    if not os.path.isfile(full):
+        os.makedirs(directory, exist_ok=True)
+        with open(full, "wb") as output:
+            output.write(data)
+    return "/".join((folder, name))
+
+
+def _draft_prepare_images(patch, storage_dir, relative_dir):
+    """按 patch 中的 base64 图片落盘，返回 {field: [相对路径]}。"""
+    requests = _draft_image_requests(patch)
+    if not requests:
+        return {}
+    if not storage_dir:
+        raise ValueError("服务端未配置存储目录，无法写入图片")
+    prepared = {}
+    for field, value in requests.items():
+        items = [] if value is None else (value if isinstance(value, list) else [value])
+        paths = []
+        for item in items:
+            if item is None:
+                continue
+            paths.append(_save_draft_image(storage_dir, relative_dir, field, item))
+        prepared[field] = list(dict.fromkeys(paths))
+    return prepared
+
+
+def _draft_apply_images(question, field, paths):
+    """把图片路径写回题目，并沿用网页上传的复核状态规则。"""
+    exam_analysis.mark_edited(question, field)
+    question.pop(field, None)
+    question.pop(field + "s", None)
+    question.pop(field + "_source", None)
+    question.pop(field + "_meta", None)
+    if paths:
+        if len(paths) == 1:
+            question[field] = paths[0]
+        else:
+            question[field + "s"] = paths
+        question[field + "_source"] = "manual"
+        question[field + "_meta"] = {"status": "manual"}
+    if field == "stem_image":
+        for part in question.get("subquestions") or []:
+            if isinstance(part, dict):
+                part.update(confirmed=False, inputs_confirmed=False,
+                            analysis_status="waiting",
+                            analysis_reason="母题附图已修改，请重新核对")
+
+
+def _draft_apply_patch(question, patch, images=None):
+    changed = []
+    if "answer" in patch:
+        question["answer"] = _draft_text(patch["answer"])
+        question.pop("answer_confidence", None)
+        changed.append("answer")
+    for field in ("solution", "difficulty_reason", "method"):
+        if field in patch:
+            question[field] = _draft_text(patch[field])
+            changed.append(field)
+    if "difficulty" in patch:
+        question["difficulty"] = _draft_number(patch["difficulty"], 1, 5, "难度")
+        changed.append("difficulty")
+    for field in ("tags", "method_tags"):
+        if field in patch:
+            question[field] = _draft_tags(patch[field])
+            changed.append(field)
+    if "full_score" in patch:
+        question["full_score"] = _draft_number(patch["full_score"], 0, 1000, "分值")
+        changed.append("full_score")
+    if "scoring_points" in patch:
+        if not isinstance(patch["scoring_points"], list):
+            raise ValueError("scoring_points 必须是数组")
+        question["scoring_points"] = patch["scoring_points"]
+        changed.append("scoring_points")
+    if "grading_rules" in patch:
+        if not isinstance(patch["grading_rules"], dict):
+            raise ValueError("grading_rules 必须是对象")
+        question["grading_rules"] = patch["grading_rules"]
+        changed.append("grading_rules")
+    if "analysis_confidence" in patch:
+        question["analysis_confidence"] = int(
+            _draft_number(patch["analysis_confidence"], 0, 100, "分析信心"))
+        changed.append("analysis_confidence")
+    for field, paths in (images or {}).items():
+        _draft_apply_images(question, field, paths)
+        changed.append(field)
+    return changed
+
+
+def _draft_merged_marks(current, incoming, teacher_id):
+    marks = ai_marks.normalize(current)
+    if isinstance(incoming, str):
+        incoming = [incoming]
+    if not isinstance(incoming, list):
+        raise ValueError("ai_marks 必须是数组")
+    added = []
+    for item in incoming:
+        if isinstance(item, dict):
+            mark = ai_marks.make_mark(item.get("vendor") or "", item.get("model") or "",
+                                      source="generate", by=f"user:{teacher_id}")
+        elif isinstance(item, (str, int, float)):
+            mark = ai_marks.make_mark(model=str(item), source="generate",
+                                      by=f"user:{teacher_id}")
+        else:
+            mark = None
+        if mark:
+            added.append(mark)
+    return ai_marks.union(marks, added)
+
+
+def update_exam_draft(teacher_id, draft, updates, marks=None):
+    """按题目 key 把外部生成内容写回草稿箱整卷，只修改显式提供的字段。
+
+    图片可按 base64 传入 images.stem / images.answer、stem_image(s)、answer_image(s)，
+    空数组或 null 表示清空；平台校验格式与大小后落盘。
+    """
+    if isinstance(updates, str):
+        try:
+            updates = json.loads(updates)
+        except ValueError as exc:
+            raise ValueError("updates 必须是 JSON 数组") from exc
+    if isinstance(updates, dict):
+        updates = [updates]
+    if not isinstance(updates, list) or not updates:
+        raise ValueError("updates 必须是非空数组，每项包含 key 与要写入的字段")
+    patches = []
+    for item in updates:
+        if not isinstance(item, dict) or not str(item.get("key") or "").strip():
+            raise ValueError("updates 每项必须是包含 key 的对象")
+        patches.append(item)
+
+    db = _db()
+    try:
+        row = _workspace_draft(db, teacher_id, draft)
+        eid = row["id"]
+        storage_dir = config.get("STORAGE_DIR") or ""
+        relative_dir = f"course_{row['course_id']}/exams/exam_{eid}"
+        prepared_images = {}
+        for _ in range(3):
+            current = db.execute(
+                "SELECT scope_candidates, ai_marks FROM exams WHERE id=?", (eid,)).fetchone()
+            raw = current["scope_candidates"] or ""
+            try:
+                questions = json.loads(raw or "[]")
+            except ValueError as exc:
+                raise ValueError("草稿题目结构损坏，无法回写") from exc
+            if not isinstance(questions, list):
+                raise ValueError("草稿题目结构损坏，无法回写")
+            targets = {}
+            for parent in questions:
+                if not isinstance(parent, dict):
+                    continue
+                key = str(parent.get("key") or "").strip()
+                if key:
+                    targets[key] = (parent, None)
+                for child in parent.get("subquestions") or []:
+                    if isinstance(child, dict):
+                        child_key = str(child.get("key") or "").strip()
+                        if child_key:
+                            targets[child_key] = (child, parent)
+            unknown = [str(patch["key"]).strip() for patch in patches
+                       if str(patch["key"]).strip() not in targets]
+            if unknown:
+                raise ValueError("未找到题目 key：" + "、".join(unknown[:20]))
+
+            fields = set()
+            touched = 0
+            for index, patch in enumerate(patches):
+                question, parent = targets[str(patch["key"]).strip()]
+                if index not in prepared_images:
+                    prepared_images[index] = _draft_prepare_images(
+                        patch, storage_dir, relative_dir)
+                changed = _draft_apply_patch(question, patch, prepared_images[index])
+                if not changed:
+                    continue
+                touched += 1
+                fields.update(changed)
+                if set(changed) & _DRAFT_ENRICH_FIELDS:
+                    question.update(ai_generated=True, analysis_status="done",
+                                    analysis_reason="")
+                    question.pop("analysis_suggestion", None)
+                question["analysis_input_signature"] = exam_analysis.input_signature(
+                    question, parent, storage_dir or None)
+
+            marks_json = current["ai_marks"] or "[]"
+            if marks is not None:
+                marks_json = ai_marks.dump(
+                    _draft_merged_marks(marks_json, marks, teacher_id))
+            cur = db.execute(
+                "UPDATE exams SET scope_candidates=?, ai_marks=? "
+                "WHERE id=? AND COALESCE(scope_candidates,'')=?",
+                (json.dumps(questions, ensure_ascii=False), marks_json, eid, raw))
+            db.commit()
+            if cur.rowcount:
+                out = _draft_summary(dict(row, scope_candidates=json.dumps(
+                    questions, ensure_ascii=False), ai_marks=marks_json), questions)
+                out["updated_question_count"] = touched
+                out["updated_fields"] = sorted(fields)
+                return out
+        raise RuntimeError("草稿正在被其他操作修改，请稍后重试")
     finally:
         db.close()
 
@@ -2023,6 +2461,51 @@ TOOLS = [
           {"course": {"type": "string", "description": "课程名称或 ID"},
            "lecture": {"type": "string", "description": "作业标题（可只给片段）或 ID"}},
           ["course", "lecture"]),
+    _spec("list_exam_drafts", "列出当前教师考试包工作台草稿箱里的整卷，含 ID、标题、学科、状态、"
+                              "题数与 AI 模型标记。外部生成前先用它挑选草稿。",
+          {}, []),
+    _spec("get_exam_draft", "读取一份考试包草稿的整卷结构：母题与子问的 key、题号、题干、答案、"
+                            "解法、难度、标签、评分规则等全部字段。外部模型生成完成后用 "
+                            "update_exam_draft 按 key 写回。images=true 时把附图转成 base64 实体。",
+          {"draft": {"type": "string", "description": "考试包草稿 ID 或标题（可只给片段）"},
+           "images": {"type": "boolean",
+                      "description": "是否返回图片 base64 实体（默认 false，只给相对路径）"}},
+          ["draft"]),
+    _spec("update_exam_draft", "把外部生成结果写回草稿箱整卷，按 key 更新 answer、solution、"
+                               "difficulty、difficulty_reason、tags、method、method_tags、"
+                               "full_score、scoring_points、grading_rules，以及附图。"
+                               "只修改显式提供的字段，不改题干；可同时写入 ai_marks 记录生成模型。",
+          {"draft": {"type": "string", "description": "考试包草稿 ID 或标题（可只给片段）"},
+           "updates": {"type": "array", "description": "每项必须含 key（来自 get_exam_draft 的题目 key），"
+                                                       "其余字段按需提供",
+                       "items": {"type": "object", "properties": {
+                           "key": {"type": "string", "description": "题目 key，如 q0 或 q0.1"},
+                           "answer": {"type": "string", "description": "标准答案"},
+                           "solution": {"type": "string", "description": "解题过程"},
+                           "difficulty": {"type": "number", "description": "难度 1-5"},
+                           "difficulty_reason": {"type": "string", "description": "难度判定理由"},
+                           "tags": {"type": "array", "items": {"type": "string"},
+                                    "description": "知识/能力标签"},
+                           "method": {"type": "string", "description": "解法名称"},
+                           "method_tags": {"type": "array", "items": {"type": "string"},
+                                           "description": "解法标签"},
+                           "full_score": {"type": "number", "description": "题目分值"},
+                           "scoring_points": {"type": "array", "description": "评分要点"},
+                           "grading_rules": {"type": "object", "description": "评分规则"},
+                           "images": {"type": "object", "description":
+                                      "按 base64 写回附图；stem/answer 各为数组，元素是 "
+                                      "base64 字符串、data URI 或 {\"base64\": \"...\"}；"
+                                      "空数组表示清空。也可用 stem_image(s)/answer_image(s)",
+                                      "properties": {
+                                          "stem": {"type": "array", "items": {}},
+                                          "answer": {"type": "array", "items": {}}}},
+                       }, "required": ["key"]}},
+           "ai_marks": {"type": "array", "description": "本次生成使用的 AI 模型，如 "
+                                                        "[{\"vendor\": \"openai\", \"model\": \"gpt-5\"}]",
+                        "items": {"type": "object", "properties": {
+                            "vendor": {"type": "string"}, "model": {"type": "string"}}}},
+          },
+          ["draft", "updates"]),
 ]
 
 STUDENT_TOOLS = [
@@ -2148,13 +2631,22 @@ ADMIN_TOOLS = [*ADMIN_TOOLS, *BANK_TOOLS]
 
 ROLE_TOOLS = {"teacher": TOOLS, "student": STUDENT_TOOLS, "admin": ADMIN_TOOLS}
 
+# 仅对 MCP 外部客户端开放的工具；网页数字助手默认不可见、不可调用。
+MCP_ONLY_TOOLS = frozenset({"list_exam_drafts", "get_exam_draft", "update_exam_draft"})
 
-def tools_for_role(role):
-    return ROLE_TOOLS.get(role, TOOLS)
+
+def tools_for_role(role, surface="chat"):
+    """返回角色可用工具；surface=mcp 时才包含 MCP 专属工具。"""
+    tools = ROLE_TOOLS.get(role, TOOLS)
+    if surface == "mcp":
+        return tools
+    return [tool for tool in tools if tool["name"] not in MCP_ONLY_TOOLS]
 
 
-def call_tool(name, args, user_id, role="teacher"):
+def call_tool(name, args, user_id, role="teacher", surface="chat"):
     """执行工具，返回可直接给模型/客户端读的 JSON 文本。"""
+    if surface != "mcp" and name in MCP_ONLY_TOOLS:
+        return _pack({"error": "该工具仅在 MCP 外部服务中可用"})
     if role == "student":
         return _call_student_tool(name, args, user_id)
     if name in BANK_TOOL_NAMES:
@@ -2304,6 +2796,14 @@ def _call_teacher_tool(name, args, teacher_id):
         elif name == "lecture_scope":
             out = lecture_scope(teacher_id, args.get("course", ""),
                                 args.get("lecture", ""))
+        elif name == "list_exam_drafts":
+            out = list_exam_drafts(teacher_id)
+        elif name == "get_exam_draft":
+            out = get_exam_draft(teacher_id, args.get("draft", ""),
+                                 bool(args.get("images")))
+        elif name == "update_exam_draft":
+            out = update_exam_draft(teacher_id, args.get("draft", ""),
+                                    args.get("updates"), args.get("ai_marks"))
         else:
             out = {"error": f"未知工具 {name}"}
     except Exception as e:  # 工具异常不该打断对话

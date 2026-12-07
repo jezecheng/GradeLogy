@@ -476,8 +476,9 @@ def csrf_token():
     return token
 
 
-# 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP HTTP 端点
-CSRF_EXEMPT = {"healthz", "static", "mcp_http"}
+# 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP 与草稿 HTTP 接口
+CSRF_EXEMPT = {"healthz", "static", "mcp_http",
+               "api_exam_draft_updates", "api_exam_draft_enrich"}
 
 
 def _ajax_request():
@@ -12937,7 +12938,8 @@ def create_app(config_overrides=None):
     # ------------------------------------------------------------------
     # 临时 MCP HTTP 端点：在现有 7000 端口上暴露 JSON-RPC over HTTP POST
     # 与 stdio mcp_server.py 共用 assistant 层，不重复实现工具逻辑。
-    # 默认不鉴权（外部可直连）；如需临时收紧，设置 MCP_BEARER_TOKEN 即强制 Bearer。
+    # 出于安全考虑默认关闭；需要时设置 MCP_HTTP_ENABLED=1 才启用。
+    # 启用后默认不鉴权；如需收紧，设置 MCP_BEARER_TOKEN 即强制 Bearer。
     # 身份：MCP_USER / GRADELOGY_USER，未配置时回退到首个启用的管理员。
     # ------------------------------------------------------------------
     _mcp_identity_cache = {}  # {username: (user_id, role)}
@@ -12975,17 +12977,21 @@ def create_app(config_overrides=None):
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": assistant.tools_for_role(role)}
+            return {"tools": assistant.tools_for_role(role, surface="mcp")}
         if method == "tools/call":
             params = req.get("params") or {}
             text = assistant.call_tool(
                 params.get("name", ""), params.get("arguments") or {},
-                user_id, role=role)
+                user_id, role=role, surface="mcp")
             return {"content": [{"type": "text", "text": text}], "isError": False}
         return None  # 通知类请求无响应
 
     @app.route("/mcp", methods=["POST"])
     def mcp_http():
+        # 出于安全考虑默认关闭；显式设置 MCP_HTTP_ENABLED=1 才对外提供。
+        if os.environ.get("MCP_HTTP_ENABLED", "").strip().lower() not in (
+                "1", "true", "yes", "on"):
+            return jsonify(error="HTTP MCP 已关闭（设置 MCP_HTTP_ENABLED=1 可启用）"), 404
         expected_token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
         if expected_token:
             auth = request.headers.get("Authorization", "")
@@ -13024,6 +13030,117 @@ def create_app(config_overrides=None):
         if single is None:
             return ("", 204)
         return jsonify(single)
+
+    # ------------------------------------------------------------------
+    # 考试包草稿 HTTP 接口：与 MCP 共用 assistant 数据层，方便外部系统接入。
+    # A. 平台异步补全：POST /api/exam-drafts/<id>/enrich → 返回 operation_id
+    #    GET /api/ai-operations/<id> 轮询 queued/running/success/failed
+    # B. 外部模型生成读写：GET 列表/整卷、POST 按题目 key 写回
+    # 鉴权：GRADELOGY_API_TOKEN（回退 MCP_BEARER_TOKEN）；两者都未设置则不校验。
+    # 身份：GRADELOGY_USER / MCP_USER；未配置时回退首个启用的管理员。
+    # ------------------------------------------------------------------
+    def _api_token_ok():
+        expected = (os.environ.get("GRADELOGY_API_TOKEN")
+                    or os.environ.get("MCP_BEARER_TOKEN") or "").strip()
+        if not expected:
+            return True
+        auth = request.headers.get("Authorization", "")
+        return auth.startswith("Bearer ") and auth[7:].strip() == expected
+
+    def _api_identity():
+        """返回 ((user_id, role), None) 或 (None, 错误响应)。"""
+        if not _api_token_ok():
+            return None, (jsonify(error="未授权"), 401)
+        username = (os.environ.get("GRADELOGY_USER")
+                    or os.environ.get("MCP_USER") or "").strip()
+        db = get_db()
+        if username:
+            row = db.execute("SELECT * FROM users WHERE username=?",
+                             (username,)).fetchone()
+        else:
+            row = db.execute("SELECT * FROM users WHERE role='admin' AND active=1 "
+                             "ORDER BY id LIMIT 1").fetchone()
+        if not row:
+            return None, (jsonify(error="没有可用的接口身份（请配置 GRADELOGY_USER）"), 503)
+        if row["role"] not in ("teacher", "admin"):
+            return None, (jsonify(error=f"接口身份 {username or row['id']} 的角色无权限"), 403)
+        return (row["id"], row["role"]), None
+
+    @app.route("/api/exam-drafts", methods=["GET"])
+    def api_exam_drafts():
+        identity, err = _api_identity()
+        if err:
+            return err
+        return jsonify(assistant.list_exam_drafts(identity[0]))
+
+    @app.route("/api/exam-drafts/<int:eid>", methods=["GET"])
+    def api_exam_draft(eid):
+        identity, err = _api_identity()
+        if err:
+            return err
+        try:
+            # 默认返回图片 base64 实体；?images=0 可只要路径，避免整卷过大。
+            include_images = request.args.get("images", "1").strip().lower() not in (
+                "0", "false", "no", "none")
+            return jsonify(assistant.get_exam_draft(
+                identity[0], str(eid), images=include_images))
+        except LookupError as exc:
+            return jsonify(error=str(exc)), 404
+
+    @app.route("/api/exam-drafts/<int:eid>/updates", methods=["POST"])
+    def api_exam_draft_updates(eid):
+        identity, err = _api_identity()
+        if err:
+            return err
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="请求体必须是 JSON 对象"), 400
+        try:
+            out = assistant.update_exam_draft(
+                identity[0], str(eid), payload.get("updates"), payload.get("ai_marks"))
+        except LookupError as exc:
+            return jsonify(error=str(exc)), 404
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        except RuntimeError as exc:
+            return jsonify(error=str(exc)), 409
+        return jsonify(out)
+
+    @app.route("/api/exam-drafts/<int:eid>/enrich", methods=["POST"])
+    def api_exam_draft_enrich(eid):
+        identity, err = _api_identity()
+        if err:
+            return err
+        user_id = identity[0]
+        owned = get_db().execute(
+            "SELECT 1 FROM exams e JOIN courses c ON c.id=e.course_id "
+            "WHERE e.id=? AND COALESCE(c.workspace_owner_id,0)=?", (eid, user_id)).fetchone()
+        if not owned:
+            return jsonify(error="未找到考试包草稿"), 404
+        # 复用网页「AI 生成/补全全部」的异步队列；_queue_exam_analysis 通过 g.user 取教师身份。
+        g.user = get_db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        result = _queue_exam_analysis(eid, auto_answer=True)
+        return jsonify(result), 202 if result.get("queued") else 409
+
+    @app.route("/api/ai-operations/<int:operation_id>", methods=["GET"])
+    def api_ai_operation(operation_id):
+        identity, err = _api_identity()
+        if err:
+            return err
+        row = get_db().execute(
+            "SELECT id,operation_type,status,model,error,result_json,progress_log,"
+            "metadata_json,started_at,finished_at FROM ai_operations "
+            "WHERE id=? AND teacher_id=?", (operation_id, identity[0])).fetchone()
+        if not row:
+            return jsonify(error="未找到任务"), 404
+        out = dict(row)
+        for column, key in (("result_json", "result"), ("metadata_json", "metadata")):
+            raw = out.pop(column) or ""
+            try:
+                out[key] = json.loads(raw) if raw else None
+            except ValueError:
+                out[key] = raw
+        return jsonify(out)
 
     return app
 

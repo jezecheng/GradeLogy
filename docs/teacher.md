@@ -809,7 +809,7 @@ ETA 规则：
 
 ## 在外部 AI 客户端里使用（MCP）
 
-仓库根目录的 `mcp_server.py` 是一个 stdio MCP 服务器，可挂到 Trae、Claude Desktop、Cursor 或其他支持 stdio MCP 的客户端。客户端需能在 GradeLogy 数据库所在环境启动 Python 进程；WorkBuddy 等产品需先确认 MCP 客户端是否支持 stdio。部署在云端的客户端不能直接读取本机 SQLite，可改用 Flask 自带的 HTTP `/mcp` 端点（见下节）。
+仓库根目录的 `mcp_server.py` 是一个 stdio MCP 服务器，可挂到 Trae、Claude Desktop、Cursor 或其他支持 stdio MCP 的客户端。客户端需能在 GradeLogy 数据库所在环境启动 Python 进程；WorkBuddy 等产品需先确认 MCP 客户端是否支持 stdio。部署在云端的客户端不能直接读取本机 SQLite，可改用 Flask 自带的 HTTP `/mcp` 端点（默认关闭，见下节）。
 
 ```json
 {
@@ -828,6 +828,7 @@ ETA 规则：
 ```
 
 - 工具与页面助手相同：`ask_help`、`list_courses`、`list_lectures`、`lecture_status`、`find_student`、`student_report`、`list_exams`、`exam_scores`、`course_overview`、`pending_work`、`grading_queue`、`search_reports`、`ai_usage`、`list_prompts`、`get_prompt`、`lesson_plan`、`lecture_scope`
+- 考试包工作台草稿（仅 MCP 外部客户端可用，网页数字助手不暴露）：`list_exam_drafts` 列出当前教师草稿箱里的整卷；`get_exam_draft` 读取母题/子问的完整结构与每道题的 `key`，传 `images=true` 时把已有附图转成 base64 实体（`images.stem` / `images.answer`）；外部模型生成后调用 `update_exam_draft` 按 `key` 写回 `answer`、`solution`、`difficulty`、`difficulty_reason`、`tags`、`method`、`method_tags`、`full_score`、`scoring_points`、`grading_rules`，并可用 `images`、`stem_image(s)`、`answer_image(s)` 以 base64 写回附图（空数组表示清空）。只修改显式提供的字段，不改题干；可同时传 `ai_marks` 记录本次生成使用的厂商/模型。写回后网页草稿箱刷新即可看到
 - 系统题库工具：只读的 `bank_overview`（题库概况）、`list_bank_papers`（按科目/年份/考试类型/关键词列试卷）、`get_bank_paper`（试卷元数据、附件清单与分页题目清单）、`get_bank_question`（母题全文、小问、答案、解法、标签分类、难度、相似题与已有审阅记录）、`search_bank_questions`（按关键词/标签/难度/分类检索）；写/审阅工具 `review_bank_answer`（记录一次答案核对，`verdict` 取 correct/wrong/missing/uncertain；`apply=true` 且提供 `answer` 时把答案写回题库）与 `list_bank_answer_reviews`（分页查询审阅记录，可按题目、试卷、结论过滤）。外部 AI 可用前五个工具校验试卷与试题并形成报告，用后两个工具留下核对记录或补齐缺失答案；工具本身不调用模型，不产生 AI 费用
 - 答案写回会更新题目的 `answer` 与检索文本，并在 `system_bank_answer_reviews` 保留核对前后的答案、结论、说明、模型和审阅人；写回要求该试卷当前可编辑（未处于解析/生成排队中），否则返回冲突
 - 每次核对都会按 `model` 给该母题和整份试卷追加 AI 校验标记（厂商 + 模型，来源为「答案核对」）；同一厂商与模型重复核对只保留一个标记。题库试卷页和课程考试页另提供「+ AI 校验标记」下拉，可整卷手动附加主流厂商/模型，或点击标记上的 ✕ 移除
@@ -842,7 +843,15 @@ ETA 规则：
 
 ### HTTP `/mcp` 端点
 
-Flask 在现有端口上暴露 JSON-RPC 2.0 over HTTP POST 的 `/mcp`，与 stdio 共用同一套工具，适合云端或无法启动本地进程的客户端：
+Flask 在现有端口上暴露 JSON-RPC 2.0 over HTTP POST 的 `/mcp`，与 stdio 共用同一套工具，适合云端或无法启动本地进程的客户端。
+
+**出于安全考虑，该端点默认关闭**（请求返回 404）；确需使用时显式设置环境变量 `MCP_HTTP_ENABLED=1` 并重启应用后才对外提供：
+
+```bash
+MCP_HTTP_ENABLED=1 python3 wsgi.py   # 或写进 .env 后重启
+```
+
+启用后：
 
 ```bash
 curl -s -X POST http://127.0.0.1:7000/mcp \
@@ -854,6 +863,45 @@ curl -s -X POST http://127.0.0.1:7000/mcp \
 - 默认**不校验** Bearer Token，可被外部直接调用；设置环境变量 `MCP_BEARER_TOKEN` 后才要求 `Authorization: Bearer <token>`，不匹配返回 401
 - 身份取 `MCP_USER`（兼容 `GRADELOGY_USER`）；未配置时回退到首个启用的管理员。身份不可用或角色不是 teacher/admin 返回 503
 - 与 stdio 一样，同一端点的所有调用共用该身份；不需要 token 时，任何能访问该端口的人都能读取相应的教学数据，部署时应通过安全组/防火墙限制来源 IP，或设置 `MCP_BEARER_TOKEN` 收紧
+- 不打算对外使用时保持默认关闭即可；stdio 的 `mcp_server.py` 不受此开关影响
+
+### 考试包草稿 HTTP 接口
+
+除 MCP 外，外部系统也可以直接用普通 HTTP 读写草稿箱，不需要 MCP 客户端。请求带 `Authorization: Bearer <token>`；token 取环境变量 `GRADELOGY_API_TOKEN`（未设置时回退 `MCP_BEARER_TOKEN`），两者都未设置则不校验。身份同 `/mcp`：`GRADELOGY_USER` / `MCP_USER`，未配置时回退首个启用的管理员；草稿只能读写该身份自己名下的工作台草稿。
+
+**A. 平台异步补全**（由 GradeLogy 自己的模型补全，接口立即返回，后台执行）：
+
+```bash
+curl -s -X POST http://127.0.0.1:7000/api/exam-drafts/123/enrich \
+  -H 'Authorization: Bearer <token>'
+# 202 {"queued": true, "operation_id": 456}
+
+curl -s http://127.0.0.1:7000/api/ai-operations/456 \
+  -H 'Authorization: Bearer <token>'
+# {"status": "queued|running|success|failed", "result": {...}, "error": "...", ...}
+```
+
+任务状态也可在网页 `/ai-queue` 查看；`409` 表示当前资料不满足补全条件或已有同类任务在排队。
+
+**B. 外部模型生成后回写**（外部自己生成，平台只提供读写通道）：
+
+```bash
+curl -s http://127.0.0.1:7000/api/exam-drafts -H 'Authorization: Bearer <token>'
+curl -s http://127.0.0.1:7000/api/exam-drafts/123 -H 'Authorization: Bearer <token>'
+curl -s -X POST http://127.0.0.1:7000/api/exam-drafts/123/updates \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"updates":[{"key":"q0.1","answer":"...","tags":["..."],
+                   "images":{"stem":[{"base64":"iVBORw0KGgo..."}]}}],
+       "ai_marks":[{"vendor":"openai","model":"GPT-5"}]}'
+```
+
+- 读整卷默认把已有图片转成 base64 实体，挂在每道题的 `images` 下：
+  `{"stem":[{"path","mime","bytes","base64"}], "answer":[...]}`；加 `?images=0` 可只取路径
+- 写回字段与 MCP 的 `update_exam_draft` 一致，只修改显式提供的字段，不改题干
+- 图片写回支持 `images.stem` / `images.answer`、`stem_image(s)`、`answer_image(s)`，
+  值为 base64 字符串、`data:image/png;base64,...` 或 `{"base64":"..."}`；
+  传空数组或 `null` 表示清空该字段。平台会校验图片格式与大小后落盘
+- 未知题目 `key` 会整批拒绝（`400`），不会部分写入；写回后网页草稿箱刷新即可看到
 
 ## 常见问题
 

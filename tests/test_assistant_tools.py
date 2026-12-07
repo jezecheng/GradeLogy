@@ -725,5 +725,128 @@ class AssistantReplyTest(unittest.TestCase):
                     "model", "messages", "max_tokens"})
 
 
+class ExamDraftToolsTest(unittest.TestCase):
+    """MCP 读取考试包草稿整卷并写回补全内容。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        path = os.path.join(self.tmp.name, "draft.sqlite")
+        con = sqlite3.connect(path)
+        con.executescript(SCHEMA)
+        for ddl in ("scope_candidates TEXT DEFAULT ''", "parse_status TEXT DEFAULT ''",
+                    "parse_error TEXT DEFAULT ''", "exam_pdf TEXT DEFAULT ''",
+                    "answer_pdf TEXT DEFAULT ''"):
+            con.execute(f"ALTER TABLE exams ADD COLUMN {ddl}")
+        con.executemany(
+            "INSERT INTO users(id,username,password_hash,display_name,role) VALUES(?,?,?,?,?)",
+            [(1, "teacher1", "x", "张老师", "teacher"),
+             (4, "teacher2", "x", "别的老师", "teacher")])
+        con.executemany(
+            "INSERT INTO courses(id,name,teacher_id,workspace_owner_id) VALUES(?,?,?,?)",
+            [(10, "力学", 1, 0),
+             (12, "考试包工作台 · 物理", 1, 1),
+             (13, "考试包工作台 · 物理", 4, 4)])
+        con.executemany("INSERT INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
+                        [(10, 1), (12, 1), (13, 4)])
+        self.questions = [{
+            "key": "q0", "no": "1", "stem": "一辆汽车做匀速直线运动。",
+            "answer": "", "analysis_status": "waiting",
+            "subquestions": [
+                {"key": "q0.1", "no": "(1)", "stem": "求汽车速度。", "answer": ""},
+                {"key": "q0.2", "no": "(2)", "stem": "求 10 秒内路程。", "answer": ""},
+            ],
+        }]
+        scope = json.dumps(self.questions, ensure_ascii=False)
+        con.execute("INSERT INTO exams(id,course_id,title,scope_candidates,parse_status)"
+                    " VALUES(40,10,'期末考试','[]','')")
+        con.execute("INSERT INTO exams(id,course_id,title,scope_candidates,parse_status)"
+                    " VALUES(41,12,'九年级物理月考',?,'done')", (scope,))
+        con.execute("INSERT INTO exams(id,course_id,title,scope_candidates,parse_status)"
+                    " VALUES(42,13,'别人的物理月考',?,'done')", (scope,))
+        con.commit()
+        con.close()
+        self.path = path
+        self._patch = mock.patch.object(assistant, "DB_PATH", path)
+        self._patch.start()
+
+    def tearDown(self):
+        self._patch.stop()
+        self.tmp.cleanup()
+
+    def stored_scope(self, exam_id):
+        con = sqlite3.connect(self.path)
+        try:
+            row = con.execute("SELECT scope_candidates, ai_marks FROM exams WHERE id=?",
+                              (exam_id,)).fetchone()
+        finally:
+            con.close()
+        return json.loads(row[0]), json.loads(row[1] or "[]")
+
+    def test_list_only_returns_own_workspace_drafts(self):
+        out = assistant.list_exam_drafts(1)
+        self.assertEqual([draft["id"] for draft in out["drafts"]], [41])
+        self.assertEqual(out["drafts"][0]["subject"], "物理")
+        self.assertEqual(out["drafts"][0]["question_count"], 2)
+        self.assertEqual([course["id"] for course in assistant.list_courses(1)["courses"]],
+                         [10])
+
+    def test_get_exam_draft_returns_whole_paper(self):
+        out = assistant.get_exam_draft(1, "41")
+        self.assertEqual(out["title"], "九年级物理月考")
+        self.assertEqual(len(out["questions"][0]["subquestions"]), 2)
+        self.assertEqual(out["questions"][0]["subquestions"][1]["key"], "q0.2")
+
+    def test_update_writes_back_enrichment_and_model_marks(self):
+        out = json.loads(assistant.call_tool("update_exam_draft", {
+            "draft": "41",
+            "updates": [{
+                "key": "q0.1", "answer": "20 m/s", "solution": "v=s/t",
+                "difficulty": 3, "tags": ["运动学", "速度"],
+            }],
+            "ai_marks": [{"vendor": "openai", "model": "GPT-5"}],
+        }, 1, surface="mcp"))
+        self.assertNotIn("error", out)
+        self.assertEqual(out["updated_question_count"], 1)
+        scope, marks = self.stored_scope(41)
+        child = scope[0]["subquestions"][0]
+        self.assertEqual(child["answer"], "20 m/s")
+        self.assertEqual(child["tags"], ["运动学", "速度"])
+        self.assertEqual(child["difficulty"], 3)
+        self.assertEqual(child["analysis_status"], "done")
+        self.assertTrue(child["ai_generated"])
+        self.assertTrue(child["analysis_input_signature"])
+        self.assertEqual(scope[0]["subquestions"][1]["answer"], "")
+        self.assertEqual(marks[0]["model"], "GPT-5")
+        self.assertEqual(marks[0]["source"], "generate")
+
+    def test_unknown_key_is_rejected_atomically(self):
+        before, _ = self.stored_scope(41)
+        out = json.loads(assistant.call_tool("update_exam_draft", {
+            "draft": "41",
+            "updates": [{"key": "q0.1", "answer": "20 m/s"},
+                        {"key": "missing", "answer": "x"}],
+        }, 1, surface="mcp"))
+        self.assertIn("未找到题目 key", out["error"])
+        after, _ = self.stored_scope(41)
+        self.assertEqual(after, before)
+
+    def test_other_teacher_cannot_access_draft(self):
+        with self.assertRaises(LookupError):
+            assistant.get_exam_draft(1, "42")
+        out = json.loads(assistant.call_tool("get_exam_draft", {"draft": "42"}, 1,
+                                             surface="mcp"))
+        self.assertIn("未找到考试包草稿", out["error"])
+
+    def test_new_tools_are_mcp_only(self):
+        chat_names = {tool["name"] for tool in assistant.tools_for_role("teacher")}
+        mcp_names = {tool["name"] for tool in
+                     assistant.tools_for_role("teacher", surface="mcp")}
+        names = {"list_exam_drafts", "get_exam_draft", "update_exam_draft"}
+        self.assertFalse(names & chat_names)
+        self.assertTrue(names <= mcp_names)
+        denied = json.loads(assistant.call_tool("get_exam_draft", {"draft": "41"}, 1))
+        self.assertIn("仅在 MCP 外部服务中可用", denied["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
