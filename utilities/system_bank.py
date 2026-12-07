@@ -41,6 +41,16 @@ QUESTION_EDIT_FIELDS = ("source_no", "stem", "answer", "solution", "method", "hi
 IMAGE_FIELDS = ("stem_images", "answer_images")
 MAX_EDIT_IMAGES = 20
 MAX_EDIT_IMAGE_BYTES = 5 * 1024 * 1024
+BUSY_WORKFLOW_STATES = {"parse_queued", "parsing", "generation_queued", "generating",
+                        "complement_queued", "complementing", "tagify_queued", "tagifying"}
+COMPLETENESS_CHECKS = (
+    ("answer", lambda p: isinstance(p.get("answer"), str) and bool(p["answer"].strip()), "答案"),
+    ("solution", lambda p: isinstance(p.get("solution"), str) and bool(p["solution"].strip()), "解析"),
+    ("tags", lambda p: bool(tag_names(p.get("tags"))), "知识点标签"),
+    ("method_tags", lambda p: bool(tag_names(p.get("method_tags"))), "方法论标签"),
+    ("difficulty", lambda p: type(p.get("difficulty")) in (int, float) and
+     math.isfinite(p["difficulty"]) and 1 <= p["difficulty"] <= 5, "难度评级"),
+)
 log = logging.getLogger("gradelogy.system")
 
 
@@ -278,6 +288,62 @@ def walk_parts(question):
     yield question
     for part in question.get("subquestions") or []:
         yield from walk_parts(part)
+
+
+def apply_completeness(part):
+    """逐级计算完整性：叶子五项齐全，父题所有子题齐全；缺失项去重。"""
+    children = part.get("subquestions") or []
+    if children:
+        for child in children:
+            apply_completeness(child)
+        issues = list(dict.fromkeys(issue for child in children for issue in child["completeness_issues"]))
+    else:
+        issues = [label for _, check, label in COMPLETENESS_CHECKS if not check(part)]
+    part["completeness_issues"] = issues
+    part["is_complete"] = not issues
+    return part["is_complete"]
+
+
+def _decorate_question_metadata(question, root_marks=None):
+    """只读视图：保留直接标记，父题 AI/知识点标签为自身与子题并集。"""
+    def decorate(part, extra_marks=None):
+        children = part.get("subquestions") or []
+        for child in children:
+            decorate(child)
+        provenance = []
+        for field, source in (("generation_model", "generate"), ("tagified_by", "tagify")):
+            model = part.get(field)
+            if isinstance(model, str) and model.strip():
+                provenance.append(ai_marks.make_mark(model=model, source=source, at="来源记录未注明时间"))
+        part["own_ai_marks"] = ai_marks.union(extra_marks, part.get("ai_marks"), provenance)
+        part["ai_marks"] = ai_marks.union(part["own_ai_marks"], *[child["ai_marks"] for child in children])
+        part["aggregate_tags"] = list(dict.fromkeys([
+            *tag_names(part.get("tags")), *[tag for child in children for tag in child["aggregate_tags"]]]))
+    decorate(question, root_marks)
+    apply_completeness(question)
+    return question
+
+
+def _paper_metadata(db, papers):
+    """一次读取当前页试卷的全部母题；汇总不受母题分页影响，也不写回库。"""
+    if not papers:
+        return
+    by_id = {paper["id"]: paper for paper in papers}
+    questions = {pid: [] for pid in by_id}
+    placeholders = ",".join("?" for _ in by_id)
+    for row in db.execute(f"SELECT paper_id,question_json,ai_marks FROM system_bank_questions "
+                          f"WHERE paper_id IN ({placeholders}) ORDER BY paper_id,ordinal", list(by_id)):
+        data = _decorate_question_metadata(json.loads(row["question_json"]), row["ai_marks"])
+        questions[row["paper_id"]].append(data)
+    for pid, paper in by_id.items():
+        mothers = questions[pid]
+        paper["own_ai_marks"] = ai_marks.normalize(paper.get("ai_marks"))
+        paper["ai_marks"] = ai_marks.union(paper["own_ai_marks"], *[q["ai_marks"] for q in mothers])
+        paper["inherited_ai_marks"] = ai_marks.difference(paper["ai_marks"], paper["own_ai_marks"])
+        paper["tags"] = sorted({tag for q in mothers for tag in q["aggregate_tags"]})
+        paper["completeness_issues"] = list(dict.fromkeys(issue for q in mothers for issue in q["completeness_issues"]))
+        paper["is_complete"] = bool(mothers) and all(q["is_complete"] for q in mothers)
+        paper["complete_questions"] = sum(q["is_complete"] for q in mothers)
 
 
 def _questions(raw):
@@ -790,13 +856,12 @@ def get_paper(db, paper_id):
     if not row:
         return None
     paper = dict(row)
-    paper["ai_marks"] = ai_marks.normalize(paper.get("ai_marks"))
+    _paper_metadata(db, [paper])
     return paper
 
 
 def _question_view(row):
     item = dict(row)
-    item["ai_marks"] = ai_marks.normalize(item.get("ai_marks"))
     item["data"] = json.loads(item["question_json"])
     for part in walk_parts(item["data"]):
         # 老 ZIP/历史 AI 写回可能保留 {tag/name, category}；所有角色共用
@@ -815,6 +880,11 @@ def _question_view(row):
             part["stem_image_meta"]["confidence"] = confidence(part["stem_image_meta"].get("confidence"))
         if not isinstance(part.get("analysis_status"), str):
             part["analysis_status"] = ""
+    _decorate_question_metadata(item["data"], item.get("ai_marks"))
+    item["own_ai_marks"] = item["data"]["own_ai_marks"]
+    item["ai_marks"] = item["data"]["ai_marks"]
+    item["is_complete"] = item["data"]["is_complete"]
+    item["completeness_issues"] = item["data"]["completeness_issues"]
     item["index_code"] = f"SBQ-{item['id']:06d}"
     item["tags"] = sorted({tag for part in walk_parts(item["data"]) for tag in part.get("tags") or []})
     return item
@@ -924,10 +994,88 @@ def _check_edit_version(paper, expected_version):
 
 
 def ensure_editable(paper):
-    if paper.get("workflow_status") in ("parse_queued", "parsing", "generation_queued", "generating"):
+    if paper.get("workflow_status") in BUSY_WORKFLOW_STATES:
         raise EditConflict("题库后台任务正在处理，请等待停留点或任务完成后再编辑")
     if paper["question_count"] == 0:
         raise EditConflict("试卷尚未完成解构，请先完成题目识别")
+
+
+def metadata_content_hash(db, paper):
+    """使用完整当前内容生成标记更新后的版本，不破坏内容去重语义。"""
+    _, raw = _editable_questions(db, paper["id"])
+    assets = json.loads(paper["assets_json"])
+    if any(not isinstance(asset.get("sha256"), str) for asset in assets):
+        _, assets, hashes = _material_assets(paper, cfg.get("STORAGE_DIR"))
+    else:
+        hashes = {asset["name"]: asset["sha256"] for asset in assets}
+    exam = _metadata(dict(paper, ai_marks=paper["own_ai_marks"]), {})
+    return _content_hash(exam, _questions(raw), hashes)
+
+
+def add_selected_ai_marks(db, paper_id, selected, *, vendor, model, edited_by,
+                          expected_version, question_id=None):
+    """批量标记明确选中的母题/小问；只写直接标记，父级并集在读取时计算。"""
+    if db.in_transaction:
+        raise RuntimeError("标记前必须先提交已有事务")
+    _require_editor(db, edited_by)
+    if not ai_marks.is_catalog_model(vendor, model):
+        raise PackageError("请从目录选择受支持的 AI 厂商与模型")
+    if not isinstance(selected, (list, tuple)) or not 1 <= len(selected) <= 100:
+        raise PackageError("请明确选择 1～100 道母题或小问；空选择不会标记整卷")
+    if any(not isinstance(value, str) or len(value) > 140 for value in selected):
+        raise PackageError("题目选择无效")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        _require_editor(db, edited_by)
+        paper = get_paper(db, paper_id)
+        if paper is None:
+            raise LookupError("试卷不存在")
+        _check_edit_version(paper, expected_version)
+        ensure_editable(paper)
+        rows = db.execute("SELECT id,question_json,ai_marks FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal",
+                          (paper_id,)).fetchall()
+        if question_id is not None:
+            rows = [row for row in rows if row["id"] == question_id]
+            if not rows:
+                raise LookupError("母题不存在")
+        raw = {row["id"]: json.loads(row["question_json"]) for row in rows}
+        root_marks = {row["id"]: row["ai_marks"] for row in rows}
+        targets = {}
+        for qid, mother in raw.items():
+            targets[f"mother:{qid}"] = (qid, mother)
+            for part in walk_parts(mother):
+                targets[f"part:{part['key']}"] = (qid, part)
+        if not set(selected).issubset(targets):
+            raise PackageError("所选母题或小问不属于当前页面的试卷/母题")
+        username = db.execute("SELECT username FROM users WHERE id=?", (edited_by,)).fetchone()[0]
+        selected_parts = {}
+        for value in dict.fromkeys(selected):
+            qid, part = targets[value]
+            for descendant in walk_parts(part):
+                selected_parts[(qid, descendant["key"])] = descendant
+        changed, changed_questions = 0, set()
+        for (qid, _), part in selected_parts.items():
+            own = ai_marks.union(root_marks[qid] if part is raw[qid] else None, part.get("ai_marks"))
+            marks, added = ai_marks.add(own, vendor=vendor, model=model, by=username)
+            if added:
+                part["ai_marks"] = marks
+                changed += 1
+                changed_questions.add(qid)
+        for qid in changed_questions:
+            db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                       (_json(raw[qid]), qid))
+        version = paper["content_hash"]
+        if changed:
+            # 标记也参与乐观版本校验，避免并行旧表单/任务覆盖新标记；不动来源摘要。
+            version = metadata_content_hash(db, paper)
+            db.execute("UPDATE system_bank_papers SET content_hash=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                       (version, paper_id))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return {"selected_parts": len(selected_parts), "added_parts": changed,
+            "changed_questions": len(changed_questions), "version": version}
 
 
 def _editable_questions(db, paper_id):
@@ -938,6 +1086,9 @@ def _editable_questions(db, paper_id):
     data = []
     for row in rows:
         question = json.loads(row["question_json"])
+        own_marks = ai_marks.union(row["ai_marks"], question.get("ai_marks"))
+        if own_marks:
+            question["ai_marks"] = own_marks
         for part in walk_parts(question):
             # 编辑/导出仍保留分类，关系表优先，缺少索引时沿用历史对象中的分类。
             part["tags"] = [{"tag": tag, "category": categories.get((row["id"], part["key"], tag), category)}
@@ -1248,8 +1399,7 @@ def list_papers(db, *, q="", subject="", year=0, exam_type="", page=1, per_page=
     result = _paginate(db, sql, params, order="year DESC,created_at DESC,id DESC", page=page, per_page=per_page,
                        select="id,title,subject,year,exam_type,description,question_count,exam_date,"
                               "created_at,source_type,workflow_status,ai_marks")
-    for row in result["rows"]:
-        row["ai_marks"] = ai_marks.normalize(row.get("ai_marks"))
+    _paper_metadata(db, result["rows"])
     return result
 
 
@@ -1324,6 +1474,9 @@ def _part_method_tags(question):
 
 def _stem_preview(text, limit=90):
     collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
+    # 公式必须完整交给 KaTeX；数学预览由前端排版，不能在分数/定界符中间切字。
+    if any(marker in collapsed for marker in ("$", r"\(", r"\[")):
+        return collapsed
     return collapsed if len(collapsed) <= limit else collapsed[:limit] + "…"
 
 

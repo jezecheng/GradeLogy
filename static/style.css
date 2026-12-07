@@ -438,9 +438,10 @@ details summary { cursor: pointer; color: #1456f0; }
                               word-break: break-word; }
 .scope-table .tag-edit-form input[type="text"] { width: 100%; min-width: 0;
                                                    box-sizing: border-box; flex-basis: 100%; }
-.question-stem { white-space: pre-wrap; line-height: 1.75; font-size: 14px; color: #3b4351;
+.question-stem { white-space: pre-wrap; line-height: 1.85; font-size: 16px; font-weight: 500; color: #243247;
                  border: 1px solid #e3e7ee; border-radius: 10px; background: #fff;
-                 padding: 10px 12px; margin: 6px 0 10px; }
+                  padding: 10px 12px; margin: 6px 0 10px; }
+.question-stem .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 
 /* 考试页题干/答案/解题步骤可编辑样式 */
 .exam-stem-editable, .exam-answer-editable, .exam-solution-editable { cursor: pointer; transition: background 0.15s; }

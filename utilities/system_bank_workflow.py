@@ -16,12 +16,11 @@ import zipfile
 from PIL import Image
 
 import config as cfg
-from . import exam_parse, llm, system_bank as bank
+from . import ai_marks, exam_parse, llm, system_bank as bank
 from .exam_analysis import confidence, _image_path
 from .pdfgrade import MAX_FILE_MB, MAX_PAGES, _image_part, pdf_page_count
 
-BUSY = {"parse_queued", "parsing", "generation_queued", "generating",
-        "complement_queued", "complementing", "tagify_queued", "tagifying"}
+BUSY = bank.BUSY_WORKFLOW_STATES
 STATUS_LABELS = {"uploaded": "待解构", "parse_queued": "解构排队中", "parsing": "正在解构试卷",
                  "review": "解构完成 · 停留待教师核对", "parse_failed": "解构失败，可手动重试",
                  "generation_queued": "资料生成排队中", "generating": "正在生成所选母题资料",
@@ -35,13 +34,7 @@ GENERATED_FIELDS = ("answer", "solution", "difficulty", "difficulty_reason", "ta
                     "full_score", "scoring_points", "grading_rules")
 STRUCTURE_FIELDS = ("key", "no", "source_no", "stem", "hint", "needs_image", "stem_images", "subquestions")
 # 完整性检查：每个叶子小问必须具备这 5 项
-COMPLETENESS_CHECKS = (
-    ("answer",          lambda p: bool((p.get("answer") or "").strip()),                  "答案"),
-    ("solution",        lambda p: bool((p.get("solution") or "").strip()),                "解析"),
-    ("tags",            lambda p: bool(bank.tag_names(p.get("tags"))),                    "知识点标签"),
-    ("method_tags",     lambda p: bool(bank.tag_names(p.get("method_tags"))),             "方法论标签"),
-    ("difficulty",      lambda p: isinstance(p.get("difficulty"), int) and 1 <= p.get("difficulty", 0) <= 5, "难度评级"),
-)
+COMPLETENESS_CHECKS = bank.COMPLETENESS_CHECKS
 COMPLETENESS_FIELDS = ("completeness_issues", "is_complete")
 MAX_SELECTED = 100
 
@@ -925,31 +918,10 @@ def _apply_completeness(mother):
     小问级：逐 leaf 检查 5 项。
     母题级：聚合所有子小问的缺失项（union + 去重 + 保持顺序）。
     只有当所有子小问 is_complete=True，母题 is_complete 才为 True。
-    非叶子节点（有 subquestions 的中间层）不写 completeness 字段——只在叶子写值，母题写聚合值。
+    中间小问也按所有子题逐级聚合，不把某个完整子题误当作整道母题完整。
     completeness_issues 存中文 label（"答案"/"解析" 等），方便模板直接渲染。
     """
-    check_map = {key: label for key, _, label in COMPLETENESS_CHECKS}
-    checks = COMPLETENESS_CHECKS
-
-    def _leaf_is_complete(leaf):
-        missing_cn = [check_map[key] for key, check, _ in checks if not check(leaf)]
-        leaf["completeness_issues"] = missing_cn
-        leaf["is_complete"] = len(missing_cn) == 0
-        return missing_cn
-
-    all_missing_cn, all_missing_set = [], set()
-    every_complete = True
-    for part, _ in _leaves(mother):
-        missing_cn = _leaf_is_complete(part)
-        if missing_cn:
-            every_complete = False
-            for m in missing_cn:
-                if m not in all_missing_set:
-                    all_missing_set.add(m)
-                    all_missing_cn.append(m)
-    mother["completeness_issues"] = all_missing_cn
-    mother["is_complete"] = every_complete
-    return every_complete
+    return bank.apply_completeness(mother)
 
 
 def run_completeness_scan(db, paper_ids, finish=None, progress=None):
@@ -959,6 +931,7 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
     直接对 system_bank_questions.question_json 做 UPDATE。
     调用方需确保已校验 admin 权限。
     """
+    _idle(db)
     summary = {"papers": len(paper_ids), "mothers_total": 0, "mothers_incomplete": 0,
                "parts_total": 0, "parts_incomplete": 0,
                "by_issue": {}, "papers_incomplete": 0}
@@ -966,29 +939,35 @@ def run_completeness_scan(db, paper_ids, finish=None, progress=None):
     for pid in paper_ids:
         # 只增补完整性字段：不能把 _editable_questions 的临时分类对象写回
         # question_json，否则一次全量扫描会改变每张试卷的标签存储格式。
-        rows = db.execute("SELECT id,question_json FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal",
-                          (pid,)).fetchall()
-        raw = [json.loads(row["question_json"]) for row in rows]
-        paper_has_incomplete = False
-        for mother in raw:
-            complete = _apply_completeness(mother)
-            summary["mothers_total"] += 1
-            if not complete:
-                summary["mothers_incomplete"] += 1
-                paper_has_incomplete = True
-            for part, _ in _leaves(mother):
-                summary["parts_total"] += 1
-                issues = part.get("completeness_issues") or []
-                if issues:
-                    summary["parts_incomplete"] += 1
-                    for issue in issues:
-                        summary["by_issue"][issue] = summary["by_issue"].get(issue, 0) + 1
-        if paper_has_incomplete:
-            summary["papers_incomplete"] += 1
-        for row, mother in zip(rows, raw):
-            db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                        (bank._json(mother), row["id"]))
-        db.commit()
+        try:
+            # 读写在同一写锁内，不能用旧快照覆盖并行添加的 AI 标记。
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT id,question_json FROM system_bank_questions WHERE paper_id=? ORDER BY ordinal",
+                              (pid,)).fetchall()
+            raw = [json.loads(row["question_json"]) for row in rows]
+            paper_has_incomplete = False
+            for mother in raw:
+                complete = _apply_completeness(mother)
+                summary["mothers_total"] += 1
+                if not complete:
+                    summary["mothers_incomplete"] += 1
+                    paper_has_incomplete = True
+                for part, _ in _leaves(mother):
+                    summary["parts_total"] += 1
+                    issues = part.get("completeness_issues") or []
+                    if issues:
+                        summary["parts_incomplete"] += 1
+                        for issue in issues:
+                            summary["by_issue"][issue] = summary["by_issue"].get(issue, 0) + 1
+            if paper_has_incomplete:
+                summary["papers_incomplete"] += 1
+            for row, mother in zip(rows, raw):
+                db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                           (bank._json(mother), row["id"]))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
         if progress:
             progress(None, f"试卷 {pid}：{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整")
     summary["by_issue_cn"] = {label_map.get(k, k): v for k, v in summary["by_issue"].items()}
@@ -1108,11 +1087,13 @@ def export_material(db, paper, upload_dir, output):
     _, raw = bank._editable_questions(db, paper["id"])
     directory, assets, _ = bank._material_assets(paper, upload_dir)
     public = {*STRUCTURE_FIELDS, *GENERATED_FIELDS, "answer_images", "stem_confidence", "analysis_confidence",
-              "analysis_status", "analysis_reviewed", "ai_confidences", "generation_model"}
+              "analysis_status", "analysis_reviewed", "ai_confidences", "generation_model", "ai_marks", "tagified_by"}
     def clean(part):
         item = {field: part[field] for field in public if field in part and field != "subquestions"}
         item["tags"] = [tag for tag, _ in bank._tags(part.get("tags"))]
         item["method_tags"] = bank.tag_names(part.get("method_tags"))
+        if part.get("ai_marks"):
+            item["ai_marks"] = ai_marks.normalize(part["ai_marks"])
         item["subquestions"] = [clean(child) for child in part.get("subquestions") or []]
         if isinstance(part.get("analysis_suggestion"), dict):
             try:
@@ -1123,7 +1104,8 @@ def export_material(db, paper, upload_dir, output):
     questions = [clean(q) for q in raw]
     images = {name for q in questions for part in bank.walk_parts(q) for field in bank.IMAGE_FIELDS for name in part.get(field) or []}
     files = {field: paper[field] or None for field in ("exam_pdf", "answer_pdf")}
-    manifest = {"version": "1.0", "exam": _metadata(paper), "files": files, "questions": questions, "images": sorted(images)}
+    manifest = {"version": "1.0", "exam": dict(_metadata(paper), ai_marks=paper["own_ai_marks"]),
+                "files": files, "questions": questions, "images": sorted(images)}
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", bank._json(manifest))
         for name in {name for name in files.values() if name} | images:

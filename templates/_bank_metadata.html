@@ -1,0 +1,7 @@
+{% from "_ai_marks.html" import mark_badges %}
+{% macro completeness_badge(item) -%}
+{% if item.is_complete is defined %}<span class="bank-completeness {{ 'complete' if item.is_complete else 'incomplete' }}" title="{{ '答案、解析、知识点、方法论标签与难度均完整；父题所有子题完整' if item.is_complete else '缺失：' ~ (item.completeness_issues|join('、') or '待解构题目') }}">{{ '✅ 内容完整' if item.is_complete else '⚠️ 内容不完整' }}</span>{% endif %}
+{%- endmacro %}
+{% macro metadata_badges(item) -%}
+<span class="bank-metadata-badges">{{ completeness_badge(item) }}{{ mark_badges(item.ai_marks) }}</span>
+{%- endmacro %}

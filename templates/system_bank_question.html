@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_system_bank_question.html" import mother_card %}
+{% from "_ai_marks.html" import mark_picker %}
 {% block title %}{{ question.index_code }} - 系统题库{% endblock %}
 {% block body_class %}bank-workspace{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
@@ -9,7 +10,11 @@
 <div class="bank-heading"><h1>{{ question.index_code }} · 母题详情</h1><p class="muted">来源：{{ paper.subject }} / {{ paper.year }} / {{ paper.exam_type }} · <a href="{{ url_for('system_bank_paper', pid=paper.id, page=paper_page) }}">{{ paper.title }}</a></p></div>
 <div class="bank-question-layout">
   <div class="bank-question-main">
-    {{ mother_card(question, paper, can_edit=paper.workflow_status not in ['parse_queued','parsing','generation_queued','generating']) }}
+    {% if can_edit %}<div class="bank-complement-bar"><label class="bank-part-select"><input type="checkbox" data-bank-mark-select-all> 全选本题</label><span class="muted small" data-bank-mark-count>未选择</span>
+      {{ mark_picker(url_for('system_bank_question_ai_marks', qid=question.id), ai_vendors,
+         hidden={'version': paper.content_hash}, label='给选中项添加 AI 标记', form_id='bank-marks-form') }}
+      <span class="muted small">勾选母题或中间小问包含全部后代；只添加指定标记，不调用 AI。</span></div>{% endif %}
+    {{ mother_card(question, paper, can_edit=can_edit, selection_form='bank-marks-form' if can_edit else None) }}
   </div>
   <aside class="bank-related" aria-labelledby="related-title">
     <section class="card">
@@ -21,7 +26,7 @@
         <li>
           <a class="bank-related-link" href="{{ url_for('system_bank_question', qid=item.id) }}">
             <span class="bank-related-title">{{ item.index_code }} · 第 {{ item.question_no }} 题</span>
-            <span class="bank-related-stem">{{ item.stem or '（题干为图片或待补充）' }}</span>
+            <span class="bank-related-stem question-stem">{{ item.stem or '（题干为图片或待补充）' }}</span>
           </a>
           <div class="bank-meta">
             <span class="muted small">{{ item.subject }} · {{ item.year }} · {{ item.exam_type }}</span>
@@ -38,3 +43,4 @@
   </aside>
 </div>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='system_bank_marks.js') }}" defer></script>{% endblock %}

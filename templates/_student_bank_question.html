@@ -1,3 +1,4 @@
+{% from "_bank_metadata.html" import metadata_badges %}
 {% macro part_body(part, paper) %}
 {% if part.stem %}<div class="question-stem bank-text sb-stem">{{ part.stem }}</div>{% endif %}
 {% for image in part.stem_images %}{% set image_url = url_for('student_school_file', pid=paper.publication_id, filename=image) if paper.source == 'school' else url_for('student_bank_file', pid=paper.id, filename=image) %}<a href="{{ image_url }}" target="_blank" rel="noopener"><img class="bank-image" src="{{ image_url }}" alt="小问 {{ part.source_no }} 题干配图" loading="lazy"></a>{% endfor %}
@@ -22,7 +23,7 @@
   </label>
   {% endif %}
   <details class="sb-part {% if child.collected %}is-collected{% endif %}" data-part-key="{{ child.key }}" {% if child.review_open %}open{% endif %}>
-    <summary><span class="sb-part-title">小问 {{ child.source_no }}</span><span class="sb-part-state">{{ '已收录' if child.collected else '未收录 · 可展开' }}</span></summary>
+    <summary><span class="sb-part-title">小问 {{ child.source_no }}</span><span class="sb-part-state">{{ '已收录' if child.collected else '未收录 · 可展开' }}</span>{% if paper.source != 'school' %}{{ metadata_badges(child) }}{% endif %}</summary>
     <div class="sb-part-content">
       {{ part_body(child, paper) }}
       <a class="sb-feedback-link" href="{{ url_for('student_school_question',pid=question.publication_id,key=question.source_key,part=child.key) if question.source == 'school' else url_for('student_bank_question', qid=question.id, part=child.key) }}#feedback">试题 / 答案有问题？反馈</a>
@@ -48,6 +49,7 @@
       <summary class="bank-question-head">
         <div class="sb-card-title"><span class="sb-eyebrow">{{ '复习卡片' if reviewing else '校内考试真题' if question.source == 'school' else '系统题库' }}{{ ' · 母题' if question.data.subquestions else '' }}</span><h2>第 {{ question.question_no }} 题</h2></div>
         <div class="bank-question-actions"><span class="bank-index">{{ question.index_code }}</span>{% if question.review %}<span class="sb-status sb-status-{{ question.review.status }}" data-review-badge>{{ '待复习' if question.review.status == 'open' else '已复习' }}</span>{% endif %}</div>
+        {% if paper.source != 'school' %}{{ metadata_badges(question) }}{% endif %}
       </summary>
       <div class="sb-mother-content">
         <p class="sb-source">试卷出处：<a href="{{ paper.url or url_for('student_bank_paper', pid=paper.id) }}">{{ paper.title }}</a> · {{ paper.subject }} · {{ paper.year }} · {{ paper.exam_type }}{% if paper.course_name %} · {{ paper.course_name }}{% endif %}</p>

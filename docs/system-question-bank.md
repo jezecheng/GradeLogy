@@ -132,9 +132,18 @@ physics-batch.zip
 - 试卷按年份、新近导入排序并分页；母题按原卷顺序展示，每页 20 道。小问随母题展示，不另计索引数量。
 - 每道母题有永久 `SBQ-xxxxxx` 索引及签名详情地址；详情保留公共题干、全部小问、答案、解析和附图。
 - 母题标签汇集本题及小问标签，并在关系表保留标签来自哪个 `part_key`。母题有难度时直接采用；否则取已标注小问中的最高难度，并明确显示「最高小问难度」。全部未标注时为未知。
+- 相关题预览使用与正文相同的 LaTeX 渲染，包含公式的题干不在服务器按字符截断，渲染后也不把完整公式裁成三行。题库题干、母题/小问、答案与步骤统一使用 18px 高对比正文；相关题预览 16px，辅助分类与标记保持较小字号。
 - 兼容历史题目 JSON 中的标签文字与 `{tag/name, category}` 对象：教师/管理员浏览、编辑、导出，以及学生检索、错题本、相似题与助手共用文字标签视图。读取不改写数据库、版本或学生收录；无法使用的历史标签项忽略，新导入仍严格校验。完整性扫描只增补完整性字段，不改变题目标签格式。
 
 教师维护 UI 提供**试卷搜索**；学生「题库练习」另提供题干关键词与分类搜索。知识点 / 难度服务仍可供内部检索，当前学生筛选 UI 不包含多标签或难度区间。
+
+### 外层完整性与 AI 标记
+
+- 试卷卡片、母题行/卡片与小问标题直接显示「内容完整 / 内容不完整」及 AI 厂商、模型标记，不必展开答案。完整性实时按每个叶子题的答案、解析、知识点标签、方法论标签、难度五项计算；母题与试卷只有全部子题齐全才显示完整，不依赖先运行全量扫描。
+- AI 标记从小问逐级向母题、试卷取并集；同厂商同模型忽略大小写、空格、连字符差异，只展示一次。保留历史整卷/母题的直接标记。汇总覆盖整张试卷，不受当前分页影响；不把父级并集反复写回子题或数据库。
+- 已明确记录的 `generation_model` / `tagified_by` 也显示对应 AI 来源；「资料生成」与「答案核对」区分，生成标记不代表答案已核验，不从试卷说明猜测模型。
+- 教师/管理员在整卷页勾选母题或小问，或打开母题详情后勾选本题任意层级，选择「给选中项添加 AI 标记」中的厂商与模型即可批量添加。选母题/中间小问包含全部后代；重叠或重复选择不重复写入，未选兄弟题不变。每次明确选择 1～100 项，空选择不默认标记整卷。此操作不调用 AI、不计 AI 用量。
+- 批量标记有角色、CSRF、页面范围、版本与工作流忙碌校验，失败整批回滚，保留题目 key、SBQ 索引、标签分类及学生收录。移除整卷直接标记不会抹去子题的同模型标记；子题仍存在时父级继续显示其并集。
 
 ### 教师共享编辑
 
@@ -195,4 +204,4 @@ physics-batch.zip
 
 配置：`SYSTEM_BANK_MAX_UPLOAD_MB`（默认 100）、`SYSTEM_BANK_MAX_EXTRACT_MB`（默认 500）、`SYSTEM_BANK_MAX_BATCH_PAPERS`（默认 20），两份 Compose 均已传入；前置代理的上传上限须相应调整。第一阶段同步处理，不提供异步批次、大事务或全站恢复。详细配置见[配置参考](configuration.md)。
 
-实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`、`tests/test_bank_tag_compatibility.py`，完整测试入口见[测试指南](testing.md)。
+实现入口：`system_bank_routes.py`、`student_bank_routes.py`、`utilities/system_bank.py`、`utilities/student_bank.py`、`utilities/system_bank_workflow.py`、`db.py`、对应 Jinja 模板与页面静态资源。隔离回归见 `tests/test_system_bank.py`、`tests/test_student_bank.py`、`tests/test_system_bank_batch.py`、`tests/test_system_bank_workflow.py`、`tests/test_bank_tag_compatibility.py`、`tests/test_bank_metadata.py`、`tests/test_bank_readability.py`，完整测试入口见[测试指南](testing.md)。

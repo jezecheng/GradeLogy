@@ -1,4 +1,5 @@
 {% from "_ai_marks.html" import mark_badges %}
+{% from "_bank_metadata.html" import metadata_badges %}
 {# 在 AI 生成内容旁边贴信心徽章：绿 ≥90，黄 ≥70，红 <70；manual_metadata_fields 里的项跳过 #}
 {% macro conf_badge(part_or_data, key) -%}
 {% if part_or_data.get('ai_confidences') and key not in (part_or_data.get('manual_metadata_fields') or []) %}
@@ -11,19 +12,11 @@
 
 {% macro confidence_info(part, paper) %}
 {% set sim = part.get('stem_image_meta') or {} %}
-{% if paper.source_type == 'pdf' or part.get('stem_confidence') is not none or part.get('analysis_confidence') is not none or part.get('completeness_issues') is not none %}
+{% if paper.source_type == 'pdf' or part.get('stem_confidence') is not none or part.get('analysis_confidence') is not none %}
 <div class="bank-confidence">
   <span>文字识别：{% if part.get('stem_source') == 'manual' %}人工修订（不沿用旧 OCR 信心）{% elif part.get('stem_confidence') is not none %}{{ part.stem_confidence }}%{% else %}未知{% endif %}</span>
   <span>配图：{% if sim.get('status') == 'manual' %}人工附图{% elif sim.get('confidence') is not none %}{{ sim.confidence }}%{% elif part.get('needs_image') %}需核对/补图{% else %}无需配图{% endif %}</span>
   {% if part.analysis_status %}<span>AI 资料：{{ {'done':'已生成','needs_review':'待人工复核','reviewed':'人工已采用','failed':'生成失败','stale':'旧资料需重新生成'}.get(part.analysis_status, part.analysis_status) }} · 整体信心 {{ (part.get('analysis_confidence')|string ~ '%') if part.get('analysis_confidence') is not none else '未知' }}</span>{% endif %}
-  {% if part.get('completeness_issues') is not none %}
-  {%   set issues = part.completeness_issues %}
-  {%   if issues %}
-  <span class="bank-completeness incomplete" title="内容不完整：{{ issues|join('、') }}">⚠️ 内容不完整 · 缺 {{ issues|length }} 项（{{ issues|join('、') }}）</span>
-  {%   else %}
-  <span class="bank-completeness complete" title="答案/解析/知识点标签/方法论标签/难度 五项齐全">✅ 内容完整</span>
-  {%   endif %}
-  {% endif %}
 </div>
 {% if part.ai_confidences %}<div class="bank-confidence small">
 {% for key, label in [('answer','答案'),('solution','解析'),('difficulty','难度'),('tags','知识点'),('method','方法'),('scoring','评分规则')] %}
@@ -46,7 +39,7 @@
 {% endif %}</details>{% endif %}
 {% endmacro %}
 
-{% macro part_content(part, paper, level=0) %}
+{% macro part_content(part, paper, level=0, selection_form=None) %}
 <div class="bank-part">
   {{ confidence_info(part, paper) }}
   {% if part.stem %}<div class="question-stem bank-text">{{ part.stem }}</div>{% endif %}
@@ -85,19 +78,20 @@
   {% endif %}
   {% for child in part.subquestions %}
   <section class="bank-subquestion" aria-label="小问 {{ child.source_no }}">
-    <h3>小问 {{ child.source_no }}</h3>
-    {{ part_content(child, paper, level + 1) }}
+    <div class="bank-part-heading"><h3>{% if selection_form %}<label class="bank-part-select"><input type="checkbox" name="selected" value="part:{{ child.key }}" form="{{ selection_form }}" data-bank-mark-value="part:{{ child.key }}" aria-label="标记小问 {{ child.source_no }}（含子题）">{% endif %}小问 {{ child.source_no }}{% if selection_form %}</label>{% endif %}</h3>{{ metadata_badges(child) }}</div>
+    {{ part_content(child, paper, level + 1, selection_form) }}
   </section>
   {% endfor %}
 </div>
 {% endmacro %}
 
-{% macro mother_card(question, paper, can_edit=False) %}
+{% macro mother_card(question, paper, can_edit=False, selection_form=None) %}
 <article class="card bank-question" id="question-{{ question.id }}">
   <header class="bank-question-head">
-    <h2>第 {{ question.question_no }} 题</h2>
-    <div class="bank-question-actions">{{ mark_badges(question.ai_marks) }}<a class="bank-index" href="{{ url_for('system_bank_question', qid=question.id) }}" title="打开完整母题与稳定索引">{{ question.index_code }} ↗</a>{% if can_edit %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_question_edit', qid=question.id) }}">编辑母题</a>{% endif %}</div>
+    <h2>{% if selection_form %}<label class="bank-part-select"><input type="checkbox" name="selected" value="part:{{ question.data.key }}" form="{{ selection_form }}" data-bank-mark-value="part:{{ question.data.key }}" aria-label="标记整道母题（含全部小问）">{% endif %}第 {{ question.question_no }} 题{% if selection_form %}</label>{% endif %}</h2>
+    <div class="bank-question-actions"><a class="bank-index" href="{{ url_for('system_bank_question', qid=question.id) }}" title="打开完整母题与稳定索引">{{ question.index_code }} ↗</a>{% if can_edit %}<a class="bank-button bank-button-secondary" href="{{ url_for('system_bank_question_edit', qid=question.id) }}">编辑母题</a>{% endif %}</div>
   </header>
+  {{ metadata_badges(question) }}
   <div class="bank-meta">
     {% for tag in question.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
     <span class="muted small">
@@ -105,7 +99,7 @@
     </span>
     {% if question.data.subquestions %}<span class="muted small">含 {{ question.data.subquestions|length }} 个小问 · 共用一个母题索引</span>{% endif %}
   </div>
-  {{ part_content(question.data, paper) }}
+  {{ part_content(question.data, paper, selection_form=selection_form) }}
   {% if can_edit and paper.source_type == 'pdf' and question.data.analysis_status == 'needs_review' %}
   <form method="post" action="{{ url_for('system_bank_adopt', qid=question.id) }}" class="bank-edit-actions">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ paper.content_hash }}">

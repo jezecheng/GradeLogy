@@ -2,6 +2,7 @@
 {% from "_system_bank_question.html" import confidence_info, generation_details, conf_badge %}
 {% from "_system_bank_question_form.html" import question_form %}
 {% from "_ai_marks.html" import mark_icons, mark_badges, mark_picker %}
+{% from "_bank_metadata.html" import metadata_badges, completeness_badge %}
 {% block title %}{{ paper.title }} - 系统题库{% endblock %}
 {% block body_class %}bank-workspace exam-workspace{% endblock %}
 {% block extra_head %}
@@ -91,8 +92,10 @@
   · 导入于 {{ paper.created_at|localtime }}
 </p>
 <div class="ai-mark-row">
-  {{ mark_badges(paper.ai_marks, remove_url=url_for('system_bank_paper_ai_marks', pid=paper.id), hidden={'page': questions.page}) }}
-  {{ mark_picker(url_for('system_bank_paper_ai_marks', pid=paper.id), ai_vendors, hidden={'page': questions.page}) }}
+  {{ completeness_badge(paper) }}
+  {{ mark_badges(paper.own_ai_marks, remove_url=url_for('system_bank_paper_ai_marks', pid=paper.id) if can_edit else None, hidden={'page': questions.page, 'version': paper.content_hash}) }}
+  {{ mark_badges(paper.inherited_ai_marks) }}
+  {% if can_edit %}{{ mark_picker(url_for('system_bank_paper_ai_marks', pid=paper.id), ai_vendors, hidden={'page': questions.page, 'version': paper.content_hash}) }}{% endif %}
 </div>
 
 <section class="card">
@@ -146,6 +149,9 @@
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button type="submit" class="bank-button" {% if not can_edit %}disabled title="试卷正在处理中，请等待当前任务结束"{% else %}title="只填补空白字段：已有答案/解析/难度/标签保持不变；缺失答案会生成；同时补全标签"{% endif %}>🧩 补齐选中项缺失内容</button>
     </form>
+    {% if can_edit %}{{ mark_picker(url_for('system_bank_selected_ai_marks', pid=paper.id), ai_vendors,
+       hidden={'version': paper.content_hash, 'page': questions.page},
+       label='给选中项添加 AI 标记', form_id='bank-marks-form') }}<span class="muted small" data-bank-mark-count>未选择</span>{% endif %}
     <span class="muted small">默认不修改已有答案；只生成缺失的答案、解析、步骤、知识点/方法论标签与难度，并计入 AI 用量</span>
   </div>
   {% endif %}
@@ -170,11 +176,11 @@
       {% set is_open = open_editor is defined and open_editor == q.id %}
       {% set form_parts = edit_error_parts if is_open and edit_error_parts is defined else q.edit_parts %}
       <tr id="question-{{ q.id }}" class="scope-parent-row" data-question-key="{{ q.id }}">
-        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ q.id }}" form="complement-form" title="勾选整道母题（含全部小问）">{% endif %}</td>
+        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ q.id }}" form="complement-form" data-bank-mark-value="mother:{{ q.id }}" title="勾选整道母题（含全部小问）">{% endif %}</td>
         <td class="mono">
           <div class="question-no">{{ q.question_no }}</div>
           <a class="bank-index" href="{{ url_for('system_bank_question', qid=q.id) }}" title="打开完整母题与稳定索引">{{ q.index_code }} ↗</a>
-          {{ mark_icons(q.ai_marks) }}
+          {{ metadata_badges(q) }}
           {{ confidence_info(q.data, paper) }}
         </td>
         <td>
@@ -204,9 +210,10 @@
       </tr>
       {% for part in children %}
       <tr class="scope-child-row" data-parent-row="question-{{ q.id }}">
-        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ part.key }}" form="complement-form" title="只补齐这个小问">{% endif %}</td>
+        <td class="bank-select-cell">{% if complement_ready %}<input type="checkbox" name="selected" value="{{ part.key }}" form="complement-form" data-bank-mark-value="part:{{ part.key }}" title="勾选这个小问（若有子题则包含全部后代）">{% endif %}</td>
         <td class="mono muted">
           <div class="question-no">{{ part.source_no }}</div>
+          {{ metadata_badges(part) }}
           {{ confidence_info(part, paper) }}
         </td>
         <td></td>
@@ -240,6 +247,7 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='exam_workspace.js') }}" defer></script>
+<script src="{{ url_for('static', filename='system_bank_marks.js') }}" defer></script>
 {% if paper.source_type == 'pdf' %}<script src="{{ url_for('static', filename='system_bank_pipeline.js') }}"></script>{% endif %}
 <script>
 (function () {

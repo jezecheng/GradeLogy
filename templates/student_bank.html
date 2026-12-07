@@ -3,6 +3,7 @@
 {% block body_class %}bank-workspace student-bank{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='student_bank.css') }}">{% endblock %}
 {% block content %}
+{% from "_bank_metadata.html" import metadata_badges %}
 <div class="page-heading bank-heading"><div><span class="sb-eyebrow">自主练习 · 定向复习</span><h1>题库练习</h1><p class="muted">找到想巩固的考题，把整题或小问加入自己的错题本。</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook') }}">我的题库错题 · {{ counts.total }}</a></div>
 {% include "_student_bank_sources.html" %}
 <div class="sb-intro"><span class="sb-step-number">1</span><span>浏览试卷 / 搜索考题</span><span class="sb-step-arrow">→</span><span class="sb-step-number">2</span><span>勾选小问，自动关联母题</span><span class="sb-step-arrow">→</span><span class="sb-step-number">3</span><span>复习与相似题巩固</span></div>
@@ -17,6 +18,7 @@
     {% for item in result.rows %}<article class="card bank-paper">
       {% if mode == 'papers' %}<div class="bank-paper-head"><h3><a href="{{ url_for('student_bank_paper',pid=item.id) }}">{{ item.title }}</a></h3><span class="bank-paper-count">{{ item.question_count }} 道母题</span></div><div class="bank-meta"><span>{{ item.subject }}</span><span>{{ item.year }} 年</span><span>{{ item.exam_type }}</span></div>{% if item.description %}<p class="muted bank-description">{{ item.description|truncate(180) }}</p>{% endif %}<div class="bank-paper-foot"><span class="muted small">按小问收录 · 保留完整上下文</span><a href="{{ url_for('student_bank_paper',pid=item.id) }}">浏览考题 →</a></div>
       {% else %}<div class="bank-paper-head"><h3><a href="{{ url_for('student_bank_question',qid=item.id) }}">第 {{ item.question_no }} 题</a></h3><span class="bank-index">{{ item.index_code }}</span></div><p class="sb-source">试卷出处：{{ item.paper_title }} · {{ item.year }} · {{ item.exam_type }}</p><p class="question-stem sb-preview">{{ item.stem or (item.data.subquestions[0].stem if item.data.subquestions else '查看题干附图') }}</p><div class="bank-meta">{% for tag in item.tags %}<span class="chip">{{ tag }}</span>{% endfor %}</div><div class="bank-paper-foot"><span class="muted small">{{ item.subject }} · {{ '难度 ' ~ item.difficulty ~ ' / 5' if item.difficulty else '难度未标注' }}</span><a href="{{ url_for('student_bank_question',qid=item.id) }}">查看并加入错题本 →</a></div>{% endif %}
+      <div class="bank-paper-marks">{{ metadata_badges(item) }}</div>
     </article>{% else %}<div class="card bank-empty"><h2>{{ '暂时没有匹配内容' if stats.papers else '题库正在准备中' }}</h2><p class="muted">{{ '试试更换关键词或清除筛选。' if stats.papers else '老师和管理员收录试卷后，你就可以自主选题复习。' }}</p></div>{% endfor %}
     {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="题库分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}">← 上一页</a>{% endif %}<span>{{ result.page }} / {{ result.pages }}</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}">下一页 →</a>{% endif %}</nav>{% endif %}
   </section>

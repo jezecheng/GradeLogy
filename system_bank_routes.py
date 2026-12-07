@@ -514,28 +514,80 @@ def register(registry, deps):
     def system_bank_paper_ai_marks(pid):
         """整卷手动附加/移除 AI 校验标记；一个模型对应一个标记。"""
         db = get_db()
-        paper = bank.get_paper(db, pid)
-        if paper is None:
-            abort(404)
         page = request.form.get("page", type=int) or 1
-        if request.form.get("action") == "remove":
-            vendor = request.form.get("vendor", "")
-            model = request.form.get("model", "")
-            marks, removed = ai_marks.remove(paper.get("ai_marks"), vendor=vendor, model=model)
-            message = "已移除该 AI 校验标记" if removed else "该标记已不存在"
-        else:
-            vendor, model = ai_marks.split_selection(request.form.get("mark", ""))
-            if not ai_marks.is_catalog_model(vendor, model):
-                flash("请从下拉菜单选择受支持的 AI 厂商与模型")
-                return redirect(url_for("system_bank_paper", pid=pid, page=page))
-            marks, changed = ai_marks.add(paper.get("ai_marks"), vendor=vendor, model=model,
-                                          source="manual", by=g.user["username"])
-            message = "已添加 AI 校验标记" if changed else "该模型已标记过这份试卷"
-        db.execute("UPDATE system_bank_papers SET ai_marks=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                   (ai_marks.dump(marks), pid))
-        db.commit()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            bank._require_editor(db, g.user["id"])
+            paper = bank.get_paper(db, pid)
+            if paper is None:
+                abort(404)
+            if request.form.get("version"):
+                bank._check_edit_version(paper, request.form["version"])
+            if paper["workflow_status"] in workflow.BUSY:
+                raise bank.EditConflict("试卷正在处理，请等待任务结束后标记")
+            if request.form.get("action") == "remove":
+                marks, changed = ai_marks.remove(paper["own_ai_marks"], vendor=request.form.get("vendor", ""),
+                                                  model=request.form.get("model", ""))
+                message = "已移除整卷直接标记；子题仍有的同模型标记继续向上汇总" if changed else "整卷没有该直接标记；来自子题的标记请在子题维护"
+            else:
+                vendor, model = ai_marks.split_selection(request.form.get("mark", ""))
+                if not ai_marks.is_catalog_model(vendor, model):
+                    raise bank.PackageError("请从下拉菜单选择受支持的 AI 厂商与模型")
+                marks, changed = ai_marks.add(paper["own_ai_marks"], vendor=vendor, model=model, by=g.user["username"])
+                message = "已添加 AI 校验标记" if changed else "该模型已标记过这份试卷"
+            if changed:
+                version = bank.metadata_content_hash(db, dict(paper, own_ai_marks=marks))
+                db.execute("UPDATE system_bank_papers SET ai_marks=?,content_hash=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                           (ai_marks.dump(marks), version, pid))
+            db.commit()
+        except bank.EditConflict as exc:
+            db.rollback()
+            abort(409, description=str(exc))
+        except bank.PackageError as exc:
+            db.rollback()
+            abort(400, description=str(exc))
+        except BaseException:
+            db.rollback()
+            raise
         flash(message)
         return redirect(url_for("system_bank_paper", pid=pid, page=page))
+
+    def selected_ai_marks(pid, qid=None):
+        payload = request.get_json(silent=True) if request.is_json else request.form
+        if payload is None or not isinstance(payload, dict) and request.is_json:
+            abort(400, description="标记请求必须是对象")
+        selected = payload.get("selected", []) if request.is_json else payload.getlist("selected")
+        vendor, model = ai_marks.split_selection(payload.get("mark", ""))
+        try:
+            result = bank.add_selected_ai_marks(get_db(), pid, selected, vendor=vendor, model=model,
+                                                edited_by=g.user["id"], expected_version=payload.get("version", ""),
+                                                question_id=qid)
+        except LookupError:
+            abort(404)
+        except bank.EditConflict as exc:
+            abort(409, description=str(exc))
+        except bank.PackageError as exc:
+            abort(400, description=str(exc))
+        log.info("题库批量 AI 标记 user=%s paper=%s model=%s changed=%s", g.user["id"], pid, model, result["added_parts"])
+        if request.is_json:
+            return jsonify(ok=True, **result)
+        flash(f"已为选中范围添加 {model} 标记：{result['added_parts']} 个题目位置新增，重复标记未再次添加；父题与试卷自动去重汇总。不调用 AI。")
+        if qid is not None:
+            return redirect(url_for("system_bank_question", qid=qid))
+        return redirect(url_for("system_bank_paper", pid=pid, page=request.form.get("page", 1, type=int) or 1))
+
+    @registry.route("/system-bank/papers/<oid:pid>/questions/ai-marks", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_selected_ai_marks(pid):
+        return selected_ai_marks(pid)
+
+    @registry.route("/system-bank/questions/<oid:qid>/ai-marks", methods=["POST"])
+    @role_required("admin", "teacher")
+    def system_bank_question_ai_marks(qid):
+        question = bank.get_question(get_db(), qid)
+        if question is None:
+            abort(404)
+        return selected_ai_marks(question["paper_id"], qid)
 
     @registry.route("/system-bank/papers/<oid:pid>/edit", methods=["GET", "POST"])
     @role_required("admin", "teacher")
@@ -577,8 +629,10 @@ def register(registry, deps):
         question = bank.get_question(db, qid)
         if question is None:
             abort(404)
+        paper = bank.get_paper(db, question["paper_id"])
         return render_template("system_bank_question.html", question=question,
-                               paper=bank.get_paper(db, question["paper_id"]),
+                               paper=paper, can_edit=paper["workflow_status"] not in workflow.BUSY,
+                               ai_vendors=ai_marks.AI_VENDORS,
                                paper_page=(question["ordinal"] - 1) // 20 + 1,
                                related=bank.related_questions(db, question))
 

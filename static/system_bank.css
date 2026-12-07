@@ -158,8 +158,8 @@
 .bank-related-list > li:first-child { padding-top: 0; border-top: 0; }
 .bank-related-link { display: grid; gap: 4px; color: inherit; }
 .bank-related-link:hover .bank-related-title { color: #1456f0; }
-.bank-related-title { font-weight: 600; font-size: 14px; }
-.bank-related-stem { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: #45546b; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.bank-related-title { font-weight: 700; font-size: 16px; color: #243247; }
+.bank-related-stem { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: #243247; font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; }
 .bank-related .bank-meta { margin: 6px 0 0; }
 .bank-related-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .bank-related-reasons .chip { font-size: 11px; }
@@ -174,3 +174,23 @@
 .bank-complement-bar .bank-button { margin: 0; }
 .bank-scope-table .bank-select-cell { text-align: center; vertical-align: middle; }
 .bank-scope-table .bank-select-cell input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
+.bank-metadata-badges { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.bank-completeness { display: inline-flex; align-items: center; border: 1px solid; border-radius: 999px; padding: 3px 9px; font-size: 12px; white-space: nowrap; }
+.bank-completeness.complete { background: #ecfdf3; color: #067647; border-color: #abefc6; }
+.bank-completeness.incomplete { background: #fffaeb; color: #93370d; border-color: #fedf89; }
+.bank-part-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.bank-part-heading h3 { margin: 0; }
+.bank-part-select { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.bank-part-select input { width: 16px; height: 16px; }
+.bank-scope-table .bank-metadata-badges { display: flex; }
+.bank-scope-table .ai-mark-chip { white-space: normal; }
+
+/* 题干、答案和解题步骤优先于辅助元信息，母题与各层小问统一可读字号。 */
+.bank-workspace .question-stem { font-size: 18px; line-height: 1.85; font-weight: 500; color: #1f2937; }
+.bank-workspace .bank-question-head h2 { font-size: 22px; }
+.bank-workspace .bank-subquestion h3, .bank-scope-table .question-no { font-size: 17px; font-weight: 700; color: #243247; }
+.bank-workspace .bank-answer h4 { font-size: 16px; font-weight: 700; color: #243247; }
+.bank-workspace .bank-related-stem { font-size: 16px; font-weight: 500; border: 0; border-radius: 0; padding: 4px 0; margin: 4px 0; background: transparent; }
+.bank-related-stem:has(.katex) { display: block; -webkit-line-clamp: unset; overflow-x: auto; }
+.bank-related-stem.has-rendered-math { display: block; -webkit-line-clamp: unset; overflow-x: auto; }
+.bank-workspace .bank-edit-form textarea { font-size: 16px; line-height: 1.8; }

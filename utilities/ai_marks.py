@@ -72,7 +72,8 @@ _MODEL_HINTS = (
     ("meta", ("llama",)),
     ("mistral", ("mistral", "mixtral")),
 )
-SOURCE_LABELS = {"manual": "手动标记", "review": "答案核对", "grade": "作业批改"}
+SOURCE_LABELS = {"manual": "手动标记", "review": "答案核对", "grade": "作业批改",
+                 "generate": "资料生成（非答案核验）", "tagify": "知识点标签生成"}
 
 
 def _now():
@@ -155,6 +156,16 @@ def normalize(raw):
 
 def dump(marks):
     return json.dumps(marks, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def union(*groups):
+    """按厂商 + 模型取并集；先出现的标记保留来源、操作者与时间。"""
+    return normalize([mark for group in groups for mark in normalize(group)])
+
+
+def difference(marks, other):
+    keys = {(mark["vendor"], _mark_key(mark["model"])) for mark in normalize(other)}
+    return [mark for mark in normalize(marks) if (mark["vendor"], _mark_key(mark["model"])) not in keys]
 
 
 def add(marks, vendor="", model="", source="manual", by=""):

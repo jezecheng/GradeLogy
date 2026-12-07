@@ -341,7 +341,7 @@
 (function () {
   var SELECTORS = '.report-body,.lecture-summary-body,.tag-analysis-body,'
                 + '.knowledge-graph-analysis,.markdown-body,.question-comment,'
-                + '.question-stem,.review-item,.review-value,'
+                + '.question-stem,.bank-related-stem,.review-item,.review-value,'
                 + '.exam-solution-editable,.exam-answer-editable,'
                 + '.exam-method-editable,.exam-grading-suggestion,'
                 + '.solution-details,.scoring-points,'
@@ -363,6 +363,9 @@
         ],
         throwOnError: false
       });
+      if (typeof el.matches === 'function' && el.matches('.bank-related-stem')) {
+        el.classList.toggle('has-rendered-math', !!el.querySelector('.katex'));
+      }
       return true;
     } catch (e) { return false; }
   }

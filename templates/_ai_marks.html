@@ -1,6 +1,6 @@
 {# AI 厂商/模型校验标记的展示与整卷手动附加下拉。 #}
 {% macro _source_text(mark) -%}
-{{ {'manual': '手动标记', 'review': '答案核对', 'grade': '作业批改'}.get(mark.source, '标记') }}
+{{ {'manual': '手动标记', 'review': '答案核对', 'grade': '作业批改', 'generate': '资料生成（非答案核验）', 'tagify': '知识点标签生成'}.get(mark.source, '标记') }}
 {%- endmacro %}
 
 {% macro _logo(mark, alt='') -%}
@@ -32,10 +32,10 @@
 {% endmacro %}
 
 {# 整卷手动附加：下拉菜单按厂商分组列出主流模型。 #}
-{% macro mark_picker(action, vendors, hidden=None, label='+ AI 校验标记') %}
+{% macro mark_picker(action, vendors, hidden=None, label='+ AI 校验标记', form_id=None) %}
 <details class="ai-mark-picker">
   <summary class="ai-mark-trigger">{{ label }}</summary>
-  <form method="post" action="{{ action }}" class="ai-mark-menu">
+  <form method="post" action="{{ action }}" class="ai-mark-menu"{% if form_id %} id="{{ form_id }}" data-bank-mark-form{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="add">
     {% for name, value in (hidden or {}).items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
