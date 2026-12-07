@@ -5,7 +5,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="bank-breadcrumb"><a href="{{ url_for('student_bank') }}">题库练习</a><span> / </span><span>{{ paper.title }}</span></nav>
-<div class="bank-heading"><div><h1>{{ paper.title }}</h1><p class="muted">{{ paper.subject }} · {{ paper.year }} 年 · {{ paper.exam_type }} · {{ paper.question_count }} 道母题</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook') }}">查看我的错题本</a></div>
+<div class="bank-heading"><div><h1>{{ subject_icon(paper.subject) }} {{ paper.title }}</h1><p class="muted">{{ paper.subject }} · {{ paper.year }} 年 · {{ paper.exam_type }} · {{ paper.question_count }} 道母题</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook') }}">查看我的错题本</a></div>
 {% include "_student_bank_sources.html" %}
 <div class="sb-context-note">左侧勾选框用于收录，点击题目标题展开或折叠。勾选任一小问会自动关联母题；未收录小问默认折叠，可随时展开查看。</div>
 {% if paper.exam_pdf %}<p class="bank-file-links"><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_file',pid=paper.id,filename=paper.exam_pdf) }}" data-pdf-toggle data-pdf-src="{{ url_for('student_bank_file',pid=paper.id,filename=paper.exam_pdf) }}" data-pdf-title="{{ paper.title }}">预览原始试卷</a></p>{% endif %}

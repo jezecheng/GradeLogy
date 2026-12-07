@@ -57,7 +57,7 @@ from utilities import student_bank as student_bank_service
 from grading_service import GradingQueue, latest_operation, tag_scope_signature
 from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            _now_text, build_model_rows, fetch_available_models,
-                           fetch_tokenhub_prices, parse_tokenhub_prices,
+                           fetch_tokenhub_prices, model_entry_for_url, parse_tokenhub_prices,
                            start_model_sync, tokenhub_suitable_model_ids)
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
 from utilities import ai_marks
@@ -1655,6 +1655,9 @@ def exam_workspace_generate(eid):
 def exam_workspace_transfer(eid):
     """把草稿作为考试包导入到普通课程。"""
     exam, _course = _workspace_exam(eid)
+    if not (exam["exam_pdf"] or "").strip():
+        flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再传输到课程。")
+        return redirect(url_for("exam_detail", eid=eid))
     course_id = request.form.get("course_id", type=int)
     if not course_id:
         flash("请选择目标课程")
@@ -1678,6 +1681,9 @@ def exam_workspace_transfer(eid):
         flash(error)
         return redirect(url_for("exam_detail", eid=eid))
     db.commit()
+    db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='transfer' WHERE id=?",
+               (eid,))
+    db.commit()
     flash("已传输到课程")
     return redirect(url_for("exam_detail", eid=new_id))
 
@@ -1687,6 +1693,9 @@ def exam_workspace_transfer(eid):
 def exam_workspace_publish_bank(eid):
     """把草稿发布到系统题库；发布时补充学科、年份与考试类型。"""
     exam, _course = _workspace_exam(eid)
+    if not (exam["exam_pdf"] or "").strip():
+        flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再发布到系统题库。")
+        return redirect(url_for("exam_detail", eid=eid))
     subject = request.form.get("subject", "").strip()
     year = request.form.get("year", "").strip()
     exam_type = request.form.get("exam_type", "").strip()
@@ -1712,6 +1721,10 @@ def exam_workspace_publish_bank(eid):
         flash(f"发布到系统题库失败：{exc}")
         return redirect(url_for("exam_detail", eid=eid))
     item = result.items[0] if result.items else None
+    if item and item.status in ("imported", "duplicate"):
+        db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='publish' "
+                   "WHERE id=?", (eid,))
+        db.commit()
     if item and item.status == "duplicate":
         flash("该考试包已存在于系统题库（内容重复），未重复导入")
     elif item and item.status == "imported":
@@ -3908,12 +3921,71 @@ def _exam_source_current(database, operation, eid, exam_name, answer_name):
                 and (latest is None or latest["id"] == operation["id"]))
 
 
+def _aggregate_question_ai_marks(nodes):
+    """把子问的 AI 标记汇总到母题，并返回整份试卷的标记并集。"""
+    if not isinstance(nodes, list):
+        return []
+    collected = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        subs = node.get("subquestions") or []
+        if subs:
+            child = _aggregate_question_ai_marks(subs)
+            merged = ai_marks.union(node.get("ai_marks"), child)
+            if merged:
+                node["ai_marks"] = merged
+            collected.extend(merged)
+        else:
+            collected.extend(ai_marks.normalize(node.get("ai_marks")))
+    return ai_marks.union(collected)
+
+
+def _tag_scope_items(questions, model):
+    """解构后给每个批改项打上所用模型的 AI 标记。"""
+    mark = ai_marks.make_mark(model=model, source="generate")
+    if not mark:
+        return
+    for node in questions or []:
+        if not isinstance(node, dict):
+            continue
+        subs = node.get("subquestions") or []
+        if subs:
+            _tag_scope_items(subs, model)
+        else:
+            node["ai_marks"] = ai_marks.union(node.get("ai_marks"), [mark])
+
+
+def _append_exam_ai_notice(database, eid, api_url, model):
+    """解构成功后幂等追加 AI 生成声明，不覆盖教师手写简介。"""
+    model = str(model or "").strip()
+    if not model:
+        return
+    row = database.execute("SELECT description FROM exams WHERE id=?", (eid,)).fetchone()
+    if not row:
+        return
+    desc = (row["description"] or "").strip()
+    if "请谨慎对待" in desc:
+        return
+    vendor = "第三方云服务商"
+    try:
+        entry = model_entry_for_url(api_url)
+        if entry and entry.get("name"):
+            vendor = entry["name"]
+    except Exception:
+        pass
+    notice = f"本试卷由{vendor}的{model}生成，可能存在识别或推理错误，请谨慎对待。"
+    new_desc = f"{desc}\n\n{notice}" if desc else notice
+    database.execute("UPDATE exams SET description=? WHERE id=?", (new_desc, eid))
+    database.commit()
+
+
 def _exam_update_scope(database, operation, eid, exam_name, answer_name, updater, selected=None):
     """Optimistic image/answer merge: retry a fresh read, never overwrite teacher edits."""
     for _ in range(3):
         if not _exam_source_current(database, operation, eid, exam_name, answer_name):
             return False, None, None
-        row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
+        row = database.execute("SELECT scope_candidates,ai_marks FROM exams WHERE id=?", (eid,)).fetchone()
         before = row["scope_candidates"] or ""
         try:
             current = json.loads(before or "[]")
@@ -3922,12 +3994,16 @@ def _exam_update_scope(database, operation, eid, exam_name, answer_name, updater
         if not isinstance(current, list):
             return False, None, None
         updated, info = updater(current)
+        aggregated = _aggregate_question_ai_marks(updated)
+        marks_json = row["ai_marks"] or "[]"
+        if aggregated:
+            marks_json = ai_marks.dump(ai_marks.union(marks_json, aggregated))
         cursor = database.execute(
-            "UPDATE exams SET scope_candidates=?,scope_selected=COALESCE(?,scope_selected) "
+            "UPDATE exams SET scope_candidates=?,scope_selected=COALESCE(?,scope_selected),ai_marks=? "
             "WHERE id=? AND COALESCE(scope_candidates,'')=? AND COALESCE(exam_pdf,'')=? "
             "AND COALESCE(answer_pdf,'')=?",
             (json.dumps(updated, ensure_ascii=False), json.dumps(selected) if selected is not None else None,
-             eid, before, exam_name, answer_name))
+             marks_json, eid, before, exam_name, answer_name))
         database.commit()
         if cursor.rowcount:
             return True, updated, info
@@ -4085,6 +4161,13 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                     
                     def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
                         status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
+                        if status in ("done", "needs_review"):
+                            mark = ai_marks.make_mark(model=model, source="generate")
+                            if mark:
+                                target = question_index(current).get(k)
+                                if target:
+                                    node = target[0]
+                                    node["ai_marks"] = ai_marks.union(node.get("ai_marks"), [mark])
                         return current, status
                     
                     saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
@@ -4243,11 +4326,13 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         _finish_ai_operation(operation, "failed", error[:200])
         return
     all_keys = [item["key"] for item in _scope_items(questions)]
+    _tag_scope_items(questions, model)
     saved, questions, _ = _exam_update_scope(database, operation, eid, exam_pdf_name, answer_pdf_name,
                                             lambda current: (questions, None), selected=all_keys)
     if not saved:
         _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
         return
+    _append_exam_ai_notice(database, eid, api_url, model)
     tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项；文字已可查看，继续并行提取答案与配图")
 
     # 保存 source_no_map（小分表题号 → scope key 映射），用于后续小分表导入
@@ -4505,11 +4590,13 @@ def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answ
         return
 
     all_keys = [item["key"] for item in _scope_items(questions)]
+    _tag_scope_items(questions, model)
     saved, questions, _ = _exam_update_scope(database, operation, eid, "", "",
                                              lambda current: (questions, None), selected=all_keys)
     if not saved:
         _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
         return
+    _append_exam_ai_notice(database, eid, api_url, model)
     tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项")
     try:
         _sn_map = build_source_no_map(questions)
@@ -13101,6 +13188,9 @@ def create_app(config_overrides=None):
     app.jinja_env.filters["file_list"] = file_list
     app.jinja_env.filters["bank_parts"] = lambda question: list(student_bank_service.bank.walk_parts(question))
     app.jinja_env.filters["markdown_safe"] = _md_safe
+    from utilities.subject_icons import icon_for as _subject_icon
+    app.jinja_env.filters["subject_icon"] = _subject_icon
+    app.jinja_env.globals["subject_icon"] = _subject_icon
     app.jinja_env.globals["accuracy"] = accuracy_text
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.globals["ai_operation_label"] = AI_OPERATION_LABEL.get

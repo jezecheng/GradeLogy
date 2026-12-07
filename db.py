@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS exams(
   full_score REAL DEFAULT 100,
   ai_marks TEXT NOT NULL DEFAULT '[]',
   student_self_select INTEGER NOT NULL DEFAULT 0,
+  pushed_at TEXT NOT NULL DEFAULT '',
+  pushed_kind TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS exam_scores(
   exam_id INTEGER NOT NULL REFERENCES exams(id),
@@ -1190,6 +1192,11 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 历史字段：保留列以兼容旧库；学生可见的题目快照已不再依赖该开关。
     if "student_self_select" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN student_self_select INTEGER NOT NULL DEFAULT 0")
+    # 工作台草稿是否已推送：传输到课程或发布到系统题库后归入「已推送」。
+    if "pushed_at" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN pushed_at TEXT NOT NULL DEFAULT ''")
+    if "pushed_kind" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN pushed_kind TEXT NOT NULL DEFAULT ''")
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(

@@ -82,7 +82,7 @@
 </nav>
 
 <div class="exam-header">
-  <h1>{{ paper.title }}</h1>
+  <h1>{{ subject_icon(paper.subject) }} {{ paper.title }}</h1>
   {% if paper.question_count and can_edit %}<a class="btn secondary small" href="{{ url_for('system_bank_paper_edit', pid=paper.id) }}">✏️ 编辑试卷信息</a>{% endif %}
 </div>
 <p class="muted">

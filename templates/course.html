@@ -21,7 +21,7 @@
   <a class="back-button" href="{{ url_for('courses') }}">← 返回课程列表</a>
 </nav>
 <div class="card-head">
-  <h1>{{ course.name }}</h1>
+  <h1>{{ subject_icon(course.subject) }} {{ course.name }}</h1>
   {% if can_edit_course %}
   <button type="button" class="small" data-dialog-open="course-edit-dialog">编辑课程</button>
   {% endif %}
@@ -304,7 +304,7 @@
     <tr><th>考试</th><th>日期</th><th>满分</th><th>已录分数</th><th></th></tr>
     {% for e in exams %}
     <tr>
-      <td><a href="{{ url_for('exam_detail', eid=e.id) }}">{{ e.title }}</a>
+      <td><a href="{{ url_for('exam_detail', eid=e.id) }}">{{ subject_icon(course.subject) }} {{ e.title }}</a>
         {% if e.ai_marks|ai_marks %}<span class="ai-marks exam-table-marks">{{ mark_icons(e.ai_marks|ai_marks) }}</span>{% endif %}</td>
       <td class="muted">{{ e.exam_date or '—' }}</td>
       <td>{{ '%g'|format(e.full_score|float) }}</td>

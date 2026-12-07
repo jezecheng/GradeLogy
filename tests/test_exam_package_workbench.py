@@ -33,6 +33,19 @@ def make_question():
             "tags": ["力学"], "method_tags": ["受力分析"], "subquestions": []}
 
 
+def attach_pdf(application, eid, cid, content=b"%PDF-1.4\n%minimal test pdf\n"):
+    rel = f"course_{cid}/exams/exam_{eid}/paper.pdf"
+    abs_path = os.path.join(storage_dir(application), *rel.split("/"))
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    with open(abs_path, "wb") as fh:
+        fh.write(content)
+    with application.app_context():
+        db = a.get_db()
+        db.execute("UPDATE exams SET exam_pdf=? WHERE id=?", (rel, eid))
+        db.commit()
+    return rel
+
+
 def create_workspace_exam(application, title="工作台草稿", questions=None):
     with application.app_context():
         db = a.get_db()
@@ -155,14 +168,47 @@ def test_docx_scope_runner_parses_and_triggers_auto_analysis(teaching_app):
         assert row["parse_status"] == "done"
         saved = json.loads(row["scope_candidates"])
         assert saved[0]["answer"] == "A"
+        # 解构得到的批改项与整卷都应带上所用模型的 AI 标记，并生成简介声明。
+        assert saved[0].get("ai_marks")
+        assert json.loads(row["ai_marks"])
+        assert "请谨慎对待" in (row["description"] or "")
         assert captured["kwargs"]["auto_answer"] is True
         status = db.execute("SELECT status FROM ai_operations WHERE id=?",
                             (op["id"],)).fetchone()[0]
         assert status == "success"
 
 
+def test_transfer_and_publish_keep_source_pdf(teaching_app, client_for):
+    eid, cid = create_workspace_exam(teaching_app, "带PDF草稿", [make_question()])
+    attach_pdf(teaching_app, eid, cid)
+
+    client = client_for(2)
+    resp = client.post(f"/exam-workspace/{eid}/transfer",
+                       data={"_csrf": "regression-token", "course_id": "10"})
+    assert resp.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        copied = db.execute(
+            "SELECT * FROM exams WHERE course_id=10 AND title='带PDF草稿'").fetchone()
+        assert copied and copied["exam_pdf"]
+        assert os.path.isfile(os.path.join(storage_dir(teaching_app),
+                                           *copied["exam_pdf"].split("/")))
+
+    resp = client.post(f"/exam-workspace/{eid}/publish-bank", data={
+        "_csrf": "regression-token", "subject": "物理", "year": "2026", "exam_type": "月考"})
+    assert resp.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        paper = db.execute("SELECT * FROM system_bank_papers").fetchone()
+        assert paper and paper["exam_pdf"]
+        path = os.path.join(storage_dir(teaching_app), "system_bank",
+                            paper["storage_key"], paper["exam_pdf"])
+        assert os.path.isfile(path)
+
+
 def test_workspace_transfer_and_publish(teaching_app, client_for):
-    eid, _ = create_workspace_exam(teaching_app, "可分发草稿", [make_question()])
+    eid, cid = create_workspace_exam(teaching_app, "可分发草稿", [make_question()])
+    attach_pdf(teaching_app, eid, cid)
     client = client_for(2)
 
     resp = client.post(f"/exam-workspace/{eid}/transfer",
@@ -173,6 +219,8 @@ def test_workspace_transfer_and_publish(teaching_app, client_for):
         copied = db.execute(
             "SELECT * FROM exams WHERE course_id=10 AND title='可分发草稿'").fetchone()
         assert copied is not None and copied["id"] != eid, resp.get_data(as_text=True)[:2000]
+        draft = db.execute("SELECT pushed_at,pushed_kind FROM exams WHERE id=?", (eid,)).fetchone()
+        assert draft["pushed_at"] and draft["pushed_kind"] == "transfer"
 
     resp = client.post(f"/exam-workspace/{eid}/publish-bank", data={
         "_csrf": "regression-token", "subject": "物理",
@@ -181,6 +229,66 @@ def test_workspace_transfer_and_publish(teaching_app, client_for):
     with teaching_app.app_context():
         db = a.get_db()
         assert db.execute("SELECT COUNT(*) FROM system_bank_papers").fetchone()[0] == 1
+        draft = db.execute("SELECT pushed_kind FROM exams WHERE id=?", (eid,)).fetchone()
+        assert draft["pushed_kind"] == "publish"
+
+    # 已推送的草稿归入可折叠分组，但不再出现在未推送列表里。
+    html = client.get("/exam-workspace").get_data(as_text=True)
+    assert "已推送（1）" in html and 'data-fold="workspace-pushed"' in html
+
+
+def test_push_requires_exam_pdf(teaching_app, client_for):
+    eid, _cid = create_workspace_exam(teaching_app, "仅DOCX草稿", [make_question()])
+    client = client_for(2)
+
+    resp = client.post(f"/exam-workspace/{eid}/transfer",
+                       data={"_csrf": "regression-token", "course_id": "10"})
+    assert resp.status_code == 302
+    resp = client.post(f"/exam-workspace/{eid}/publish-bank", data={
+        "_csrf": "regression-token", "subject": "物理", "year": "2026", "exam_type": "月考"})
+    assert resp.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute(
+            "SELECT COUNT(*) FROM exams WHERE course_id=10 AND title='仅DOCX草稿'").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM system_bank_papers").fetchone()[0] == 0
+        draft = db.execute("SELECT pushed_at FROM exams WHERE id=?", (eid,)).fetchone()
+        assert not draft["pushed_at"]
+
+
+def test_append_exam_ai_notice_is_idempotent(teaching_app):
+    eid, _ = create_workspace_exam(teaching_app, "简介追加草稿")
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE exams SET description='教师手写简介' WHERE id=?", (eid,))
+        db.commit()
+        a._append_exam_ai_notice(db, eid, "http://ai.test", "model-x")
+        a._append_exam_ai_notice(db, eid, "http://ai.test", "model-x")
+        desc = db.execute("SELECT description FROM exams WHERE id=?", (eid,)).fetchone()[0]
+    assert desc.startswith("教师手写简介")
+    assert desc.count("请谨慎对待") == 1
+    assert "第三方云服务商的model-x生成" in desc
+
+
+def test_scope_marks_aggregate_to_mother_and_exam():
+    questions = [{"key": "q1", "subquestions": [
+        {"key": "q1.1", "ai_marks": [{"vendor": "openai", "model": "GPT-5"}]},
+        {"key": "q1.2", "ai_marks": [{"vendor": "google", "model": "Gemini 3 Pro"}]},
+    ]}]
+    a._tag_scope_items(questions, "GPT-5")
+    marks = a._aggregate_question_ai_marks(questions)
+    vendors = {mark["vendor"] for mark in marks}
+    assert {"openai", "google"} <= vendors
+    assert {mark["vendor"] for mark in questions[0]["ai_marks"]} == vendors
+    assert a.ai_marks.normalize(questions[0]["ai_marks"])
+
+
+def test_subject_icons_distinguish_subjects():
+    from utilities.subject_icons import icon_for
+    assert icon_for("物理") != icon_for("数学")
+    assert icon_for("初中物理") == icon_for("物理")
+    assert icon_for("道德与法治") == icon_for("道法")
+    assert icon_for("") == "📚"
 
 
 def test_readiness_auto_answer_allows_missing_answer():

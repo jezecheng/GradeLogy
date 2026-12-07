@@ -181,7 +181,7 @@
   {% endif %}
 </nav>
 <div class="exam-header">
-  <h1>{{ exam.title }}</h1>
+  <h1>{{ subject_icon(workspace_subject if workspace else course.subject) }} {{ exam.title }}</h1>
   <button type="button" class="btn small ghost" data-dialog-open="exam-edit-dialog" title="编辑考试信息">✏️ 编辑</button>
   <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small">📦 资料包 / AI 履历</a>
 </div>
@@ -193,8 +193,8 @@
       <button type="submit" {% if not candidates %}disabled{% endif %}
               title="为未补全的题目生成答案、解析、难度、知识点与方法论">🤖 AI 生成/补全全部</button>
     </form>
-    <button type="button" data-ui-dialog="workspace-transfer-dialog" {% if not candidates %}disabled{% endif %}>📚 传输到课程</button>
-    <button type="button" data-ui-dialog="workspace-publish-dialog" {% if not candidates %}disabled{% endif %}>🏛️ 发布到系统题库</button>
+    <button type="button" data-ui-dialog="workspace-transfer-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>📚 传输到课程</button>
+    <button type="button" data-ui-dialog="workspace-publish-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>🏛️ 发布到系统题库</button>
     {% if candidates %}
     <a class="btn secondary" href="{{ url_for('exam_package_export', eid=exam.id) }}">📦 导出 ZIP</a>
     {% else %}
@@ -202,7 +202,8 @@
     {% endif %}
     <a class="btn ghost" href="{{ url_for('exam_workspace_page') }}">← 返回草稿箱</a>
   </div>
-  {% if not candidates %}<p class="muted small">先上传试卷并完成题目识别，才能生成、传输、发布或导出。</p>{% endif %}
+  {% if not candidates %}<p class="muted small">先上传试卷并完成题目识别，才能生成、传输、发布或导出。</p>
+  {% elif not exam.exam_pdf %}<p class="muted small">当前草稿只有 DOCX 或缺少试卷 PDF；请先在上方上传试卷 PDF，才能传输到课程或发布到系统题库。</p>{% endif %}
 </div>
 {% endif %}
 <p class="muted">
@@ -1058,10 +1059,10 @@
       <input name="year" value="{{ exam.exam_date[:4] if exam.exam_date else '' }}" placeholder="如 2026" required>
     </label>
     <label>考试类型 <span class="required">*</span>
-      <select name="exam_type" required>
-        <option value="">-- 请选择 --</option>
-        {% for t in bank_exam_types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
-      </select>
+      <input name="exam_type" list="bank-exam-types" placeholder="如：月考、期中考试，也可手动填写" required>
+      <datalist id="bank-exam-types">
+        {% for t in bank_exam_types %}<option value="{{ t }}"></option>{% endfor %}
+      </datalist>
     </label>
     <div class="modal-actions">
       <button type="button" class="ghost" data-ui-close>取消</button>

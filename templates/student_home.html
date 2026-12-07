@@ -84,7 +84,7 @@
 {% for group in course_groups %}
 <details class="course-frame" {% if loop.first %}open{% endif %}>
   <summary class="course-frame-head">
-    <span class="course-frame-title">{{ group.course.name }}</span>
+    <span class="course-frame-title">{{ subject_icon(group.course.subject) }} {{ group.course.name }}</span>
     {% if group.pending %}
     <span class="tag tag-未提交">{{ group.pending }} 份作业未提交</span>
     {% else %}

@@ -86,6 +86,7 @@ def list_drafts(db, teacher_id, upload_dir=""):
     rows = db.execute(
         "SELECT e.id,e.title,e.description,e.exam_date,e.full_score,e.parse_status,"
         "e.parse_error,e.scope_candidates,e.exam_pdf,e.answer_pdf,e.created_at,"
+        "e.pushed_at,e.pushed_kind,"
         "c.id AS course_id,c.subject AS subject "
         "FROM exams e JOIN courses c ON c.id=e.course_id "
         "WHERE c.workspace_owner_id=? ORDER BY e.id DESC", (teacher_id,)).fetchall()
@@ -101,6 +102,7 @@ def list_drafts(db, teacher_id, upload_dir=""):
         item["question_count"] = question_count(questions)
         item["has_questions"] = bool(questions)
         item["status"] = draft_status(item)
+        item["pushed"] = bool((item.get("pushed_at") or "").strip())
         drafts.append(item)
     return drafts
 
