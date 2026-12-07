@@ -35,7 +35,13 @@
 
 开发/测试/配置文档不进入角色操作助手检索；用户功能与已知限制应同步写进正式角色手册，而不是只放在审计报告里。
 
-部署说明必须与 Docker Compose、`wsgi:app`、数据目录、权限环境变量和实际 Actions workflow 保持一致。外部 MCP 说明必须与 `mcp_server.py` 的 stdio 传输、Flask `/mcp` HTTP 端点、固定教师/管理员身份、工具（含题库答案核对写工具）及数据范围、可选 Bearer Token 一致。
+部署说明必须与 Docker Compose、`wsgi:app`、数据目录、权限环境变量和实际 Actions workflow 保持一致。外部接口分两类：
+
+- **MCP stdio**：`mcp_server.py`，固定 `GRADELOGY_USER`（兼容旧名 `GRADELOGY_TEACHER`），教师/管理员身份，题库含答案核对写工具（`review_bank_answer` 可改写题库答案）。
+- **MCP HTTP `/mcp`**：默认关闭（返回 404），需显式 `MCP_HTTP_ENABLED=1` 才启用；启用后默认无鉴权，可设 `MCP_BEARER_TOKEN` 强制 Bearer。身份取 `MCP_USER`/`GRADELOGY_USER`，未配置回退首个启用管理员。
+- **普通 HTTP 接口**：`/api/exam-drafts`、`/api/exam-drafts/<id>`、`/api/exam-drafts/<id>/updates`、`/api/exam-drafts/<id>/enrich`、`/api/ai-operations/<id>`，供外部系统读写考试包草稿和触发异步补全；支持 base64 图片出入；`GRADELOGY_API_TOKEN` 鉴权，未设置时无鉴权。
+
+草稿读写工具（`list_exam_drafts`、`get_exam_draft`、`update_exam_draft`）通过 `surface=chat` 默认过滤对网页数字助手不可见、不可调用，仅 MCP/HTTP 外部客户端可用。部署前须明确这些接口的暴露边界和鉴权配置。
 
 ## 历史记录和方案
 

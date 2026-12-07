@@ -178,6 +178,8 @@ AI Key 相当于密码，不要截图分享或提交到 GitHub。局域网 HTTP 
 
 当前多个老师使用全局教学范围，保持 `.env` 的 `TEMPORARY_GLOBAL_TEACHER_ACCESS=1`（默认）。学生仍只访问本人学习记录和所选课程学生资料。旧配置如果为 `0`，改为 `1` 并重启；只有未来改为教师课程隔离时再设 `0`。教师账号与 MCP 客户端都应可信。
 
+外部接口安全：MCP HTTP `/mcp` 默认关闭（返回 404），需显式 `MCP_HTTP_ENABLED=1` 才启用；启用后建议同时设置 `MCP_BEARER_TOKEN` 强制 Bearer 鉴权。考试包草稿 HTTP 接口 `/api/exam-drafts/*` 建议设置 `GRADELOGY_API_TOKEN` 鉴权；两者都未设置时无鉴权，仅限可信网络中使用。
+
 HTML/MD 与学生逐题归属已有统一保护；教师全局不是学生全局。自定义 `AUTO_GRADE`、上传大小等还须加入 Compose environment，不能只写 `.env`。小分表库已加入依赖，答卷 AI 质量先用小样本核查，见[配置参考](configuration.md)。
 
 ## 八、备份：最重要的一步

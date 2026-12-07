@@ -215,9 +215,11 @@ DATA_DIR=/srv/gradelogy/data python app.py
 
 助手是**只读**的：只做查询和讲解步骤，删除、恢复等写操作仍需在对应页面完成；也不会输出密码或 API Key。学生和老师各自也有助手（学习助手 / 教学助手），都只能看到本人有权查看的数据。
 
-> **当前教师全局策略**：保持 `TEMPORARY_GLOBAL_TEACHER_ACCESS=1`（默认），老师页面/助手/MCP 可访问全平台教学内容；学生本人/选课范围过滤不受此开关影响。只有未来改为教师课程隔离才设 `0`。MCP 固定绑定 `GRADELOGY_TEACHER`，因此客户端也获得该教师的全局范围，须可信。
+> **当前教师全局策略**：保持 `TEMPORARY_GLOBAL_TEACHER_ACCESS=1`（默认），老师页面/助手/MCP/HTTP 接口可访问全平台教学内容；学生本人/选课范围过滤不受此开关影响。只有未来改为教师课程隔离才设 `0`。MCP stdio 固定绑定 `GRADELOGY_USER`，因此客户端也获得该教师的全局范围，须可信。HTTP 接口 `/mcp` 默认关闭（`MCP_HTTP_ENABLED=1` 才启用），草稿 HTTP 接口 `/api/exam-drafts/*` 用 `GRADELOGY_API_TOKEN` 鉴权，未设置时无鉴权，部署时应在可信网络中使用。
 
 MCP 启动目前只核对账号存在和角色，不核验 active/密码，也不持续检查启停。网页停用教师不等于撤销已运行的外部 MCP 身份，回收账号时须同时停止对应服务并撤销客户端访问。
+
+考试包草稿的三个读写工具（`list_exam_drafts`、`get_exam_draft`、`update_exam_draft`）通过 `surface` 隔离机制对网页数字助手不可见、不可调用，仅 MCP/HTTP 外部客户端可用；写回支持按题目 key 增删字段和 base64 图片出入。
 
 ## 日志与排查
 

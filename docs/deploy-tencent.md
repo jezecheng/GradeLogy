@@ -148,6 +148,8 @@ sudo chown -R 1000:1000 data
 
 当前教学策略为教师全局，应保持 `TEMPORARY_GLOBAL_TEACHER_ACCESS=1`；学生本人/选课范围过滤仍然有效。只有未来决定隔离教师课程时才设 `0`。已有 `.env` 若曾按旧文档设为 `0`，需要改为 `1` 并重启才采用当前策略；不要把教师权限交给不可信账号或 MCP 客户端。
 
+外部接口安全：MCP HTTP `/mcp` 默认关闭（返回 404），需显式 `MCP_HTTP_ENABLED=1` 才启用；启用后建议同时设置 `MCP_BEARER_TOKEN` 强制 Bearer 鉴权，未设置时任何能访问端口的人都能读取教学数据。考试包草稿 HTTP 接口 `/api/exam-drafts/*` 建议设置 `GRADELOGY_API_TOKEN` 鉴权；两者都未设置时无鉴权，仅限可信网络中使用。
+
 Compose `.env` 只为 `environment:` 列出的变量插值；自动批阅/备份、上传门槛等并未全部传入，不能只写 `.env` 就假定生效。自定义参数用覆盖文件或修改 environment，见[配置参考](configuration.md)。
 
 ## 5. 首次构建与启动
