@@ -203,19 +203,21 @@ def input_signature(question, parent=None, storage_dir=None):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def readiness(question, parent=None, storage_dir=None):
+def readiness(question, parent=None, storage_dir=None, auto_answer=False):
     """检查题目是否就绪进入分析流水线。
 
     规则：
-    1. 题干和答案文字必须存在（不可跳过）。
-    2. 信心值必须有效且 ≥ threshold()，可被 inputs_confirmed 豁免。
+    1. 题干必须存在；答案文字默认必须存在，auto_answer=True 时允许由 AI 生成。
+    2. 信心值必须有效且 ≥ threshold()，可被 inputs_confirmed 豁免；
+       auto_answer=True 且答案缺失时跳过答案信心检查。
     3. 所有引用的配图文件必须真实存在且路径安全（不可跳过）。
     4. 若题目标记 needs_image=True，母题信心也需满足条件（可被 inputs_confirmed 豁免）。
     """
     # 1. 基本文字存在性（不可跳过）
     if not str(question.get("stem") or "").strip():
         return False, "题干文字缺失"
-    if not str(question.get("answer") or "").strip():
+    has_answer = bool(str(question.get("answer") or "").strip())
+    if not has_answer and not auto_answer:
         return False, "标准答案文字缺失"
 
     manual_ok = bool(question.get("inputs_confirmed"))
@@ -226,9 +228,10 @@ def readiness(question, parent=None, storage_dir=None):
         stem_conf = confidence(question.get("stem_confidence"))
         if stem_conf is None or stem_conf < limit:
             return False, f"题干识别信心 {stem_conf}% < {limit}%"
-        answer_conf = confidence(question.get("answer_confidence"))
-        if answer_conf is None or answer_conf < limit:
-            return False, f"答案识别信心 {answer_conf}% < {limit}%"
+        if has_answer and not auto_answer:
+            answer_conf = confidence(question.get("answer_confidence"))
+            if answer_conf is None or answer_conf < limit:
+                return False, f"答案识别信心 {answer_conf}% < {limit}%"
 
     # 3. 配图文件路径安全 + 实际存在（不可跳过）
     if storage_dir:
@@ -286,13 +289,13 @@ def needs_review(question, parent=None):
     return len(reasons) > 0, reasons
 
 
-def pending_questions(questions, storage_dir, force_keys=()):
+def pending_questions(questions, storage_dir, force_keys=(), auto_answer=False):
     ready, waiting = [], {}
     forced = set(force_keys)
     for key, (question, parent) in question_index(questions).items():
         if question.get("subquestions"):
             continue
-        ok, reason = readiness(question, parent, storage_dir)
+        ok, reason = readiness(question, parent, storage_dir, auto_answer=auto_answer)
         if not ok:
             waiting[key] = reason
             continue
@@ -311,7 +314,7 @@ def _tags(value, limit):
 
 
 def analyze_question(key, question, parent, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False):
-    ok, reason = readiness(question, parent, storage_dir)
+    ok, reason = readiness(question, parent, storage_dir, auto_answer=auto_answer)
     if not ok:
         return None, reason
     data = {"key": key, "subject": subject, "source_no": question.get("source_no") or question.get("no"),
@@ -665,6 +668,8 @@ def apply_analysis(questions, key, reference, signature, result, error, storage_
         # auto_answer 模式下 scope 里没 answer，把 AI 独立推导的 verified_answer 写回
         if not question.get("answer") and result["answer_review"].get("verified_answer"):
             question["answer"] = result["answer_review"]["verified_answer"].strip()
+            # 答案已变化，更新输入签名，避免下一轮把它当成新输入重复分析。
+            question["analysis_input_signature"] = input_signature(question, parent, storage_dir)
     # 判断是否需要人工复核
     needs_review = result["confidence"] < threshold() or not result["answer_consistent"]
     # 答案存疑时也需要复核

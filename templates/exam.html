@@ -172,15 +172,39 @@
   </div>
 {% endmacro %}
 <nav class="back-navigation" aria-label="返回导航">
+  {% if workspace %}
+  <a class="back-button" href="{{ url_for('exam_workspace_page') }}">← 返回考试包工作台</a>
+  {% else %}
   <a class="back-button" href="{{ url_for('course_detail', cid=course.id) }}">← 返回 {{ course.name }}</a>
+  {% endif %}
 </nav>
 <div class="exam-header">
   <h1>{{ exam.title }}</h1>
   <button type="button" class="btn small ghost" data-dialog-open="exam-edit-dialog" title="编辑考试信息">✏️ 编辑</button>
   <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small">📦 资料包 / AI 履历</a>
 </div>
+{% if workspace %}
+<div class="card workspace-action-bar">
+  <div class="workspace-action-buttons">
+    <form method="post" action="{{ url_for('exam_workspace_generate', eid=exam.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" {% if not candidates %}disabled{% endif %}
+              title="为未补全的题目生成答案、解析、难度、知识点与方法论">🤖 AI 生成/补全全部</button>
+    </form>
+    <button type="button" data-ui-dialog="workspace-transfer-dialog" {% if not candidates %}disabled{% endif %}>📚 传输到课程</button>
+    <button type="button" data-ui-dialog="workspace-publish-dialog" {% if not candidates %}disabled{% endif %}>🏛️ 发布到系统题库</button>
+    {% if candidates %}
+    <a class="btn secondary" href="{{ url_for('exam_package_export', eid=exam.id) }}">📦 导出 ZIP</a>
+    {% else %}
+    <button type="button" class="btn secondary" disabled>📦 导出 ZIP</button>
+    {% endif %}
+    <a class="btn ghost" href="{{ url_for('exam_workspace_page') }}">← 返回草稿箱</a>
+  </div>
+  {% if not candidates %}<p class="muted small">先上传试卷并完成题目识别，才能生成、传输、发布或导出。</p>{% endif %}
+</div>
+{% endif %}
 <p class="muted">
-  {{ course.name }}
+  {% if workspace %}{{ workspace_subject }}{% else %}{{ course.name }}{% endif %}
   {% if exam.exam_date %} · {{ exam.exam_date }}{% endif %}
   · 满分 {{ '%g'|format(exam.full_score|float) }}
   {% if exam.description %} · {{ exam.description }}{% endif %}
@@ -191,6 +215,11 @@
 </div>
 
 {# ---------- 试卷/答案 PDF 上传区（独立于作业） ---------- #}
+{% set upload_accept = 'application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document' if workspace else 'application/pdf' %}
+{% set has_docx = has_docx|default(false) %}
+{% set has_answer_docx = has_answer_docx|default(false) %}
+{% set has_source = exam.exam_pdf or exam.answer_pdf or has_docx or has_answer_docx %}
+{% set has_paper = exam.exam_pdf or has_docx %}
 <div class="card">
   <div class="card-head">
     <h2>试卷与答案</h2>
@@ -199,7 +228,7 @@
   </div>
 
   {# 已上传附件显示 #}
-  {% if exam.exam_pdf or exam.answer_pdf %}
+  {% if has_source %}
   <div class="exam-attachments">
     <h3 class="small muted">📎 已上传附件</h3>
     <div class="attachment-list">
@@ -208,12 +237,16 @@
          data-exam-preview="exam" aria-controls="exam-preview" aria-expanded="false">
         📄 试卷 PDF
       </a>
+      {% elif has_docx %}
+      <span class="attachment-link">📄 试卷 DOCX（仅文字解析）</span>
       {% endif %}
       {% if exam.answer_pdf %}
       <a href="{{ url_for('uploaded_file', filename=exam.answer_pdf) }}" target="_blank" rel="noopener" class="attachment-link"
          data-exam-preview="answer" aria-controls="exam-preview" aria-expanded="false">
         📄 答案 PDF
       </a>
+      {% elif has_answer_docx %}
+      <span class="attachment-link">📄 答案 DOCX（仅文字解析）</span>
       {% endif %}
     </div>
     <p class="muted small exam-attachment-hint">点击附件可在本页预览、滚动翻页；宽屏在右侧显示。题目识别后，点击对应题干或答案的「动态截图」可框选并直接附加。</p>
@@ -248,12 +281,12 @@
   {% endif %}
 
   {# 答案可选，一体 PDF 也只占用 exam_pdf；有试卷即具备上传资料，不记忆展开状态。 #}
-  <details id="exam-upload-panel" class="exam-upload-details" {% if not exam.exam_pdf %}open{% endif %}>
+  <details id="exam-upload-panel" class="exam-upload-details" {% if not has_paper %}open{% endif %}>
     <summary>
-      <strong>{{ '重新上传' if exam.exam_pdf else '上传资料' }}</strong>
-      {% if exam.exam_pdf %}<span class="exam-reupload-summary-note small">会覆盖对应资料并重置题目清单</span>{% endif %}
+      <strong>{{ '重新上传' if has_paper else '上传资料' }}</strong>
+      {% if has_paper %}<span class="exam-reupload-summary-note small">会覆盖对应资料并重置题目清单</span>{% endif %}
     </summary>
-    {% if exam.exam_pdf or exam.answer_pdf %}
+    {% if has_source %}
     <div class="exam-reupload-warning" role="note">
       <strong>注意：重新上传会覆盖对应资料，并重新识别题目。</strong>
       <p>新选文件会替换对应的试卷或答案；切换为一体上传会取消单独答案附件的关联。重新识别会重置题目清单中的人工编辑、确认状态和附加图片关联。</p>
@@ -261,7 +294,7 @@
     </div>
     {% endif %}
   <form id="exam-upload-form" method="post" action="{{ url_for('exam_upload', eid=exam.id) }}"
-        enctype="multipart/form-data" data-exam-upload data-existing-materials="{{ '1' if exam.exam_pdf or exam.answer_pdf else '0' }}">
+        enctype="multipart/form-data" data-exam-upload data-existing-materials="{{ '1' if has_source else '0' }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
     {# 三种上传模式 tab —— 默认分开 #}
@@ -280,19 +313,23 @@
       </label>
     </div>
 
+    {% if workspace %}
+    <p class="muted small">DOCX 仅解析文字，题目配图请在识别完成后手动上传或粘贴截图。</p>
+    {% endif %}
+
     {# 分开模式：试卷 PDF + 答案 PDF（可选） #}
     <div class="upload-fields" id="mode-split" data-mode-fields="split">
       <div class="upload-field">
-        <label>试卷 PDF <span class="required">*</span> <small class="muted">含完整题干，用于 scope 识别</small></label>
-        <input type="file" name="exam_pdf" accept="application/pdf"
+        <label>试卷 {% if workspace %}PDF / DOCX{% else %}PDF{% endif %} <span class="required">*</span> <small class="muted">含完整题干，用于 scope 识别</small></label>
+        <input type="file" name="exam_pdf" accept="{{ upload_accept }}"
                data-required="{{ '0' if exam.exam_pdf else '1' }}" {% if not exam.exam_pdf %}required{% endif %}>
         {% if exam.exam_pdf %}
         <small class="muted">当前已上传：{{ exam.exam_pdf }}</small>
         {% endif %}
       </div>
       <div class="upload-field">
-        <label>答案 PDF <small class="muted">可选，单独的教师版答案页</small></label>
-        <input type="file" name="answer_pdf" accept="application/pdf">
+        <label>答案 {% if workspace %}PDF / DOCX{% else %}PDF{% endif %} <small class="muted">可选，单独的教师版答案页</small></label>
+        <input type="file" name="answer_pdf" accept="{{ upload_accept }}">
         {% if exam.answer_pdf %}
         <small class="muted">当前已上传：{{ exam.answer_pdf }}</small>
         {% endif %}
@@ -302,10 +339,10 @@
     {# 一体模式：一份 PDF #}
     <div class="upload-fields hidden" id="mode-combined" data-mode-fields="combined">
       <div class="upload-field">
-        <label>一体 PDF <span class="required">*</span>
+        <label>一体 {% if workspace %}PDF / DOCX{% else %}PDF{% endif %} <span class="required">*</span>
           <small class="muted">同时包含试卷题干和答案；AI 会自动跳过答案区，只提取题干</small>
         </label>
-        <input type="file" name="combined_pdf" accept="application/pdf"
+        <input type="file" name="combined_pdf" accept="{{ upload_accept }}"
                data-required="{{ '0' if exam.exam_pdf else '1' }}" disabled>
         {% if exam.exam_pdf %}
         <small class="muted">当前已上传（一体模式下就是这份 PDF）：{{ exam.exam_pdf }}</small>
@@ -316,10 +353,10 @@
     {# 单试卷 AI 生成答案：只传试卷，AI 自动出答案 #}
     <div class="upload-fields hidden" id="mode-auto_answer" data-mode-fields="auto_answer">
       <div class="upload-field">
-        <label>试卷 PDF <span class="required">*</span>
+        <label>试卷 {% if workspace %}PDF / DOCX{% else %}PDF{% endif %} <span class="required">*</span>
           <small class="muted">纯试卷题干，无标准答案。AI 解析完 scope 后自动生成每题的答案、解析、评分规则、知识点标签</small>
         </label>
-        <input type="file" name="exam_pdf" accept="application/pdf"
+        <input type="file" name="exam_pdf" accept="{{ upload_accept }}"
                data-required="{{ '0' if exam.exam_pdf else '1' }}" disabled>
         {% if exam.exam_pdf %}
         <small class="muted">当前已上传：{{ exam.exam_pdf }}</small>
@@ -518,6 +555,7 @@
 {% endif %}
 
 {# ---------- 批量导入小分表（新增） ---------- #}
+{% if not workspace %}
 <div class="card" id="scorecard-section">
   <h2>📥 批量导入小分表</h2>
   <p class="muted small">上传 Excel/CSV 小分表（含姓名、准考证号、题号 1,2,3...N 的逐题分），系统自动匹配学生账号、入班，并为每位学生写入逐题小分和生成错题本（分数低于满分的知识点记为薄弱点）。</p>
@@ -864,7 +902,10 @@
 })();
 </script>
 
+{% endif %}
+
 {# ---------- 成绩录入（原有功能） ---------- #}
+{% if not workspace %}
 <div class="card">
   <h2>成绩录入（{{ rows|length }} 名学生）</h2>
   {% if rows %}
@@ -955,6 +996,61 @@
     <button type="button" id="grade-confirm-btn">开始批改</button>
   </div>
 </dialog>
+{% endif %}
+
+{% if workspace %}
+{# ---------- 工作台：传输到课程 ---------- #}
+<dialog id="workspace-transfer-dialog" class="modal">
+  <h2>传输到课程</h2>
+  <p class="muted small">会把当前考试包复制到所选课程，草稿保留可继续编辑。</p>
+  {% if normal_courses %}
+  <form method="post" action="{{ url_for('exam_workspace_transfer', eid=exam.id) }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>目标课程
+      <select name="course_id" required>
+        <option value="">-- 请选择课程 --</option>
+        {% for c in normal_courses %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-ui-close>取消</button>
+      <button type="submit">传输</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted small">还没有普通课程，请先在「我的课程」中新建课程。</p>
+  <div class="modal-actions"><button type="button" data-ui-close>关闭</button></div>
+  {% endif %}
+</dialog>
+
+{# ---------- 工作台：发布到系统题库 ---------- #}
+<dialog id="workspace-publish-dialog" class="modal">
+  <h2>发布到系统题库</h2>
+  <p class="muted small">请补充题库信息，发布后将复制一份到系统题库。</p>
+  <form method="post" action="{{ url_for('exam_workspace_publish_bank', eid=exam.id) }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>标题<input value="{{ exam.title }}" readonly></label>
+    <label>学科 <span class="required">*</span>
+      <select name="subject" required>
+        {% for s in bank_subjects %}<option value="{{ s }}" {% if s == workspace_subject %}selected{% endif %}>{{ s }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>年份 <span class="required">*</span>
+      <input name="year" value="{{ exam.exam_date[:4] if exam.exam_date else '' }}" placeholder="如 2026" required>
+    </label>
+    <label>考试类型 <span class="required">*</span>
+      <select name="exam_type" required>
+        <option value="">-- 请选择 --</option>
+        {% for t in bank_exam_types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+      </select>
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-ui-close>取消</button>
+      <button type="submit">发布</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 
 {% include "_exam_preview.html" %}
 <script src="{{ url_for('static', filename='exam_workspace.js') }}" defer></script>

@@ -91,6 +91,35 @@ EXAM_SCOPE_COMBINED_PROMPT = (
 )
 
 
+EXAM_SCOPE_TEXT_PROMPT = (
+    "你是阅卷助理。输入是从考试试卷 DOCX 中提取的纯文字（可能含表格内容，按段落顺序排列）。\n"
+    "请只依据这些文字识别题目结构，不要编造缺失内容。\n"
+    "请只输出 JSON，不要输出解释或代码块标记：\n"
+    '{"questions":[{"no":"原卷大题号","hint":"这题考查什么（不超过 20 字）",'
+    '"stem":"母题题干（不含各小问正文）","stem_confidence":95,"needs_image":false,"subquestions":['
+    '{"no":"原卷小问题号","hint":"小问考查什么（不超过 20 字）",'
+    '"stem":"该小问题干","stem_confidence":95,"needs_image":false}]}]}\n'
+    "规则：\n"
+    "1. 按试卷的大题顺序列出题目；模型须区分母题公共题干和每个独立小问。\n"
+    "2. 没有小问的大题留空 subquestions，整道题作为一个独立批改项。\n"
+    "3. 有小问的大题把每问单独放在 subquestions 中，不能把多个小问合并；母题本身不作为额外批改项。\n"
+    "4. no 仅用于保留原卷题号作识别参考，系统会重新连续编号；看不清的原题号不要编造。\n"
+    "5. stem 逐字保留原文：母题 stem 含公共条件、数据、选项；小问 stem 只含本问内容。"
+    "不要改写、不要给解答、不要写「略」或省略号。\n"
+    "6. 如果文字中同时包含题干和答案区，只提取题干文字，答案/解答/解析一律跳过。"
+    "遇到「答案：」「解答：」「解析：」「参考答案」等标识后，停止把后续内容当作题干；"
+    "选择题的 A/B/C/D 选项属于题干，保留。\n"
+    "7. 化学式、离子式、数学式用轻量 LaTeX，用一对 $ 包裹，"
+    "例如 $F=ma$、$P=UI$、$\\rho=\\frac{m}{V}$、$\\mathrm{CO_3^{2-}}$；纯文字不要加 $。\n"
+    "8. 每个 stem 控制在 600 字以内；超长时压缩重复描述，但条件、数据及各小问正文不得省略。\n"
+    "9. 每个母题和小问都返回 stem_confidence（0-100 整数），只评估文字、公式、题号及条件提取的完整准确程度。"
+    "needs_image 表示该母题/小问是否依赖真实的图形、照片或图表；DOCX 无法提供页面图时仍要正确标记，供教师补图。\n"
+    "10. 题号连续性校验：同一大题的小问编号应连续；发现明显断号时不要自行补题。"
+)
+
+TEXT_CHUNK_CHARS = 12000
+
+
 def _as_num(val, default=0.0):
     """安全转浮点数。"""
     try:
@@ -181,6 +210,82 @@ def _detect_image_need(stem, parent_stem=""):
     return False, ""
 
 
+def normalise_scope_items(raw):
+    """把 AI 返回的题目 JSON 标准化为系统 scope 结构。
+
+    PDF 与 DOCX 两条链路共用；只接受列表，非字典条目会被忽略。
+    """
+    out = []
+    for q in raw or []:
+        if not isinstance(q, dict):
+            continue
+        parent_index = len(out) + 1
+        parent_key = f"q{len(out)}"
+        source_no = str(q.get("no", "")).strip()
+        parent_stem = str(q.get("stem", "")).strip()[:MAX_STEM_CHARS]
+        raw_parts = q.get("subquestions") or []
+        subs = []
+        if isinstance(raw_parts, list):
+            for part in raw_parts:
+                if not isinstance(part, dict):
+                    continue
+                part_stem = str(part.get("stem", "")).strip()[:MAX_STEM_CHARS]
+                needs_img, img_type = _detect_image_need(part_stem, parent_stem)
+                subs.append({
+                    "key": f"{parent_key}.{len(subs) + 1}",
+                    "no": f"{parent_index}.{len(subs) + 1}",
+                    "source_no": str(part.get("no", "")).strip(),
+                    "parent_key": parent_key,
+                    "parent_no": str(parent_index),
+                    "hint": str(part.get("hint", "")).strip(),
+                    "stem": part_stem,
+                    "stem_confidence": confidence(part.get("stem_confidence")) if
+                                       len(str(part.get("stem") or "")) <= MAX_STEM_CHARS else None,
+                    "needs_image": needs_img or part.get("needs_image") is True,
+                    "image_type": img_type,
+                })
+        # 对于无小问的母题也检测图片需求
+        needs_img, img_type = _detect_image_need(parent_stem)
+        out.append({
+            "key": parent_key,
+            "no": str(parent_index),
+            "source_no": source_no,
+            "max": _as_num(q.get("max"), 0.0),
+            "hint": str(q.get("hint", "")).strip(),
+            "stem": parent_stem,
+            "stem_confidence": confidence(q.get("stem_confidence")) if
+                               len(str(q.get("stem") or "")) <= MAX_STEM_CHARS else None,
+            "subquestions": subs,
+            "needs_image": needs_img or q.get("needs_image") is True,
+            "image_type": img_type,
+        })
+
+    # 题号连续性校验：检查 source_no 是否有跳号或断裂，发出警告
+    source_numbers = []
+    for parent in out:
+        for sq in parent.get("subquestions") or []:
+            sn = str(sq.get("source_no") or "")
+            match = re.search(r"(\d+)", sn)
+            if match:
+                source_numbers.append((int(match.group(1)), parent["key"], sq["key"]))
+        else:
+            sn = str(parent.get("source_no") or "")
+            match = re.search(r"(\d+)", sn)
+            if match:
+                source_numbers.append((int(match.group(1)), parent["key"], parent["key"]))
+    if source_numbers:
+        source_numbers.sort(key=lambda x: x[0])
+        gaps = []
+        for i in range(1, len(source_numbers)):
+            expected = source_numbers[i - 1][0] + 1
+            actual = source_numbers[i][0]
+            if actual > expected:
+                gaps.append(f"{expected}-{actual - 1}")
+        if gaps:
+            log.warning("题号连续性校验：检测到可能漏题，缺失题号 %s", ", ".join(gaps))
+    return out
+
+
 def exam_scope_parse(exam_pdf, api_url, api_key, model,
                      answer_pdf=None, mode="split",
                      max_tokens=32768, pages=None, usage_hook=None):
@@ -244,81 +349,134 @@ def exam_scope_parse(exam_pdf, api_url, api_key, model,
         return None, "AI 没有识别出题目清单，请重试；也可先确认试卷 PDF 是否清晰。"
 
     # 6. 标准化 scope 项（复用作业 analyzer 的扁平结构）
-    out = []
-    for q in raw:
-        if not isinstance(q, dict):
-            continue
-        parent_index = len(out) + 1
-        parent_key = f"q{len(out)}"
-        source_no = str(q.get("no", "")).strip()
-        parent_stem = str(q.get("stem", "")).strip()[:MAX_STEM_CHARS]
-        raw_parts = q.get("subquestions") or []
-        subs = []
-        if isinstance(raw_parts, list):
-            for part_index, part in enumerate(raw_parts, 1):
-                if not isinstance(part, dict):
-                    continue
-                part_stem = str(part.get("stem", "")).strip()[:MAX_STEM_CHARS]
-                needs_img, img_type = _detect_image_need(part_stem, parent_stem)
-                subs.append({
-                    "key": f"{parent_key}.{len(subs) + 1}",
-                    "no": f"{parent_index}.{len(subs) + 1}",
-                    "source_no": str(part.get("no", "")).strip(),
-                    "parent_key": parent_key,
-                    "parent_no": str(parent_index),
-                    "hint": str(part.get("hint", "")).strip(),
-                    "stem": part_stem,
-                    "stem_confidence": confidence(part.get("stem_confidence")) if
-                                       len(str(part.get("stem") or "")) <= MAX_STEM_CHARS else None,
-                    "needs_image": needs_img or part.get("needs_image") is True,
-                    "image_type": img_type,
-                })
-        # 对于无小问的母题也检测图片需求
-        needs_img, img_type = _detect_image_need(parent_stem)
-        out.append({
-            "key": parent_key,
-            "no": str(parent_index),
-            "source_no": source_no,
-            "max": _as_num(q.get("max"), 0.0),
-            "hint": str(q.get("hint", "")).strip(),
-            "stem": parent_stem,
-            "stem_confidence": confidence(q.get("stem_confidence")) if
-                               len(str(q.get("stem") or "")) <= MAX_STEM_CHARS else None,
-            "subquestions": subs,
-            "needs_image": needs_img or q.get("needs_image") is True,
-            "image_type": img_type,
-        })
-
+    out = normalise_scope_items(raw)
     if not out:
         return None, "AI 没有识别出题目"
-
-    # 题号连续性校验：检查 source_no 是否有跳号或断裂，发出警告
-    source_numbers = []
-    for parent in out:
-        for sq in parent.get("subquestions") or []:
-            sn = str(sq.get("source_no") or "")
-            # 尝试提取 source_no 中的数字
-            match = re.search(r"(\d+)", sn)
-            if match:
-                source_numbers.append((int(match.group(1)), parent["key"], sq["key"]))
-        else:
-            # 没有 subquestions 的母题也检查
-            sn = str(parent.get("source_no") or "")
-            match = re.search(r"(\d+)", sn)
-            if match:
-                source_numbers.append((int(match.group(1)), parent["key"], parent["key"]))
-    if source_numbers:
-        source_numbers.sort(key=lambda x: x[0])
-        gaps = []
-        for i in range(1, len(source_numbers)):
-            expected = source_numbers[i - 1][0] + 1
-            actual = source_numbers[i][0]
-            if actual > expected:
-                gaps.append(f"{expected}-{actual - 1}")
-        if gaps:
-            log.warning("题号连续性校验：检测到可能漏题，缺失题号 %s", ", ".join(gaps))
-
     return out, ""
+
+
+def _text_chunks(text, limit=TEXT_CHUNK_CHARS):
+    """按空行分段并打包成不超过 limit 字符的文本块。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    chunks, buffer, size = [], [], 0
+    for paragraph in paragraphs:
+        while len(paragraph) > limit:
+            head, paragraph = paragraph[:limit], paragraph[limit:]
+            if buffer:
+                chunks.append("\n\n".join(buffer))
+                buffer, size = [], 0
+            chunks.append(head)
+        if buffer and size + len(paragraph) + 2 > limit:
+            chunks.append("\n\n".join(buffer))
+            buffer, size = [], 0
+        buffer.append(paragraph)
+        size += len(paragraph) + 2
+    if buffer:
+        chunks.append("\n\n".join(buffer))
+    return chunks
+
+
+def _merge_scope_chunks(collected, items):
+    """按 source_no 合并分段识别结果，重复题保留文字更完整的版本。"""
+    parent_index = {}
+    for pos, item in enumerate(collected):
+        source_no = str(item.get("source_no") or "").strip()
+        if source_no and source_no not in parent_index:
+            parent_index[source_no] = pos
+    for item in items or []:
+        source_no = str(item.get("source_no") or "").strip()
+        pos = parent_index.get(source_no) if source_no else None
+        if pos is None:
+            if source_no:
+                parent_index[source_no] = len(collected)
+            collected.append(item)
+            continue
+        base = collected[pos]
+        if len(item.get("stem") or "") > len(base.get("stem") or ""):
+            base["stem"] = item["stem"]
+            base["stem_confidence"] = item.get("stem_confidence")
+        if not base.get("hint") and item.get("hint"):
+            base["hint"] = item["hint"]
+        if item.get("needs_image"):
+            base["needs_image"] = True
+        subs = base.setdefault("subquestions", [])
+        sub_index = {str(s.get("source_no") or "").strip(): i
+                     for i, s in enumerate(subs) if str(s.get("source_no") or "").strip()}
+        for sub in item.get("subquestions") or []:
+            sub_no = str(sub.get("source_no") or "").strip()
+            sub_pos = sub_index.get(sub_no) if sub_no else None
+            if sub_pos is None:
+                if sub_no:
+                    sub_index[sub_no] = len(subs)
+                subs.append(sub)
+                continue
+            existing = subs[sub_pos]
+            if len(sub.get("stem") or "") > len(existing.get("stem") or ""):
+                existing["stem"] = sub["stem"]
+                existing["stem_confidence"] = sub.get("stem_confidence")
+            if not existing.get("hint") and sub.get("hint"):
+                existing["hint"] = sub["hint"]
+            if sub.get("needs_image"):
+                existing["needs_image"] = True
+    return collected
+
+
+def _rekey_scope(questions):
+    """合并后重新生成连续 key/no，保证小问与母题编号一致。"""
+    for parent_index, parent in enumerate(questions, 1):
+        parent_key = f"q{parent_index - 1}"
+        parent["key"] = parent_key
+        parent["no"] = str(parent_index)
+        parent.pop("parent_key", None)
+        parent.pop("parent_no", None)
+        subs = parent.get("subquestions") or []
+        for sub_index, sub in enumerate(subs, 1):
+            sub["key"] = f"{parent_key}.{sub_index}"
+            sub["no"] = f"{parent_index}.{sub_index}"
+            sub["parent_key"] = parent_key
+            sub["parent_no"] = str(parent_index)
+    return questions
+
+
+def exam_scope_parse_text(text, api_url, api_key, model, mode="split",
+                          max_tokens=32768, usage_hook=None):
+    """从 DOCX 提取的纯文字识别题目结构，返回 (questions, error)。
+
+    长文档按 TEXT_CHUNK_CHARS 分段调用，再按 source_no 合并去重。
+    """
+    chunks = _text_chunks(text)
+    if not chunks:
+        return None, "DOCX 中没有可解析的文字"
+
+    prompt = EXAM_SCOPE_TEXT_PROMPT
+    collected = []
+    for index, chunk in enumerate(chunks, 1):
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "text", "text": f"试卷文字，第 {index}/{len(chunks)} 段："},
+            {"type": "text", "text": chunk},
+        ]
+        reply, finish, err = llm.chat(api_url, api_key, model, content,
+                                      max_tokens=max_tokens, timeout=120, retries=1,
+                                      usage_hook=usage_hook,
+                                      stage=f"exam_scope_text:{len(chunks)}s")
+        if err:
+            return None, f"AI 分析失败：{err}"
+        if finish == "length":
+            return None, "AI 题目识别输出被截断，请减少范围后重试。"
+        data = llm.extract_json(reply)
+        raw = data.get("questions") if isinstance(data, dict) else None
+        if not raw:
+            continue
+        _merge_scope_chunks(collected, normalise_scope_items(raw))
+
+    if not collected:
+        return None, "AI 没有识别出题目清单，请确认 DOCX 是否只有文字版试题。"
+    return _rekey_scope(collected), ""
+
 
 
 # ---------------------------------------------------------------------------
@@ -361,6 +519,37 @@ EXAM_ANSWER_EXTRACT_PROMPT = (
 )
 
 
+EXAM_ANSWER_TEXT_PROMPT = (
+    "你是阅卷助理。输入是从教师版答案 DOCX 中提取的全部文字；随后给出已识别的题目结构（JSON）。\n"
+    + EXAM_ANSWER_EXTRACT_PROMPT.split("\n", 1)[1]
+).replace("答案 PDF", "答案文字")
+
+
+def _answer_keys(questions):
+    """把题目结构压平成需要提取答案的 key 列表。"""
+    keys_to_extract = []
+    for q in questions or []:
+        subs = q.get("subquestions") or []
+        if subs:
+            for sub in subs:
+                keys_to_extract.append({
+                    "key": sub["key"],
+                    "no": sub.get("no", ""),
+                    "source_no": sub.get("source_no", ""),
+                    "parent_source_no": q.get("source_no", q.get("no", "")),
+                    "parent_stem": q.get("stem", "")[:MAX_STEM_CHARS],
+                    "stem": sub.get("stem", "")[:MAX_STEM_CHARS]
+                })
+        else:
+            keys_to_extract.append({
+                "key": q["key"],
+                "no": q.get("no", ""),
+                "source_no": q.get("source_no", ""),
+                "stem": q.get("stem", "")[:MAX_STEM_CHARS]
+            })
+    return keys_to_extract
+
+
 def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
                         max_tokens=32768, pages=None, usage_hook=None):
     """从答案 PDF 中提取标准答案并匹配到题目，返回 (answers_dict, error)。
@@ -386,26 +575,7 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
 
     # 2. 构建 prompt
     # 只提取需要答案的 key（小问或无小问的母题）
-    keys_to_extract = []
-    for q in questions:
-        subs = q.get("subquestions") or []
-        if subs:
-            for sub in subs:
-                keys_to_extract.append({
-                    "key": sub["key"],
-                    "no": sub.get("no", ""),
-                    "source_no": sub.get("source_no", ""),
-                    "parent_source_no": q.get("source_no", q.get("no", "")),
-                    "parent_stem": q.get("stem", "")[:MAX_STEM_CHARS],
-                    "stem": sub.get("stem", "")[:MAX_STEM_CHARS]
-                })
-        else:
-            keys_to_extract.append({
-                "key": q["key"],
-                "no": q.get("no", ""),
-                "source_no": q.get("source_no", ""),
-                "stem": q.get("stem", "")[:MAX_STEM_CHARS]
-            })
+    keys_to_extract = _answer_keys(questions)
 
     questions_json = _json.dumps(keys_to_extract, ensure_ascii=False, indent=2)
 
@@ -434,8 +604,11 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
         if finish == "length":
             return None, "AI 输出被截断，请减少题目数量后重试。"
         return None, "AI 没有识别出答案，请确认答案 PDF 是否清晰。"
+    return _parse_answers(raw), ""
 
-    # 5. 转换为 dict 格式
+
+def _parse_answers(raw):
+    """把 AI 返回的 answers 列表转换成按 key 索引的答案字典。"""
     answers_dict = {}
     for item in raw:
         if not isinstance(item, dict):
@@ -443,36 +616,65 @@ def exam_answer_extract(answer_pdf, questions, api_url, api_key, model,
         key = str(item.get("key", "")).strip()
         if not key:
             continue
-        
+
         # 提取信心指数
         answer_confidence = confidence(item.get("answer_confidence"))
-        
+
         # 提取图片需求
         needs_image = item.get("answer_needs_image") is True
         image_type = str(item.get("answer_image_type", "")).strip() if needs_image else ""
-        
-        # 提取评分点
-        scoring_points = _parse_scoring_points(item.get("scoring_points"))
-        
-        # 提取批改规则
-        grading_rules = _parse_grading_rules(item.get("grading_rules"))
-        
-        # 提取满分分值
-        full_score = _parse_full_score(item.get("full_score"))
-        
+
         answers_dict[key] = {
             "answer": str(item.get("answer", "")).strip(),
             "answer_confidence": answer_confidence,
             "confidence": answer_confidence,
             "answer_needs_image": needs_image,
             "answer_image_type": image_type,
-            "full_score": full_score,
-            "scoring_points": scoring_points,
-            "grading_rules": grading_rules,
+            "full_score": _parse_full_score(item.get("full_score")),
+            "scoring_points": _parse_scoring_points(item.get("scoring_points")),
+            "grading_rules": _parse_grading_rules(item.get("grading_rules")),
             "ai_generated": True,  # 标记为 AI 生成
         }
+    return answers_dict
 
-    return answers_dict, ""
+
+def exam_answer_extract_text(answer_text, questions, api_url, api_key, model,
+                             max_tokens=32768, usage_hook=None):
+    """从教师版答案 DOCX 的纯文字中提取答案，返回 (answers_dict, error)。"""
+    chunks = _text_chunks(answer_text)
+    if not chunks:
+        return None, "答案 DOCX 中没有可解析的文字"
+
+    keys_to_extract = _answer_keys(questions)
+    questions_json = _json.dumps(keys_to_extract, ensure_ascii=False, indent=2)
+    collected = {}
+    for index, chunk in enumerate(chunks, 1):
+        content = [
+            {"type": "text", "text": EXAM_ANSWER_TEXT_PROMPT},
+            {"type": "text", "text": f"教师版答案文字，第 {index}/{len(chunks)} 段："},
+            {"type": "text", "text": chunk},
+            {"type": "text", "text": f"\n已识别的题目结构（请按 key 匹配）：\n{questions_json}"},
+        ]
+        reply, finish, err = llm.chat(api_url, api_key, model, content,
+                                      max_tokens=max_tokens, timeout=120, retries=1,
+                                      usage_hook=usage_hook,
+                                      stage=f"exam_answer_text:{len(chunks)}s")
+        if err:
+            return None, f"AI 分析失败：{err}"
+        if finish == "length":
+            return None, "AI 答案文字输出被截断，请减少题目数量后重试。"
+        data = llm.extract_json(reply)
+        raw = data.get("answers") if isinstance(data, dict) else None
+        if not raw:
+            continue
+        for key, value in _parse_answers(raw).items():
+            existing = collected.get(key)
+            if not existing or len(value.get("answer") or "") > len(existing.get("answer") or ""):
+                collected[key] = value
+    if not collected:
+        return None, "AI 没有识别出答案，请确认答案 DOCX 是否包含答案文字。"
+    return collected, ""
+
 
 
 def _parse_full_score(value):

@@ -67,6 +67,7 @@ from utilities import ai_task_queue
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
+from utilities import exam_workspace
 from utilities import kg_transfer
 from utilities import kg_archive
 from utilities import kg_dedup as kg_dedup_utils
@@ -1579,10 +1580,145 @@ def courses():
           (SELECT COUNT(*) FROM course_teachers t WHERE t.course_id=c.id) AS n_teachers,
           (c.teacher_id=?) AS is_owner
         FROM courses c {scope}
+        WHERE COALESCE(c.workspace_owner_id,0)=0
         ORDER BY c.id DESC""", (g.user["id"], *params)).fetchall()
     work = workload(get_db(), [row["id"] for row in rows])
     return render_template("courses.html", courses=rows, work=work,
                            available_subjects=supported_subjects())
+
+
+@_routes.route("/exam-workspace")
+@role_required("teacher")
+def exam_workspace_page():
+    """考试包工作台：上传 DOCX/PDF、编辑、补全并分发考试包。"""
+    from utilities.prompts_subjects import supported_subjects
+    db = get_db()
+    return render_template("exam_workspace.html",
+                           drafts=exam_workspace.list_drafts(db, g.user["id"], _upload_dir()),
+                           available_subjects=supported_subjects())
+
+
+@_routes.route("/exam-workspace/create", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_create():
+    title = request.form.get("title", "").strip()
+    subject = request.form.get("subject", "").strip()
+    if not title:
+        flash("请填写考试包标题")
+        return redirect(url_for("exam_workspace_page"))
+    if not subject:
+        flash("请选择学科")
+        return redirect(url_for("exam_workspace_page"))
+    try:
+        full_score = float(request.form.get("full_score") or 100)
+    except ValueError:
+        full_score = 100.0
+    db = get_db()
+    course = exam_workspace.ensure_course(db, g.user["id"], subject)
+    eid = db.execute(
+        "INSERT INTO exams(course_id,title,description,exam_date,full_score) VALUES(?,?,?,?,?)",
+        (course["id"], title, request.form.get("description", "").strip(),
+         request.form.get("exam_date", "").strip(), full_score)).lastrowid
+    db.commit()
+    return redirect(url_for("exam_detail", eid=eid))
+
+
+def _workspace_exam(eid):
+    exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    if not exam_workspace.is_workspace_course(course):
+        abort(404)
+    return exam, course
+
+
+@_routes.route("/exam-workspace/<int:eid>/generate", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_generate(eid):
+    """对草稿中尚未补全的题目重新跑 AI 分析（有答案作参考，无答案自动生成）。"""
+    exam, _course = _workspace_exam(eid)
+    if not json.loads(exam["scope_candidates"] or "[]"):
+        flash("请先上传试卷并完成题目识别")
+        return redirect(url_for("exam_detail", eid=eid))
+    result = _queue_exam_analysis(eid, auto_answer=True)
+    if result.get("error"):
+        flash(result["error"])
+    elif result.get("queued"):
+        flash("已开始生成剩余分析内容，可在页面查看进度")
+    else:
+        flash(result.get("reason") or "没有需要补全的题目")
+    return redirect(url_for("exam_detail", eid=eid))
+
+
+@_routes.route("/exam-workspace/<int:eid>/transfer", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_transfer(eid):
+    """把草稿作为考试包导入到普通课程。"""
+    exam, _course = _workspace_exam(eid)
+    course_id = request.form.get("course_id", type=int)
+    if not course_id:
+        flash("请选择目标课程")
+        return redirect(url_for("exam_detail", eid=eid))
+    target = own_course(course_id)
+    if exam_workspace.is_workspace_course(target):
+        flash("请选择普通课程作为目标")
+        return redirect(url_for("exam_detail", eid=eid))
+    db = get_db()
+    from utilities.exam_package import import_exam_package
+    try:
+        bundle = exam_workspace.export_bundle(exam, exam["scope_candidates"] or "[]",
+                                              _upload_dir(), db=db, teacher_id=g.user["id"])
+    except (ValueError, OSError) as exc:
+        flash(f"导出失败：{exc}")
+        return redirect(url_for("exam_detail", eid=eid))
+    new_id, error = import_exam_package(bundle, _upload_dir(), course_id, db,
+                                        teacher_id=g.user["id"])
+    if error:
+        db.rollback()
+        flash(error)
+        return redirect(url_for("exam_detail", eid=eid))
+    db.commit()
+    flash("已传输到课程")
+    return redirect(url_for("exam_detail", eid=new_id))
+
+
+@_routes.route("/exam-workspace/<int:eid>/publish-bank", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_publish_bank(eid):
+    """把草稿发布到系统题库；发布时补充学科、年份与考试类型。"""
+    exam, _course = _workspace_exam(eid)
+    subject = request.form.get("subject", "").strip()
+    year = request.form.get("year", "").strip()
+    exam_type = request.form.get("exam_type", "").strip()
+    if not subject or not year or not exam_type:
+        flash("发布到系统题库需要补充学科、年份和考试类型")
+        return redirect(url_for("exam_detail", eid=eid))
+    db = get_db()
+    try:
+        bundle = exam_workspace.export_bundle(exam, exam["scope_candidates"] or "[]",
+                                              _upload_dir(), db=db, teacher_id=g.user["id"])
+    except (ValueError, OSError) as exc:
+        flash(f"导出失败：{exc}")
+        return redirect(url_for("exam_detail", eid=eid))
+    db.commit()
+    from utilities import system_bank
+    metadata = {"subject": subject, "year": year, "exam_type": exam_type,
+                "title": exam["title"], "description": exam["description"] or ""}
+    try:
+        result = system_bank.import_zip_package(
+            db, _upload_dir(), bundle, package_name=f"{exam['title']}.zip",
+            imported_by=g.user["id"], metadata=metadata)
+    except Exception as exc:
+        flash(f"发布到系统题库失败：{exc}")
+        return redirect(url_for("exam_detail", eid=eid))
+    item = result.items[0] if result.items else None
+    if item and item.status == "duplicate":
+        flash("该考试包已存在于系统题库（内容重复），未重复导入")
+    elif item and item.status == "imported":
+        flash(f"已发布到系统题库：{item.subject} · {item.year} · {item.exam_type}，"
+              f"共 {item.question_count} 题")
+    else:
+        flash(f"发布失败：{item.error if item else '系统题库未返回结果'}")
+    return redirect(url_for("exam_detail", eid=eid))
 
 
 @_routes.route("/course/create", methods=["POST"])
@@ -3660,27 +3796,59 @@ def exam_upload(eid):
             exam_file = request.files.get("exam_pdf")
             answer_file = request.files.get("answer_pdf") if mode == "split" else None
 
+        workspace = bool(db.execute(
+            "SELECT workspace_owner_id FROM courses WHERE id=?",
+            (exam["course_id"],)).fetchone()["workspace_owner_id"] or 0)
         exam_name = exam["exam_pdf"] or ""
         answer_name = (exam["answer_pdf"] or "") if mode == "split" else ""
-        exam_filename = _validate_upload(exam_file) if exam_file and exam_file.filename else ""
-        if not exam_filename and not exam_name:
-            label = "一体 PDF" if mode == "combined" else "试卷 PDF"
-            raise ValueError(f"请先选择{label}")
-        answer_filename = _validate_upload(answer_file) if answer_file and answer_file.filename else ""
-
-        # 两份文件都校验通过后再落盘，避免答案校验失败留下无关联的试卷。
-        # 考试独立存储路径：course_X/exams/exam_Y/
         course_id = exam["course_id"]
         rel_dir = f"course_{course_id}/exams/exam_{eid}"
         abs_dir = os.path.join(_upload_dir(), *rel_dir.split("/"))
         os.makedirs(abs_dir, exist_ok=True)
 
+        existing_docx = f"{rel_dir}/exam.docx" if os.path.isfile(os.path.join(abs_dir, "exam.docx")) else ""
+        exam_filename = _validate_upload(exam_file, allow_docx=workspace) \
+            if exam_file and exam_file.filename else ""
+        if not exam_filename and not exam_name and not existing_docx:
+            label = "一体 PDF" if mode == "combined" else "试卷 PDF"
+            raise ValueError(f"请先选择{label}或 DOCX")
+        answer_filename = _validate_upload(answer_file, allow_docx=workspace) \
+            if answer_file and answer_file.filename else ""
+
+        # 两份文件都校验通过后再落盘，避免答案校验失败留下无关联的试卷。
+        # 考试独立存储路径：course_X/exams/exam_Y/
+        exam_docx_rel = answer_docx_rel = ""
         if exam_filename:
-            exam_file.save(os.path.join(abs_dir, exam_filename))
-            exam_name = f"{rel_dir}/{exam_filename}"
+            if exam_filename.lower().endswith(".docx"):
+                exam_file.save(os.path.join(abs_dir, "exam.docx"))
+                exam_docx_rel = f"{rel_dir}/exam.docx"
+                exam_name = ""
+            else:
+                exam_file.save(os.path.join(abs_dir, exam_filename))
+                exam_name = f"{rel_dir}/{exam_filename}"
+                # 从 DOCX 切换到 PDF 时清掉旧答案 DOCX，避免被判定为混合格式。
+                stale_answer = os.path.join(abs_dir, "answer.docx")
+                if workspace and os.path.isfile(stale_answer):
+                    os.remove(stale_answer)
+        elif existing_docx and not exam_name:
+            exam_docx_rel = existing_docx
         if answer_filename:
-            answer_file.save(os.path.join(abs_dir, answer_filename))
-            answer_name = f"{rel_dir}/{answer_filename}"
+            if answer_filename.lower().endswith(".docx"):
+                answer_file.save(os.path.join(abs_dir, "answer.docx"))
+                answer_docx_rel = f"{rel_dir}/answer.docx"
+                answer_name = ""
+            else:
+                answer_file.save(os.path.join(abs_dir, answer_filename))
+                answer_name = f"{rel_dir}/{answer_filename}"
+        elif mode == "split" and os.path.isfile(os.path.join(abs_dir, "answer.docx")):
+            answer_docx_rel = f"{rel_dir}/answer.docx"
+            answer_name = ""
+        if workspace and (exam_docx_rel or answer_docx_rel):
+            if not exam_docx_rel:
+                raise ValueError("DOCX 与 PDF 不能混合使用，请统一上传 DOCX 试卷")
+            if answer_docx_rel and answer_name:
+                raise ValueError("答案与试卷请统一使用 DOCX")
+            exam_name, answer_name = "", ""
 
         db.execute(
             "UPDATE exams SET exam_pdf=?, answer_pdf=?, "
@@ -3689,10 +3857,15 @@ def exam_upload(eid):
             (exam_name or "", answer_name or "", eid))
         db.commit()
 
+        docx_mode = bool(exam_docx_rel)
         # 后台触发 scope 生成（通过任务队列）
         def runner(database, operation):
-            _exam_scope_runner(database, operation, eid, mode, exam_name or "", answer_name or "",
-                               ai_endpoint=(api_url, api_key, model))
+            if docx_mode:
+                _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_rel,
+                                        answer_docx_rel, ai_endpoint=(api_url, api_key, model))
+            else:
+                _exam_scope_runner(database, operation, eid, mode, exam_name or "", answer_name or "",
+                                   ai_endpoint=(api_url, api_key, model))
 
         operation, queue_err = _ai_task_queue.submit(
             g.user["id"], "exam_scope", model=model,
@@ -3704,9 +3877,15 @@ def exam_upload(eid):
             flash(queue_err)
         else:
             from utilities.exam_eta import stage_plan
-            initial_metadata = json.dumps({"exam_id": eid, "model": model,
-                                           "pipeline_version": "exam_images_v1",
-                                           "eta_stages": stage_plan(1, int(bool(answer_name)), mode)}, ensure_ascii=False)
+            if docx_mode:
+                initial_metadata = json.dumps({"exam_id": eid, "model": model,
+                                               "pipeline_version": "exam_docx_v1",
+                                               "source": "docx"}, ensure_ascii=False)
+            else:
+                initial_metadata = json.dumps({"exam_id": eid, "model": model,
+                                               "pipeline_version": "exam_images_v1",
+                                               "eta_stages": stage_plan(1, int(bool(answer_name)), mode)},
+                                              ensure_ascii=False)
             db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
             # Do not overwrite stage metadata if the worker has already started.
             db.execute("UPDATE ai_operations SET metadata_json=? WHERE id=? AND status='queued' "
@@ -3787,6 +3966,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         """处理一个题目组（批量或单独）"""
         parent = group_data["parent"]
         children = group_data["children"]
+        use_auto_answer = group_data.get("auto", auto_answer)
         results = []
         
         # 如果只有一个题目（独立题目或只有一个小题），使用单题分析
@@ -3799,7 +3979,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 result, error = analysis.analyze_question(key, question, None, api_url, api_key, model,
                                                          _upload_dir(), subject=subject,
                                                          usage_hook=operation.get("usage_hook"),
-                                                         auto_answer=auto_answer)
+                                                         auto_answer=use_auto_answer)
             except Exception:
                 log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
                 result, error = None, "题目分析异常"
@@ -3819,7 +3999,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 parent, [(k, q) for k, q, _ in children],
                 api_url, api_key, model, _upload_dir(),
                 subject=subject, usage_hook=operation.get("usage_hook"),
-                auto_answer=auto_answer
+                auto_answer=use_auto_answer
             )
         except Exception:
             log.exception("考试批量分析异常 exam=%s parent=%s", eid, parent_key)
@@ -3848,7 +4028,8 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
         questions = json.loads(row["scope_candidates"] or "[]")
         
-        ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys)
+        ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys,
+                                                    auto_answer=auto_answer)
         summary["waiting"] = len(waiting)
         
         log.info("考试分析检查 exam=%s ready=%d waiting=%d", eid, len(ready), len(waiting))
@@ -3883,26 +4064,37 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         log.info("开始处理 %d 个题目组（%d 个小题）", len(groups), len(unvisited))
         
         for parent_key, group_data in groups.items():
-            group_results = process_group(parent_key, group_data)
+            subgroups = [group_data]
+            if auto_answer:
+                has_answer, lacks_answer = [], []
+                for child in group_data["children"]:
+                    (has_answer if str(child[1].get("answer") or "").strip() else lacks_answer).append(child)
+                subgroups = []
+                if has_answer:
+                    subgroups.append({**group_data, "children": has_answer, "auto": False})
+                if lacks_answer:
+                    subgroups.append({**group_data, "children": lacks_answer, "auto": True})
+            for subgroup in subgroups:
+                group_results = process_group(parent_key, subgroup)
             
-            # 每组处理完立即写入数据库，前端可以实时看到进度
-            for key, signature, result, error, reference in group_results:
-                visited.add((key, signature))
-                summary["attempted"] += 1
-                
-                def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
-                    status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
-                    return current, status
-                
-                saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
-                if not saved:
-                    return None
-                summary[status] += 1
-                if tracked:
-                    q_no = key.split(".")[-1] if "." in key else key
-                    labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
-                              "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
-                    tracker.progress(f"题目 {q_no}：{labels[status]}")
+                # 每组处理完立即写入数据库，前端可以实时看到进度
+                for key, signature, result, error, reference in group_results:
+                    visited.add((key, signature))
+                    summary["attempted"] += 1
+                    
+                    def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
+                        status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
+                        return current, status
+                    
+                    saved, _, status = _exam_update_scope(database, operation, eid, exam_name, answer_name, merge_analysis)
+                    if not saved:
+                        return None
+                    summary[status] += 1
+                    if tracked:
+                        q_no = key.split(".")[-1] if "." in key else key
+                        labels = {"done": "已生成难度、步骤、知识点和核心方法论", "needs_review": "生成建议待人工复核",
+                                  "failed": "分析失败，原资料保留", "stale": "资料已修改，未写回旧结果"}
+                        tracker.progress(f"题目 {q_no}：{labels[status]}")
     
     if tracked:
         tracker.finish("analysis", "done" if summary["attempted"] else "skipped", record=bool(summary["attempted"]))
@@ -3911,12 +4103,35 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
     return summary
 
 
-def _queue_exam_analysis(eid, force_keys=()):
+def _row_value(row, key, default=""):
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def _exam_subject(exam):
+    """解析考试学科，用于选择 AI 提示词；工作台草稿直接使用课程 subject。"""
+    from utilities.prompts_subjects import supported_subjects
+
+    subjects = supported_subjects()
+    raw = str(_row_value(exam, "subject") or "").strip()
+    if raw in subjects:
+        return raw
+    name = str(_row_value(exam, "course_name") or "")
+    for subject in subjects:
+        if subject in name:
+            return subject
+    return raw or "物理"
+
+
+def _queue_exam_analysis(eid, force_keys=(), auto_answer=False):
     """Queue only ready inputs; the OCR pipeline itself handles edits made while busy."""
     from utilities.exam_analysis import pending_questions
     db = get_db()
-    exam = db.execute("SELECT e.*,c.name AS course_name FROM exams e JOIN courses c ON c.id=e.course_id "
-                      "WHERE e.id=?", (eid,)).fetchone()
+    exam = db.execute("SELECT e.*,c.name AS course_name,c.subject AS subject FROM exams e "
+                      "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
     if not exam:
         return {"queued": False, "error": "考试不存在"}
     if db.execute("SELECT 1 FROM ai_operations WHERE operation_type IN ('exam_scope','exam_analysis') "
@@ -3924,14 +4139,15 @@ def _queue_exam_analysis(eid, force_keys=()):
                   (eid, f"exam:{eid}")).fetchone():
         return {"queued": False, "reason": "后台识别或分析正在进行，将在该任务中检查完整条件"}
     candidates = json.loads(exam["scope_candidates"] or "[]")
-    ready, waiting = pending_questions(candidates, _upload_dir(), force_keys)
+    ready, waiting = pending_questions(candidates, _upload_dir(), force_keys,
+                                       auto_answer=auto_answer)
     if not ready:
         return {"queued": False, "reason": next(iter(waiting.values()), "当前资料已分析，无需重复调用")}
     api_url, api_key, model, error = _ai_endpoint(g.user["id"])
     if error:
         return {"queued": False, "error": error}
     exam_name, answer_name = exam["exam_pdf"] or "", exam["answer_pdf"] or ""
-    subject = exam["course_name"]
+    subject = _exam_subject(exam)
     def runner(database, operation):
         from utilities.exam_eta import ExamStageTracker, STAGES
         database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
@@ -3946,7 +4162,8 @@ def _queue_exam_analysis(eid, force_keys=()):
         tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
         summary = _exam_analyze_ready(database, operation, eid, exam_name, answer_name,
                                       (api_url, api_key, model), subject, tracker, force_keys,
-                                      max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4))
+                                      max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4),
+                                      auto_answer=auto_answer)
         if summary is None:
             _finish_ai_operation(operation, "failed", "资料已更新，未写回旧分析")
             return
@@ -3977,8 +4194,8 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     from utilities.pdfgrade import pdf_page_count
 
     started = _time.time()
-    exam = database.execute("SELECT e.*,c.name AS course_name FROM exams e JOIN courses c ON c.id=e.course_id "
-                            "WHERE e.id=?", (eid,)).fetchone()
+    exam = database.execute("SELECT e.*,c.name AS course_name,c.subject AS subject FROM exams e "
+                            "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
     if not exam:
         _finish_ai_operation(operation, "failed", "考试不存在")
         return
@@ -3996,7 +4213,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         database.commit()
         _finish_ai_operation(operation, "failed", "未配置 AI API Key")
         return
-    subject = next((s for s in ("物理", "化学", "数学", "生物", "英语", "语文") if s in exam["course_name"]), "")
+    subject = _exam_subject(exam)
     exam_path = os.path.join(_upload_dir(), exam_pdf_name)
     answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
     # auto_answer 模式：只传了试卷 PDF，没有标准答案，跳过从 PDF 提取答案（会在后面直接 AI 生成）
@@ -4206,6 +4423,163 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     log.info("考试识别与配图完成 exam=%s items=%s duration=%.1fs", eid, len(all_keys), duration)
 
 
+def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answer_docx_name, ai_endpoint=None):
+    """DOCX 工作台链路：纯文字识别题目 → 提取答案 → AI 补全剩余部分与标签。"""
+    import time as _time
+    from utilities.exam_parse import (exam_scope_parse_text, exam_answer_extract_text,
+                                      build_source_no_map)
+    from utilities.exam_eta import ExamStageTracker, STAGES
+
+    started = _time.time()
+    exam = database.execute("SELECT e.*,c.name AS course_name,c.subject AS subject FROM exams e "
+                            "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
+    if not exam:
+        _finish_ai_operation(operation, "failed", "考试不存在")
+        return
+    database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+    database.commit()
+    if not _exam_source_current(database, operation, eid, "", ""):
+        _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
+        return
+    if ai_endpoint is None:
+        key = database.execute("SELECT base_url,api_key,model FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone()
+        ai_endpoint = tuple(key) if key else ("", "", "")
+    api_url, api_key, model = ai_endpoint
+    if not api_key:
+        database.execute("UPDATE exams SET parse_status='failed',parse_error='未配置 AI API Key' WHERE id=?", (eid,))
+        database.commit()
+        _finish_ai_operation(operation, "failed", "未配置 AI API Key")
+        return
+    subject = _exam_subject(exam)
+    exam_path = os.path.join(_upload_dir(), exam_docx_name)
+    answer_path = os.path.join(_upload_dir(), answer_docx_name) if answer_docx_name else ""
+    if not os.path.isfile(exam_path):
+        database.execute("UPDATE exams SET parse_status='failed',parse_error='试卷 DOCX 文件不存在' WHERE id=?", (eid,))
+        database.commit()
+        _finish_ai_operation(operation, "failed", "试卷 DOCX 文件不存在")
+        return
+
+    answer_source = ""
+    if mode == "combined":
+        answer_source = "exam"
+    elif mode == "split" and answer_path and os.path.isfile(answer_path):
+        answer_source = "answer"
+
+    stages = [{"key": "scope", "label": STAGES["scope"][0], "history_type": STAGES["scope"][1],
+               "pages": 1, "status": "pending"}]
+    if answer_source:
+        stages.append({"key": "answers", "label": STAGES["answers"][0],
+                       "history_type": STAGES["answers"][1], "pages": 1, "status": "pending"})
+    stages.append({"key": "analysis", "label": STAGES["analysis"][0],
+                   "history_type": STAGES["analysis"][1], "pages": 1, "status": "pending"})
+    tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
+    _log_ai_progress(operation, f"开始处理考试包「{exam['title']}」", {
+        "exam_id": eid, "subject": subject, "model": model, "mode": mode,
+        "source": "docx", "pipeline_version": "exam_docx_v1"})
+    database.execute("UPDATE exams SET parse_status='running',parse_error='' WHERE id=?", (eid,))
+    database.commit()
+    usage_hook = operation.get("usage_hook")
+
+    tracker.start("scope")
+    tracker.progress("正在读取 DOCX 文字并识别题目结构...")
+    try:
+        exam_text = "\n\n".join(text for _no, text in kg_text.extract_pages(exam_path) if text.strip())
+    except Exception as exc:
+        log.exception("DOCX 文字提取异常 exam=%s", eid)
+        database.execute("UPDATE exams SET parse_status='failed',parse_error=? WHERE id=?",
+                         (f"DOCX 文字提取失败：{type(exc).__name__}", eid))
+        database.commit()
+        tracker.finish("scope", "failed", record=False)
+        _finish_ai_operation(operation, "failed", "DOCX 文字提取失败")
+        return
+
+    questions, error = exam_scope_parse_text(exam_text, api_url, api_key, model, mode=mode,
+                                             usage_hook=usage_hook)
+    tracker.finish("scope", "failed" if error else "done")
+    if error:
+        if _exam_source_current(database, operation, eid, "", ""):
+            database.execute("UPDATE exams SET parse_status='failed',parse_error=? WHERE id=?", (error[:500], eid))
+            database.commit()
+        _finish_ai_operation(operation, "failed", error[:200])
+        return
+
+    all_keys = [item["key"] for item in _scope_items(questions)]
+    saved, questions, _ = _exam_update_scope(database, operation, eid, "", "",
+                                             lambda current: (questions, None), selected=all_keys)
+    if not saved:
+        _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
+        return
+    tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项")
+    try:
+        _sn_map = build_source_no_map(questions)
+        database.execute("UPDATE exams SET source_no_map=? WHERE id=?",
+                         (json.dumps(_sn_map, ensure_ascii=False), eid))
+        database.commit()
+    except Exception:
+        pass
+
+    answer_text = ""
+    if answer_source == "exam":
+        answer_text = exam_text
+    elif answer_source == "answer":
+        try:
+            answer_text = "\n\n".join(text for _no, text in kg_text.extract_pages(answer_path)
+                                      if text.strip())
+        except Exception as exc:
+            log.exception("答案 DOCX 文字提取异常 exam=%s", eid)
+            answer_text = ""
+
+    answers = None
+    if answer_text:
+        tracker.start("answers")
+        tracker.progress("正在从答案文字中提取标准答案...")
+        answers, answer_error = exam_answer_extract_text(answer_text, json.loads(json.dumps(questions)),
+                                                         api_url, api_key, model, usage_hook=usage_hook)
+        if answers:
+            ref = json.loads(json.dumps(questions))
+
+            def merge_answers(current):
+                from utilities.exam_images import question_index, context_signature
+                before, latest = question_index(ref), question_index(current)
+                for key, values in answers.items():
+                    if key not in before or key not in latest:
+                        continue
+                    old, old_parent = before[key]
+                    item, parent = latest[key]
+                    if context_signature(old, old_parent, "stem") != context_signature(item, parent, "stem"):
+                        continue
+                    if item.get("answer") != old.get("answer"):
+                        continue
+                    for field, value in values.items():
+                        if item.get(field) == old.get(field):
+                            item[field] = value
+                return current, None
+
+            saved, questions, _ = _exam_update_scope(database, operation, eid, "", "", merge_answers)
+            if not saved:
+                _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
+                return
+            tracker.progress(f"✓ 已合并 {len(answers)} 道题的参考答案")
+            tracker.finish("answers")
+        else:
+            tracker.progress(f"⚠ 答案提取未完成：{(answer_error or '未知错误')[:120]}；将改由 AI 生成")
+            tracker.finish("answers", "failed", record=False)
+
+    analysis_summary = _exam_analyze_ready(
+        database, operation, eid, "", "", (api_url, api_key, model), subject, tracker,
+        max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4), auto_answer=True)
+    if analysis_summary is None or not _exam_source_current(database, operation, eid, "", ""):
+        _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
+        return
+    database.execute("UPDATE exams SET parse_status='done',parse_error='' WHERE id=?", (eid,))
+    database.commit()
+    duration = _time.time() - started
+    _record_eta_history("exam_scope_docx_v1", subject, model, 1, len(all_keys), duration)
+    _finish_ai_operation(operation, "success", result={"questions_count": len(all_keys),
+                                                       "analysis": analysis_summary})
+    log.info("考试包 DOCX 处理完成 exam=%s items=%s duration=%.1fs", eid, len(all_keys), duration)
+
+
 @_routes.route("/exam/<int:eid>/scope/status")
 @role_required("teacher")
 def exam_scope_status(eid):
@@ -4388,12 +4762,27 @@ def exam_detail(eid):
                                   "WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis') ORDER BY id DESC LIMIT 1",
                                  (eid,)).fetchone()
 
+    workspace = exam_workspace.is_workspace_course(course)
+    rel_dir = f"course_{exam['course_id']}/exams/exam_{eid}"
+    has_docx = os.path.isfile(os.path.join(_upload_dir(), *rel_dir.split("/"), "exam.docx"))
+    has_answer_docx = os.path.isfile(os.path.join(_upload_dir(), *rel_dir.split("/"), "answer.docx"))
+    normal_courses, bank_subjects, bank_exam_types = [], [], []
+    if workspace:
+        normal_courses = db.execute(
+            "SELECT id,name FROM courses WHERE COALESCE(workspace_owner_id,0)=0 ORDER BY name").fetchall()
+        from utilities import system_bank
+        bank_subjects, bank_exam_types = system_bank.SUBJECTS, system_bank.EXAM_TYPES
+
     return render_template("exam.html", exam=exam, course=course, rows=rows,
                            candidates=candidates, scope_items=scope_items, parse_operation=parse_operation,
                            image_stats=_exam_image_counts(candidates),
                            image_threshold=cfg.get("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE"),
                            exam_marks=ai_marks.normalize(exam["ai_marks"]),
-                           ai_vendors=ai_marks.AI_VENDORS)
+                           ai_vendors=ai_marks.AI_VENDORS,
+                           workspace=workspace, workspace_subject=course["subject"],
+                           has_docx=has_docx, has_answer_docx=has_answer_docx,
+                           normal_courses=normal_courses, bank_subjects=bank_subjects,
+                           bank_exam_types=bank_exam_types)
 
 
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])
@@ -5595,6 +5984,9 @@ def exam_delete(eid):
     db.execute("DELETE FROM exam_scores WHERE exam_id=?", (eid,))
     db.execute("DELETE FROM exams WHERE id=?", (eid,))
     db.commit()
+    course = db.execute("SELECT workspace_owner_id FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
+    if course and int(course["workspace_owner_id"] or 0) > 0:
+        return redirect(url_for("exam_workspace_page"))
     return redirect(url_for("course_detail", cid=exam["course_id"]))
 
 

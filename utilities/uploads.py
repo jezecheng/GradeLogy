@@ -60,22 +60,48 @@ def _upload_rel_dir(course_id, lecture_id, student_id=0):
     return "/".join(parts)
 
 
-def _validate_upload(file_storage):
-    """校验扩展名与文件头，返回安全的落盘文件名（此时尚未写入磁盘）。"""
-    orig, ext = _safe_upload_name(file_storage.filename)
-    if ext not in MAGIC_HEADS:
-        raise ValueError("只支持 png / jpg / webp / pdf 文件")
-    head = file_storage.stream.read(16)
-    file_storage.stream.seek(0)
-    if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or \
-            (ext == "webp" and head[8:12] != b"WEBP"):
-        raise ValueError("文件内容与扩展名不符，请重新导出后再上传")
+def _upload_size(file_storage):
     size = file_storage.content_length
     if size is None:
         file_storage.stream.seek(0, os.SEEK_END)
         size = file_storage.stream.tell()
         file_storage.stream.seek(0)
-    if size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
+    return size
+
+
+def _validate_docx(file_storage):
+    """DOCX 是 ZIP 容器；确认文件头与 word/document.xml 都存在。"""
+    import zipfile
+
+    file_storage.stream.seek(0)
+    head = file_storage.stream.read(4)
+    file_storage.stream.seek(0)
+    if head != b"PK\x03\x04":
+        raise ValueError("文件内容与扩展名不符，请重新导出后再上传")
+    try:
+        with zipfile.ZipFile(file_storage.stream) as archive:
+            if "word/document.xml" not in archive.namelist():
+                raise ValueError("这不是有效的 DOCX 文件，请重新导出后再上传")
+    except (zipfile.BadZipFile, OSError):
+        raise ValueError("这不是有效的 DOCX 文件，请重新导出后再上传") from None
+    finally:
+        file_storage.stream.seek(0)
+
+
+def _validate_upload(file_storage, allow_docx=False):
+    """校验扩展名与文件头，返回安全的落盘文件名（此时尚未写入磁盘）。"""
+    orig, ext = _safe_upload_name(file_storage.filename)
+    if ext == "docx" and allow_docx:
+        _validate_docx(file_storage)
+    elif ext not in MAGIC_HEADS:
+        raise ValueError("只支持 png / jpg / webp / pdf 文件")
+    else:
+        head = file_storage.stream.read(16)
+        file_storage.stream.seek(0)
+        if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or \
+                (ext == "webp" and head[8:12] != b"WEBP"):
+            raise ValueError("文件内容与扩展名不符，请重新导出后再上传")
+    if _upload_size(file_storage) > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
         raise ValueError(f"单个文件不能超过 {cfg.get("MAX_UPLOAD_MB")}MB")
     return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig}"
 

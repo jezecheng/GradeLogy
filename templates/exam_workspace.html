@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}考试包工作台{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <h1>考试包工作台</h1>
+  <button type="button" data-ui-dialog="exam-workspace-create">新建考试包</button>
+</div>
+<p class="muted">上传 DOCX 或 PDF 解析题目，手动补图与调整后由 AI 补全答案、难度和标签，再传输到课程、发布到系统题库或导出 ZIP。</p>
+
+<dialog id="exam-workspace-create" class="modal">
+  <h2>新建考试包</h2>
+  <form method="post" action="{{ url_for('exam_workspace_create') }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>考试包标题<input name="title" placeholder="如：九年级物理第一次月考" required></label>
+    <label>学科 <span class="required">*</span>
+      <select name="subject" required>
+        <option value="">-- 请选择学科 --</option>
+        {% for subj in available_subjects %}
+        <option value="{{ subj }}">{{ subj }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>考试日期（可选）<input type="date" name="exam_date"></label>
+    <label>满分<input type="number" name="full_score" value="100" min="0" step="0.5"></label>
+    <label>说明（可选）<textarea name="description" rows="3"></textarea></label>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-ui-close>取消</button>
+      <button type="submit">创建并开始编辑</button>
+    </div>
+  </form>
+</dialog>
+
+{% set status_labels = {'parsing': '识别中', 'failed': '解析失败', 'empty': '待上传',
+                        'done': '已完成', 'incomplete': '待完善'} %}
+{% if drafts %}
+<div class="grid">
+  {% for d in drafts %}
+  <div class="card course-card">
+    <h3><a href="{{ url_for('exam_detail', eid=d.id) }}">{{ d.title }}</a></h3>
+    <p class="muted">
+      <span class="subject-tag">{{ d.subject or '未设置学科' }}</span>
+      · {{ status_labels.get(d.status, d.status) }}
+      · {{ d.question_count }} 道题
+    </p>
+    <p class="muted">{{ d.description or '暂无说明' }}{% if d.exam_date %} · {{ d.exam_date }}{% endif %}</p>
+    <p class="muted small">创建于 {{ d.created_at }}</p>
+    <div class="workspace-draft-actions">
+      <a class="ghost small" href="{{ url_for('exam_detail', eid=d.id) }}">继续编辑</a>
+      <form method="post" action="{{ url_for('exam_delete', eid=d.id) }}"
+            onsubmit="return confirm('删除考试包会同时删除其题目与图片，确定？')">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="danger small">删除</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">还没有考试包草稿。新建后上传 DOCX 或 PDF 即可开始。</p>
+{% endif %}
+{% endblock %}

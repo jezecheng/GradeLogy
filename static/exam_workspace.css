@@ -30,6 +30,14 @@
 .exam-reupload-warning strong { font-size: 14px; }
 .exam-reupload-warning p { margin-top: 6px; font-size: 13px; line-height: 1.65; }
 
+/* 考试包工作台：草稿操作条与草稿列表操作 */
+.workspace-action-bar { display: flex; flex-direction: column; gap: 8px; }
+.workspace-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.workspace-action-buttons form { margin: 0; }
+.workspace-action-bar p { margin: 0; }
+.workspace-draft-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.workspace-draft-actions form { margin: 0; }
+
 .exam-preview {
   display: none;
   position: fixed;

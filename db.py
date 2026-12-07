@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS courses(
   tag_horizontal_prompt_id INTEGER DEFAULT 0,
   tag_vertical_prompt_id INTEGER DEFAULT 0,
   calc_tolerance REAL DEFAULT 0,
+  workspace_owner_id INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS enrollments(
   course_id INTEGER NOT NULL REFERENCES courses(id),
@@ -966,6 +967,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 轻量迁移：课程必须指定学科，默认为物理（向后兼容）
     if "subject" not in ccols:
         con.execute("ALTER TABLE courses ADD COLUMN subject TEXT NOT NULL DEFAULT '物理'")
+    # 轻量迁移：考试包工作台的隐藏课程（0 表示普通课程）
+    if "workspace_owner_id" not in ccols:
+        con.execute("ALTER TABLE courses ADD COLUMN workspace_owner_id INTEGER NOT NULL DEFAULT 0")
     # 轻量迁移：薄弱点记录「状态设定时所在的作业」，用于区分同一讲重批与后续新作业
     wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
     if wcols and "status_lecture_id" not in wcols:
