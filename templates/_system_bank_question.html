@@ -1,10 +1,28 @@
 {% from "_ai_marks.html" import mark_badges %}
+{# 在 AI 生成内容旁边贴信心徽章：绿 ≥90，黄 ≥70，红 <70；manual_metadata_fields 里的项跳过 #}
+{% macro conf_badge(part_or_data, key) -%}
+{% if part_or_data.get('ai_confidences') and key not in (part_or_data.get('manual_metadata_fields') or []) %}
+{% set c = part_or_data.ai_confidences.get(key) %}
+{% if c is not none %}
+<span class="conf-badge conf-{% if c >= 90 %}high{% elif c >= 70 %}mid{% else %}low{% endif %}" title="AI 信心 {{ c }}%">{{ c }}%</span>
+{% endif %}
+{% endif %}
+{%- endmacro %}
+
 {% macro confidence_info(part, paper) %}
-{% if paper.source_type == 'pdf' or part.stem_confidence is not none or part.analysis_confidence is not none %}
+{% if paper.source_type == 'pdf' or part.stem_confidence is not none or part.analysis_confidence is not none or part.get('completeness_issues') is defined %}
 <div class="bank-confidence">
   <span>文字识别：{% if part.get('stem_source') == 'manual' %}人工修订（不沿用旧 OCR 信心）{% elif part.stem_confidence is not none %}{{ part.stem_confidence }}%{% else %}未知{% endif %}</span>
   <span>配图：{% if part.stem_image_meta.get('status') == 'manual' %}人工附图{% elif part.stem_image_meta.get('confidence') is not none %}{{ part.stem_image_meta.confidence }}%{% elif part.get('needs_image') %}需核对/补图{% else %}无需配图{% endif %}</span>
   {% if part.analysis_status %}<span>AI 资料：{{ {'done':'已生成','needs_review':'待人工复核','reviewed':'人工已采用','failed':'生成失败','stale':'旧资料需重新生成'}.get(part.analysis_status, part.analysis_status) }} · 整体信心 {{ (part.analysis_confidence|string ~ '%') if part.analysis_confidence is not none else '未知' }}</span>{% endif %}
+  {% if part.get('completeness_issues') is not none %}
+  {%   set issues = part.completeness_issues %}
+  {%   if issues %}
+  <span class="bank-completeness incomplete" title="内容不完整：{{ issues|join('、') }}">⚠️ 内容不完整 · 缺 {{ issues|length }} 项（{{ issues|join('、') }}）</span>
+  {%   else %}
+  <span class="bank-completeness complete" title="答案/解析/知识点标签/方法论标签/难度 五项齐全">✅ 内容完整</span>
+  {%   endif %}
+  {% endif %}
 </div>
 {% if part.ai_confidences %}<div class="bank-confidence small">
 {% for key, label in [('answer','答案'),('solution','解析'),('difficulty','难度'),('tags','知识点'),('method','方法'),('scoring','评分规则')] %}
@@ -15,10 +33,10 @@
 {% endmacro %}
 
 {% macro generation_details(data) %}
-{% if data.get('difficulty_reason') is string and data.difficulty_reason %}<p class="bank-text small">难度依据：{{ data.difficulty_reason }}</p>{% endif %}
-{% if data.get('method_tags') %}<div class="bank-meta">{% for tag in data.method_tags if tag is string %}<span class="chip">方法论：{{ tag }}</span>{% endfor %}</div>{% endif %}
+{% if data.get('difficulty_reason') is string and data.difficulty_reason %}<p class="bank-text small">难度依据 {{ conf_badge(data, 'difficulty') }}：{{ data.difficulty_reason }}</p>{% endif %}
+{% if data.get('method_tags') %}<div class="bank-meta">{{ conf_badge(data, 'method') }}{% for tag in data.method_tags if tag is string %}<span class="chip">方法论：{{ tag }}</span>{% endfor %}</div>{% endif %}
 {% if data.get('full_score') is number %}<p class="small">本题/小问分值：{{ data.full_score }}</p>{% endif %}
-{% if data.get('scoring_points') %}<details class="bank-answer"><summary>评分点与批改规则</summary>
+{% if data.get('scoring_points') %}<details class="bank-answer"><summary>{{ conf_badge(data, 'scoring') }}评分点与批改规则</summary>
 {% for point in data.scoring_points if point is mapping %}<p class="bank-text small">{{ point.get('point', '') }} · {{ point.get('score', '') }} 分</p>{% endfor %}
 {% if data.get('grading_rules') is mapping %}
   {% if data.grading_rules.get('partial_credit') %}<p class="bank-text small">部分给分：{{ data.grading_rules.partial_credit }}</p>{% endif %}
@@ -38,16 +56,17 @@
   {% endfor %}
   {% if level > 0 and (part.tags or part.difficulty) %}
   <div class="bank-meta">
+    {{ conf_badge(part, 'tags') }}
     {% for tag in part.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
-    {% if part.difficulty %}<span class="muted small">难度 {{ part.difficulty }} / 5</span>{% endif %}
+    {% if part.difficulty %}{{ conf_badge(part, 'difficulty') }}<span class="muted small">难度 {{ part.difficulty }} / 5</span>{% endif %}
   </div>
   {% endif %}
   {{ generation_details(part) }}
   {% if part.get('analysis_suggestion') is mapping %}
   <details class="bank-ai-suggestion" open><summary>AI 候选资料（待核对，不覆盖手工内容）</summary>
     {% set suggestion = part.analysis_suggestion %}
-    {% for field, label in [('answer','参考答案'),('solution','解析'),('method','方法')] %}{% if suggestion.get(field) is string %}<h4>{{ label }}</h4><div class="question-stem bank-text">{{ suggestion[field] }}</div>{% endif %}{% endfor %}
-    <div class="bank-meta">{% for tag in suggestion.get('tags') or [] if tag is string %}<span class="chip">{{ tag }}</span>{% endfor %}<span>难度 {{ suggestion.get('difficulty', '未知') }}</span></div>
+    {% for field, label, ckey in [('answer','参考答案','answer'),('solution','解析','solution'),('method','方法','method')] %}{% if suggestion.get(field) is string %}<h4>{{ label }} {{ conf_badge(suggestion, ckey) }}</h4><div class="question-stem bank-text">{{ suggestion[field] }}</div>{% endif %}{% endfor %}
+    <div class="bank-meta">{{ conf_badge(suggestion, 'tags') }}{% for tag in suggestion.get('tags') or [] if tag is string %}<span class="chip">{{ tag }}</span>{% endfor %}{{ conf_badge(suggestion, 'difficulty') }}<span>难度 {{ suggestion.get('difficulty', '未知') }}</span></div>
     {{ generation_details(suggestion) }}
   </details>
   {% endif %}
@@ -55,12 +74,12 @@
   {% if part.answer or part.answer_images or part.solution or part.method %}
   <details class="bank-answer">
     <summary>查看答案与解析</summary>
-    {% if part.answer %}<h4>参考答案</h4><div class="question-stem bank-text">{{ part.answer }}</div>{% endif %}
+    {% if part.answer %}<h4>参考答案 {{ conf_badge(part, 'answer') }}</h4><div class="question-stem bank-text">{{ part.answer }}</div>{% endif %}
     {% for image in part.answer_images %}
     <img class="bank-image" src="{{ url_for('system_bank_file', pid=paper.id, filename=image) }}" alt="第 {{ part.source_no }} 题答案附图 {{ loop.index }}" loading="lazy">
     {% endfor %}
-    {% if part.solution %}<h4>解析</h4><div class="question-stem bank-text">{{ part.solution }}</div>{% endif %}
-    {% if part.method %}<h4>解题方法</h4><div class="question-stem bank-text">{{ part.method }}</div>{% endif %}
+    {% if part.solution %}<h4>解析 {{ conf_badge(part, 'solution') }}</h4><div class="question-stem bank-text">{{ part.solution }}</div>{% endif %}
+    {% if part.method %}<h4>解题方法 {{ conf_badge(part, 'method') }}</h4><div class="question-stem bank-text">{{ part.method }}</div>{% endif %}
   </details>
   {% endif %}
   {% for child in part.subquestions %}

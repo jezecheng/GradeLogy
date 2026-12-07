@@ -31,6 +31,15 @@ STATUS_LABELS = {"uploaded": "待解构", "parse_queued": "解构排队中", "pa
 GENERATED_FIELDS = ("answer", "solution", "difficulty", "difficulty_reason", "tags", "method", "method_tags",
                     "full_score", "scoring_points", "grading_rules")
 STRUCTURE_FIELDS = ("key", "no", "source_no", "stem", "hint", "needs_image", "stem_images", "subquestions")
+# 完整性检查：每个叶子小问必须具备这 5 项
+COMPLETENESS_CHECKS = (
+    ("answer",          lambda p: bool((p.get("answer") or "").strip()),                  "答案"),
+    ("solution",        lambda p: bool((p.get("solution") or "").strip()),                "解析"),
+    ("tags",            lambda p: bool([t for t in (p.get("tags") or []) if t]),            "知识点标签"),
+    ("method_tags",     lambda p: bool([t for t in (p.get("method_tags") or []) if t]),    "方法论标签"),
+    ("difficulty",      lambda p: isinstance(p.get("difficulty"), int) and 1 <= p.get("difficulty", 0) <= 5, "难度评级"),
+)
+COMPLETENESS_FIELDS = ("completeness_issues", "is_complete")
 MAX_SELECTED = 100
 
 GENERATION_PROMPT = """你是学科试卷资料助理。输入是一整道母题及其所有小问的解构数据与题干附图，
@@ -707,6 +716,93 @@ def run_tagify(db, operation, reservation, endpoint, finish, progress):
     except Exception as exc:
         message = str(exc).replace(endpoint[1], "[REDACTED]") if endpoint[1] else str(exc)
         fail(db, reservation, message, operation=operation, finish=finish)
+
+
+# ---------------------------------------------------------------------------
+# 完整性扫描（admin-only 同步任务，不走 LLM，不走 workflow 状态机）
+# ---------------------------------------------------------------------------
+
+def _check_part_completeness(part):
+    """返回叶子小问缺失的完整性项英文名列表。"""
+    return [key for key, check, _ in COMPLETENESS_CHECKS if not check(part)]
+
+
+def _apply_completeness(mother):
+    """就地计算母题 + 所有叶子小问的 completeness_issues / is_complete。
+
+    小问级：逐 leaf 检查 5 项。
+    母题级：聚合所有子小问的缺失项（union + 去重 + 保持顺序）。
+    只有当所有子小问 is_complete=True，母题 is_complete 才为 True。
+    非叶子节点（有 subquestions 的中间层）不写 completeness 字段——只在叶子写值，母题写聚合值。
+    completeness_issues 存中文 label（"答案"/"解析" 等），方便模板直接渲染。
+    """
+    check_map = {key: label for key, _, label in COMPLETENESS_CHECKS}
+    checks = COMPLETENESS_CHECKS
+
+    def _leaf_is_complete(leaf):
+        missing_cn = [check_map[key] for key, check, _ in checks if not check(leaf)]
+        leaf["completeness_issues"] = missing_cn
+        leaf["is_complete"] = len(missing_cn) == 0
+        return missing_cn
+
+    all_missing_cn, all_missing_set = [], set()
+    every_complete = True
+    for part, _ in _leaves(mother):
+        missing_cn = _leaf_is_complete(part)
+        if missing_cn:
+            every_complete = False
+            for m in missing_cn:
+                if m not in all_missing_set:
+                    all_missing_set.add(m)
+                    all_missing_cn.append(m)
+    mother["completeness_issues"] = all_missing_cn
+    mother["is_complete"] = every_complete
+    return every_complete
+
+
+def run_completeness_scan(db, paper_ids, finish=None, progress=None):
+    """扫描指定试卷（或全量）的完整性，写回 question_json + 返回统计。
+
+    不走 LLM、不进 workflow 状态机、不触发 _persist 的图片/结构校验，
+    直接对 system_bank_questions.question_json 做 UPDATE。
+    调用方需确保已校验 admin 权限。
+    """
+    summary = {"papers": len(paper_ids), "mothers_total": 0, "mothers_incomplete": 0,
+               "parts_total": 0, "parts_incomplete": 0,
+               "by_issue": {}, "papers_incomplete": 0}
+    label_map = {key: label for key, _, label in COMPLETENESS_CHECKS}
+    for pid in paper_ids:
+        _, raw = bank._editable_questions(db, pid)
+        paper_has_incomplete = False
+        for mother in raw:
+            complete = _apply_completeness(mother)
+            summary["mothers_total"] += 1
+            if not complete:
+                summary["mothers_incomplete"] += 1
+                paper_has_incomplete = True
+            for part, _ in _leaves(mother):
+                summary["parts_total"] += 1
+                issues = part.get("completeness_issues") or []
+                if issues:
+                    summary["parts_incomplete"] += 1
+                    for issue in issues:
+                        summary["by_issue"][issue] = summary["by_issue"].get(issue, 0) + 1
+        if paper_has_incomplete:
+            summary["papers_incomplete"] += 1
+        for mother in raw:
+            qid = db.execute("SELECT id FROM system_bank_questions WHERE paper_id=? AND source_key=?",
+                             (pid, mother["key"])).fetchone()
+            if not qid:
+                continue
+            db.execute("UPDATE system_bank_questions SET question_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                       (bank._json(mother), qid[0]))
+        db.commit()
+        if progress:
+            progress(None, f"试卷 {pid}：{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整")
+    summary["by_issue_cn"] = {label_map.get(k, k): v for k, v in summary["by_issue"].items()}
+    if finish:
+        finish(None, "success", "", result=summary)
+    return summary
 
 
 def structure_data(db, paper):

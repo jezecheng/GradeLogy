@@ -344,6 +344,38 @@ def register(registry, deps):
               (f"（失败 {len(errors)}: {'; '.join(errors[:3])}）" if errors else ""))
         return redirect(url_for("system_bank"))
 
+    @registry.route("/system-bank/completeness/scan", methods=["POST"])
+    @role_required("admin")
+    def system_bank_completeness_scan():
+        """管理员触发：扫描系统题库所有试卷的完整性（答案/解析/知识点标签/方法论标签/难度）。
+
+        - 纯计算任务，不走 LLM、不进 workflow 状态机、不触发 _persist 校验
+        - 直接 UPDATE question_json，给每个母题和叶子小问写 completeness_issues + is_complete
+        - 请求参数可选 pid：不传=全量；传=只扫指定试卷
+        """
+        db = get_db()
+        pid_raw = request.form.get("pid") or request.args.get("pid")
+        if pid_raw:
+            paper_ids = [int(pid_raw)]
+            title = db.execute("SELECT title FROM system_bank_papers WHERE id=?", (paper_ids[0],)).fetchone()
+            if not title:
+                abort(404, description="试卷不存在")
+            target_label = f"试卷 #{paper_ids[0]} {title[0]}"
+        else:
+            paper_ids = [r[0] for r in db.execute("SELECT id FROM system_bank_papers ORDER BY id").fetchall()]
+            target_label = f"全部 {len(paper_ids)} 张试卷"
+        summary = workflow.run_completeness_scan(db, paper_ids)
+        cn = summary.get("by_issue_cn", {})
+        issue_str = "、".join(f"{label} {cnt} 处" for label, cnt in sorted(cn.items(), key=lambda x: -x[1])) or "无"
+        flash(f"完整性扫描完成（{target_label}）："
+              f"{summary['papers_incomplete']}/{summary['papers']} 张试卷有缺失，"
+              f"{summary['mothers_incomplete']}/{summary['mothers_total']} 道母题不完整，"
+              f"{summary['parts_incomplete']}/{summary['parts_total']} 个小问有缺失。"
+              f"缺失项分布：{issue_str}")
+        if pid_raw:
+            return redirect(url_for("system_bank_paper", pid=int(pid_raw)))
+        return redirect(url_for("system_bank"))
+
     @registry.route("/system-bank/papers/<oid:pid>/workflow.json")
     @role_required("admin", "teacher")
     def system_bank_workflow_status(pid):

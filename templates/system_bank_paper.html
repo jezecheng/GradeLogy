@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_system_bank_question.html" import confidence_info, generation_details %}
+{% from "_system_bank_question.html" import confidence_info, generation_details, conf_badge %}
 {% from "_system_bank_question_form.html" import question_form %}
 {% from "_ai_marks.html" import mark_icons, mark_badges, mark_picker %}
 {% block title %}{{ paper.title }} - 系统题库{% endblock %}
@@ -43,31 +43,33 @@
 
 {% macro part_tags(part) %}
 <div class="exam-tags bank-table-tags">
-  {% for tag in part.get('tags') or [] %}<span class="tag tag-knowledge">{{ tag }}</span>{% endfor %}
+  {{ conf_badge(part, 'tags') }}
+  {% for tag in part.get('tags') or [] %}<span class="tag tag-knowledge">{{ tag if tag is string else tag.get('tag','') }}</span>{% endfor %}
+  {{ conf_badge(part, 'method') }}
   {% for tag in part.get('method_tags') or [] if tag is string %}<span class="tag tag-method">{{ tag }}</span>{% endfor %}
 </div>
-{% if part.get('method') %}<div class="small muted bank-method-text">方法：{{ part.method }}</div>{% endif %}
+{% if part.get('method') %}<div class="small muted bank-method-text">{{ conf_badge(part, 'method') }}方法：{{ part.method }}</div>{% endif %}
 {% endmacro %}
 
-{% macro part_difficulty(value) %}
+{% macro part_difficulty(value, part=None) %}
 {% set diff = value|default(0)|int %}
-<span class="exam-difficulty" data-difficulty="{{ diff }}">{% for i in range(1, 6) %}<span class="star{% if i <= diff %} filled{% endif %}">★</span>{% endfor %}</span>
+{{ conf_badge(part or {}, 'difficulty') }}<span class="exam-difficulty" data-difficulty="{{ diff }}">{% for i in range(1, 6) %}<span class="star{% if i <= diff %} filled{% endif %}">★</span>{% endfor %}</span>
 {% endmacro %}
 
 {% macro ai_draft(part) %}
 {% set suggestion = part.get('analysis_suggestion') %}
 {% if suggestion is mapping %}
 <details class="bank-ai-suggestion"><summary class="small muted">AI 候选资料（待核对，不覆盖手工内容）</summary>
-  {% for field, label in [('answer','参考答案'),('solution','解析'),('method','方法')] %}{% if suggestion.get(field) is string %}<h4>{{ label }}</h4><div class="question-stem bank-text">{{ suggestion[field] }}</div>{% endif %}{% endfor %}
+  {% for field, label, ckey in [('answer','参考答案','answer'),('solution','解析','solution'),('method','方法','method')] %}{% if suggestion.get(field) is string %}<h4>{{ label }} {{ conf_badge(suggestion, ckey) }}</h4><div class="question-stem bank-text">{{ suggestion[field] }}</div>{% endif %}{% endfor %}
   {{ generation_details(suggestion) }}
 </details>
 {% endif %}
 {% endmacro %}
 
 {% macro answer_cell(part, paper, question, editable) %}
-<div class="question-stem">{{ part.get('answer') or '—' }}</div>
+{{ conf_badge(part, 'answer') }}<div class="question-stem">{{ part.get('answer') or '—' }}</div>
 {{ part_images(part, paper, question, 'answer_image', editable) }}
-{% if part.get('solution') %}<details class="solution-details"><summary class="small muted">📝 解题步骤</summary><div class="question-stem">{{ part.solution }}</div></details>{% endif %}
+{% if part.get('solution') %}<details class="solution-details"><summary class="small muted">{{ conf_badge(part, 'solution') }}📝 解题步骤</summary><div class="question-stem">{{ part.solution }}</div></details>{% endif %}
 {{ generation_details(part) }}
 {{ ai_draft(part) }}
 {% endmacro %}
@@ -183,7 +185,7 @@
         {% else %}
         <td>{{ answer_cell(q.data, paper, q, can_edit) }}</td>
         <td>{{ part_tags(q.data) }}</td>
-        <td>{{ part_difficulty(q.difficulty) }}{% if q.difficulty_source == 'subquestions' %}<div class="muted small">最高小问难度</div>{% endif %}</td>
+        <td>{{ part_difficulty(q.difficulty, q.data) }}{% if q.difficulty_source == 'subquestions' %}<div class="muted small">最高小问难度</div>{% endif %}</td>
         {% endif %}
       </tr>
       {% for part in children %}
@@ -196,7 +198,7 @@
         <td><div class="question-stem scope-child-stem">{{ part.stem or '（未提取到小问题干）' }}</div>{{ part_images(part, paper, q, 'stem_image', can_edit) }}</td>
         <td>{{ answer_cell(part, paper, q, can_edit) }}</td>
         <td>{{ part_tags(part) }}</td>
-        <td>{{ part_difficulty(part.difficulty) }}</td>
+        <td>{{ part_difficulty(part.difficulty, part) }}</td>
       </tr>
       {% endfor %}
       {% if can_edit %}

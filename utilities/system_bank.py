@@ -907,8 +907,17 @@ def _editable_questions(db, paper_id):
     for row in rows:
         question = json.loads(row["question_json"])
         for part in walk_parts(question):
+            # ZIP 导入的 question_json 里 tags 可能已经是 {"tag","category"} dict 列表，
+            # _persist 刚写出来的是纯字符串列表。两种格式都先 normalize 成字符串再查 categories。
+            raw_tags = part.get("tags") or []
+            normalized = []
+            for raw in raw_tags:
+                if isinstance(raw, dict):
+                    normalized.append(raw.get("tag") or raw.get("name") or "")
+                else:
+                    normalized.append(str(raw))
             part["tags"] = [{"tag": tag, "category": categories.get((row["id"], part["key"], tag), "")}
-                            for tag in part.get("tags") or []]
+                            for tag in normalized if tag]
         data.append(question)
     return rows, data
 
