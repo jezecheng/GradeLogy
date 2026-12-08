@@ -7480,6 +7480,7 @@ def paper_generator_page():
 @_routes.route("/paper-generator/generate", methods=["POST"])
 @role_required("teacher")
 def paper_generator_generate():
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from utilities.prompts_paper import GRADE_OPTIONS
 
     def _ids(field):
@@ -7585,35 +7586,141 @@ def paper_generator_generate():
         else:
             _log_ai_progress(operation, "阶段 2/4：蓝图未给出阅读主题，跳过联网检索")
         _log_ai_progress(operation, "阶段 3/4：生成试卷与逐题红色批注…")
-        generation_prompt = prompts_paper.build_generation_prompt(
-            blueprint=blueprint_text,
-            articles=paper_generator_utils.format_article_hints(articles),
-            reference=reference[:9000], extra=f"{title_hint}{extra}", grade=grade)
-        markdown, finish_reason, generate_error = llm.chat(
-            api_url, api_key, model, generation_prompt,
-            max_tokens=generate_tokens, usage_hook=operation["usage_hook"],
-            stage="paper_generate.paper")
-        if generate_error:
-            fail(f"试卷生成失败：{generate_error}")
-            return
-        markdown = paper_generator_utils.strip_fence(markdown)
-        if not markdown:
-            fail("模型未返回试卷内容，请稍后重试")
-            return
+        article_hints = paper_generator_utils.format_article_hints(articles)
+        sections = paper_generator_utils.plan_sections(blueprint)
+        markdown = ""
+        finish_reason = "stop"
+        if len(sections) >= 2:
+            starts = paper_generator_utils.section_start_numbers(sections)
+            flask_app = current_app._get_current_object()
+            reading_words = ("阅读", "完形", "首字母", "篇章", "任务型", "语篇")
+            _log_ai_progress(
+                operation,
+                f"按蓝图拆成 {len(sections)} 个部分并发生成，"
+                "单节失败最多重试 3 次、每次 token 预算翻倍…")
 
-        _log_ai_progress(operation, "阶段 4/4：整理结构化题目，写入草稿包…")
-        structure_prompt = prompts_paper.build_structure_prompt(
-            markdown=markdown, full_score=blueprint.get("total_score") or "", grade=grade)
-        structure_reply, _structure_finish, structure_error = llm.chat(
-            api_url, api_key, model, structure_prompt,
-            max_tokens=structure_tokens, usage_hook=operation["usage_hook"],
-            stage="paper_generate.structure")
-        questions = []
-        if structure_error:
-            _log_ai_progress(operation, f"结构化整理失败：{structure_error}；试卷已保存，可先预览全文")
+            def generate_one(section, start_no):
+                label = " ".join([section["section"]] + section["question_types"])
+                section_articles = (
+                    article_hints if any(word in label for word in reading_words)
+                    else "（本节不使用联网语料）")
+                other_text = "\n".join(
+                    f"- {other['section']}：{other['items']}题，{other['score']:g}分"
+                    for other in sections if other is not section)
+                tokens = paper_generator_utils.section_token_budget(
+                    section["items"], generate_tokens)
+                best_text, last_error, attempts = "", "", 0
+                for attempt in range(1, 5):  # 首次 + 最多 3 次重试
+                    attempts = attempt
+                    prompt = prompts_paper.build_section_prompt(
+                        blueprint=blueprint_text,
+                        section=json.dumps(section, ensure_ascii=False),
+                        other_sections=other_text, start_no=start_no,
+                        articles=section_articles,
+                        reference=paper_generator_utils.reference_slice(reference, section),
+                        extra=f"{title_hint}{extra}", grade=grade)
+                    with flask_app.app_context():
+                        text, finish, error = llm.chat(
+                            api_url, api_key, model, prompt, max_tokens=tokens,
+                            usage_hook=operation["usage_hook"],
+                            stage=f"paper_generate.section{section['index']}")
+                    text = paper_generator_utils.strip_fence(text)
+                    if text and len(text) > len(best_text):
+                        best_text = text
+                    if text and finish != "length" and not error:
+                        return {"section": section, "text": text, "attempts": attempt,
+                                "tokens": tokens, "truncated": False, "error": ""}
+                    last_error = error or ("输出被截断" if finish == "length" else "模型未返回内容")
+                    if error and any(code in error for code in ("400", "401", "403")):
+                        break
+                    if attempt < 4:
+                        tokens = min(tokens * 2, 65536)
+                return {"section": section, "text": best_text, "attempts": attempts,
+                        "tokens": tokens, "truncated": bool(best_text),
+                        "error": last_error}
+
+            results = []
+            with ThreadPoolExecutor(max_workers=min(3, len(sections))) as pool:
+                futures = {
+                    pool.submit(generate_one, section, start_no): section
+                    for section, start_no in zip(sections, starts)
+                }
+                for future in as_completed(futures):
+                    section = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as exc:
+                        log.exception("智能出题分节生成异常 operation=%s", operation["id"])
+                        result = {"section": section, "text": "", "attempts": 0,
+                                  "tokens": 0, "truncated": False, "error": str(exc)}
+                    if not result["text"]:
+                        fail(f"第 {section['index']} 部分「{section['section']}」"
+                             f"生成失败（已重试 {result['attempts']} 次）：{result['error']}")
+                        return
+                    results.append(result)
+                    suffix = "，输出截断已保留完整部分" if result["truncated"] else ""
+                    _log_ai_progress(
+                        operation,
+                        f"第 {section['index']} 部分「{section['section']}」完成"
+                        f"（第 {result['attempts']} 次，预算 {result['tokens']} tokens{suffix}）")
+            results.sort(key=lambda item: item["section"]["index"])
+            markdown = paper_generator_utils.compose_paper(
+                title=paper_title or f"{grade}英语模拟试卷", grade=grade,
+                blueprint=blueprint, sections=sections,
+                section_texts=[item["text"] for item in results])
+            if any(item["truncated"] for item in results):
+                finish_reason = "length"
+                _log_ai_progress(operation, "有部分内容达到重试上限仍被截断，已保留完整部分继续结构化")
+            _log_ai_progress(operation, f"已拼装整卷 Markdown（{len(markdown)} 字符）")
         else:
-            questions = paper_generator_utils.normalize_questions(
-                paper_generator_utils.extract_json_list(structure_reply))
+            generation_prompt = prompts_paper.build_generation_prompt(
+                blueprint=blueprint_text, articles=article_hints,
+                reference=reference[:9000], extra=f"{title_hint}{extra}", grade=grade)
+            markdown, finish_reason, generate_error = llm.chat(
+                api_url, api_key, model, generation_prompt,
+                max_tokens=generate_tokens, usage_hook=operation["usage_hook"],
+                stage="paper_generate.paper")
+            if generate_error:
+                fail(f"试卷生成失败：{generate_error}")
+                return
+            markdown = paper_generator_utils.strip_fence(markdown)
+            if not markdown:
+                fail("模型未返回试卷内容，请稍后重试")
+                return
+
+        chunks = paper_generator_utils.structure_chunks(markdown) or [markdown]
+        total_chunks = len(chunks)
+        raw_questions = []
+        for chunk_index, chunk in enumerate(chunks, 1):
+            if total_chunks > 1:
+                _log_ai_progress(operation, f"阶段 4/4：整理结构化题目（第 {chunk_index}/{total_chunks} 段）…")
+            else:
+                _log_ai_progress(operation, "阶段 4/4：整理结构化题目，写入草稿包…")
+            structure_prompt = prompts_paper.build_structure_prompt(
+                markdown=chunk, full_score=blueprint.get("total_score") or "", grade=grade)
+            if total_chunks > 1:
+                structure_prompt = (
+                    "下面这段 Markdown 只是整份试卷的一部分，只整理本段出现的题目，"
+                    "题号沿用原文，不要补造其他部分的题目，也不要为了凑满分调整分值。\n\n"
+                    + structure_prompt)
+            structure_reply, structure_finish, structure_error = llm.chat(
+                api_url, api_key, model, structure_prompt,
+                max_tokens=structure_tokens, usage_hook=operation["usage_hook"],
+                stage="paper_generate.structure")
+            if structure_error:
+                _log_ai_progress(
+                    operation,
+                    f"第 {chunk_index}/{total_chunks} 段结构化失败：{structure_error}")
+                continue
+            items = paper_generator_utils.extract_json_list(structure_reply) or []
+            if structure_finish == "length":
+                _log_ai_progress(
+                    operation,
+                    f"第 {chunk_index}/{total_chunks} 段输出被截断，已保留其中完整题目")
+            raw_questions.extend(items)
+        paper_generator_utils.clear_question_keys(raw_questions)
+        questions = paper_generator_utils.normalize_questions(raw_questions)
+        if total_chunks > 1 or questions:
             _log_ai_progress(operation, f"已整理 {len(questions)} 道题，写入草稿包")
 
         score = paper_generator_utils.total_score(questions)

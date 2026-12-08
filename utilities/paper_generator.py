@@ -224,7 +224,7 @@ def extract_json(text):
 
 
 def extract_json_list(text):
-    """从模型回复中提取第一个完整 JSON 数组，失败返回 None。"""
+    """从模型回复中提取 JSON 数组；输出被截断时保留已完整的题目对象。"""
     value = strip_fence(text)
     decoder = json.JSONDecoder()
     for index, char in enumerate(value):
@@ -234,9 +234,90 @@ def extract_json_list(text):
             data, _ = decoder.raw_decode(value[index:])
         except (TypeError, ValueError):
             continue
-        if isinstance(data, list):
+        # 题干/标签里也会出现 [ ，只接受非空且元素全为对象的数组
+        if isinstance(data, list) and data and all(isinstance(i, dict) for i in data):
             return data
+    # 输出因 max_tokens 截断时数组不闭合，逐个解析开头处完整的对象。
+    for index, char in enumerate(value):
+        if char == "[":
+            items = _salvage_json_objects(value[index:])
+            if items:
+                return items
     return None
+
+
+def _salvage_json_objects(value):
+    start = value.find("[")
+    if start < 0:
+        return None
+    decoder = json.JSONDecoder()
+    items, index, length = [], start + 1, len(value)
+    while index < length:
+        while index < length and value[index] in " \t\r\n,":
+            index += 1
+        if index >= length or value[index] != "{":
+            break
+        try:
+            data, end = decoder.raw_decode(value[index:])
+        except (TypeError, ValueError):
+            break  # 第一个不完整的对象之后的内容全部丢弃
+        if isinstance(data, dict):
+            items.append(data)
+        index += end
+    return items or None
+
+
+def clear_question_keys(items):
+    """多段结果合并后重新编号，避免各段重复使用 q1 造成 key 冲突。"""
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        item.pop("key", None)
+        children = item.get("subquestions")
+        if isinstance(children, list):
+            clear_question_keys(children)
+
+
+_SUMMARY_SECTION_RE = re.compile(r"(命题覆盖|答案速查|双向细目|评分标准汇总)")
+
+
+def _split_long_section(section, max_chars):
+    pieces, buf, size = [], [], 0
+    for line in section.splitlines(keepends=True):
+        if buf and size + len(line) > max_chars:
+            pieces.append("".join(buf))
+            buf, size = [], 0
+        buf.append(line)
+        size += len(line)
+    if buf:
+        pieces.append("".join(buf))
+    return pieces
+
+
+def structure_chunks(markdown, max_chars=7000):
+    """按标题把试卷切成若干段，逐段结构化，避免单次输出超出模型上限。"""
+    text = str(markdown or "").strip()
+    if not text:
+        return []
+    segments = re.split(r"(?m)^(?=#{1,3}\s)", text)
+    body = [seg for seg in segments
+            if seg.strip() and not _SUMMARY_SECTION_RE.search(seg.split("\n", 1)[0])]
+    if not body:
+        body = [seg for seg in segments if seg.strip()]
+    if not body:
+        return [text]
+    chunks, buf, size = [], [], 0
+    for segment in body:
+        parts = _split_long_section(segment, max_chars) if len(segment) > max_chars else [segment]
+        for part in parts:
+            if buf and size + len(part) > max_chars:
+                chunks.append("\n\n".join(buf))
+                buf, size = [], 0
+            buf.append(part)
+            size += len(part)
+    if buf:
+        chunks.append("\n\n".join(buf))
+    return chunks
 
 
 def _clean_tags(value):
@@ -329,3 +410,118 @@ def reading_directions(blueprint):
         elif isinstance(item, str) and item.strip():
             cleaned.append({"theme": item.strip(), "keywords": [item.strip()]})
     return cleaned[:3]
+
+
+def plan_sections(blueprint):
+    """把蓝图的 paper_structure 规整为可分并发生成的分节计划。"""
+    if not isinstance(blueprint, dict):
+        return []
+    raw = blueprint.get("paper_structure")
+    if not isinstance(raw, list):
+        return []
+    sections = []
+    for index, item in enumerate(raw, 1):
+        if isinstance(item, str):
+            name = item.strip()
+            question_types, items, score, notes = [], 0, 0.0, ""
+        elif isinstance(item, dict):
+            name = str(item.get("section") or "").strip()
+            types = item.get("question_types") or []
+            if isinstance(types, str):
+                types = [types]
+            question_types = [str(value).strip() for value in types if str(value).strip()]
+            try:
+                items = int(item.get("items") or 0)
+            except (TypeError, ValueError):
+                items = 0
+            try:
+                score = float(item.get("score") or 0)
+            except (TypeError, ValueError):
+                score = 0.0
+            notes = str(item.get("notes") or "").strip()
+        else:
+            continue
+        if not name and not question_types:
+            continue
+        sections.append({
+            "index": index,
+            "section": name or f"第{index}大题",
+            "question_types": question_types,
+            "items": max(0, items),
+            "score": round(max(0.0, score), 2),
+            "notes": notes[:300],
+        })
+    return sections[:15]
+
+
+def section_start_numbers(sections):
+    """按蓝图题量推算每一节的全局起始题号。"""
+    start = 1
+    starts = []
+    for section in sections or []:
+        starts.append(start)
+        start += section.get("items") or 0
+    return starts
+
+
+def section_token_budget(items, base_tokens):
+    """按题量估算单节初始 max_tokens，重试时再逐次翻倍。"""
+    try:
+        base = int(base_tokens)
+    except (TypeError, ValueError):
+        base = 32768
+    base = max(8192, base)
+    if not items or items <= 0:
+        return base
+    estimate = 4096 + int(items) * 900
+    return max(8192, min(base, estimate))
+
+
+def reference_slice(reference, section, limit=9000):
+    """从参考材料中截取与该题型最相关的一段，找不到时回落到开头。"""
+    value = str(reference or "")
+    if len(value) <= limit:
+        return value
+    keywords = [section.get("section") or ""] + list(section.get("question_types") or [])
+    for keyword in keywords:
+        keyword = str(keyword).strip()
+        if not keyword:
+            continue
+        position = value.find(keyword)
+        if position < 0:
+            continue
+        start = max(0, position - 1200)
+        return value[start:start + limit]
+    return value[:limit]
+
+
+def compose_paper(*, title, grade, blueprint, sections, section_texts):
+    """把各节 Markdown 按蓝图顺序拼成整卷，并补统一标题与考试说明。"""
+    try:
+        total = float((blueprint or {}).get("total_score") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    try:
+        minutes = int((blueprint or {}).get("time_limit_minutes") or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    head = [f"# {title}", "", f"## {grade}英语试卷", ""]
+    meta = []
+    if total:
+        meta.append(f"满分：{total:g}分")
+    if minutes:
+        meta.append(f"考试时间：{minutes}分钟")
+    if meta:
+        head.append("　".join(meta))
+        head.append("")
+    count = len([text for text in (section_texts or []) if text.strip()])
+    notes = ["**注意事项：**", ""]
+    if count:
+        notes.append(f"1. 本卷共 {count} 大题，请按题目要求作答。")
+    notes.append("2. 请将答案填写在答题纸上，在试卷上作答一律不得分。")
+    notes.append("3. 考试结束后，请将试卷和答题纸一并交回。")
+    body = ["\n".join(head).strip(), "\n".join(notes).strip()]
+    for text in section_texts or []:
+        if text and text.strip():
+            body.append(text.strip())
+    return "\n\n".join(body).strip() + "\n"
