@@ -110,7 +110,7 @@ def notebook_counts(db, student_id):
     return dict(row)
 
 
-def notebook(db, student_id, *, status="", subject="", q="", page=1):
+def notebook(db, student_id, *, status="", subject="", q="", page=1, per_page=10):
     clauses, params = ["r.student_id=?"], [student_id]
     if status:
         if status == "reviewed":
@@ -127,7 +127,7 @@ def notebook(db, student_id, *, status="", subject="", q="", page=1):
     result = bank._paginate(
         db, "FROM student_bank_question_reviews r JOIN system_bank_questions b ON b.id=r.question_id "
         "JOIN system_bank_papers p ON p.id=b.paper_id WHERE " + " AND ".join(clauses), params,
-        order="r.created_at DESC,r.id DESC", page=page, per_page=10,
+        order="r.created_at DESC,r.id DESC", page=page, per_page=per_page,
         select="b.*,p.title AS paper_title,p.subject,p.year,p.exam_type")
     for index, row in enumerate(result["rows"]):
         question = bank._question_view(row)

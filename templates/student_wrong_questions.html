@@ -1,411 +1,164 @@
 {% extends "base.html" %}
 {% block title %}错题本 - 我的学习{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a>
   <a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a>
 </nav>
 <h1>我的错题本</h1>
-<p class="muted">作业错题由老师公开批改后收录；题库考题也可由你主动选择小问收录。</p>
+<p class="muted">作业错题、题库练习和校内真题统一汇总；自主收录题保留完整母题上下文。</p>
 {% include "_student_notebook_sources.html" %}
-
 {% set tags_arg = tag_filter | join(',') %}
+
+<div class="wp-filter wq-source-filter" role="group" aria-label="按错题来源筛选">
+  <a class="wp-filter-btn {% if source_filter == 'all' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='all',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">全部来源 {{ source_counts.homework + source_counts.bank + source_counts.school }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'homework' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='homework',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">作业 {{ source_counts.homework }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'bank' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='bank',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">题库 {{ source_counts.bank }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'school' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='school',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">校内真题 {{ source_counts.school }}</a>
+</div>
+<form class="wq-search-form" method="get" role="search">
+  <input type="hidden" name="source" value="{{ source_filter }}">
+  {% if review_filter %}<input type="hidden" name="review" value="{{ review_filter }}">{% endif %}
+  {% if verdict_filter %}<input type="hidden" name="verdict" value="{{ verdict_filter }}">{% endif %}
+  {% if tags_arg %}<input type="hidden" name="tags" value="{{ tags_arg }}">{% endif %}
+  {% if filters.get('course') %}<input type="hidden" name="course" value="{{ filters.get('course') }}">{% endif %}
+  <label>题干搜索<input type="search" name="q" maxlength="200" value="{{ search }}" placeholder="搜索题干、试卷名称或评语"></label>
+  <label>学科<select name="subject"><option value="">全部学科</option>{% for subject in subjects %}<option value="{{ subject }}" {% if subject_filter == subject %}selected{% endif %}>{{ subject }}</option>{% endfor %}</select></label>
+  <button type="submit">筛选</button>
+</form>
+
 {% if tag_filter %}
 <div class="wq-tagbar">
   正在查看知识点：
   {% for t in tag_filter %}<span class="chip">{{ t }}</span>{% endfor %}
-  <a class="btn-link" href="{{ url_for('student_wrong_questions', course=filters.get('course'), verdict=verdict_filter or None, review=review_filter or None) }}">清除知识点筛选</a>
+  <a class="btn-link" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, verdict=verdict_filter or None, review=review_filter or None) }}">清除知识点筛选</a>
 </div>
 {% endif %}
 
-<div class="wp-filter" role="group" aria-label="按判定筛选">
+{% if source_filter in ('all','homework') %}<div class="wp-filter" role="group" aria-label="按判定筛选">
   <a class="wp-filter-btn {% if not verdict_filter %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=filters.get('course'), tags=tags_arg or None, review=review_filter or None) }}">全部 {{ counts.all }}</a>
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, review=review_filter or None) }}">全部 {{ counts.wrong + counts.partial }}</a>
   <a class="wp-filter-btn {% if verdict_filter == '错' %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=filters.get('course'), tags=tags_arg or None, verdict='错', review=review_filter or None) }}">错 {{ counts.wrong }}</a>
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict='错', review=review_filter or None) }}">错 {{ counts.wrong }}</a>
   <a class="wp-filter-btn {% if verdict_filter == '半对' %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=filters.get('course'), tags=tags_arg or None, verdict='半对', review=review_filter or None) }}">半对 {{ counts.partial }}</a>
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict='半对', review=review_filter or None) }}">半对 {{ counts.partial }}</a>
 </div>
-<div class="wp-filter" role="group" aria-label="按复习状态筛选">
+{% endif %}
+<div class="wp-filter" role="group" aria-label="按掌握状态筛选">
+  <a class="wp-filter-btn {% if not review_filter %}is-active{% endif %}"
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None) }}">全部状态 {{ counts.all }}</a>
   <a class="wp-filter-btn {% if review_filter == 'open' %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=filters.get('course'), tags=tags_arg or None, verdict=verdict_filter or None, review='open') }}">未复习 {{ counts.open }}</a>
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None, review='open') }}">○ 未掌握 {{ counts.open }}</a>
   <a class="wp-filter-btn {% if review_filter == 'reviewed' %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=filters.get('course'), tags=tags_arg or None, verdict=verdict_filter or None, review='reviewed') }}">已复习 {{ counts.reviewed }}</a>
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None, review='reviewed') }}">◐ 学习中 {{ counts.reviewed }}</a>
+  <a class="wp-filter-btn {% if review_filter == 'mastered' %}is-active{% endif %}"
+     href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course'), subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None, review='mastered') }}">✓ 已掌握 {{ counts.mastered }}</a>
 </div>
-{% if courses | length > 1 %}
+{% if source_filter in ('all','homework','school') and courses | length > 1 %}
 <div class="wp-filter" role="group" aria-label="按课程筛选">
   <a class="wp-filter-btn {% if not filters.get('course') %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}">全部课程</a>
+      href="{{ url_for('student_wrong_questions', source=source_filter, subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}">全部课程</a>
   {% for c in courses %}
   <a class="wp-filter-btn {% if filters.get('course') == c.id | string %}is-active{% endif %}"
-     href="{{ url_for('student_wrong_questions', course=c.id, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}">{{ c.name }} {{ c.count }}</a>
+      href="{{ url_for('student_wrong_questions', source=source_filter, course=c.id, subject=subject_filter or None, q=search or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}">{{ c.name }} {{ c.count }}</a>
   {% endfor %}
 </div>
 {% endif %}
 
-{% if by_course %}
-<div class="wq-actions">
-  <a class="wq-export-btn" href="{{ url_for('student_wrong_questions_print', course=filters.get('course') or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}"
-     target="_blank" rel="noopener" title="在新窗口打开打印页面，可导出为 PDF">
-    📄 导出 PDF
-  </a>
-</div>
-{% endif %}
-
-{% if by_course %}
-{% for group in by_course %}
-<details class="card wq-course">
-  <summary class="card-head">
-    <h2>{{ group.name }}</h2>
-    <span class="muted small">{{ group.count }} 道</span>
-  </summary>
-  {% for lecture in group.lectures %}
-  <details class="wq-lecture">
-    <summary class="wq-lecture-head">
-      <strong>{{ lecture.title }}</strong>
-      <span class="muted small">{{ lecture.submitted_at[:10] if lecture.submitted_at else '' }} · {{ lecture.questions | length }} 道</span>
-      <a class="btn-link" href="{{ url_for('student_lecture_page', hid=lecture.id) }}"
-         onclick="event.stopPropagation()">回看作业</a>
-    </summary>
-    {% for q in lecture.questions %}
-    <div class="wq-item">
-      <div class="wq-head">
-        <strong><a class="wq-question-link"
-                   href="{{ url_for('student_lecture_page', hid=lecture.id) }}#question-{{ q.id }}">第 {{ q.no }} {{ '小问' if '.' in q.no else '题' }} ↗</a></strong>
-        <span class="verdict verdict-{{ 'wrong' if q.verdict == '错' else 'partial' }}">{{ q.verdict }}</span>
-        {% for t in q.tags %}<span class="chip">{{ t }}</span>{% endfor %}
-        {% if q.reviewed %}<span class="tag tag-已提交">已复习</span>{% endif %}
-      </div>
-      {% if q.stem or q.source_page_url or q.source_pdf_url %}
-      <details class="wq-source">
-        <summary>查看完整题干与原始页</summary>
-        {% if q.stem %}
-        <div class="wq-block">
-          <span class="wq-label">题干</span>
-          <p class="question-stem wq-stem">{{ q.stem }}</p>
-        </div>
+{% if notebook_cards %}
+<div class="wq-board" data-review-filter="{{ review_filter }}">
+  <div class="wq-board-head">
+    <div><h2>错题卡片</h2><p class="muted small">当前显示 {{ notebook_cards | length }} 道 · 作业、题库与校内真题统一复习</p></div>
+    <div class="wq-board-tools">
+      <label class="wq-select-all"><input id="wq-select-all" type="checkbox"> 全选当前列表</label>
+      {% if source_filter in ('all','homework') %}<a class="wq-export-btn" href="{{ url_for('student_wrong_questions_print', course=filters.get('course') or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}" target="_blank" rel="noopener">📄 打印作业错题</a>{% endif %}
+    </div>
+  </div>
+  {% if source_counts.bank > 30 or source_counts.school > 30 %}<p class="wq-more-sources muted small">题库与校内真题卡片各显示最近 30 道：{% if source_counts.bank > 30 %}<a href="{{ url_for('student_bank_notebook') }}">查看完整题库收录</a>{% endif %}{% if source_counts.bank > 30 and source_counts.school > 30 %} · {% endif %}{% if source_counts.school > 30 %}<a href="{{ url_for('student_school_notebook') }}">查看完整校内真题收录</a>{% endif %}</p>{% endif %}
+  <div class="wq-grid" id="wq-grid">
+    {% for q in notebook_cards %}
+    <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}">
+      <header class="wq-card-head">
+        <label class="wq-checkbox-wrap" aria-label="选择{{ q.source_label }}第 {{ q.no }} 题">
+          <input type="checkbox" class="wq-select-check" value="{{ q.record_id }}" data-source-type="{{ q.source_type }}">
+          <span class="checkmark" aria-hidden="true"></span>
+        </label>
+        <span class="wq-subject-badge">{{ q.subject or '未分类' }}</span>
+        <span class="wq-source-badge source-{{ q.source_type }}">{{ q.source_label }}</span>
+        <span class="wq-context">{{ q.context }}</span>
+        {% if q.verdict in ('错','半对') %}<span class="wq-verdict-badge verdict-{{ 'wrong' if q.verdict == '错' else 'partial' }}">{{ q.verdict }}</span>{% else %}<span class="wq-verdict-badge verdict-source">自主练习</span>{% endif %}
+        <button type="button" class="wq-btn-dismiss" title="移出错题本" aria-label="移出第 {{ q.no }} 题" data-csrf="{{ csrf_token() }}">🗑</button>
+      </header>
+      <div class="wq-card-body">
+        <div class="wq-question-no"><a href="{{ q.detail_url }}">第 {{ q.no }} {{ '小问' if '.' in (q.no | string) else '题' }} ↗</a></div>
+        {% if q.image_url %}
+        <button type="button" class="wq-card-img-wrap" data-lightbox-src="{{ q.image_url }}" aria-label="放大原始试题图片">
+          <img src="{{ q.image_url }}" alt="{{ q.image_title }}" loading="lazy">
+          <span class="wq-img-zoom-hint">⌕ 点击放大原题</span>
+        </button>
+        {% else %}
+        <div class="wq-card-stem question-stem">{{ q.stem or '暂未提取到题干，可打开题目详情查看。' }}</div>
         {% endif %}
-        {% if q.source_page_url %}
-        <div class="wq-block">
-          <span class="wq-label">原始页（第 {{ q.source_page_no }} 页）</span>
-          <a href="{{ q.source_page_url }}" target="_blank" rel="noopener">
-            <img class="wq-source-img" src="{{ q.source_page_url }}"
-                 alt="原始第 {{ q.source_page_no }} 页" loading="lazy">
-          </a>
-        </div>
-        {% endif %}
-        {% if q.source_pdf_url %}
-        <p class="small" style="margin:6px 0">
-          <a class="btn-link" href="{{ q.source_pdf_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}"
-             data-pdf-toggle
-             data-pdf-src="{{ q.source_pdf_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}"
-             data-pdf-title="原始{{ 'PDF' if q.source_is_pdf else '图片' }}{% if q.source_page_no %} · 第 {{ q.source_page_no }} 页{% endif %}">
-            查看原始{{ 'PDF' if q.source_is_pdf else '图片' }}{% if q.source_page_no %}（第 {{ q.source_page_no }} 页）{% endif %}
-          </a>
-        </p>
-        {% endif %}
-      </details>
-      {% endif %}
-      {% if q.ocr_text %}
-      <div class="wq-block">
-        <span class="wq-label">我的作答</span>
-        <pre class="wq-text question-comment">{{ q.ocr_text }}</pre>
+        {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
+          {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
+        </div>{% endif %}
       </div>
-      {% endif %}
-      {% if q.ai_comment or q.note %}
-      <div class="wq-block">
-        <span class="wq-label">老师评语</span>
-        <p class="wq-text question-comment">{{ q.ai_comment or q.note }}</p>
-      </div>
-      {% endif %}
-      {% if q.standard_answer %}
-      <details class="wq-answer">
-        <summary>查看标准答案</summary>
-        <pre class="wq-text question-comment">{{ q.standard_answer }}</pre>
-      </details>
-      {% endif %}
-      <!-- 订正功能区域 -->
-      <div class="wq-correction-section" data-question-id="{{ q.id }}">
-        <div class="wq-correction-actions">
-          <button type="button" class="wq-correction-toggle btn-link" onclick="toggleCorrectionForm(this)">
-            ✏️ 添加订正
-          </button>
-          <button type="button" class="wq-history-toggle btn-link" onclick="toggleCorrectionHistory(this, {{ q.id }})">
-            📋 查看订正记录
-          </button>
-          {% if not q.reviewed %}
-          <form method="post" action="{{ url_for('student_question_mastered', qid=q.id) }}" class="wq-mastered-form" style="display:inline">
-            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-            <button type="submit" class="wq-mastered-btn btn-link">✅ 标记已掌握</button>
-          </form>
+      <details class="wq-detail">
+        <summary>查看完整题干与原始页 · 答案与学习记录 <span>展开</span></summary>
+        <div class="wq-detail-content">
+          {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
+          {% if q.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ q.ocr_text }}</pre></section>{% endif %}
+          {% if q.ai_comment or q.note %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ q.ai_comment or q.note }}</p></section>{% endif %}
+          {% if q.answer %}<details class="wq-answer"><summary>{{ '查看标准答案' if q.source_type == 'homework' else '查看参考答案' }}</summary><pre class="wq-text question-comment">{{ q.answer }}</pre></details>{% endif %}
+          {% if q.solution %}<details class="wq-answer"><summary>查看解析</summary><pre class="wq-text question-comment">{{ q.solution }}</pre></details>{% endif %}
+          {% if q.image_url %}<a class="wq-source-link" href="{{ q.image_url }}" target="_blank" rel="noopener">原始页{% if q.source_page_no %}（第 {{ q.source_page_no }} 页）{% else %} · 打开题图{% endif %}</a>{% endif %}
+          {% if q.source_url %}<p><a class="wq-source-link" href="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-toggle data-pdf-src="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-title="原始{{ 'PDF' if q.source_is_pdf else '图片' }}">查看原始{{ 'PDF' if q.source_is_pdf else '图片' }}</a></p>{% endif %}
+          {% if q.source_type == 'homework' %}
+          <div class="wq-correction-section" data-question-id="{{ q.correction_id }}">
+            <div class="wq-correction-actions">
+              <button type="button" class="wq-correction-toggle btn-link">✏️ 添加订正</button>
+              <button type="button" class="wq-history-toggle btn-link">📋 查看订正记录</button>
+            </div>
+            <div class="wq-correction-form" hidden><form method="post" action="{{ url_for('student_question_correction_add', qid=q.correction_id) }}" enctype="multipart/form-data">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <div class="wq-form-group"><label class="wq-label">文字订正</label><textarea name="content" class="wq-textarea" rows="3" placeholder="输入你的订正内容..."></textarea></div>
+              <div class="wq-form-group"><label class="wq-label">图片订正（jpg/png/webp，≤5MB）</label><input type="file" name="image" accept="image/jpeg,image/png,image/webp" class="wq-file-input"><div class="wq-preview" hidden><img class="wq-preview-img" alt="订正图片预览"><button type="button" class="wq-preview-remove">×</button></div></div>
+              <div class="wq-form-actions"><button type="submit" class="wq-submit-btn">提交订正</button><button type="button" class="btn-link" onclick="toggleCorrectionForm(this)">取消</button></div>
+            </form></div>
+            <div class="wq-correction-history" hidden><div class="wq-history-loading">加载中...</div><div class="wq-history-list"></div></div>
+          </div>
           {% endif %}
         </div>
-        <!-- 订正表单（默认隐藏） -->
-        <div class="wq-correction-form" style="display:none">
-          <form method="post" action="{{ url_for('student_question_correction_add', qid=q.id) }}" enctype="multipart/form-data">
-            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-            <div class="wq-form-group">
-              <label class="wq-label">文字订正</label>
-              <textarea name="content" class="wq-textarea" rows="3" placeholder="输入你的订正内容..."></textarea>
-            </div>
-            <div class="wq-form-group">
-              <label class="wq-label">图片订正（可选，jpg/png/webp，≤5MB）</label>
-              <input type="file" name="image" accept="image/jpeg,image/png,image/webp" class="wq-file-input">
-              <div class="wq-preview" style="display:none">
-                <img class="wq-preview-img" alt="预览">
-                <button type="button" class="wq-preview-remove" onclick="removeCorrectionPreview(this)">×</button>
-              </div>
-            </div>
-            <div class="wq-form-actions">
-              <button type="submit" class="wq-submit-btn">提交订正</button>
-              <button type="button" class="btn-link" onclick="toggleCorrectionForm(this)">取消</button>
-            </div>
-          </form>
-        </div>
-        <!-- 订正历史（默认隐藏） -->
-        <div class="wq-correction-history" style="display:none">
-          <div class="wq-history-loading">加载中...</div>
-          <div class="wq-history-list"></div>
-        </div>
-      </div>
-      <div class="wq-foot">
-        <span class="muted small">提交于 {{ q.submitted_at[:10] if q.submitted_at else '' }}</span>
-        <form method="post" action="{{ url_for('student_question_review') }}" class="wq-review-form">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="question_id" value="{{ q.id }}">
-          <input type="hidden" name="status" value="{{ 'open' if q.reviewed else 'reviewed' }}">
-          {% for key, value in filters.items() %}
-          <input type="hidden" name="{{ key }}" value="{{ value }}">
-          {% endfor %}
-          <button type="submit" class="btn-link">{{ '取消已复习' if q.reviewed else '标记已复习' }}</button>
-        </form>
-      </div>
-    </div>
+      </details>
+      <footer class="wq-card-foot">
+        <span class="wq-date">{{ q.date[:10] if q.date else '' }}</span>
+        <button type="button" class="wq-mastery-btn state-{{ q.status }}" data-csrf="{{ csrf_token() }}" aria-label="掌握状态：{{ {'open':'未掌握','reviewed':'学习中','mastered':'已掌握'}.get(q.status,'未掌握') }}">
+          {% if q.status == 'mastered' %}<span class="icon">✓</span> 已掌握{% elif q.status == 'reviewed' %}<span class="icon">◐</span> 学习中{% else %}<span class="icon">○</span> 未掌握{% endif %}
+        </button>
+      </footer>
+    </article>
     {% endfor %}
-  </details>
-  {% endfor %}
-</details>
-{% endfor %}
+  </div>
+</div>
+<div class="wq-batch-toolbar" id="wq-batch-toolbar" aria-live="polite" hidden>
+  <strong><span id="wq-selected-count">0</span> 道已选择</strong>
+  <button type="button" class="wq-batch-master">✓ 批量标记已掌握</button>
+  <button type="button" class="wq-batch-dismiss">🗑 批量移出</button>
+  <button type="button" class="wq-batch-clear">取消选择</button>
+</div>
+<div class="wq-toast" id="wq-toast" role="status" aria-live="polite" hidden><span></span><button type="button" hidden>撤销</button></div>
+<dialog class="wq-lightbox" id="wq-lightbox" aria-label="原题图片预览"><button type="button" class="wq-lightbox-close" aria-label="关闭图片预览">×</button><img alt="原题大图"></dialog>
 {% else %}
 <div class="card">
-  {% if filters %}
-  <p class="muted">当前筛选下没有错题。<a href="{{ url_for('student_wrong_questions') }}">查看全部错题 →</a></p>
+  {% if filters or search or subject_filter or review_filter or verdict_filter or tag_filter or source_filter != 'all' %}
+  <p class="muted">当前筛选下没有错题。<a href="{{ url_for('student_wrong_questions',source='all') }}">查看全部错题 →</a></p>
   {% else %}
-  <p class="muted">还没有错题。老师完成批改并公开结果后，错题和半对题会自动收进这里。</p>
+  <p class="muted">还没有错题。作业公开批改结果或主动收录题目后，会统一显示在这里。</p>
   {% endif %}
 </div>
 {% endif %}
 
 {% include "_pdf_panel.html" %}
-
-<style>
-.wq-tagbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-             margin: 4px 0 10px; font-size: 13px; }
-.wp-filter { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
-.wp-filter-btn { border: 1px solid #d0d5de; background: #fff; border-radius: 999px;
-                 padding: 4px 12px; font-size: 13px; color: #4b5563;
-                 text-decoration: none; }
-.wp-filter-btn.is-active { background: #1456f0; border-color: #1456f0; color: #fff; }
-.wq-actions { display: flex; justify-content: flex-end; margin: 8px 0 16px; }
-.wq-export-btn { display: inline-flex; align-items: center; gap: 6px;
-                 padding: 8px 16px; font-size: 13px; font-weight: 500;
-                 color: #1456f0; background: #f0f4ff; border: 1px solid #c7d6fe;
-                 border-radius: 6px; text-decoration: none;
-                 transition: background .15s, border-color .15s; }
-.wq-export-btn:hover { background: #e0e9ff; border-color: #a5b8fc; }
-.wq-course > summary { cursor: pointer; list-style: none; display: flex;
-                       align-items: baseline; gap: 10px; margin-bottom: 6px;
-                       justify-content: flex-start; color: #1f2937; }
-.wq-course > summary::-webkit-details-marker { display: none; }
-.wq-course > summary::before { content: '▸'; color: #8a8f99; font-size: 12px;
-                               transition: transform .15s; }
-.wq-course[open] > summary::before { transform: rotate(90deg); }
-.wq-course > summary .muted { margin-left: auto; }
-.wq-course > summary h2 { margin: 0; }
-.wq-lecture { border-top: 1px solid #eef0f3; padding: 10px 0 2px; }
-.wq-lecture:first-of-type { border-top: 0; }
-.wq-lecture > summary { cursor: pointer; list-style: none; display: flex;
-                        align-items: baseline; gap: 10px; flex-wrap: wrap;
-                        padding: 4px 0; color: #1f2937; }
-.wq-lecture > summary::-webkit-details-marker { display: none; }
-.wq-lecture > summary::before { content: '▸'; color: #8a8f99; font-size: 12px;
-                                transition: transform .15s; }
-.wq-lecture[open] > summary::before { transform: rotate(90deg); }
-.wq-lecture > summary .muted { margin-left: auto; }
-.wq-lecture > summary .btn-link { color: #1456f0; text-decoration: none; font-size: 13px; }
-.wq-lecture .wq-item { margin-left: 12px; }
-.wq-item { border: 1px solid #e3e7ee; border-radius: 8px; padding: 10px 12px;
-           margin: 8px 0 10px; }
-.wq-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.wq-question-link { color: inherit; text-decoration: none; }
-.wq-question-link:hover { color: #1456f0; text-decoration: underline; }
-.wq-block { margin: 6px 0; }
-.wq-label { display: block; font-size: 12px; color: #8a8f99; margin-bottom: 2px; }
-.wq-text { margin: 0; white-space: pre-wrap; word-break: break-word;
-           font-family: inherit; font-size: 13px; line-height: 1.55;
-           background: #f7f8fa; border-radius: 6px; padding: 6px 8px; }
-.wq-answer { margin: 6px 0; }
-.wq-answer > summary { cursor: pointer; font-size: 13px; color: #1456f0; }
-.wq-source { margin: 8px 0; padding: 4px 10px; border: 1px dashed #dbe1ea;
-             border-radius: 8px; }
-.wq-source > summary { cursor: pointer; font-size: 13px; color: #1456f0; }
-.wq-stem { background: #f7f8fa; border-radius: 6px; padding: 8px 10px;
-           font-size: 13px; line-height: 1.6; }
-.wq-source-img { display: block; max-width: 100%; margin-top: 4px;
-                 border: 1px solid #e3e7ee; border-radius: 6px; }
-.wq-foot { display: flex; align-items: center; justify-content: space-between;
-           gap: 10px; margin-top: 6px; }
-@media (max-width: 600px) {
-  .wq-actions { justify-content: center; margin: 12px 0; }
-  .wq-export-btn { width: 100%; justify-content: center; padding: 10px 16px; }
-}
-/* 订正功能样式 */
-.wq-correction-section { margin: 10px 0 6px; padding-top: 8px;
-                          border-top: 1px dashed #e3e7ee; }
-.wq-correction-actions { display: flex; gap: 12px; flex-wrap: wrap;
-                          align-items: center; }
-.wq-correction-toggle, .wq-history-toggle { font-size: 13px; }
-.wq-mastered-btn { font-size: 13px; color: #059669; }
-.wq-mastered-btn:hover { color: #047857; }
-.wq-correction-form { margin-top: 10px; padding: 12px;
-                       background: #f9fafb; border-radius: 8px;
-                       border: 1px solid #e3e7ee; }
-.wq-form-group { margin-bottom: 10px; }
-.wq-textarea { width: 100%; padding: 8px 10px; border: 1px solid #d0d5de;
-               border-radius: 6px; font-size: 14px; font-family: inherit;
-               resize: vertical; min-height: 60px; box-sizing: border-box; }
-.wq-textarea:focus { outline: none; border-color: #1456f0;
-                      box-shadow: 0 0 0 2px rgba(20,86,240,0.1); }
-.wq-file-input { font-size: 13px; margin-top: 4px; }
-.wq-preview { position: relative; display: inline-block; margin-top: 8px; }
-.wq-preview-img { max-width: 200px; max-height: 150px; border-radius: 6px;
-                  border: 1px solid #e3e7ee; }
-.wq-preview-remove { position: absolute; top: -6px; right: -6px;
-                     width: 20px; height: 20px; border-radius: 50%;
-                     background: #ef4444; color: #fff; border: none;
-                     font-size: 14px; line-height: 1; cursor: pointer; }
-.wq-form-actions { display: flex; gap: 10px; align-items: center; }
-.wq-submit-btn { padding: 6px 16px; background: #1456f0; color: #fff;
-                 border: none; border-radius: 6px; font-size: 13px;
-                 font-weight: 500; cursor: pointer; }
-.wq-submit-btn:hover { background: #0d47d9; }
-.wq-submit-btn:disabled { background: #9ca3af; cursor: not-allowed; }
-.wq-correction-history { margin-top: 10px; }
-.wq-history-loading { font-size: 13px; color: #8a8f99; padding: 8px 0; }
-.wq-history-list { display: flex; flex-direction: column; gap: 8px; }
-.wq-history-item { padding: 10px 12px; background: #f9fafb;
-                   border-radius: 6px; border: 1px solid #e3e7ee; }
-.wq-history-time { font-size: 12px; color: #8a8f99; margin-bottom: 4px; }
-.wq-history-content { font-size: 13px; line-height: 1.5;
-                      white-space: pre-wrap; word-break: break-word; }
-.wq-history-image { margin-top: 8px; }
-.wq-history-image img { max-width: 100%; max-height: 300px;
-                        border-radius: 6px; border: 1px solid #e3e7ee;
-                        cursor: pointer; }
-.wq-history-empty { font-size: 13px; color: #8a8f99; padding: 8px 0; }
-@media (max-width: 600px) {
-  .wq-correction-actions { gap: 8px; }
-  .wq-correction-form { padding: 10px; }
-  .wq-preview-img { max-width: 150px; }
-}
-</style>
-<script>
-function toggleCorrectionForm(btn) {
-  var section = btn.closest('.wq-correction-section');
-  var form = section.querySelector('.wq-correction-form');
-  var isHidden = form.style.display === 'none';
-  form.style.display = isHidden ? 'block' : 'none';
-  if (isHidden) {
-    section.querySelector('.wq-correction-history').style.display = 'none';
-  }
-}
-
-function toggleCorrectionHistory(btn, questionId) {
-  var section = btn.closest('.wq-correction-section');
-  var history = section.querySelector('.wq-correction-history');
-  var isHidden = history.style.display === 'none';
-  if (isHidden) {
-    section.querySelector('.wq-correction-form').style.display = 'none';
-    history.style.display = 'block';
-    loadCorrectionHistory(section, questionId);
-  } else {
-    history.style.display = 'none';
-  }
-}
-
-function loadCorrectionHistory(section, questionId) {
-  var loading = section.querySelector('.wq-history-loading');
-  var list = section.querySelector('.wq-history-list');
-  loading.style.display = 'block';
-  list.innerHTML = '';
-  fetch('/student/question/' + questionId + '/corrections', {
-    headers: { 'Accept': 'application/json' }
-  })
-  .then(function(resp) { return resp.json(); })
-  .then(function(data) {
-    loading.style.display = 'none';
-    if (!data.ok) {
-      list.innerHTML = '<div class="wq-history-empty">加载失败：' + (data.error || '未知错误') + '</div>';
-      return;
-    }
-    if (!data.corrections || data.corrections.length === 0) {
-      list.innerHTML = '<div class="wq-history-empty">暂无订正记录</div>';
-      return;
-    }
-    data.corrections.forEach(function(c) {
-      var item = document.createElement('div');
-      item.className = 'wq-history-item';
-      var html = '<div class="wq-history-time">' + escapeHtml(c.created_at) + '</div>';
-      if (c.content) {
-        html += '<div class="wq-history-content">' + escapeHtml(c.content) + '</div>';
-      }
-      if (c.image_url) {
-        html += '<div class="wq-history-image"><a href="' + escapeHtml(c.image_url) + '" target="_blank"><img src="' + escapeHtml(c.image_url) + '" alt="订正图片" loading="lazy"></a></div>';
-      }
-      item.innerHTML = html;
-      list.appendChild(item);
-    });
-  })
-  .catch(function(err) {
-    loading.style.display = 'none';
-    list.innerHTML = '<div class="wq-history-empty">加载失败，请稍后重试</div>';
-  });
-}
-
-function escapeHtml(text) {
-  var div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
-}
-
-function removeCorrectionPreview(btn) {
-  var preview = btn.closest('.wq-preview');
-  var input = preview.previousElementSibling;
-  if (input && input.type === 'file') {
-    input.value = '';
-  }
-  preview.style.display = 'none';
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-  document.querySelectorAll('.wq-file-input').forEach(function(input) {
-    input.addEventListener('change', function(e) {
-      var file = e.target.files[0];
-      var preview = e.target.nextElementSibling;
-      if (!preview || !preview.classList.contains('wq-preview')) return;
-      if (file && file.type.startsWith('image/')) {
-        var reader = new FileReader();
-        reader.onload = function(ev) {
-          preview.querySelector('.wq-preview-img').src = ev.target.result;
-          preview.style.display = 'inline-block';
-        };
-        reader.readAsDataURL(file);
-      } else {
-        preview.style.display = 'none';
-      }
-    });
-  });
-});
-</script>
 {% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script>{% endblock %}

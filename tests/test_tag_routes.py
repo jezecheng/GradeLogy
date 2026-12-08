@@ -810,7 +810,7 @@ class TagRouteTest(unittest.TestCase):
         self.assertIn("全部 2", html)
         self.assertIn("错 1", html)
         self.assertIn("半对 1", html)
-        self.assertIn("未复习 2", html)
+        self.assertIn("未掌握 2", html)
 
     def test_wrong_questions_show_full_stem_and_source_page(self):
         self._reveal_submission()
@@ -864,7 +864,7 @@ class TagRouteTest(unittest.TestCase):
         self.assertEqual(row["status"], "reviewed")
         html = student.get(
             self.url("student_wrong_questions")).get_data(as_text=True)
-        self.assertIn("已复习 1", html)
+        self.assertIn("学习中 1", html)
         self._post("student_question_review",
                    {"question_id": "40", "status": "open"}, client=student)
         con = self._db()

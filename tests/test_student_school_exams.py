@@ -114,6 +114,22 @@ def test_school_review_can_be_physically_removed_and_undone_for_five_seconds(
         assert tuple(row) == (review_id, selected_parts)
 
 
+def test_unified_wrong_question_grid_includes_visible_school_review_only(
+        school_paper, client_for, route_url, teaching_app):
+    collect(client_for(3), route_url, school_paper, ["q0.1"])
+    with teaching_app.app_context():
+        review_id = a.get_db().execute("SELECT id FROM student_exam_question_reviews "
+                                       "WHERE student_id=3").fetchone()[0]
+    own = client_for(3).get("/student/wrong-questions").get_data(as_text=True)
+    assert 'data-source-type="school"' in own
+    assert f'data-record-id="{review_id}"' in own
+    assert "校内小问：求电流。" in own
+    school_only = client_for(3).get("/student/wrong-questions?source=school").get_data(as_text=True)
+    assert 'data-source-type="school"' in school_only
+    assert 'data-source-type="homework"' not in school_only
+    assert 'data-source-type="school"' not in client_for(4).get("/student/wrong-questions").get_data(as_text=True)
+
+
 @pytest.mark.parametrize("endpoint", ["student_school_paper", "student_school_question", "student_school_selection", "student_school_review"])
 def test_school_access_rejects_private_and_outside_publications(school_paper, client_for, route_url, endpoint):
     client = client_for(3)

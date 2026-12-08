@@ -218,7 +218,7 @@ def save_selection(db, student_id, pub, question, keys, *, revision, version):
     return review_for(db, student_id, question)
 
 
-def notebook(db, student_id, *, status="", subject="", q="", page=1):
+def notebook(db, student_id, *, status="", subject="", q="", page=1, per_page=10):
     clauses, params = ["r.student_id=?",
                        "(p.visibility='students' OR p.visibility=?)"], [student_id, SELF_VISIBILITY]
     if status:
@@ -246,9 +246,11 @@ def notebook(db, student_id, *, status="", subject="", q="", page=1):
         question["publication"] = pub
         questions.append(student.decorate_parts(question, review_for(db, student_id, question), reviewing=True))
     total = len(questions)
-    pages = max(1, (total + 9) // 10)
+    per_page = max(1, min(100, int(per_page)))
+    pages = max(1, (total + per_page - 1) // per_page)
     page = max(1, min(pages, page))
-    return {"rows": questions[(page - 1) * 10:page * 10], "total": total, "page": page, "pages": pages}
+    return {"rows": questions[(page - 1) * per_page:page * per_page], "total": total,
+            "page": page, "pages": pages, "per_page": per_page}
 
 
 def counts(db, student_id):

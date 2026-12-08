@@ -198,3 +198,43 @@ def test_batch_dismiss_and_mastered_and_cross_student_security(client_for, teach
     assert response.status_code == 200 and response.json["count"] == 2
     forbidden = _status(client, "homework", 41, "mastered")
     assert forbidden.status_code == 404
+
+
+def test_wrong_questions_page_renders_responsive_card_grid(client_for, teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("INSERT INTO question_tags(lecture_id,question_key,question_no,tag,source) "
+                   "VALUES(20,'q0','1','<script>alert(1)</script>','ai')")
+        db.commit()
+    html = client_for(3).get("/student/wrong-questions").get_data(as_text=True)
+    assert 'class="wq-grid"' in html
+    assert 'class="wq-card' in html and 'data-qid="40"' in html
+    assert 'class="wq-btn-dismiss"' in html and 'class="wq-mastery-btn state-open"' in html
+    assert 'class="wq-tag-chip"' in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "<details class=\"card wq-course\"" not in html
+    assert 'href="/static/student_wrong_questions.css"' in html
+    assert 'src="/static/student_wrong_questions.js"' in html
+
+
+def test_mastered_filter_uses_exact_three_state_status(client_for, teaching_app):
+    client = client_for(3)
+    assert _status(client, "homework", 40, "mastered").status_code == 200
+    mastered = client.get("/student/wrong-questions?review=mastered").get_data(as_text=True)
+    learning = client.get("/student/wrong-questions?review=reviewed").get_data(as_text=True)
+    assert 'data-qid="40"' in mastered
+    assert 'data-qid="40"' not in learning
+
+
+def test_unified_card_board_includes_only_students_own_bank_reviews(
+        student_paper, client_for, route_url, bank_app):
+    selection(client_for(3), route_url, student_paper, ["q0"])
+    with bank_app.app_context():
+        review_id = a.get_db().execute("SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
+    own = client_for(3).get("/student/wrong-questions").get_data(as_text=True)
+    assert f'data-source-type="bank" data-status="open"' in own
+    assert f'data-record-id="{review_id}"' in own
+    assert "题库收录" in own and "阶段一收录测试题" in own
+    bank_only = client_for(3).get("/student/wrong-questions?source=bank").get_data(as_text=True)
+    assert 'data-source-type="bank"' in bank_only and 'data-source-type="homework"' not in bank_only
+    assert 'data-source-type="bank"' not in client_for(4).get("/student/wrong-questions").get_data(as_text=True)

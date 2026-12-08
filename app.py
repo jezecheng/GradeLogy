@@ -12250,7 +12250,7 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
     rows = db.execute(
         "SELECT q.*, s.created_at AS submitted_at, s.lecture_id, s.file_path, "
         "l.title AS lecture_title, l.course_id, c.name AS course_name, "
-        "l.scope_candidates, l.scope_selected, "
+        "l.scope_candidates, l.scope_selected, c.subject AS course_subject, "
         "COALESCE(r.status,'open') AS student_status, "
         "CASE WHEN r.status IN ('reviewed','mastered') THEN 1 ELSE 0 END AS student_reviewed "
         "FROM questions q "
@@ -12283,7 +12283,7 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
         course = courses.setdefault(row["course_id"], {
             "id": row["course_id"], "name": row["course_name"], "count": 0})
         course["count"] += 1
-    counts = {"all": 0, "wrong": 0, "partial": 0, "open": 0, "reviewed": 0}
+    counts = {"all": 0, "wrong": 0, "partial": 0, "open": 0, "reviewed": 0, "mastered": 0}
     by_course = {}
     stems_cache = {}
     files_cache = {}
@@ -12320,12 +12320,14 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
             continue
         counts["all"] += 1
         counts["wrong" if row["verdict"] == "错" else "partial"] += 1
-        counts["reviewed" if row["student_reviewed"] else "open"] += 1
+        counts[row["student_status"] if row["student_status"] in ("open", "reviewed", "mastered") else "open"] += 1
         if verdict_filter and row["verdict"] != verdict_filter:
             continue
-        if review_filter == "open" and row["student_reviewed"]:
+        if review_filter == "open" and row["student_status"] != "open":
             continue
-        if review_filter == "reviewed" and not row["student_reviewed"]:
+        if review_filter == "reviewed" and row["student_status"] != "reviewed":
+            continue
+        if review_filter == "mastered" and row["student_status"] != "mastered":
             continue
         course = by_course.setdefault(row["course_id"], {
             "id": row["course_id"], "name": row["course_name"],
@@ -12338,6 +12340,7 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
         item = {key: row[key] for key in row.keys()}
         item["tags"] = tags
         item["reviewed"] = bool(row["student_reviewed"])
+        item["subject"] = row["course_subject"]
         stem = _stem_for(row)
         if stem:
             item["stem"] = stem
@@ -12360,22 +12363,162 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
     return list(by_course.values()), list(courses.values()), counts, filters, course_name
 
 
+def _notebook_structured_content(data, review, bank_service):
+    """将母题/选中小问压成安全展示卡片内容。"""
+    parts = list(bank_service.walk_parts(data))
+    selected = set((review or {}).get("keys") or [])
+    root_key = data.get("key")
+    if not selected or root_key in selected:
+        visible = parts
+    else:
+        visible = [part for part in parts if part is data or part.get("key") in selected]
+    tags, stems, answers, solutions, images = [], [], [], [], []
+    for part in visible:
+        if part.get("stem") and (part is data or part.get("key") in selected or root_key in selected):
+            stems.append(str(part["stem"]))
+        if part.get("answer") and (part is data or part.get("key") in selected or root_key in selected):
+            answers.append(str(part["answer"]))
+        if part.get("solution") and (part is data or part.get("key") in selected or root_key in selected):
+            solutions.append(str(part["solution"]))
+        for tag in bank_service.tag_names(part.get("tags")):
+            if tag not in tags:
+                tags.append(tag)
+        images.extend(part.get("stem_images") or [])
+    return {"stem": "\n".join(stems), "answer": "\n".join(answers),
+            "solution": "\n".join(solutions), "tags": tags, "image_name": next(iter(images), "")}
+
+
+def _student_wrong_question_cards(student_id, by_course, *, source_filter="all", review_filter="",
+                                  tag_filter=None, verdict_filter="", course_filter=0,
+                                  subject_filter="", search=""):
+    """汇总本人作业、题库与校内真题错题卡；各来源仍保留原有只读授权边界。"""
+    from utilities import student_school_exams as school_service
+    from utilities import system_bank as bank_service
+
+    tag_filter = set(tag_filter or [])
+    cards = []
+    for group in by_course:
+        for lecture in group["lectures"]:
+            for question in lecture["questions"]:
+                text = " ".join(str(question.get(key) or "") for key in ("stem", "ocr_text", "ai_comment"))
+                if search and any(word.lower() not in text.lower() for word in search.split()):
+                    continue
+                cards.append({
+                    "record_id": question["id"], "qid": question["id"], "source_type": "homework",
+                    "source_label": "作业错题", "subject": question.get("subject") or "作业",
+                    "context": f"{group['name']} · {lecture['title']}", "no": question["no"],
+                    "verdict": question["verdict"], "status": question.get("student_status", "open"),
+                    "date": question.get("submitted_at") or "", "stem": question.get("stem") or question.get("ocr_text") or "",
+                    "tags": question.get("tags") or [], "image_url": question.get("source_page_url", ""),
+                    "image_title": f"第 {question['no']} 题原始试卷页",
+                    "detail_url": url_for("student_lecture_page", hid=lecture["id"]) + f"#question-{question['id']}",
+                    "source_url": question.get("source_pdf_url", ""), "source_page_no": question.get("source_page_no"),
+                    "source_is_pdf": question.get("source_is_pdf", False), "ocr_text": question.get("ocr_text", ""),
+                    "ai_comment": question.get("ai_comment") or question.get("note", ""),
+                    "answer": question.get("standard_answer", ""), "correction_id": question["id"],
+                    "course_id": group["id"],
+                })
+
+    student_id = int(student_id)
+    bank_result = student_bank_service.notebook(
+        get_db(), student_id, subject=subject_filter, q=search, page=1, per_page=30)
+    for question in bank_result["rows"]:
+        review = question.get("review") or {}
+        content = _notebook_structured_content(question["data"], review, bank_service)
+        image_url = url_for("student_bank_file", pid=question["paper_id"], filename=content["image_name"]) if content["image_name"] else ""
+        cards.append({
+            "record_id": review.get("id"), "qid": question["id"], "source_type": "bank",
+            "source_label": "题库收录", "subject": question.get("subject") or "",
+            "context": " · ".join(filter(None, [question.get("paper_title"), str(question.get("year") or "")])),
+            "no": question.get("question_no") or question.get("source_key"), "verdict": "自主收录",
+            "status": review.get("status", "open"), "date": review.get("created_at") or "",
+            "stem": content["stem"], "tags": content["tags"], "image_url": image_url,
+            "image_title": "题库试题图片", "detail_url": url_for("student_bank_question", qid=question["id"]),
+            "source_url": "", "answer": content["answer"], "solution": content["solution"],
+        })
+
+    school_result = school_service.notebook(
+        get_db(), student_id, subject=subject_filter, q=search, page=1, per_page=30)
+    for question in school_result["rows"]:
+        review, publication = question.get("review") or {}, question["publication"]
+        content = _notebook_structured_content(question["data"], review, bank_service)
+        image_url = url_for("student_school_file", pid=publication["id"], filename=content["image_name"]) if content["image_name"] else ""
+        cards.append({
+            "record_id": review.get("id"), "qid": question["id"], "source_type": "school",
+            "source_label": "校内真题", "subject": publication.get("subject", ""),
+            "context": publication.get("title", "校内考试"), "no": question.get("question_no") or question.get("ordinal"),
+            "verdict": "自主收录", "status": review.get("status", "open"),
+            "date": review.get("created_at") or "", "stem": content["stem"],
+            "tags": content["tags"], "image_url": image_url, "image_title": "校内真题图片",
+            "detail_url": url_for("student_school_question", pid=publication["id"], key=question["source_key"]),
+            "source_url": "", "answer": content["answer"], "solution": content["solution"],
+            "paper_title": publication.get("title", ""), "course_id": publication.get("course_id"),
+        })
+
+    # Query-level visibility filtering precedes these UI filters; never infer source permission in the template.
+    if subject_filter:
+        cards = [card for card in cards if card["subject"] == subject_filter]
+    if tag_filter:
+        cards = [card for card in cards if tag_filter.intersection(card["tags"])]
+    if verdict_filter:
+        cards = [card for card in cards if card["source_type"] == "homework" and card["verdict"] == verdict_filter]
+    if course_filter:
+        cards = [card for card in cards if card.get("course_id") == course_filter]
+    source_counts = {source: sum(card["source_type"] == source for card in cards)
+                     for source in ("homework", "bank", "school")}
+    if not tag_filter and not verdict_filter and not course_filter:
+        source_counts["bank"] = bank_result["total"]
+        source_counts["school"] = school_result["total"]
+    if source_filter != "all":
+        cards = [card for card in cards if card["source_type"] == source_filter]
+    counts = {"all": len(cards), "wrong": sum(card["verdict"] == "错" for card in cards),
+              "partial": sum(card["verdict"] == "半对" for card in cards),
+              "open": sum(card["status"] == "open" for card in cards),
+              "reviewed": sum(card["status"] == "reviewed" for card in cards),
+              "mastered": sum(card["status"] == "mastered" for card in cards)}
+    if review_filter:
+        cards = [card for card in cards if card["status"] == review_filter]
+    cards.sort(key=lambda card: str(card.get("date") or ""), reverse=True)
+    return cards, counts, source_counts
+
+
 @_routes.route("/student/wrong-questions")
 @role_required("student")
 def student_wrong_questions():
-    """学生错题本：收录老师已公开批改结果中的错题与半对题。"""
+    """学生统一错题卡片流：聚合已发布作业、主动收录题库与校内真题。"""
     course_filter = request.args.get("course", type=int) or 0
     tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
                   if t.strip()]
     verdict_filter = (request.args.get("verdict") or "").strip()
     review_filter = (request.args.get("review") or "").strip()
+    source_filter = (request.args.get("source") or "all").strip()
+    subject_filter = (request.args.get("subject") or "").strip()
+    search = (request.args.get("q") or "").strip()
+    if source_filter not in ("all", "homework", "bank", "school"):
+        abort(400)
+    if len(subject_filter) > 40 or len(search) > 200 or "\x00" in subject_filter + search:
+        abort(400)
     by_course, courses, counts, filters, _ = _get_wrong_questions_data(
-        g.user["id"], course_filter, tag_filter, verdict_filter, review_filter)
+        g.user["id"], course_filter, tag_filter, verdict_filter, "")
+    notebook_cards, counts, source_counts = _student_wrong_question_cards(
+        g.user["id"], by_course, source_filter=source_filter, review_filter=review_filter,
+        tag_filter=tag_filter, verdict_filter=verdict_filter, course_filter=course_filter,
+        subject_filter=subject_filter, search=search)
+    db = get_db()
+    subjects = {row[0] for row in db.execute(
+        "SELECT DISTINCT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+        "WHERE e.student_id=?", (g.user["id"],)) if row[0]}
+    subjects.update(row[0] for row in db.execute(
+        "SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
+        "JOIN system_bank_questions q ON q.id=r.question_id "
+        "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?", (g.user["id"],)) if row[0])
     return render_template(
-        "student_wrong_questions.html", by_course=by_course,
+        "student_wrong_questions.html", by_course=by_course, notebook_cards=notebook_cards,
         courses=courses, counts=counts, filters=filters,
         tag_filter=tag_filter, verdict_filter=verdict_filter,
-        review_filter=review_filter)
+        review_filter=review_filter, source_filter=source_filter,
+        source_counts=source_counts, subject_filter=subject_filter, search=search,
+        subjects=sorted(subjects))
 
 
 def _student_owned_question(db, question_id, student_id):
