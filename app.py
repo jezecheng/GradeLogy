@@ -12416,6 +12416,7 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
                     "source_is_pdf": question.get("source_is_pdf", False), "ocr_text": question.get("ocr_text", ""),
                     "ai_comment": question.get("ai_comment") or question.get("note", ""),
                     "answer": question.get("standard_answer", ""), "correction_id": question["id"],
+                    "solution": question.get("ai_comment") or question.get("note", ""),
                     "course_id": group["id"],
                 })
 
@@ -12631,6 +12632,97 @@ def _wrong_question_response(ok, status_code=200, **values):
         return jsonify(ok=ok, **values), status_code
     flash(values.get("message") if ok else values.get("error", "操作失败"))
     return redirect(url_for("student_wrong_questions"))
+
+
+def _selected_wrong_question_cards(student_id, items):
+    """按 API 所有权边界解析组卷题目，只返回学生当前可见的收录。"""
+    db = get_db()
+    if any(not _student_wrong_item_exists(db, student_id, item) for item in items):
+        return None, "部分题目已不可见或不属于当前学生"
+    by_course, _, _, _, _ = _get_wrong_questions_data(student_id)
+    cards, _, _ = _student_wrong_question_cards(student_id, by_course)
+    lookup = {(card["source_type"], card["record_id"]): card for card in cards}
+    selected = []
+    for item in items:
+        card = lookup.get((item["source_type"], item["id"]))
+        if not card:
+            return None, "部分题目已不在当前错题列表中，请刷新后重新选择"
+        # 学生作业页原始扫描可能包含手写答案；不把整页答卷带入空白重做卷。
+        selected.append({**card, "image_url": card["image_url"] if item["source_type"] != "homework" else ""})
+    return selected, ""
+
+
+@_routes.route("/student/paper-compose", methods=["GET", "POST"])
+@role_required("student")
+def student_paper_compose():
+    """校验选中题目并呈现组卷配置；试卷不落库。"""
+    if request.method == "GET":
+        flash("请至少选择 1 道错题后再组卷")
+        return redirect(url_for("student_wrong_questions"))
+    payload = _wrong_question_payload()
+    items = _wrong_question_items(payload.get("items"))
+    if not items:
+        flash("请至少选择 1 道错题后再组卷")
+        return redirect(url_for("student_wrong_questions"))
+    questions, error = _selected_wrong_question_cards(g.user["id"], items)
+    if error:
+        return _wrong_question_response(False, 404, error=error)
+    today = now_beijing().strftime("%Y-%m-%d")
+    return render_template(
+        "student_paper_compose.html", questions=questions, items=items,
+        items_json=json.dumps(items, ensure_ascii=False),
+        default_title=f"错题巩固练习卷 · {today}", today=today)
+
+
+def _paper_preview_context(questions, payload):
+    """校验通用打印选项并构造预览模板上下文。"""
+    answer_pos = str(payload.get("answer_pos", "end"))
+    raw_include_answers = payload.get("include_answers", "0")
+    include_answers = "1" if raw_include_answers in ("1", 1, True) else "0"
+    columns = str(payload.get("columns", "1"))
+    text_values = []
+    for field, limit in (("title", 120), ("student_name", 80), ("student_class", 80)):
+        value = payload.get(field) or ""
+        if not isinstance(value, str):
+            return None, "组卷文字选项格式无效"
+        value = value.strip()
+        if len(value) > limit or "\x00" in value:
+            return None, "组卷文字选项过长或包含无效字符"
+        text_values.append(value)
+    title, student_name, student_class = text_values
+    if answer_pos not in ("after", "end", "none") or columns not in ("1", "2"):
+        return None, "组卷选项无效，请检查答案位置与版式"
+    today = now_beijing().strftime("%Y-%m-%d")
+    return {
+        "paper_questions": questions,
+        "paper_title": title or f"错题巩固练习卷 · {today}",
+        "student_name": student_name,
+        "student_class": student_class,
+        "include_answers": include_answers == "1",
+        "answer_pos": answer_pos,
+        "columns": columns,
+        "answer_space": payload.get("answer_space") in ("1", "true", True, "on"),
+        "export_time": now_beijing().strftime("%Y-%m-%d %H:%M"),
+        "paper_date": today,
+    }, ""
+
+
+@_routes.route("/student/paper-compose/preview", methods=["POST"])
+@role_required("student")
+def student_paper_compose_preview():
+    payload = _wrong_question_payload()
+    items = _wrong_question_items(payload.get("items"))
+    if not items:
+        flash("请至少选择 1 道错题后再组卷")
+        return redirect(url_for("student_wrong_questions"))
+    questions, error = _selected_wrong_question_cards(g.user["id"], items)
+    if error:
+        return _wrong_question_response(False, 404, error=error)
+
+    context, error = _paper_preview_context(questions, payload)
+    if error:
+        abort(400, description=error)
+    return render_template("wrong_questions_print.html", **context)
 
 
 @_routes.route("/student/wrong-questions/status", methods=["POST"])
@@ -12885,6 +12977,36 @@ def student_wrong_questions_print():
                   if t.strip()]
     verdict_filter = (request.args.get("verdict") or "").strip()
     review_filter = (request.args.get("review") or "").strip()
+    compose_mode = any(key in request.args for key in
+                       ("items", "include_answers", "answer_pos", "columns", "answer_space"))
+    if compose_mode:
+        if request.args.get("items"):
+            try:
+                raw_items = json.loads(request.args["items"])
+            except (TypeError, ValueError):
+                raw_items = None
+            items = _wrong_question_items(raw_items)
+            if not items:
+                flash("请至少选择 1 道错题后再组卷")
+                return redirect(url_for("student_wrong_questions"))
+            questions, error = _selected_wrong_question_cards(g.user["id"], items)
+            if error:
+                abort(404, description=error)
+        else:
+            by_course, _, _, _, _ = _get_wrong_questions_data(
+                g.user["id"], course_filter, tag_filter, verdict_filter, review_filter)
+            questions, _, _ = _student_wrong_question_cards(
+                g.user["id"], by_course, source_filter="homework", review_filter=review_filter,
+                tag_filter=tag_filter, verdict_filter=verdict_filter, course_filter=course_filter)
+            questions = [{**question, "image_url": ""} for question in questions]
+        if not questions:
+            flash("当前筛选条件下暂无题目可组卷")
+            return redirect(url_for("student_wrong_questions"))
+        context, error = _paper_preview_context(questions, request.args)
+        if error:
+            abort(400, description=error)
+        return render_template("wrong_questions_print.html", **context)
+
     by_course, _, _, filters, course_name = _get_wrong_questions_data(
         g.user["id"], course_filter, tag_filter, verdict_filter, review_filter,
         include_source=False)

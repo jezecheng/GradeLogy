@@ -292,6 +292,25 @@
       if (!cards.length || !window.confirm('确定移出选中的 ' + cards.length + ' 道错题？可在 5 秒内撤销。')) return;
       dismissCards(cards);
     });
+    document.querySelector('.wq-batch-compose').addEventListener('click', function () {
+      var cards = selectedCards();
+      if (!cards.length) {
+        showToast('请至少选择 1 道错题');
+        return;
+      }
+      var form = document.createElement('form');
+      form.method = 'post';
+      form.action = '/student/paper-compose';
+      [['items', JSON.stringify(cardItems(cards))], ['_csrf', csrfFor(cards[0])]].forEach(function (pair) {
+        var input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = pair[0];
+        input.value = pair[1];
+        form.appendChild(input);
+      });
+      document.body.appendChild(form);
+      form.submit();
+    });
 
     var dialog = document.getElementById('wq-lightbox');
     dialog.querySelector('.wq-lightbox-close').addEventListener('click', function () { dialog.close(); });

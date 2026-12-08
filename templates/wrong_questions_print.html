@@ -201,6 +201,31 @@
       padding: 40px;
       color: #6b7280;
     }
+    .paper-compose-preview { max-width: 980px; margin: 0 auto; }
+    .paper-main-title { margin: 0 0 8px; color: #111827; text-align: center; font-size: 21pt; }
+    .paper-candidate-line { display:flex; justify-content:space-between; gap:24px; margin:12px 0 18px; padding:10px 0; border-bottom:1px solid #9ca3af; }
+    .paper-question-flow.paper-columns-1 { column-count:1; }
+    .paper-question-flow.paper-columns-2 { column-count:2; column-gap:16mm; }
+    .paper-question { display:inline-block; width:100%; margin:0 0 15px; break-inside:avoid; page-break-inside:avoid; }
+    .paper-question-title { margin:0 0 7px; font-size:12pt; font-weight:700; }
+    .paper-question-source { margin-left:6px; color:#6b7280; font-size:9pt; font-weight:400; }
+    .paper-question-stem { font-size:11pt; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .paper-question-image { display:block; max-width:100%; max-height:100mm; object-fit:contain; margin:8px auto; }
+    .paper-answer-inline { margin-top:9px; padding:7px 9px; border-left:3px solid #10b981; background:#ecfdf5; font-size:10pt; white-space:pre-wrap; }
+    .answer-space { height:27mm; margin-top:8px; background:repeating-linear-gradient(to bottom,transparent 0,transparent 7mm,#cbd5e1 7mm,#cbd5e1 7.2mm); }
+    .paper-answer-sheet { break-before:page; page-break-before:always; column-span:all; }
+    .paper-answer-sheet h2 { margin:0 0 14px; padding-bottom:8px; border-bottom:2px solid #374151; text-align:center; }
+    .paper-answer-item { margin:0 0 15px; break-inside:avoid; page-break-inside:avoid; }
+    .paper-answer-item h3 { margin:0 0 5px; font-size:11pt; }
+    .paper-answer-text { margin:3px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:10pt; line-height:1.55; }
+    .paper-answer-label { color:#4b5563; font-weight:700; }
+    @media print {
+      .paper-compose-preview { max-width:none; }
+      .paper-question { margin-bottom:10mm; }
+      .paper-answer-sheet { break-before:page; page-break-before:always; }
+      .paper-answer-item { break-inside:avoid; page-break-inside:avoid; }
+      .answer-space { height:27mm; }
+    }
     /* ===== 移动端预览适配 ===== */
     @media screen and (max-width: 600px) {
       body { padding: 12px; font-size: 11pt; }
@@ -228,6 +253,45 @@
   </style>
 </head>
 <body>
+{% if paper_questions is defined %}
+  <div class="print-actions no-print">
+    <button class="btn-print" onclick="window.print()">🖨️ 打印 / 导出 PDF</button>
+    <button class="btn-back" onclick="history.back()">← 返回组卷设置</button>
+  </div>
+  <main class="paper-compose-preview">
+    <header class="print-header">
+      <h1 class="paper-main-title">{{ paper_title }}</h1>
+      <p class="meta">{{ paper_date }} · 共 {{ paper_questions|length }} 题 · GradeLogy 错题巩固</p>
+    </header>
+    <div class="paper-candidate-line"><span>姓名：{{ student_name or '________________' }}</span><span>班级：{{ student_class or '________________' }}</span><span>用时：________</span><span>得分：________</span></div>
+    <section class="paper-question-flow paper-columns-{{ columns }}">
+      {% for q in paper_questions %}
+      <article class="paper-question">
+        <h2 class="paper-question-title">{{ loop.index }}. 第 {{ q.no }} {{ '小问' if '.' in (q.no|string) else '题' }} <span class="paper-question-source">{{ q.subject }} · {{ q.source_label }}</span></h2>
+        {% if q.stem %}<div class="paper-question-stem question-stem">{{ q.stem }}</div>{% endif %}
+        {% if q.image_url %}<img class="paper-question-image" src="{{ q.image_url }}" alt="题目配图" loading="eager">{% endif %}
+        {% if answer_pos == 'after' and include_answers and (q.answer or q.solution) %}
+        <div class="paper-answer-inline"><strong>参考答案与解析</strong>{% if q.answer %}<div>{{ q.answer }}</div>{% endif %}{% if q.solution %}<div>{{ q.solution }}</div>{% endif %}</div>
+        {% endif %}
+        {% if answer_space %}<div class="answer-space" aria-label="作答区"></div>{% endif %}
+      </article>
+      {% endfor %}
+    </section>
+    {% if answer_pos == 'end' %}
+    <section class="paper-answer-sheet">
+      <h2>参考答案与详细思路</h2>
+      {% for q in paper_questions %}
+        {% if q.answer or q.solution %}<article class="paper-answer-item">
+          <h3>{{ loop.index }}. 第 {{ q.no }} 题</h3>
+          {% if q.answer %}<p class="paper-answer-text"><span class="paper-answer-label">参考答案：</span>{{ q.answer }}</p>{% endif %}
+          {% if q.solution %}<p class="paper-answer-text"><span class="paper-answer-label">解题思路：</span>{{ q.solution }}</p>{% endif %}
+        </article>{% endif %}
+      {% endfor %}
+    </section>
+    {% endif %}
+    <footer class="print-footer">{{ paper_title }} · 生成于 {{ export_time }}</footer>
+  </main>
+{% else %}
   <div class="print-actions no-print">
     <button class="btn-print" onclick="window.print()">🖨️ 打印 / 导出 PDF</button>
     <button class="btn-back" onclick="history.back()">← 返回错题本</button>
@@ -237,8 +301,10 @@
     <h1>📚 我的错题本</h1>
     <p class="meta">{{ g.user.display_name }} · 导出于 {{ export_time }}</p>
   </div>
+{% endif %}
 
-  {% if by_course %}
+  {% if paper_questions is defined %}
+  {% elif by_course %}
   <div class="summary">
     <div class="summary-row">
       <div class="summary-item">
@@ -260,7 +326,7 @@
       {% if review_filter %}
       <div class="summary-item">
         <span class="label">状态：</span>
-        <span class="value">{{ '未复习' if review_filter == 'open' else '已复习' }}</span>
+        <span class="value">{{ {'open':'未掌握','reviewed':'学习中','mastered':'已掌握'}.get(review_filter,review_filter) }}</span>
       </div>
       {% endif %}
       {% if tag_filter %}
@@ -284,7 +350,7 @@
           <span class="wq-no">第 {{ q.no }} {{ '小问' if '.' in (q.no | string) else '题' }}</span>
           <span class="verdict verdict-{{ 'wrong' if q.verdict == '错' else 'partial' }}">{{ q.verdict }}</span>
           {% for t in q.tags %}<span class="chip">{{ t }}</span>{% endfor %}
-          {% if q.reviewed %}<span class="chip tag-reviewed">已复习</span>{% endif %}
+          {% if q.student_status == 'mastered' %}<span class="chip tag-reviewed">已掌握</span>{% elif q.student_status == 'reviewed' %}<span class="chip tag-reviewed">学习中</span>{% endif %}
         </div>
 
         {% if q.stem %}

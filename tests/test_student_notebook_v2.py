@@ -1,4 +1,5 @@
-"""阶段一：学生错题状态、移出操作、迁移兼容及跨学生隔离。"""
+"""学生错题状态、卡片流、组卷和迁移兼容测试。"""
+import json
 import sqlite3
 
 import pytest
@@ -210,6 +211,7 @@ def test_wrong_questions_page_renders_responsive_card_grid(client_for, teaching_
     assert 'class="wq-grid"' in html
     assert 'class="wq-card' in html and 'data-qid="40"' in html
     assert 'class="wq-btn-dismiss"' in html and 'class="wq-mastery-btn state-open"' in html
+    assert 'class="wq-batch-compose"' in html
     assert 'class="wq-tag-chip"' in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     assert "<details class=\"card wq-course\"" not in html
@@ -238,3 +240,65 @@ def test_unified_card_board_includes_only_students_own_bank_reviews(
     bank_only = client_for(3).get("/student/wrong-questions?source=bank").get_data(as_text=True)
     assert 'data-source-type="bank"' in bank_only and 'data-source-type="homework"' not in bank_only
     assert 'data-source-type="bank"' not in client_for(4).get("/student/wrong-questions").get_data(as_text=True)
+
+
+def test_paper_compose_empty_selection_guard(client_for):
+    response = client_for(3).post("/student/paper-compose", data={
+        "_csrf": "regression-token", "items": "[]",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert "请至少选择 1 道错题" in response.get_data(as_text=True)
+
+
+def test_paper_compose_preview_separates_answers_and_applies_layout(client_for, teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE questions SET standard_answer='PRIVATE_ANSWER_40' WHERE id=40")
+        db.executemany(
+            "INSERT INTO questions(id,submission_id,no,verdict,ocr_text,standard_answer,ai_comment) "
+            "VALUES(?,30,?,'错',?,?,?)",
+            [(43, "2", "作答二", "PRIVATE_ANSWER_43", "解析二"),
+             (44, "3", "作答三", "PRIVATE_ANSWER_44", "解析三")],
+        )
+        db.commit()
+    client = client_for(3)
+    items = [{"source_type": "homework", "id": qid} for qid in (40, 43, 44)]
+    options = client.post("/student/paper-compose", data={
+        "_csrf": "regression-token", "items": json.dumps(items),
+    })
+    assert options.status_code == 200
+    assert "试卷设置" in options.get_data(as_text=True)
+    preview = client.post("/student/paper-compose/preview", data={
+        "_csrf": "regression-token", "items": json.dumps(items),
+        "title": "阶段三物理练习", "student_name": "测试学生", "student_class": "三年级",
+        "columns": "2", "answer_pos": "end", "include_answers": "0", "answer_space": "1",
+    })
+    assert preview.status_code == 200
+    html = preview.get_data(as_text=True)
+    question_body, answer_sheet = html.split('<section class="paper-answer-sheet">', 1)
+    assert html.count('<article class="paper-question">') == 3
+    assert "paper-columns-2" in html and 'class="answer-space"' in html
+    assert "阶段三物理练习" in html and "测试学生" in html and "三年级" in html
+    assert "PRIVATE_ANSWER_40" not in question_body
+    assert "PRIVATE_ANSWER_40" in answer_sheet and "解析三" in answer_sheet
+    print_view = client.get("/student/wrong-questions/print?include_answers=0&answer_pos=end")
+    assert print_view.status_code == 200
+    assert "PRIVATE_ANSWER_40" not in print_view.get_data(as_text=True).split(
+        '<section class="paper-answer-sheet">', 1)[0]
+
+
+def test_paper_compose_accepts_mixed_visible_sources(
+        student_paper, client_for, route_url, bank_app):
+    client = client_for(3)
+    selection(client, route_url, student_paper, ["q0"])
+    with bank_app.app_context():
+        bank_review_id = a.get_db().execute(
+            "SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
+    items = [{"source_type": "homework", "id": 40},
+             {"source_type": "bank", "id": bank_review_id}]
+    response = client.post("/student/paper-compose", data={
+        "_csrf": "regression-token", "items": json.dumps(items),
+    })
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "已选 2 道题" in html and "阶段一收录测试题" in html

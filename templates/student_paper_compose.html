@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}组卷练习 - 错题本{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('student_wrong_questions') }}">← 返回错题本</a>
+</nav>
+<div class="paper-compose-page">
+  <header class="paper-compose-heading">
+    <div><p class="paper-eyebrow">REVIEW PAPER WORKBENCH</p><h1>组装错题练习卷</h1><p class="muted">已选 {{ questions|length }} 道题。试卷仅临时生成，不会更改错题本记录。</p></div>
+    <span class="paper-cart-count">{{ questions|length }} 题</span>
+  </header>
+
+  <div class="paper-compose-grid">
+    <section class="card paper-cart" aria-labelledby="paper-cart-title">
+      <h2 id="paper-cart-title">本次题篮</h2>
+      <ol>
+        {% for q in questions %}
+        <li><span class="paper-cart-source source-{{ q.source_type }}">{{ q.source_label }}</span><span>第 {{ q.no }} 题</span><small>{{ q.context }}</small><span class="paper-cart-stem">{{ q.stem or '题干图片/文本详见预览' }}</span></li>
+        {% endfor %}
+      </ol>
+    </section>
+
+    <form class="card paper-options" method="post" action="{{ url_for('student_paper_compose_preview') }}">
+      <h2>试卷设置</h2>
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="items" value="{{ items_json }}">
+      <label class="paper-field">试卷标题
+        <input type="text" name="title" maxlength="120" value="{{ default_title }}" required>
+      </label>
+      <div class="paper-field-row">
+        <label class="paper-field">姓名<input type="text" name="student_name" maxlength="80" value="{{ g.user.display_name }}" placeholder="姓名"></label>
+        <label class="paper-field">班级<input type="text" name="student_class" maxlength="80" placeholder="班级"></label>
+      </div>
+      <div class="paper-field-row">
+        <label class="paper-field">A4 版式
+          <select name="columns"><option value="1">单栏练习版</option><option value="2">双栏试卷版</option></select>
+        </label>
+        <label class="paper-field">答案安排
+          <select name="answer_pos" id="paper-answer-position">
+            <option value="end" selected>题目留白，答案与解析置于卷末</option>
+            <option value="after">答案紧随题后</option>
+            <option value="none">仅题目，不附答案</option>
+          </select>
+        </label>
+      </div>
+      <input type="hidden" name="include_answers" id="paper-include-answers" value="0">
+      <label class="paper-check-option"><input type="checkbox" name="answer_space" value="1" checked> 为每道题预留作答区</label>
+      <div class="paper-compose-actions">
+        <a class="btn-link" href="{{ url_for('student_wrong_questions') }}">返回继续选题</a>
+        <button type="submit" class="paper-generate-button">生成打印预览 →</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script>
+(function () {
+  var position = document.getElementById('paper-answer-position');
+  var includeAnswers = document.getElementById('paper-include-answers');
+  function syncAnswerMode() {
+    includeAnswers.value = position.value === 'after' ? '1' : '0';
+  }
+  position.addEventListener('change', syncAnswerMode);
+  syncAnswerMode();
+})();
+</script>
+{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script>{% endblock %}
