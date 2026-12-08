@@ -78,6 +78,200 @@ class QuestionRow:
         return level
 
 
+def _cluster_wrong_tags(rows: list, columns: list, key_meta: dict, present_totals: list) -> dict:
+    """错题关联聚类（纯统计，不调 AI）。
+
+    三层产出：
+      1) 每位实考学生 → 他错题（得分 < 该题满分 × 0.5）对应的 tags + method_tags 合并集合
+      2) tag-tag 共现 + Lift：lift = P(t_i ∩ t_j) / (P(t_i)·P(t_j))，衡量"如果一个学生错了 t_i，
+         他同时错 t_j 的概率是随机预期的多少倍"
+      3) 学生两两 Jaccard → 并查集连通分量 = 错题画像相似的学生群体
+
+    绝不做的事：不推断学生之间有什么关系（同个小组、同个老师补过课…），只给**原始统计关联**。
+    """
+    # --- Step 1: 每位实考学生的错题 tag set ---
+    present_ids: set[int] = set()
+    for r in rows:
+        if r.get("status") == "absent":
+            continue
+        # present_totals 是 build_report 里从 rows 的 total 字段来的，
+        # 但 rows 原始结构是 score_matrix.rows = [{student_id,display_name,student_no,total,status,per_question_scores}, ...]
+        if r.get("total") is None or r.get("total", -1) < 0:
+            continue
+        present_ids.add(int(r["student_id"]))
+
+    # 每题 full_score + key 的快速查表
+    col_by_num: dict[int, dict] = {}
+    for col in columns:
+        try:
+            col_by_num[int(col["num"])] = col
+        except (KeyError, ValueError):
+            continue
+
+    student_wrong_tags: dict[int, dict] = {}  # student_id → {name, student_no, total, wrong_tags:set}
+    for r in rows:
+        sid = int(r["student_id"])
+        if r.get("status") == "absent":
+            continue
+        if r.get("total") is None:
+            continue
+        cells = r.get("cells") or {}  # cells: {"1": {"score": 1.0, "verdict": "对"}, ...}
+        wrong_tags: set[str] = set()
+        wrong_q_count = 0
+        for num_str, cell_info in cells.items():
+            try:
+                num = int(num_str)
+            except ValueError:
+                continue
+            if not isinstance(cell_info, dict):
+                continue
+            score_v = cell_info.get("score")
+            if score_v is None:
+                continue
+            try:
+                score_v = float(score_v)
+            except (TypeError, ValueError):
+                continue
+            col = col_by_num.get(num)
+            if not col:
+                continue
+            full_q = _num(col.get("full_score"), 0)
+            if full_q <= 0:
+                continue
+            # 得分率 < 50% 算错题（含半对）
+            if score_v / full_q < 0.5:
+                wrong_q_count += 1
+                key = col.get("key") or ""
+                meta = key_meta.get(key, {})
+                for t in meta.get("tags", []) or []:
+                    wrong_tags.add(t)
+                for t in meta.get("method_tags", []) or []:
+                    wrong_tags.add(t)
+        student_wrong_tags[sid] = {
+            "name": r.get("display_name", ""),
+            "student_no": r.get("student_no", ""),
+            "total": r.get("total"),
+            "wrong_tags": wrong_tags,
+            "wrong_q_count": wrong_q_count,
+        }
+
+    n_students = len(student_wrong_tags)
+    if n_students < 2:
+        return {
+            "ok": False, "reason": "实考学生数 < 2，聚类无意义",
+            "tag_pairs": [], "clusters": [], "n_students": n_students,
+        }
+    # 至少要有 tags 才能聚类
+    all_tags: set[str] = set()
+    for s in student_wrong_tags.values():
+        all_tags |= s["wrong_tags"]
+    if len(all_tags) < 2:
+        return {
+            "ok": False, "reason": "错题涉及的知识点 tags < 2，无法做关联",
+            "tag_pairs": [], "clusters": [], "n_students": n_students,
+        }
+
+    # --- Step 2: tag 频次 + tag-tag 共现 ---
+    tag_freq: dict[str, int] = Counter()
+    for s in student_wrong_tags.values():
+        tag_freq.update(s["wrong_tags"])
+
+    cooccur: dict[tuple[str, str], int] = Counter()
+    tag_list = sorted(all_tags)
+    for s in student_wrong_tags.values():
+        ts = sorted(s["wrong_tags"])
+        for i, t1 in enumerate(ts):
+            for t2 in ts[i+1:]:
+                cooccur[(t1, t2)] += 1
+
+    N = n_students
+    lift_pairs: list[dict] = []
+    for (t1, t2), cnt in cooccur.items():
+        f1, f2 = tag_freq[t1], tag_freq[t2]
+        # 期望共现数（完全独立）= N × (f1/N) × (f2/N) = f1·f2/N
+        expected = f1 * f2 / N if N > 0 else 1e-9
+        lift = cnt / expected if expected > 0 else 0
+        lift_pairs.append({
+            "t1": t1, "t2": t2, "cooccur": cnt,
+            "freq1": f1, "freq2": f2, "lift": lift,
+        })
+    # 过滤并排序：至少 3 人共同错（sample 太小没意义），lift > 1.5
+    lift_pairs = [p for p in lift_pairs if p["cooccur"] >= 3 and p["lift"] >= 1.5]
+    lift_pairs.sort(key=lambda x: -x["lift"])
+
+    # --- Step 3: 学生 Jaccard 聚类（并查集） ---
+    student_ids = sorted(student_wrong_tags.keys())
+    parent: dict[int, int] = {sid: sid for sid in student_ids}
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int):
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    # 两两算 Jaccard，≥ 0.6 就连边（半对同学就归一组）
+    threshold = 0.6
+    for i, a in enumerate(student_ids):
+        tags_a = student_wrong_tags[a]["wrong_tags"]
+        if not tags_a:
+            continue
+        for b in student_ids[i+1:]:
+            tags_b = student_wrong_tags[b]["wrong_tags"]
+            if not tags_b:
+                continue
+            inter = len(tags_a & tags_b)
+            uni = len(tags_a | tags_b)
+            if uni == 0:
+                continue
+            jacc = inter / uni
+            if jacc >= threshold:
+                _union(a, b)
+
+    # 收集分量
+    comps: dict[int, list[int]] = {}
+    for sid in student_ids:
+        r = _find(sid)
+        comps.setdefault(r, []).append(sid)
+
+    clusters: list[dict] = []
+    for root, members in comps.items():
+        if len(members) < 2:
+            continue  # 至少 2 人才算群体
+        wrong_sets = [student_wrong_tags[m]["wrong_tags"] for m in members]
+        # 共性标签：所有成员都错的 tag（交集），或 ≥ 60% 成员错的 tag
+        tag_member_cnt: dict[str, int] = Counter()
+        for ws in wrong_sets:
+            tag_member_cnt.update(ws)
+        common_tags_any = sorted([t for t, c in tag_member_cnt.items() if c >= 2])
+        common_tags_majority = sorted([t for t, c in tag_member_cnt.items() if c >= max(2, len(members) * 0.6)])
+        clusters.append({
+            "size": len(members),
+            "members": [{"name": student_wrong_tags[m]["name"],
+                         "student_no": student_wrong_tags[m]["student_no"],
+                         "total": student_wrong_tags[m]["total"],
+                         "wrong_tags_cnt": len(student_wrong_tags[m]["wrong_tags"]),
+                         "wrong_q_count": student_wrong_tags[m]["wrong_q_count"]}
+                        for m in members],
+            "common_tags_any": common_tags_any,
+            "common_tags_majority": common_tags_majority,
+        })
+    clusters.sort(key=lambda c: -c["size"])
+
+    return {
+        "ok": True,
+        "n_students": n_students,
+        "tag_pairs": lift_pairs[:15],
+        "clusters": clusters,
+        "n_single_students": sum(1 for cs in comps.values() if len(cs) == 1),
+        "threshold_jaccard": threshold,
+    }
+
+
 def build_report(
     exam: dict,
     scope_candidates: list,
@@ -285,7 +479,10 @@ def build_report(
         info = strong_tags[0][1]
         findings.append(f"🌟 全班最扎实知识点：「{tag}」（覆盖 {info['covered_q']} 道题，平均得分率 {info['score_rate']*100:.0f}%）")
 
-    # --- 7. 缺少的数据（告诉老师哪些地方报告没覆盖到） ---
+    # --- 7. 错题关联聚类（学生 × 错题知识点 → tag 共现 + 学生群体） ---
+    clusters_info = _cluster_wrong_tags(rows, columns, key_meta, present_totals)
+
+    # --- 8. 缺少的数据（告诉老师哪些地方报告没覆盖到） ---
     missing: list[str] = []
     if not has_difficulty:
         missing.append("AI 难度评级——请对试卷跑一次「AI 复核」")
@@ -333,6 +530,7 @@ def build_report(
         "weak_tags": [{"tag": t, **info} for t, info in weak_tags],
         "strong_tags": [{"tag": t, **info} for t, info in strong_tags],
         "weak_methods": [{"method": m, **info} for m, info in weak_methods],
+        "clusters": clusters_info,
         "notes": notes,
         "missing": missing,
     }
@@ -578,10 +776,71 @@ def render_report_markdown(report: dict) -> str:
             L.append("")
 
     # ============================================================
-    # 六、本次报告的证据边界（数据不够就明说，绝不猜）
+    # 六、错题关联性与学生群体（纯统计聚类，不调 AI）
+    # ============================================================
+    clusters_info = report.get("clusters") or {}
+    if clusters_info.get("ok") and clusters_info.get("tag_pairs"):
+        L.append("## 六、错题关联性与学生群体")
+        L.append("")
+        L.append("本章节从**学生个体**出发，分析错题背后的知识点关联和学生群体画像。")
+        L.append("")
+
+        # ---- 6.1 tag-tag 强关联（Lift） ----
+        L.append("### 6.1 知识点强关联（Lift 提升度）")
+        L.append("")
+        L.append("$$ \\text{Lift}(t_1, t_2) = \\frac{P(t_1 \\cap t_2)}{P(t_1) \\cdot P(t_2)} $$")
+        L.append("")
+        L.append("**Lift** 衡量：随机情况下两位知识点被同一位学生同时错的概率 vs 实际观察到的概率。")
+        L.append("- Lift $> 1.5$ 且至少 3 位学生共同错 → 认为**有显著关联**")
+        L.append("- Lift $\\approx 1$ → 两件事独立发生，没额外关联")
+        L.append("")
+        pairs = clusters_info["tag_pairs"]
+        L.append("| 知识点 A | 知识点 B | 同时错人数 | A 错多少人 | B 错多少人 | Lift |")
+        L.append("|---|---|---|---|---|---|")
+        for p in pairs[:10]:
+            L.append(f"| **{p['t1']}** | **{p['t2']}** | {p['cooccur']} | {p['freq1']} | {p['freq2']} | ${p['lift']:.1f}\\times$ |")
+        L.append("")
+        # 挑 1-2 个最突出的给一个"一句话解读"（纯数据，不 AI 猜）
+        if pairs:
+            top = pairs[0]
+            L.append(f"> 💡 最突出的关联：「{top['t1']}」与「{top['t2']}」的 Lift 达到 ${top['lift']:.1f}\\times$，"
+                     f"意味着错了「{top['t1']}」的学生里，**{top['cooccur']} 位也同时错了「{top['t2']}」**。"
+                     f"这可能是一条教学串联线索——如果两个知识点本身有逻辑依赖关系，建议联合讲解。")
+        L.append("")
+
+        # ---- 6.2 学生错题画像聚类 ----
+        if clusters_info.get("clusters"):
+            L.append("### 6.2 学生错题画像相似群体（Jaccard 聚类）")
+            L.append("")
+            L.append("把每位实考学生的错题知识点集合两两算 **Jaccard 相似度**：")
+            L.append("")
+            L.append("$$ J(A, B) = \\frac{|\\text{学生}A\\text{错的知识点} \\cap \\text{学生}B\\text{错的知识点}|} "
+                     f"{{|\\text{学生}A\\text{错的知识点} \\cup \\text{学生}B\\text{错的知识点}|}} \\ge {clusters_info.get('threshold_jaccard', 0.6)}$$")
+            L.append("")
+            L.append(f"达到阈值的学生两两连边，用并查集聚成 **{len(clusters_info['clusters'])} 个群体**，另外有"
+                     f" {clusters_info.get('n_single_students', 0)} 位学生独自成一个群体（和任何同学错题画像都不太像）。")
+            L.append("")
+            for gi, g in enumerate(clusters_info["clusters"], 1):
+                L.append(f"#### 群体 #{gi}（{g['size']} 人）")
+                L.append("")
+                members_sorted = sorted(g["members"], key=lambda m: m.get("total") or 0)
+                names = "、".join(f"{m['name']}({m.get('student_no','')})" for m in members_sorted[:8])
+                if len(members_sorted) > 8:
+                    names += f" … 等 {len(members_sorted)} 人"
+                L.append(f"**成员**（按总分从低到高）：{names}")
+                L.append("")
+                if g.get("common_tags_majority"):
+                    L.append(f"**共性错题知识点**（≥ 60% 成员都错）：{', '.join('**'+t+'**' for t in g['common_tags_majority'])}")
+                elif g.get("common_tags_any"):
+                    L.append(f"**错题知识点集合**（至少 2 人错）：{', '.join(g['common_tags_any'][:10])}")
+                L.append("")
+        L.append("")
+
+    # ============================================================
+    # 七、本次报告的证据边界（数据不够就明说，绝不猜）
     # ============================================================
     missing = report.get("missing") or []
-    L.append("## 六、证据边界声明")
+    L.append("## 七、证据边界声明")
     L.append("")
     L.append("本报告**所有结论均来自系统已落库的原始数据**，未使用 AI 推测。下表列出本次分析的数据局限：")
     L.append("")
