@@ -116,6 +116,15 @@ def register(registry, role_required):
                                  page=request.args.get("page", 1, type=int) or 1)
         for question in result["rows"]:
             views(question["publication"], question, reviewing=True)
+            card = student.notebook_card_content(question)
+            question["record_id"] = question["review"]["id"]
+            question["card_stem"] = card["stem"] or question.get("stem", "")
+            question["card_tags"] = card["tags"]
+            question["card_image_url"] = (url_for("student_school_file", pid=question["publication"]["id"],
+                                                   filename=card["image_name"]) if card["image_name"] else "")
+            question["card_context"] = question["publication"].get("title", "校内考试")
+            question["card_date"] = question["review"].get("created_at", "")
+            question["card_source_type"] = "school"
         subjects = sorted({row[0] for row in db.execute("SELECT c.subject FROM courses c JOIN enrollments n ON n.course_id=c.id "
                                                        "WHERE n.student_id=?", (g.user["id"],))})
         return render_template("student_bank_notebook.html", result=result, filters=filters, review_filter=status,

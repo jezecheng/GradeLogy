@@ -125,10 +125,12 @@ def test_select_child_auto_links_parent_and_collapses_only_unselected(student_pa
     assert response.status_code == 200
     assert response.json["keys"] == ["q0.1"] and response.json["status"] == "open"
     html = client.get(route_url("student_bank_notebook")).get_data(as_text=True)
-    assert "母题公共条件" in html and "母题已自动关联" in html
-    assert part_open(html, "q0.1") and not part_open(html, "q0.2") and not part_open(html, "q0.3")
-    # 折叠的题目没有删除，仍可打开。
-    assert "求功率" in html
+    assert 'class="wq-grid"' in html and 'data-source-type="bank"' in html
+    assert "母题公共条件" in html and "求电流" in html
+    detail = client.get(route_url("student_bank_question", qid=qid, review=1)).get_data(as_text=True)
+    assert part_open(detail, "q0.1") and not part_open(detail, "q0.2") and not part_open(detail, "q0.3")
+    # 未收录小问仍可从完整母题详情展开。
+    assert "求功率" in detail
     assert "母题公共条件" not in client_for(4).get(route_url("student_bank_notebook")).get_data(as_text=True)
     with bank_app.app_context():
         db = a.get_db()
@@ -170,7 +172,10 @@ def test_whole_question_and_remove_last_selection(student_paper, client_for, rou
     response = selection(client, route_url, student_paper, ["q0", "q0.1"])
     assert response.json["keys"] == ["q0"]
     html = client.get(route_url("student_bank_notebook")).get_data(as_text=True)
-    assert all(part_open(html, key) for key in ("q0.1", "q0.2", "q0.3", "q0.3.1", "q0.3.2"))
+    assert 'class="wq-grid"' in html and 'data-source-type="bank"' in html
+    assert all(text in html for text in ("母题公共条件", "求电流", "求功率", "计算电流", "计算功率"))
+    detail = client.get(route_url("student_bank_question", qid=student_paper["question"]["id"], review=1)).get_data(as_text=True)
+    assert all(part_open(detail, key) for key in ("q0.1", "q0.2", "q0.3", "q0.3.1", "q0.3.2"))
     response = selection(client, route_url, student_paper, [], revision=1)
     assert response.json["keys"] == []
     with bank_app.app_context():
@@ -223,8 +228,9 @@ def test_legacy_whole_collection_is_preserved(student_paper, bank_app, client_fo
         bank.collect_for_review(db, 3, [student_paper["question"]["id"]])
         db.execute("UPDATE student_bank_question_reviews SET status='mastered' WHERE student_id=3")
         db.commit()
-    html = client_for(3).get(route_url("student_bank_notebook", review="reviewed")).get_data(as_text=True)
-    assert "已复习" in html and "已收录整道题" in html and part_open(html, "q0.2")
+    html = client_for(3).get(route_url("student_bank_notebook", review="mastered")).get_data(as_text=True)
+    assert 'class="wq-grid"' in html and 'state-mastered' in html
+    assert "已收录整道母题" in html and "求功率" in html
 
 
 def test_similarity_selected_parent_includes_descendant_signals(student_paper, bank_app):

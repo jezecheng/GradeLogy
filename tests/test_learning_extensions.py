@@ -104,7 +104,7 @@ def test_correction_image_is_private_and_non_image_upload_is_rejected(client_for
     assert rejected.status_code == 400
 
 
-def test_empty_correction_is_rejected_and_mastered_uses_reviewed_state(teaching_app, client_for):
+def test_empty_correction_is_rejected_and_mastered_uses_mastered_state(teaching_app, client_for):
     headers = {"X-Requested-With": "XMLHttpRequest"}
     assert client_for(3).post("/student/question/40/correction", headers=headers,
                              data={"_csrf": "regression-token"}).status_code == 400
@@ -112,7 +112,9 @@ def test_empty_correction_is_rejected_and_mastered_uses_reviewed_state(teaching_
                                data={"_csrf": "regression-token"})
     assert saved.json["ok"] is True
     with teaching_app.app_context():
-        assert a.get_db().execute("SELECT status FROM student_question_reviews WHERE question_id=40 AND student_id=3").fetchone()[0] == "reviewed"
+        row = a.get_db().execute("SELECT status,mastered_at FROM student_question_reviews "
+                                 "WHERE question_id=40 AND student_id=3").fetchone()
+        assert row["status"] == "mastered" and row["mastered_at"]
 
 
 @pytest.mark.audit_regression("AUD-08")

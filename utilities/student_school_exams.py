@@ -256,4 +256,6 @@ def notebook(db, student_id, *, status="", subject="", q="", page=1, per_page=10
 def counts(db, student_id):
     questions = notebook(db, student_id, page=1)
     pending = notebook(db, student_id, status="open", page=1)["total"]
-    return {"total": questions["total"], "open": pending, "reviewed": questions["total"] - pending}
+    learning = notebook(db, student_id, status="reviewed", page=1)["total"]
+    mastered = notebook(db, student_id, status="mastered", page=1)["total"]
+    return {"total": questions["total"], "open": pending, "reviewed": learning, "mastered": mastered}

@@ -117,6 +117,15 @@ def register(registry, role_required):
                                   q=filters["q"], page=request.args.get("page", 1, type=int) or 1)
         for question in result["rows"]:
             question["paper"] = bank.get_paper(db, question["paper_id"])
+            card = student.notebook_card_content(question)
+            question["record_id"] = question["review"]["id"]
+            question["card_stem"] = card["stem"] or question.get("stem", "")
+            question["card_tags"] = card["tags"]
+            question["card_image_url"] = (url_for("student_bank_file", pid=question["paper_id"],
+                                                   filename=card["image_name"]) if card["image_name"] else "")
+            question["card_context"] = question.get("paper_title", "")
+            question["card_date"] = question["review"].get("created_at", "")
+            question["card_source_type"] = "bank"
         subjects = [row[0] for row in db.execute(
             "SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
             "JOIN system_bank_questions b ON b.id=r.question_id JOIN system_bank_papers p ON p.id=b.paper_id "

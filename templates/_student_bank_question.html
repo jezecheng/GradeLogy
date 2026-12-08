@@ -48,7 +48,7 @@
     <details class="sb-mother" data-mother-key="{{ question.source_key }}" open>
       <summary class="bank-question-head">
         <div class="sb-card-title"><span class="sb-eyebrow">{{ '复习卡片' if reviewing else '校内考试真题' if question.source == 'school' else '系统题库' }}{{ ' · 母题' if question.data.subquestions else '' }}</span><h2>第 {{ question.question_no }} 题</h2></div>
-        <div class="bank-question-actions"><span class="bank-index">{{ question.index_code }}</span>{% if question.review %}<span class="sb-status sb-status-{{ question.review.status }}" data-review-badge>{{ '待复习' if question.review.status == 'open' else '已复习' }}</span>{% endif %}</div>
+        <div class="bank-question-actions"><span class="bank-index">{{ question.index_code }}</span>{% if question.review %}<span class="sb-status sb-status-{{ question.review.status }}" data-review-badge>{{ {'open':'未掌握','reviewed':'学习中','mastered':'已掌握'}.get(question.review.status,'未掌握') }}</span>{% endif %}</div>
         {% if paper.source != 'school' %}{{ metadata_badges(question) }}{% endif %}
       </summary>
       <div class="sb-mother-content">

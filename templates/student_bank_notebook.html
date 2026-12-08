@@ -1,21 +1,53 @@
 {% extends "base.html" %}
-{% from "_student_bank_question.html" import mother_card with context %}
-{% from "_student_review_status.html" import review_control %}
 {% block title %}{{ '校内考试错题本' if school_source else '题库错题本' }} - 我的学习{% endblock %}
 {% block body_class %}bank-workspace student-bank{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
 {% block content %}
 {% set notebook_endpoint = 'student_school_notebook' if school_source else 'student_bank_notebook' %}
 {% set library_endpoint = 'student_school_exams' if school_source else 'student_bank' %}
-<div class="bank-heading"><div><h1>我的错题本</h1><p class="muted">主动留下需要巩固的小问，复习时保留完整母题上下文。</p></div><div class="bank-file-links"><a class="bank-button" href="{{ url_for(library_endpoint) }}">{{ '去校内考试选题' if school_source else '去题库选题' }}</a><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_feedbacks') }}">我的问题反馈</a></div></div>
+{% set source_type = 'school' if school_source else 'bank' %}
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a><a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a></nav>
+<h1>我的错题本</h1>
+<p class="muted">{{ '校内考试真题' if school_source else '题库收录题' }}与作业错题使用相同的卡片、掌握状态和批量操作。</p>
+<p class="bank-file-links"><a class="bank-button" href="{{ url_for(library_endpoint) }}">{{ '去校内考试选题' if school_source else '去题库选题' }}</a>{% if not school_source %} <a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_feedbacks') }}">我的问题反馈</a>{% endif %}</p>
 {% include "_student_notebook_sources.html" %}
-<div class="sb-notebook-stats"><a href="{{ url_for(notebook_endpoint) }}" {% if not review_filter %}aria-current="page"{% endif %}><span>全部收录</span><strong>{{ counts.total }}</strong><small>按母题归组</small></a><a href="{{ url_for(notebook_endpoint,review='open',subject=filters.subject,q=filters.q) }}" {% if review_filter == 'open' %}aria-current="page"{% endif %}><span>待复习</span><strong>{{ counts.open }}</strong><small>需要再次巩固</small></a><a href="{{ url_for(notebook_endpoint,review='reviewed',subject=filters.subject,q=filters.q) }}" {% if review_filter == 'reviewed' %}aria-current="page"{% endif %}><span>已复习</span><strong>{{ counts.reviewed }}</strong><small>随时可以再复习</small></a></div>
-<form class="card sb-notebook-filter" method="get" role="search"><input type="hidden" name="review" value="{{ review_filter }}"><label>搜索收录题目<input type="search" name="q" maxlength="200" value="{{ filters.q }}" placeholder="题干关键词或试卷名称"></label><label>科目<select name="subject"><option value="">全部科目</option>{% for subject in subjects %}<option {% if filters.subject == subject %}selected{% endif %}>{{ subject }}</option>{% endfor %}</select></label><button type="submit">筛选</button></form>
-<div class="bank-results-head"><h2>{{ '待复习' if review_filter == 'open' else '已复习' if review_filter == 'reviewed' else '收录题目' }}</h2><span class="muted small">当前 {{ result.total }} 组母题 · 未收录小问默认折叠</span></div>
-{% for question in result.rows %}
-{{ mother_card(question,question.paper,selectable=False,reviewing=True) }}
-<div class="sb-notebook-review"><span class="muted small">收录于 {{ question.review.created_at|localtime }}</span><form method="post" action="{{ question.review_url or url_for('student_bank_review',qid=question.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ question.review.revision }}"><input type="hidden" name="status" value="{{ 'reviewed' if question.review.status == 'open' else 'open' }}"><input type="hidden" name="review_filter" value="{{ review_filter }}"><input type="hidden" name="subject" value="{{ filters.subject }}"><input type="hidden" name="q" value="{{ filters.q }}"><input type="hidden" name="page" value="{{ result.page }}">{{ review_control(question) }}</form></div>
-{% else %}<div class="card bank-empty"><div class="sb-empty-icon" aria-hidden="true">✓</div><h2>{{ '还没有主动收录的题目' if not counts.total else '当前筛选下没有题目' }}</h2><p class="muted">{{ '不必等到做错。勾选想巩固的小问，母题会自动带入。' if not counts.total else '可以切换复习状态、科目或清除关键词。' }}</p><a class="bank-button" href="{{ url_for(library_endpoint) if not counts.total else url_for(notebook_endpoint) }}">{{ '去选题' if not counts.total else '查看全部收录' }}</a></div>{% endfor %}
-{% if result.pages > 1 %}<nav class="bank-pagination" aria-label="错题分页">{% if result.page > 1 %}<a href="{{ url_for(notebook_endpoint,review=review_filter,subject=filters.subject,q=filters.q,page=result.page-1) }}">← 上一页</a>{% endif %}<span>{{ result.page }} / {{ result.pages }}</span>{% if result.page < result.pages %}<a href="{{ url_for(notebook_endpoint,review=review_filter,subject=filters.subject,q=filters.q,page=result.page+1) }}">下一页 →</a>{% endif %}</nav>{% endif %}
+
+<div class="wp-filter" role="group" aria-label="按掌握状态筛选">
+  <a class="wp-filter-btn {% if not review_filter %}is-active{% endif %}" href="{{ url_for(notebook_endpoint,subject=filters.subject or None,q=filters.q or None) }}">全部 {{ counts.total }}</a>
+  <a class="wp-filter-btn {% if review_filter == 'open' %}is-active{% endif %}" href="{{ url_for(notebook_endpoint,review='open',subject=filters.subject or None,q=filters.q or None) }}">○ 未掌握 {{ counts.open }}</a>
+  <a class="wp-filter-btn {% if review_filter == 'reviewed' %}is-active{% endif %}" href="{{ url_for(notebook_endpoint,review='reviewed',subject=filters.subject or None,q=filters.q or None) }}">◐ 学习中 {{ counts.reviewed }}</a>
+  <a class="wp-filter-btn {% if review_filter == 'mastered' %}is-active{% endif %}" href="{{ url_for(notebook_endpoint,review='mastered',subject=filters.subject or None,q=filters.q or None) }}">✓ 已掌握 {{ counts.mastered }}</a>
+</div>
+<form class="wq-search-form" method="get" role="search"><input type="hidden" name="review" value="{{ review_filter }}"><label>搜索收录题目<input type="search" name="q" maxlength="200" value="{{ filters.q }}" placeholder="题干关键词或试卷名称"></label><label>学科<select name="subject"><option value="">全部学科</option>{% for subject in subjects %}<option value="{{ subject }}" {% if filters.subject == subject %}selected{% endif %}>{{ subject }}</option>{% endfor %}</select></label><button type="submit">筛选</button></form>
+
+<div class="wq-board" data-review-filter="{{ review_filter }}" data-source-filter="{{ source_type }}">
+  <div class="wq-board-head"><div><h2>{{ '校内真题卡片' if school_source else '题库收录卡片' }}</h2><p class="muted small">{{ result.total }} 道母题 · 保留母题和已收录小问上下文</p></div><div class="wq-board-tools"><label class="wq-select-all"><input id="wq-select-all" type="checkbox"> 全选当前列表</label><a class="wq-export-btn" href="{{ url_for('student_wrong_questions',source='all') }}">返回统一错题大盘</a></div></div>
+  {% if result.rows %}<div class="wq-grid" id="wq-grid">
+  {% for question in result.rows %}
+    {% set detail_url = question.question_url if school_source else url_for('student_bank_question',qid=question.id,review=1) %}
+    <article class="wq-card{% if question.review.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ question.id }}" data-record-id="{{ question.record_id }}" data-source-type="{{ source_type }}" data-status="{{ question.review.status }}">
+      <header class="wq-card-head">
+        <label class="wq-checkbox-wrap" aria-label="选择第 {{ question.question_no }} 题"><input type="checkbox" class="wq-select-check" value="{{ question.record_id }}" data-source-type="{{ source_type }}"><span class="checkmark" aria-hidden="true"></span></label>
+        <span class="wq-subject-badge">{{ question.paper.subject if not school_source else question.publication.subject }}</span>
+        <span class="wq-source-badge source-{{ source_type }}">{{ '校内真题' if school_source else '题库收录' }}</span>
+        <span class="wq-context">{{ question.card_context }}</span>
+        <span class="wq-verdict-badge verdict-source">自主收录</span>
+        <button type="button" class="wq-btn-dismiss" title="移出错题本" aria-label="移出第 {{ question.question_no }} 题" data-csrf="{{ csrf_token() }}">🗑</button>
+      </header>
+      <div class="wq-card-body">
+        <div class="wq-question-no"><a href="{{ detail_url }}">第 {{ question.question_no }} 题 ↗</a></div>
+        {% if question.card_image_url %}<button type="button" class="wq-card-img-wrap" data-lightbox-src="{{ question.card_image_url }}" aria-label="放大题目配图"><img src="{{ question.card_image_url }}" alt="第 {{ question.question_no }} 题配图" loading="lazy"><span class="wq-img-zoom-hint">⌕ 点击放大原题</span></button>{% else %}<div class="wq-card-stem question-stem">{{ question.card_stem or '请打开题目详情查看原题。' }}</div>{% endif %}
+        {% if question.card_tags %}<div class="wq-card-tags" aria-label="相关知识点">{% for tag in question.card_tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=source_type,tags=tag,subject=filters.subject or None,q=filters.q or None) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+      </div>
+      <details class="wq-detail"><summary>查看母题与小问详情 <span>展开</span></summary><div class="wq-detail-content"><p class="muted small">{{ '已收录整道母题' if question.whole_selected else '已收录 ' ~ question.selected_count ~ ' 个小问 · 母题条件自动关联' }}</p><p><a class="wq-source-link" href="{{ detail_url }}">打开完整母题、答案与 AI 伴学 →</a></p></div></details>
+      <footer class="wq-card-foot"><span class="wq-date">{{ question.card_date[:10] if question.card_date else '' }}</span><button type="button" class="wq-mastery-btn state-{{ question.review.status }}" data-csrf="{{ csrf_token() }}" aria-label="掌握状态：{{ {'open':'未掌握','reviewed':'学习中','mastered':'已掌握'}.get(question.review.status,'未掌握') }}">{% if question.review.status == 'mastered' %}✓ 已掌握{% elif question.review.status == 'reviewed' %}◐ 学习中{% else %}○ 未掌握{% endif %}</button></footer>
+    </article>
+  {% endfor %}</div>{% else %}<div class="card bank-empty"><h2>{{ '还没有主动收录的题目' if not counts.total else '当前筛选下没有题目' }}</h2><p class="muted">{{ '可以从题库或校内考试选择要巩固的母题/小问。' if not counts.total else '可以切换掌握状态、学科或搜索词。' }}</p><a class="bank-button" href="{{ url_for(library_endpoint) if not counts.total else url_for(notebook_endpoint) }}">{{ '去选题' if not counts.total else '查看全部收录' }}</a></div>{% endif %}
+  {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="错题分页">{% if result.page > 1 %}<a href="{{ url_for(notebook_endpoint,review=review_filter,subject=filters.subject,q=filters.q,page=result.page-1) }}">← 上一页</a>{% endif %}<span>{{ result.page }} / {{ result.pages }}</span>{% if result.page < result.pages %}<a href="{{ url_for(notebook_endpoint,review=review_filter,subject=filters.subject,q=filters.q,page=result.page+1) }}">下一页 →</a>{% endif %}</nav>{% endif %}
+</div>
+<div class="wq-batch-toolbar" id="wq-batch-toolbar" aria-live="polite" hidden><strong><span id="wq-selected-count">0</span> 道已选择</strong><button type="button" class="wq-batch-master">✓ 批量标记已掌握</button><button type="button" class="wq-batch-dismiss">🗑 批量移出</button><button type="button" class="wq-batch-compose">📑 选中题目组卷</button><button type="button" class="wq-batch-clear">取消选择</button></div>
+<div class="wq-toast" id="wq-toast" role="status" aria-live="polite" hidden><span></span><button type="button" hidden>撤销</button></div>
+<dialog class="wq-lightbox" id="wq-lightbox" aria-label="原题图片预览"><button type="button" class="wq-lightbox-close" aria-label="关闭图片预览">×</button><img alt="题目大图"></dialog>
+{% include "_pdf_panel.html" %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static',filename='student_bank.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script>{% endblock %}

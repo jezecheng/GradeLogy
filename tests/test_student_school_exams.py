@@ -75,8 +75,12 @@ def test_only_selected_published_stems_are_read_and_can_be_collected(school_pape
     result = collect(client, route_url, school_paper, ["q0.1"], student_id=4)
     assert result.status_code == 200 and result.json["keys"] == ["q0.1"]
     html = client.get(route_url("student_school_notebook")).get_data(as_text=True)
-    assert "母题已自动关联" in html and "本班期中真题" in html
-    assert part_open(html, "q0.1") and not part_open(html, "q0.2")
+    assert 'class="wq-grid"' in html and 'data-source-type="school"' in html
+    assert 'data-lightbox-src="/student/bank/school/papers/' in html
+    assert "PRIVATE_ANSWER" not in html and "PRIVATE_SOLUTION" not in html
+    detail = client.get(route_url("student_school_question", pid=school_paper["pid"], key="q0", review=1))
+    detail_html = detail.get_data(as_text=True)
+    assert part_open(detail_html, "q0.1") and not part_open(detail_html, "q0.2")
     assert "本班期中真题" not in client_for(4).get(route_url("student_school_notebook")).get_data(as_text=True)
     with teaching_app.app_context():
         db = a.get_db()
@@ -147,7 +151,9 @@ def test_exam_drafts_do_not_change_published_collected_content(school_paper, cli
         a.get_db().execute("UPDATE exams SET scope_candidates=? WHERE id=50", (json.dumps([{"key": "q0", "stem": "UNPUBLISHED_NEW_DRAFT"}]),))
         a.get_db().commit()
     html = client.get(route_url("student_school_notebook")).get_data(as_text=True)
-    assert "校内母题公共条件" in html and "UNPUBLISHED_NEW_DRAFT" not in html
+    assert 'class="wq-grid"' in html and "UNPUBLISHED_NEW_DRAFT" not in html
+    detail = client.get(route_url("student_school_question", pid=school_paper["pid"], key="q0", review=1)).get_data(as_text=True)
+    assert "校内母题公共条件" in detail and "UNPUBLISHED_NEW_DRAFT" not in detail
 
 
 def test_school_review_states_revision_and_removal(school_paper, client_for, route_url, teaching_app):

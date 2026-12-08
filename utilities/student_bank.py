@@ -37,6 +37,32 @@ def review_for(db, student_id, question):
     return result
 
 
+def notebook_card_content(question):
+    """为统一错题卡片生成母题上下文 + 已选小问的题干、标签、配图与答案。"""
+    root = question["data"]
+    review = question.get("review") or {}
+    keys = set(review.get("keys") or [])
+    whole = not keys or root.get("key") in keys
+    parts = list(bank.walk_parts(root))
+    visible = [part for part in parts if whole or part is root
+               or part.get("review_open") or part.get("key") in keys]
+    stems, tags, answers, solutions, images = [], [], [], [], []
+    for part in visible:
+        selected = part is root or whole or part.get("key") in keys
+        if part.get("stem") and selected:
+            stems.append(str(part["stem"]))
+        for tag in bank.tag_names(part.get("tags")):
+            if tag not in tags:
+                tags.append(tag)
+        if part.get("answer") and selected:
+            answers.append(str(part["answer"]))
+        if part.get("solution") and selected:
+            solutions.append(str(part["solution"]))
+        images.extend(part.get("stem_images") or [])
+    return {"stem": "\n".join(stems), "tags": tags, "answer": "\n".join(answers),
+            "solution": "\n".join(solutions), "image_name": next(iter(images), "")}
+
+
 def covered_part_keys(question, keys):
     """整题 / 中间小问包含后代；比较有效范围而非仅比较显式勾选 key。"""
     covered = set()
@@ -105,7 +131,8 @@ def save_selection(db, student_id, question, keys, *, revision, version):
 def notebook_counts(db, student_id):
     row = db.execute(
         "SELECT COUNT(*) AS total,COALESCE(SUM(status='open'),0) AS open,"
-        "COALESCE(SUM(status<>'open'),0) AS reviewed FROM student_bank_question_reviews r "
+        "COALESCE(SUM(status='reviewed'),0) AS reviewed,"
+        "COALESCE(SUM(status='mastered'),0) AS mastered FROM student_bank_question_reviews r "
         "JOIN system_bank_questions q ON q.id=r.question_id WHERE student_id=?", (student_id,)).fetchone()
     return dict(row)
 
@@ -113,11 +140,8 @@ def notebook_counts(db, student_id):
 def notebook(db, student_id, *, status="", subject="", q="", page=1, per_page=10):
     clauses, params = ["r.student_id=?"], [student_id]
     if status:
-        if status == "reviewed":
-            clauses.append("r.status IN ('reviewed','mastered')")
-        else:
-            clauses.append("r.status=?")
-            params.append(status)
+        clauses.append("r.status=?")
+        params.append(status)
     if subject:
         clauses.append("p.subject=?")
         params.append(subject)
