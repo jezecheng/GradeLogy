@@ -4824,7 +4824,8 @@ def exam_detail(eid):
     rows = db.execute("""
         SELECT u.id, u.username, u.display_name, u.student_no,
            s.score, s.comment, COALESCE(s.status,'pending') AS score_status,
-           s.answer_sheet, s.grading_report, s.grading_status
+           s.answer_sheet, s.grading_report, s.grading_status,
+           s.per_question_scores
         FROM enrollments e
         JOIN users u ON u.id=e.student_id
         LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
@@ -4862,6 +4863,25 @@ def exam_detail(eid):
         from utilities import system_bank
         bank_subjects, bank_exam_types = system_bank.SUBJECTS, system_bank.EXAM_TYPES
 
+    # 班级逐题分析矩阵（学生 × 题目 × 得分/对错 + 每题班统计）
+    matrix_input = []
+    for r in rows:
+        pqs_raw = r["per_question_scores"]
+        try:
+            pqs = _json.loads(pqs_raw) if pqs_raw else {}
+        except (TypeError, ValueError):
+            pqs = {}
+        matrix_input.append({
+            "student_id": r["id"],
+            "display_name": r["display_name"],
+            "student_no": r["student_no"] or "",
+            "score": r["score"],
+            "status": r["score_status"],
+            "per_question_scores": pqs,
+        })
+    from utilities.exam_wrong import build_exam_score_matrix
+    score_matrix = build_exam_score_matrix(exam, matrix_input, candidates)
+
     return render_template("exam.html", exam=exam, course=course, rows=rows,
                            candidates=candidates, scope_items=scope_items, parse_operation=parse_operation,
                            image_stats=_exam_image_counts(candidates),
@@ -4871,7 +4891,7 @@ def exam_detail(eid):
                            workspace=workspace, workspace_subject=course["subject"],
                            has_docx=has_docx, has_answer_docx=has_answer_docx,
                            normal_courses=normal_courses, bank_subjects=bank_subjects,
-                           bank_exam_types=bank_exam_types)
+                           bank_exam_types=bank_exam_types, score_matrix=score_matrix)
 
 
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])
@@ -5027,8 +5047,9 @@ def exam_scorecard_commit(eid):
     course = dict(own_course(exam["course_id"]))
     payload = request.get_json(silent=True)
     from utilities.exam_import import (ScorecardError, prepare_import_rows, match_or_create_students,
-                                       normalize_source_no_map, question_number, scope_question_options)
-    from utilities.exam_wrong import generate_wrong_points_from_scorecard
+                                       normalize_source_no_map, question_number, scope_question_options,
+                                       build_source_no_map_from_scope)
+    from utilities.exam_wrong import generate_wrong_points_from_scorecard, emit_scorecard_wrong_question_cards
     savepoint_active = False
     try:
         score_rows, original_indices, choices = prepare_import_rows(payload)
@@ -5036,6 +5057,10 @@ def exam_scorecard_commit(eid):
         if not isinstance(candidates, list):
             raise ScorecardError("考试题目结构无效")
         sn_map = normalize_source_no_map(exam.get("source_no_map"))
+        # 关键兜底：若 exam.source_no_map 缺失（解构时没有持久化题号映射），
+        # 按 scope_candidates 的自然顺序生成一个连续的 1..N 映射。
+        if not sn_map and candidates:
+            sn_map = build_source_no_map_from_scope(candidates)
         overrides = payload.get("question_mapping_overrides", {})
         if not isinstance(overrides, dict):
             raise ScorecardError("题号映射必须是对象")
@@ -5057,7 +5082,9 @@ def exam_scorecard_commit(eid):
         match_result = match_or_create_students(db, exam["course_id"], score_rows,
                                                commit=True, student_choices=choices)
         wrong_points_summary = []
+        wrong_cards_summary = []
         created_accounts = []
+        subject = course.get("subject") or ""
         for index, (row, item) in enumerate(zip(score_rows, match_result["items"])):
             user_id = item["user_id"]
             status = "absent" if row.is_absent else "recorded"
@@ -5072,13 +5099,23 @@ def exam_scorecard_commit(eid):
                 "updated_at=CURRENT_TIMESTAMP",
                 (eid, user_id, score, comment, status,
                  json.dumps({"total": row.total_score, "per": row.per_question}, ensure_ascii=False), filename))
+            # 1) 老路径：写 exam_tag_results + student_weak_points（标签薄弱点）
             wp = generate_wrong_points_from_scorecard(
                 db, eid, exam["course_id"], user_id, row.per_question,
                 sn_map, candidates, exam_full_score=exam.get("full_score") or 100,
-                subject=course.get("subject") or "")
+                subject=subject)
             if wp["wrong"] + wp["partial"]:
                 wrong_points_summary.append({"student_id": user_id, "wrong": wp["wrong"],
                                              "partial": wp["partial"], "tags": sorted(set(wp["tags_written"]))})
+            # 2) 新路径：写 student_manual_wrong_questions 错题卡，让学生在统一错题本看到
+            cards = emit_scorecard_wrong_question_cards(
+                db, eid, exam["course_id"], user_id, row.per_question,
+                sn_map, candidates, subject=subject,
+                exam_title=exam.get("title") or "",
+                exam_full_score=exam.get("full_score") or 100)
+            if cards["written"]:
+                wrong_cards_summary.append({"student_id": user_id, "cards_written": cards["written"],
+                                            "dismissed": cards["dismissed"]})
             if item["status"] == "new_created":
                 created_accounts.append({"row_index": original_indices[index], "name": item["name"],
                                          "username": item["created_username"],
@@ -5099,7 +5136,9 @@ def exam_scorecard_commit(eid):
         "written": len(score_rows),
         "summary": match_result["summary"],
         "wrong_points": len(wrong_points_summary),
+        "wrong_cards": sum(d["cards_written"] for d in wrong_cards_summary),
         "details": wrong_points_summary[:50],  # 最多 50 条，避免返回太大
+        "cards_details": wrong_cards_summary[:50],
         "created_accounts": created_accounts,
     })
 

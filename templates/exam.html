@@ -626,6 +626,92 @@
 
 <script src="{{ url_for('static', filename='exam_scorecard.js') }}"></script>
 <script>
+{# ---------- 班级逐题分析排序（学生 × 题目矩阵） ---------- #}
+(function(){
+  var matrix = document.getElementById('score-matrix-table');
+  if (!matrix) return;
+  var colDefs = [];
+  try { colDefs = JSON.parse(matrix.getAttribute('data-columns') || '[]'); } catch(e) {}
+  var qnumToColIndex = {};
+  colDefs.forEach(function(c, i){ qnumToColIndex[String(c.num)] = i; });
+
+  function cellScore(el) {
+    if (!el) return null;
+    var raw = el.getAttribute('data-score');
+    if (raw === '' || raw === null) return null;
+    var v = parseFloat(raw);
+    return isNaN(v) ? null : v;
+  }
+
+  function compareRows(a, b, key) {
+    if (key === 'student_no') {
+      var na = (a.student_no || '').toString();
+      var nb = (b.student_no || '').toString();
+      return na.localeCompare(nb, undefined, {numeric:true, sensitivity:'base'});
+    }
+    if (key === 'total') {
+      var ta = a.total, tb = b.total;
+      if (ta === null && tb === null) return 0;
+      if (ta === null) return 1;
+      if (tb === null) return -1;
+      return ta - tb;
+    }
+    if (key.indexOf('q') === 0) {
+      var qnum = key.substring(1);
+      var idx = qnumToColIndex[qnum];
+      if (idx === undefined) return 0;
+      var aScore = cellScore(a.cells[idx]);
+      var bScore = cellScore(b.cells[idx]);
+      if (aScore === null && bScore === null) return 0;
+      if (aScore === null) return 1;
+      if (bScore === null) return -1;
+      return aScore - bScore;
+    }
+    return 0;
+  }
+
+  function sortMatrix(sortKey) {
+    var tbody = matrix.querySelector('tbody');
+    if (!tbody) return;
+    var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+    var rowData = rows.map(function(tr) {
+      var tds = tr.querySelectorAll('td');
+      return {
+        tr: tr,
+        student_no: (tds[1] || {}).textContent || '',
+        total: cellScore(tds[2]),
+        cells: Array.prototype.slice.call(tds, 3),  // 每题单元格
+      };
+    });
+    var desc = sortKey.indexOf('_desc') !== -1;
+    var baseKey = sortKey.replace(/_asc|_desc/, '');
+    rowData.sort(function(a, b) {
+      var c = compareRows(a, b, baseKey);
+      return desc ? -c : c;
+    });
+    // detach & reattach
+    rows.forEach(function(r){ tbody.removeChild(r); });
+    rowData.forEach(function(item){ tbody.appendChild(item.tr); });
+    // 更新视觉上的 sticky left-col top（保持原状即可）
+  }
+
+  var sortSelect = document.getElementById('score-matrix-sort');
+  if (sortSelect) {
+    sortSelect.addEventListener('change', function() { sortMatrix(sortSelect.value); });
+  }
+  // 点击题头直接排序
+  matrix.addEventListener('click', function(ev) {
+    var th = ev.target.closest('th[data-sort-key]');
+    if (!th) return;
+    var key = th.getAttribute('data-sort-key');
+    var current = sortSelect.value;
+    var asc = current.indexOf(key + '_asc') === 0;
+    sortMatrix(asc ? key + '_desc' : key + '_asc');
+    if (sortSelect) sortSelect.value = asc ? key + '_desc' : key + '_asc';
+  });
+})();
+</script>
+<script>
 (function(){
   const examId = {{ exam.id }};
   const {escapeHtml, buildCommitPayload} = window.GradeLogyScorecard;
@@ -922,6 +1008,87 @@
 })();
 </script>
 
+{% endif %}
+
+{# ---------- 班级逐题分析（小分表导入后自动生成） ---------- #}
+{% if not workspace and score_matrix and score_matrix.columns %}
+<details class="card" open>
+  <summary class="card-head" style="cursor:pointer">
+    <h2 style="display:inline;margin:0">📊 班级逐题分析（{{ score_matrix.summary.present_students }}/{{ score_matrix.summary.students }} 人有逐题分 · {{ score_matrix.columns|length }} 题）</h2>
+    <span class="muted small" style="margin-left:12px">
+      班均值 {{ score_matrix.summary.total_mean }} · 中位数 {{ score_matrix.summary.total_median }} ·
+      最高分 {{ score_matrix.summary.score_range[1] }} / 最低分 {{ score_matrix.summary.score_range[0] }} ·
+      标准差 {{ score_matrix.summary.total_std }}
+    </span>
+  </summary>
+  <div class="score-matrix-toolbar">
+    <label class="small muted">排序：
+      <select id="score-matrix-sort">
+        <option value="student_no_asc" selected>学籍号 升序</option>
+        <option value="student_no_desc">学籍号 降序</option>
+        <option value="total_desc">总分 降序（高分在上）</option>
+        <option value="total_asc">总分 升序（低分在上）</option>
+        {% for col in score_matrix.columns %}
+        <option value="q{{ col.num }}_desc">第 {{ col.num }} 题 降序</option>
+        <option value="q{{ col.num }}_asc">第 {{ col.num }} 题 升序</option>
+        {% endfor %}
+      </select>
+    </label>
+    <span class="muted small">点击任意题号列头可单独排序 · 点击学生名/学号可定位</span>
+  </div>
+  <div class="score-matrix-wrapper">
+  <table class="score-matrix-table" id="score-matrix-table" data-columns='{{ score_matrix.columns|tojson }}'>
+    <thead>
+      <tr class="matrix-header-summary">
+        <th rowspan="2" class="matrix-sticky-col">姓名</th>
+        <th rowspan="2" class="matrix-sticky-col">学籍号</th>
+        <th rowspan="2" class="matrix-sticky-col">总分</th>
+        {% for col in score_matrix.columns %}
+        <th colspan="2" class="matrix-q-col" title="{{ col.stem_preview }}">
+          第 {{ col.num }} 题
+          <div class="small muted matrix-q-sub">满分 {{ col.full_score|round(2) }}</div>
+        </th>
+        {% endfor %}
+      </tr>
+      <tr class="matrix-header-detail">
+        {% for col in score_matrix.columns %}
+        <th class="matrix-q-score" data-sort-key="q{{ col.num }}">
+          <div class="muted small">均值 {{ col.class_stats.mean }}</div>
+          <div class="matrix-bar">
+            <div class="matrix-bar-fill" style="width:{{ (col.class_stats.full_rate * 100)|round|int }}%;background:var(--color-pass, #2ea44f)"></div>
+          </div>
+          <div class="small muted">全对 {{ (col.class_stats.full_rate * 100)|round|int }}% · 得分率 {{ (col.class_stats.correct_rate * 100)|round|int }}% · {{ col.class_stats.attempted }} 人</div>
+        </th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in score_matrix.rows %}
+      <tr data-student-id="{{ row.student_id }}">
+        <td class="matrix-sticky-col">{{ row.display_name }}</td>
+        <td class="matrix-sticky-col muted">{{ row.student_no or '—' }}</td>
+        <td class="matrix-sticky-col matrix-total" data-total="{{ row.total or '' }}">{{ row.total if row.total is not none else '—' }}</td>
+        {% for col in score_matrix.columns %}
+        {% set cell = row.cells|string -%}
+        {% set cell = row.cells.get(col.num|string, {}) if row.cells else {} %}
+        {% set sc = cell.get('score') %}
+        {% set vt = cell.get('verdict', '—') %}
+        {% if vt == '对' %}
+          <td class="matrix-cell cell-pass" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
+        {% elif vt == '半对' %}
+          <td class="matrix-cell cell-partial" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
+        {% elif vt == '错' %}
+          <td class="matrix-cell cell-fail" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
+        {% else %}
+          <td class="matrix-cell cell-missing" data-score="">{{ sc if sc is not none else '—' }}</td>
+        {% endif %}
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</details>
 {% endif %}
 
 {# ---------- 成绩录入（原有功能） ---------- #}

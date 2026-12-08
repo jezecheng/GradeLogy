@@ -1719,6 +1719,33 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .student-scores-table .action-cell .btn { padding: 4px 8px; margin-right: 4px; }
 .answer-sheet-cell .btn { padding: 2px 8px; font-size: 12px; }
 
+/* ---------- 班级逐题分析（score matrix） ---------- */
+.score-matrix-toolbar { display:flex; align-items:center; gap:16px; margin:8px 0; flex-wrap:wrap; }
+.score-matrix-toolbar select { padding: 4px 6px; font-size: 13px; }
+.score-matrix-wrapper { overflow:auto; border:1px solid #eee; border-radius:4px; max-height: 560px; }
+.score-matrix-table { border-collapse: collapse; font-size: 12px; min-width: max-content; }
+.score-matrix-table th, .score-matrix-table td {
+  padding: 4px 6px; border: 1px solid #eee; text-align: center;
+  min-width: 48px; white-space: nowrap;
+}
+.score-matrix-table th { background:#f7f7f7; position: sticky; top:0; z-index: 2; font-weight: 600; }
+.score-matrix-table thead tr.matrix-header-detail th { top: 32px; z-index: 3; }
+.matrix-sticky-col { position: sticky; left: 0; background:#fff; z-index: 4; min-width: 84px; text-align: left; }
+.score-matrix-table thead .matrix-sticky-col { background:#f7f7f7; z-index: 5; }
+.matrix-q-col { font-weight: 600; white-space: nowrap; min-width: 60px; cursor: pointer; }
+.matrix-q-sub { font-weight: 400; opacity: 0.75; }
+.matrix-q-score { cursor: pointer; }
+.matrix-bar { height: 6px; background:#eee; border-radius: 3px; margin: 2px 0; overflow: hidden; }
+.matrix-bar-fill { height: 100%; border-radius: 3px; transition: width .2s; }
+.matrix-cell { font-variant-numeric: tabular-nums; font-size: 12px; }
+.cell-pass    { background: #e7f5ec; color: #1a6d3b; }
+.cell-partial { background: #fff6dc; color: #7a5a00; }
+.cell-fail    { background: #fde8e8; color: #a62323; }
+.cell-missing { background: #f5f5f5; color: #aaa; }
+.matrix-total { font-weight: 600; font-variant-numeric: tabular-nums; }
+.score-matrix-table tbody tr:hover td { background:#fafafa; }
+.score-matrix-table tbody tr:hover .matrix-sticky-col { background:#fffdf2; }
+
 /* ---------- AI 厂商/模型校验标记 ---------- */
 .ai-mark-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 14px; }
 .ai-marks { display: inline-flex; flex-wrap: wrap; gap: 6px; vertical-align: middle; }

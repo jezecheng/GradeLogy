@@ -78,6 +78,37 @@ def normalize_source_no_map(value):
     return result
 
 
+def build_source_no_map_from_scope(scope_candidates: list) -> dict:
+    """当 exam.source_no_map 缺失或为空时，按 scope_candidates 的自然顺序为每道小题
+    分配一个连续的正整数编号，让小分表逐题分数（1,2,3...N）能自动对上 scope_key。
+
+    有子题的母题按子题逐个出一个编号；无子题的母题自己算一个。与 scope_question_options
+    的扁平化顺序一致。返回 {题号: {"key": scope_key}}。
+    """
+    if not isinstance(scope_candidates, list) or not scope_candidates:
+        return {}
+    number = 0
+    mapping = {}
+    for parent in scope_candidates:
+        if not isinstance(parent, dict):
+            continue
+        subs = parent.get("subquestions") or []
+        if subs:
+            for sub in subs:
+                key = sub.get("key")
+                if not key:
+                    continue
+                number += 1
+                mapping[number] = {"key": key}
+        else:
+            key = parent.get("key")
+            if not key:
+                continue
+            number += 1
+            mapping[number] = {"key": key}
+    return mapping
+
+
 def normalize_score_row(raw):
     """统一 CSV/Excel/VLM/确认请求的值类型；不相信前端分数或缺考字段。"""
     if not isinstance(raw, dict):
