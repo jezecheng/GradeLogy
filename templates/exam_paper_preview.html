@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}试卷预览 · {{ exam.title }}{% endblock %}
+{% block body_class %}paper-preview-body{% endblock %}
+{% block content %}
+<nav class="back-navigation no-print" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('exam_detail', eid=exam.id) }}">← 返回草稿包</a>
+  <button type="button" class="btn secondary small" id="paper-preview-print-btn">🖨️ 打印 / 导出 PDF</button>
+</nav>
+
+<header class="paper-preview-header">
+  <h1>{{ exam.title }}</h1>
+  <p class="paper-preview-meta">
+    <span>AI 初稿</span>
+    {% if exam.full_score %}<span>· 满分 {{ '%g'|format(exam.full_score) }}</span>{% endif %}
+    <span>· 请教师逐题审校，红色为 AI 推导的答案、解题思路与易错点</span>
+  </p>
+</header>
+
+<article class="markdown-body paper-preview-content">
+{{ paper_html|safe }}
+</article>
+
+<style>
+.paper-preview-body .app-shell,
+.paper-preview-body main { max-width: 900px; margin: 0 auto; }
+.paper-preview-header h1 { font-size: 1.4rem; margin: 0 0 6px; }
+.paper-preview-meta { color: #475569; font-size: 13px; margin: 0 0 18px; }
+.paper-preview-content { line-height: 1.85; padding-bottom: 60px; font-size: 14px; overflow-wrap: anywhere; }
+.paper-preview-content h1 { font-size: 1.28rem; text-align: center; margin: 0 0 16px; }
+.paper-preview-content h2 { border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin: 26px 0 12px; font-size: 1.12rem; }
+.paper-preview-content h3 { margin: 18px 0 8px; font-size: 1rem; }
+.paper-preview-content blockquote { margin: 8px 0 14px; padding: 6px 12px; border-left: 3px solid #e3b6b6; border-radius: 0 6px 6px 0; background: #fffafa; }
+.paper-preview-content blockquote p { margin: 2px 0; }
+.paper-preview-content table { border-collapse: collapse; margin: 12px 0 18px; width: 100%; font-size: 13px; display: block; overflow-x: auto; }
+.paper-preview-content th, .paper-preview-content td { border: 1px solid #e2e8f0; padding: 6px 9px; text-align: left; vertical-align: top; }
+.paper-preview-content th { background: #f1f5f9; font-weight: 600; }
+.paper-preview-content ul, .paper-preview-content ol { margin: 8px 0; padding-left: 24px; }
+.paper-preview-content li { margin: 4px 0; }
+.paper-preview-content code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+.paper-preview-content pre { background: #1e293b; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.paper-preview-content hr { border: 0; border-top: 1px dashed #cbd5e1; margin: 22px 0; }
+.paper-preview-body .md-red { color: #c62828; font-weight: 600; }
+@media print {
+  .no-print, nav, .sidebar, header.app-header { display: none !important; }
+  .paper-preview-content { line-height: 1.6; font-size: 12px; }
+  .paper-preview-content table { display: table; font-size: 11px; }
+  .paper-preview-content h2 { break-after: avoid; }
+  .paper-preview-content tr, .paper-preview-content blockquote { break-inside: avoid; }
+}
+</style>
+
+<script>
+document.getElementById('paper-preview-print-btn').addEventListener('click', function () { window.print(); });
+</script>
+{% endblock %}

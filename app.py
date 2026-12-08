@@ -4690,7 +4690,7 @@ def exam_scope_status(eid):
     op = db.execute("""
         SELECT id, status, started_at, progress_log, metadata_json 
         FROM ai_operations 
-        WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis')
+        WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis','paper_generate')
         ORDER BY id DESC LIMIT 1
     """, (eid,)).fetchone()
     
@@ -4736,7 +4736,7 @@ def exam_scope_status(eid):
                 eta_confidence = estimate["eta_confidence"]
                 eta_overdue = estimate["eta_overdue"]
                 current_stage = estimate["current_stage"]
-            else:
+            elif metadata:
                 eta, confidence = _estimate_eta("exam_scope", subject, model, pdf_pages)
                 if eta:
                     eta_seconds = max(0, eta - elapsed_seconds)
@@ -4852,7 +4852,7 @@ def exam_detail(eid):
                     part["ai_marks"] = ai_marks.normalize(part.get("ai_marks"))
     scope_items = _scope_items(candidates, selected_keys) if candidates else []
     parse_operation = db.execute("SELECT progress_log,metadata_json,status FROM ai_operations "
-                                  "WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis') ORDER BY id DESC LIMIT 1",
+                                  "WHERE exam_id=? AND operation_type IN ('exam_scope','exam_analysis','paper_generate') ORDER BY id DESC LIMIT 1",
                                  (eid,)).fetchone()
 
     workspace = exam_workspace.is_workspace_course(course)
@@ -7519,21 +7519,48 @@ def paper_generator_generate():
     teacher_id = g.user["id"]
     blueprint_tokens = _get_max_tokens(teacher_id, "max_tokens_paper_blueprint")
     generate_tokens = _get_max_tokens(teacher_id, "max_tokens_paper_generate")
+    structure_tokens = _get_max_tokens(teacher_id, "max_tokens_paper_structure")
     title_hint = f"本次试卷名称：{paper_title}。" if paper_title else ""
 
+    # 先在草稿箱创建工作台草稿，出题过程中老师可在工作台看到「出题中」状态。
+    course = exam_workspace.ensure_course(db, teacher_id, "英语")
+    draft_title = paper_title or (
+        f"AI 英语试卷 · {grade} · {beijing_wall_now().strftime('%m-%d %H:%M')}")
+    draft_cursor = db.execute(
+        "INSERT INTO exams(course_id,title,description,exam_date,full_score,parse_status) "
+        "VALUES(?,?,?,?,?,?)",
+        (course["id"], draft_title[:120],
+         f"英语智能出题生成 · 参考 {len(system_ids)} 份系统题库、{len(exam_ids)} 份课程考试 · 请逐题审校后使用",
+         "", 0.0, "generating"))
+    draft_id = draft_cursor.lastrowid
+    db.commit()
+
     def runner(database, operation):
+        def fail(message):
+            database.execute(
+                "UPDATE exams SET parse_status='failed', parse_error=? WHERE id=?",
+                (f"出题失败：{message}"[:500], draft_id))
+            database.commit()
+            _finish_ai_operation(operation, "failed", f"出题失败：{message}")
+
+        database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?",
+                         (draft_id, operation["id"]))
+        database.commit()
+        if not database.execute("SELECT id FROM exams WHERE id=?", (draft_id,)).fetchone():
+            _finish_ai_operation(operation, "failed", "草稿包已删除，出题任务取消")
+            return
+
         reference, stats = paper_generator_utils.collect_reference_material(
             database, system_paper_ids=system_ids, exam_ids=exam_ids,
             teacher_id=teacher_id)
         if not reference.strip():
-            _finish_ai_operation(operation, "failed",
-                                 "没有读取到参考试卷题目，请确认所选试卷已完成解析")
+            fail("没有读取到参考试卷题目，请确认所选试卷已完成解析")
             return
         _log_ai_progress(
             operation,
             f"已读取 {stats['system_papers']} 份系统题库试卷、"
             f"{stats['course_exams']} 份课程考试，共 {stats['questions']} 道参考题目")
-        _log_ai_progress(operation, "阶段 1/3：学习题型结构、考查范围、词汇范围与命题风格…")
+        _log_ai_progress(operation, "阶段 1/4：学习题型结构、考查范围、词汇范围与命题风格…")
         blueprint_prompt = prompts_paper.build_blueprint_prompt(
             reference=reference, extra=f"{title_hint}{extra}", grade=grade)
         blueprint_reply, _finish, blueprint_error = llm.chat(
@@ -7541,14 +7568,14 @@ def paper_generator_generate():
             max_tokens=blueprint_tokens, usage_hook=operation["usage_hook"],
             stage="paper_generate.blueprint")
         if blueprint_error:
-            _finish_ai_operation(operation, "failed", f"命题蓝图分析失败：{blueprint_error}")
+            fail(f"命题蓝图分析失败：{blueprint_error}")
             return
         blueprint_text = paper_generator_utils.strip_fence(blueprint_reply)
         blueprint = paper_generator_utils.extract_json(blueprint_text) or {}
         directions = paper_generator_utils.reading_directions(blueprint)
         articles = []
         if directions:
-            _log_ai_progress(operation, "阶段 2/3：检索近 5 年适合中学生的英语阅读语料线索…")
+            _log_ai_progress(operation, "阶段 2/4：检索近 5 年适合中学生的英语阅读语料线索…")
             try:
                 articles = article_search.search_for_directions(directions)
             except Exception as exc:  # 检索失败不能阻断出题
@@ -7556,8 +7583,8 @@ def paper_generator_generate():
             _log_ai_progress(operation, f"阅读语料线索：{len(articles)} 条"
                                         f"{'（联网检索不可用，将基于主题原创改编）' if not articles else ''}")
         else:
-            _log_ai_progress(operation, "阶段 2/3：蓝图未给出阅读主题，跳过联网检索")
-        _log_ai_progress(operation, "阶段 3/3：生成试卷与逐题红色批注…")
+            _log_ai_progress(operation, "阶段 2/4：蓝图未给出阅读主题，跳过联网检索")
+        _log_ai_progress(operation, "阶段 3/4：生成试卷与逐题红色批注…")
         generation_prompt = prompts_paper.build_generation_prompt(
             blueprint=blueprint_text,
             articles=paper_generator_utils.format_article_hints(articles),
@@ -7567,12 +7594,42 @@ def paper_generator_generate():
             max_tokens=generate_tokens, usage_hook=operation["usage_hook"],
             stage="paper_generate.paper")
         if generate_error:
-            _finish_ai_operation(operation, "failed", f"试卷生成失败：{generate_error}")
+            fail(f"试卷生成失败：{generate_error}")
             return
         markdown = paper_generator_utils.strip_fence(markdown)
         if not markdown:
-            _finish_ai_operation(operation, "failed", "模型未返回试卷内容，请稍后重试")
+            fail("模型未返回试卷内容，请稍后重试")
             return
+
+        _log_ai_progress(operation, "阶段 4/4：整理结构化题目，写入草稿包…")
+        structure_prompt = prompts_paper.build_structure_prompt(
+            markdown=markdown, full_score=blueprint.get("total_score") or "", grade=grade)
+        structure_reply, _structure_finish, structure_error = llm.chat(
+            api_url, api_key, model, structure_prompt,
+            max_tokens=structure_tokens, usage_hook=operation["usage_hook"],
+            stage="paper_generate.structure")
+        questions = []
+        if structure_error:
+            _log_ai_progress(operation, f"结构化整理失败：{structure_error}；试卷已保存，可先预览全文")
+        else:
+            questions = paper_generator_utils.normalize_questions(
+                paper_generator_utils.extract_json_list(structure_reply))
+            _log_ai_progress(operation, f"已整理 {len(questions)} 道题，写入草稿包")
+
+        score = paper_generator_utils.total_score(questions)
+        if not score:
+            try:
+                score = float(blueprint.get("total_score") or 0)
+            except (TypeError, ValueError):
+                score = 0.0
+        selected_keys = json.dumps([question["key"] for question in questions],
+                                   ensure_ascii=False)
+        database.execute(
+            "UPDATE exams SET paper_markdown=?,scope_candidates=?,scope_selected=?,"
+            "full_score=?,parse_status='done',parse_error='' WHERE id=?",
+            (markdown, json.dumps(questions, ensure_ascii=False), selected_keys,
+             score, draft_id))
+        database.commit()
         _finish_ai_operation(operation, "success", result={
             "markdown": markdown,
             "truncated": finish_reason == "length",
@@ -7580,6 +7637,8 @@ def paper_generator_generate():
             "paper_title": paper_title,
             "references": stats,
             "articles": articles,
+            "exam_id": draft_id,
+            "questions_count": len(questions),
             "generated_at": beijing_wall_now().isoformat(sep=" ", timespec="seconds"),
         })
 
@@ -7587,9 +7646,14 @@ def paper_generator_generate():
         teacher_id, "paper_generate", model=model, runner=runner,
         dedup_key=f"paper_generate|{teacher_id}")
     if queue_error:
+        db.execute("DELETE FROM exams WHERE id=?", (draft_id,))
+        db.commit()
         flash(queue_error)
         return redirect(url_for("paper_generator_page"))
-    return redirect(url_for("paper_generator_page", op=operation["id"]))
+    db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?",
+               (draft_id, operation["id"]))
+    db.commit()
+    return redirect(url_for("exam_detail", eid=draft_id))
 
 
 @_routes.route("/paper-generator/operations/<int:op_id>")
@@ -7609,6 +7673,7 @@ def paper_generator_status(op_id):
         except (TypeError, ValueError):
             result = {}
     markdown = result.get("markdown") or ""
+    exam_id = int(result.get("exam_id") or 0)
     return jsonify({
         "id": row["id"],
         "status": row["status"],
@@ -7620,7 +7685,21 @@ def paper_generator_status(op_id):
         "articles": result.get("articles") or [],
         "references": result.get("references") or {},
         "generated_at": result.get("generated_at") or "",
+        "exam_id": exam_id,
+        "exam_url": url_for("exam_detail", eid=exam_id) if exam_id else "",
     })
+
+
+@_routes.route("/exam/<int:eid>/paper-preview")
+@role_required("teacher")
+def exam_paper_preview(eid):
+    """智能出题草稿包的整卷预览：直接渲染生成时的 Markdown 原文。"""
+    exam = own_exam(eid)
+    markdown = exam["paper_markdown"] or ""
+    if not markdown.strip():
+        abort(404)
+    return render_template("exam_paper_preview.html", exam=exam,
+                           paper_html=render_markdown(markdown))
 
 
 # ---------- 老师：我的提示词 ----------

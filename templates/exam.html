@@ -183,6 +183,10 @@
 <div class="exam-header">
   <h1>{{ subject_icon(workspace_subject if workspace else course.subject) }} {{ exam.title }}</h1>
   <button type="button" class="btn small ghost" data-dialog-open="exam-edit-dialog" title="编辑考试信息">✏️ 编辑</button>
+  {% if exam.paper_markdown %}
+  <a class="btn secondary small" href="{{ url_for('exam_paper_preview', eid=exam.id) }}"
+     target="_blank" rel="noopener">📄 预览试卷</a>
+  {% endif %}
   <a class="btn secondary small" href="{{ url_for('exam_class_report_view', eid=exam.id) }}"
      target="_blank" rel="noopener">📊 班级评价报告</a>
   <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small">📦 资料包 / AI 履历</a>
@@ -259,11 +263,11 @@
   </div>
   {% endif %}
 
-  {% if exam.parse_status == 'queued' or exam.parse_status == 'running' %}
+  {% if exam.parse_status == 'queued' or exam.parse_status == 'running' or exam.parse_status == 'generating' %}
   <div class="exam-parse-status running" data-exam-status="{{ exam.id }}" data-scope-count="{{ candidates|length }}">
     <div class="status-header">
       <span class="loading-spinner"></span>
-      <span class="status-text">{{ '题目文字已可查看，继续提取答案与自动配图…' if candidates else '正在识别题目结构…' }}</span>
+      <span class="status-text">{{ 'AI 正在出题，完成后自动刷新…' if exam.parse_status == 'generating' else ('题目文字已可查看，继续提取答案与自动配图…' if candidates else '正在识别题目结构…') }}</span>
       <span class="status-eta muted small"></span>
     </div>
     <details class="progress-log-details" open>
@@ -273,7 +277,7 @@
   </div>
   {% elif exam.parse_status == 'done' %}
   <div class="exam-parse-status success">
-    ✅ 题目识别完成：{{ scope_items|length }} 个独立批改项（全选）
+    ✅ {{ '出题完成' if exam.paper_markdown else '题目识别完成' }}：{{ scope_items|length }} 个独立批改项（全选）
     {% if image_stats.automatic %} · 自动附图 {{ image_stats.automatic }} 处{% endif %}
     {% if image_stats.pending %} · {{ image_stats.pending }} 处配图待人工确认{% endif %}
     {% if parse_operation and parse_operation.progress_log %}
@@ -282,7 +286,7 @@
   </div>
   {% elif exam.parse_status == 'failed' %}
   <div class="exam-parse-status error">
-    ❌ 识别失败：{{ exam.parse_error or '未知错误' }}
+    ❌ {{ '出题失败' if exam.parse_error and exam.parse_error.startswith('出题失败') else '识别失败' }}：{{ exam.parse_error or '未知错误' }}
   </div>
   {% endif %}
 
@@ -391,7 +395,7 @@
 </div>
 
 {# ---------- Scope 结果（题目 + 答案 + 标签展示，可编辑） ---------- #}
-{% set is_processing = exam.parse_status in ('queued', 'running') %}
+{% set is_processing = exam.parse_status in ('queued', 'running', 'generating') %}
 {% if candidates %}
 {% set mother_parts_count = candidates|selectattr('subquestions')|list|length %}
 <div class="card {% if is_processing %}processing-locked{% endif %}">

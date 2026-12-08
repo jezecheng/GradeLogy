@@ -223,6 +223,93 @@ def extract_json(text):
     return None
 
 
+def extract_json_list(text):
+    """从模型回复中提取第一个完整 JSON 数组，失败返回 None。"""
+    value = strip_fence(text)
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(value):
+        if char != "[":
+            continue
+        try:
+            data, _ = decoder.raw_decode(value[index:])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, list):
+            return data
+    return None
+
+
+def _clean_tags(value):
+    if isinstance(value, str):
+        value = re.split(r"[,，、;；\s]+", value)
+    if not isinstance(value, (list, tuple)):
+        return []
+    tags = []
+    for item in value:
+        text = re.sub(r"\s+", " ", str(item or "")).strip()
+        if text and text not in tags:
+            tags.append(text[:30])
+    return tags[:8]
+
+
+def _question_score(value):
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if score < 0 or score > 100:
+        return 0.0
+    return round(score, 2)
+
+
+def _normalize_question(item, index, key):
+    if not isinstance(item, dict):
+        return None
+    stem = str(item.get("stem") or "").strip()
+    if not stem:
+        return None
+    subquestions = []
+    children = item.get("subquestions")
+    if isinstance(children, list):
+        for child_index, child in enumerate(children[:60], 1):
+            cleaned = _normalize_question(child, child_index, f"{key}-{child_index}")
+            if cleaned:
+                subquestions.append(cleaned)
+    return {
+        "key": str(item.get("key") or key).strip()[:60] or key,
+        "no": str(item.get("no") or index).strip()[:30],
+        "stem": stem[:8000],
+        "answer": str(item.get("answer") or "").strip()[:4000],
+        "solution": str(item.get("solution") or "").strip()[:4000],
+        "tags": _clean_tags(item.get("tags")),
+        "full_score": _question_score(item.get("full_score")),
+        "subquestions": subquestions,
+    }
+
+
+def normalize_questions(raw):
+    """把模型输出的题目数组整理成草稿包 scope_candidates 结构。"""
+    if not isinstance(raw, list):
+        return []
+    questions = []
+    for index, item in enumerate(raw[:150], 1):
+        cleaned = _normalize_question(item, index, f"q{index}")
+        if cleaned:
+            questions.append(cleaned)
+    return questions
+
+
+def total_score(questions):
+    total = 0.0
+    for question in questions or []:
+        children = question.get("subquestions") or []
+        if children:
+            total += sum(_question_score(child.get("full_score")) for child in children)
+        else:
+            total += _question_score(question.get("full_score"))
+    return round(total, 2)
+
+
 def reading_directions(blueprint):
     if not isinstance(blueprint, dict):
         return []

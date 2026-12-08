@@ -32,6 +32,7 @@
   <p class="pg-error" id="pg-error"{% if not (op and op.status == 'failed') %} hidden{% endif %}>{{ op.error if op else '' }}</p>
   <div class="pg-result" id="pg-result" hidden>
     <div class="pg-toolbar">
+      <a class="pg-button" id="pg-open-draft" href="#" hidden>打开草稿包</a>
       <button type="button" class="pg-button" id="pg-download">下载 Markdown</button>
       <button type="button" class="pg-button pg-button-secondary" id="pg-copy">复制 Markdown</button>
       <span class="pg-warn" id="pg-warn" hidden>输出达到长度上限，试卷可能被截断。可调大「英语智能出题·试卷生成」token 上限后重新生成。</span>

@@ -477,6 +477,14 @@ PROMPT_CATALOG = [
         "has_subject_variant": False,
         "builder": lambda subject=None: _get_paper_prompt("paper_generate_prompt"),
     },
+    {
+        "key": "paper_structure_prompt",
+        "name": "英语智能出题·结构化题目提示词",
+        "description": "把生成的 Markdown 试卷整理成草稿包可直接展示与编辑的结构化题目 JSON",
+        "category": "出题",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_paper_prompt("paper_structure_prompt"),
+    },
 ]
 
 

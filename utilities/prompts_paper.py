@@ -106,6 +106,34 @@ GENERATION_PROMPT = """你是资深的中学英语教研员和命题专家。请
     「命题覆盖对照表」（考查点 | 覆盖题号 | 说明）与「答案速查表」（题号 | 答案）。"""
 
 
+STRUCTURE_PROMPT = """你是资深英语教研员。下面是一份刚刚生成的英语试卷（Markdown 格式），
+请把它整理成结构化题目清单，写入草稿包，供老师在草稿试卷中逐题查看和编辑。
+
+【输出规则】
+1. 只输出一个 JSON 数组，不要输出解释文字，不要用 Markdown 代码块围栏。
+2. 每道可独立批改的题一个对象，格式如下：
+{
+  "key": "q1",
+  "no": "1",
+  "stem": "完整题干；选择题把选项写进题干（可用换行分隔 A. B. C. D.）；阅读、完形等共用材料放在该题组第一题的 stem 开头",
+  "answer": "标准答案",
+  "solution": "解题思路",
+  "tags": ["语法", "一般过去时"],
+  "full_score": 1.0,
+  "subquestions": []
+}
+3. 有小问时把完整内容放进 subquestions，元素结构同上（可省略 subquestions）；没有小问必须输出 []。
+4. 答案与解题思路必须取自试卷中的红色批注，保持自洽；不得新增试卷中不存在的题目，
+   不得合并不同题目。书面表达题的 answer 写「参考范文要点」或评分标准。
+5. full_score 优先采用试卷标注；未标注时按常见题型合理估计，全卷总分尽量接近 {{FULL_SCORE}} 分。
+6. 听力题保留听力材料与题号；没有听力材料时不要臆造音频，只整理题目与答案。
+7. 只允许使用试卷中已出现的信息；如某题答案缺失，写「需教师核对」，不要杜撰。
+
+【试卷 Markdown】
+{{MARKDOWN}}
+"""
+
+
 def _clean(text, keep=0):
     text = str(text or "").strip()
     if keep and len(text) > keep:
@@ -130,6 +158,14 @@ def build_generation_prompt(*, blueprint, articles, reference, extra="", grade="
     return prompt
 
 
+def build_structure_prompt(*, markdown, full_score="", grade="九年级"):
+    prompt = STRUCTURE_PROMPT.replace("{{MARKDOWN}}", markdown or "（无）")
+    prompt = prompt.replace("{{FULL_SCORE}}", str(full_score or "未标注"))
+    if grade:
+        prompt = f"本次试卷面向{grade}学生。\n\n" + prompt
+    return prompt
+
+
 def catalog_texts():
     """返回「我的提示词」页面展示用文本（保留占位符，便于教师理解提示词结构）。"""
     return (
@@ -139,4 +175,7 @@ def catalog_texts():
         ("paper_generate_prompt", "英语智能出题·试卷生成提示词",
          "依据命题蓝图与互联网文章线索生成完整 Markdown 英语试卷，逐题用红色标注答案、思路、题眼与易错陷阱。",
          GENERATION_PROMPT),
+        ("paper_structure_prompt", "英语智能出题·结构化题目提示词",
+         "把生成的 Markdown 试卷整理成草稿包可直接展示与编辑的结构化题目 JSON。",
+         STRUCTURE_PROMPT),
     )

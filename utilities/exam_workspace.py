@@ -70,6 +70,8 @@ def question_count(questions):
 
 def draft_status(draft):
     status = (draft.get("parse_status") or "").strip()
+    if status == "generating":
+        return "generating"
     if status in ("queued", "running"):
         return "parsing"
     if (draft.get("parse_error") or "").strip():

@@ -47,6 +47,8 @@ MAX_TOKENS_SETTINGS = {
                                    "hint": "拆解参考试卷，输出题型结构、考查范围与风格蓝图"},
     "max_tokens_paper_generate": {"label": "英语智能出题·试卷生成", "default": 32768,
                                   "hint": "生成完整 Markdown 试卷与逐题红色批注；输出截断时调大"},
+    "max_tokens_paper_structure": {"label": "英语智能出题·结构化题目", "default": 16384,
+                                   "hint": "把生成的试卷整理成草稿包可编辑的结构化题目；题目较多时调大"},
 }
 MAX_TOKENS_KEYS = tuple(MAX_TOKENS_SETTINGS.keys())
 

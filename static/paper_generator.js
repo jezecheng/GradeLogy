@@ -43,6 +43,7 @@
   var warnEl = document.getElementById('pg-warn');
   var downloadBtn = document.getElementById('pg-download');
   var copyBtn = document.getElementById('pg-copy');
+  var draftBtn = document.getElementById('pg-open-draft');
   var markdown = '';
   var timer = null;
   var labels = { queued: '排队中', running: '生成中', success: '已完成', failed: '失败', cancelled: '已取消' };
@@ -59,6 +60,10 @@
     markdown = data.markdown || '';
     if (paperEl) paperEl.innerHTML = data.html || '';
     if (warnEl) warnEl.hidden = !data.truncated;
+    if (draftBtn && data.exam_url) {
+      draftBtn.href = data.exam_url;
+      draftBtn.hidden = false;
+    }
     if (resultEl) {
       resultEl.hidden = false;
       resultEl.scrollIntoView({ behavior: 'smooth', block: 'start' });

@@ -34,14 +34,14 @@
 </dialog>
 
 {% set status_labels = {'parsing': '识别中', 'failed': '解析失败', 'empty': '待上传',
-                        'done': '已完成', 'incomplete': '待完善'} %}
+                        'done': '已完成', 'incomplete': '待完善', 'generating': '出题中'} %}
 {% set pushed_kind_labels = {'transfer': '已推送 · 传输到课程', 'publish': '已推送 · 发布到系统题库'} %}
 {% macro draft_card(d) %}
   <div class="card course-card">
     <h3><a href="{{ url_for('exam_detail', eid=d.id) }}">{{ subject_icon(d.subject) }} {{ d.title }}</a></h3>
     <p class="muted">
       <span class="subject-tag">{{ d.subject or '未设置学科' }}</span>
-      · {{ status_labels.get(d.status, d.status) }}
+      · {{ '出题失败' if d.status == 'failed' and (d.parse_error or '').startswith('出题失败') else status_labels.get(d.status, d.status) }}
       · {{ d.question_count }} 道题
       {% if d.pushed %} · {{ pushed_kind_labels.get(d.pushed_kind, '已推送') }}{% endif %}
     </p>

@@ -1269,6 +1269,10 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
                     "AND operation_type NOT IN ('kg_build','kg_dedup','kg_relevance','kg_cycle','exam_scope','exam_analysis')",
                     ("服务重启，后台 AI 任务已中断，请重新提交",))
+        # 智能出题的草稿包不会自动恢复，重启后标记失败并提示重新发起，避免一直停在「出题中」。
+        con.execute("UPDATE exams SET parse_status='failed', "
+                    "parse_error='服务重启，出题任务已中断，请重新发起智能出题' "
+                    "WHERE parse_status='generating'")
         # 去重逐组状态落库：重启后正在进行/排队中的运行标记为「已中断」，
         # 失败/进行中的候选组回到待处理，已完成组保留结果供断点续跑。
         con.execute("UPDATE kg_dedup_groups SET status='pending', finished_at=NULL "
@@ -1294,6 +1298,9 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     # 外部试卷 AI 履历只作来源快照，不写入本地用量表或恢复后台任务。
     if "ai_history" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN ai_history TEXT NOT NULL DEFAULT ''")
+    # 智能出题生成的整卷 Markdown，用于草稿包预览与下载。
+    if "paper_markdown" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN paper_markdown TEXT NOT NULL DEFAULT ''")
     # 整卷 AI 校验标记；题目与子问的标记保存在 scope_candidates JSON 内。
     # 仅在首次加列时回填，避免每次启动都解析全部试卷 JSON。
     if "ai_marks" not in ecols:
