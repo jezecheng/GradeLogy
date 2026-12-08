@@ -18,16 +18,23 @@
 .fc-progress { font-size: 14px; color: #3d4b63; }
 .fc-progress b { color: #1456f0; }
 
-.fc-card { perspective: 1600px; height: min(460px, 62vh); min-height: 320px; }
+.fc-card { perspective: 1600px; -webkit-perspective: 1600px;
+  height: min(460px, 62vh); min-height: 320px; }
 .fc-card.is-hidden { display: none; }
 .fc-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d;
-  transition: transform .45s ease; cursor: pointer; outline: none; }
-.fc-card.is-flipped .fc-inner { transform: rotateY(180deg); }
+  -webkit-transform-style: preserve-3d; transition: transform .45s ease; -webkit-transition: -webkit-transform .45s ease;
+  cursor: pointer; outline: none; }
+.fc-card.is-flipped .fc-inner { transform: rotateY(180deg); -webkit-transform: rotateY(180deg); }
 .fc-inner:focus-visible { border-radius: 16px; box-shadow: 0 0 0 3px #bcd0ff; }
-.fc-face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+.fc-face { position: absolute; top: 0; right: 0; bottom: 0; left: 0;
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
   background: #fff; border: 1px solid #e2e9f7; border-radius: 16px; padding: 30px 34px;
-  overflow: auto; box-shadow: 0 10px 30px rgba(18, 42, 96, .08); }
-.fc-back { transform: rotateY(180deg); background: #f7fbff; }
+  overflow: auto; box-shadow: 0 10px 30px rgba(18, 42, 96, .08);
+  transition: visibility 0s linear .225s; }
+.fc-back { transform: rotateY(180deg); -webkit-transform: rotateY(180deg); background: #f7fbff; }
+/* WebKit 旧版对 3D backface-visibility 支持不稳定，用 visibility 在翻转中途切换两面 */
+.fc-card:not(.is-flipped) .fc-back { visibility: hidden; }
+.fc-card.is-flipped .fc-front { visibility: hidden; }
 .fc-label { position: absolute; top: 12px; right: 18px; font-size: 12px; color: #8aa0c8; letter-spacing: .08em; }
 .fc-content { font-size: 16px; line-height: 1.85; color: #1b2438; }
 .fc-content b, .fc-content strong { color: #0f3d91; }
@@ -84,4 +91,22 @@
   .fc-review-form { margin-left: 0; }
   .fc-summary .fc-import-link { margin-left: 0; }
   .fc-cell-front { max-width: none; }
+}
+
+/* 宽屏（如折叠屏内屏展开横置）限制卡片宽度，避免行宽过长 */
+.fc-stage .fc-card { max-width: 860px; margin-left: auto; margin-right: auto; }
+.fc-demo .fc-card { margin-left: auto; margin-right: auto; }
+.fc-content { overflow-wrap: anywhere; }
+
+/* 小屏：四档评分改为两列换行，避免按钮溢出 */
+@media (max-width: 640px) {
+  .fc-review-form { margin-left: 0; width: 100%; flex-wrap: wrap; }
+  .fc-review-form button { flex: 1 1 44%; min-width: 0; }
+  .fc-controls button { flex: 1 1 auto; }
+}
+
+/* 横屏矮视口：压缩卡片高度，内容区内部滚动 */
+@media (orientation: landscape) and (max-height: 540px) {
+  .fc-stage .fc-card { height: 300px; max-width: 680px; }
+  .fc-face { padding: 20px 24px; }
 }

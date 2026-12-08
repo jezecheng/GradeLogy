@@ -1778,3 +1778,44 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .ai-mark-models button { border: 1px solid #e4e7ec; background: #f8fafc; border-radius: 999px;
   padding: 3px 9px; font-size: 12px; color: #344054; cursor: pointer; }
 .ai-mark-models button:hover { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+
+/* 学生 / 管理员工作区：与教师一致的侧边栏 + 顶栏布局 */
+.portal-ui { padding-left: 208px; }
+.portal-ui [hidden] { display: none !important; }
+.portal-ui .container { max-width: 1400px; padding: 0 28px; }
+.portal-ui .muted { color: #66758a; }
+.portal-ui button, .portal-ui .btn-link { min-height: 44px; }
+.portal-ui a:focus-visible, .portal-ui button:focus-visible, .portal-ui summary:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
+.portal-sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: 208px; background: #fff;
+  border-right: 1px solid #e1e7f0; padding: 24px 16px; z-index: 65;
+  display: flex; flex-direction: column; gap: 24px; }
+.portal-brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 700; color: #24344d; }
+.portal-brand img { width: 34px; height: 34px; }
+.portal-sidebar nav { display: grid; gap: 8px; }
+.portal-sidebar nav a { display: block; padding: 12px; border-radius: 8px; color: #45546b; }
+.portal-sidebar nav a:hover { background: #f4f7fb; text-decoration: none; }
+.portal-sidebar nav a[aria-current] { color: #1456f0; background: #edf3ff; font-weight: 600; }
+.portal-sidebar-footer { margin-top: auto; display: grid; gap: 14px; }
+.portal-sidebar-footer .ghost { background: #f4f7fb; color: #45546b; border: 1px solid #e1e7f0; }
+.portal-user { margin: 0; overflow-wrap: anywhere; }
+.portal-topbar { position: sticky; top: 0; z-index: 60; display: flex; justify-content: space-between;
+  align-items: center; gap: 16px; min-height: 72px; padding: 12px 28px;
+  border-bottom: 1px solid #e1e7f0; background: #fff; }
+.portal-location { color: #526078; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.portal-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.portal-mobile-brand, .portal-bottom-nav, .portal-fallback-nav { display: none; }
+.portal-more-links { display: grid; gap: 8px; margin: 16px 0; }
+.portal-more-links a, .portal-more-links button { display: block; width: 100%; box-sizing: border-box;
+  text-align: left; padding: 10px 12px; border-radius: 8px; background: #f4f7fb; color: #24344d;
+  border: 0; font: inherit; line-height: 1.5; cursor: pointer; text-decoration: none; }
+.portal-more-links a:hover, .portal-more-links button:hover { background: #edf3ff; color: #1456f0; text-decoration: none; }
+.portal-ui .ai-toast-container { top: 84px; }
+/* 旧浏览器（不支持 <dialog>.showModal）时的浮层兜底 */
+dialog.modal.is-fallback-open { display: block; position: fixed; top: 50%; left: 50%;
+  transform: translate(-50%, -50%); z-index: 1000; background: #fff; margin: 0; }
+/* 不支持 grid 的旧浏览器（如 IE11）：始终显示可点击的备用导航 */
+@supports not (display: grid) {
+  .portal-fallback-nav { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 10px 20px;
+    background: #fff; border-bottom: 1px solid #e1e7f0; }
+  .portal-fallback-nav a { color: #1456f0; }
+}

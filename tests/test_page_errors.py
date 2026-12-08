@@ -245,6 +245,13 @@ class TestAdminPages:
         rv = admin_client.get('/admin/prompts')
         assert rv.status_code == 200
 
+    def test_admin_sidebar_nav(self, admin_client):
+        html = admin_client.get('/admin/users').get_data(as_text=True)
+        assert 'portal-sidebar' in html
+        assert 'portal-bottom-nav' in html
+        assert 'id="portal-more"' in html
+        assert '系统管理' in html
+
 
 class TestTeacherPages:
     """测试教师页面（client fixture 已登录为 teacher）。"""
@@ -330,6 +337,14 @@ class TestStudentPages:
     def test_student_weak_points(self, student_client):
         rv = student_client.get('/student/weak-points')
         assert rv.status_code == 200
+
+    def test_student_sidebar_nav(self, student_client):
+        html = student_client.get('/student').get_data(as_text=True)
+        assert 'portal-sidebar' in html
+        assert 'portal-bottom-nav' in html
+        assert 'id="portal-more"' in html
+        assert '我的卡片' in html
+        assert 'aria-current="page"' in html
 
 
 class TestPromptsCatalogAPI:

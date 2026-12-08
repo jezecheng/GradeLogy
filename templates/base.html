@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/katex/katex.min.css') }}">
   {% block extra_head %}{% endblock %}
 </head>
-<body class="{% if g.user and g.user.role == 'teacher' %}teacher-ui{% endif %} {% block body_class %}{% endblock %}"
+<body class="{% if g.user %}{% if g.user.role == 'teacher' %}teacher-ui{% else %}portal-ui{% endif %}{% endif %} {% block body_class %}{% endblock %}"
       data-ui-user="{{ g.user.id if g.user else '' }}"
       {% if g.user %}
       data-session-last-activity="{{ g.session_last_activity_at or '' }}"
@@ -29,46 +29,8 @@
 {% set teacher_page_title = self.title() %}
 {% include "_teacher_nav.html" %}
 {% else %}
-<nav class="nav">
-  <a class="brand brand-home" href="{{ url_for('index') }}">
-    <img class="nav-logo" src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="">
-    <span>教学管理平台</span>
-  </a>
-  {% if g.user.role == 'admin' %}
-    <a href="{{ url_for('admin_users') }}">系统管理</a>
-    <a href="{{ url_for('admin_prompts') }}">提示词</a>
-  {% elif g.user.role == 'teacher' %}
-    <a href="{{ url_for('courses') }}">我的课程</a>
-    <a href="{{ url_for('knowledge_graphs') }}">知识图谱</a>
-    <a href="{{ url_for('prompts_page') }}">我的提示词</a>
-    <a href="{{ url_for('settings_page') }}">AI 设置</a>
-    <span class="grading-queue" id="grading-queue" hidden>
-      <button type="button" class="grading-queue-btn" aria-describedby="grading-queue-pop">
-        <span class="grading-queue-dot" aria-hidden="true"></span>
-        <span>后台任务</span>
-        <span class="grading-queue-count" data-grading-count hidden>0</span>
-      </button>
-      <div class="grading-queue-pop" id="grading-queue-pop" role="tooltip">
-        <p class="grading-queue-title">后台任务队列</p>
-        <ul class="grading-queue-list" data-grading-list></ul>
-        <p class="muted small">后台 AI 任务全局依次执行，同一时间只运行一个；排队任务会显示“排队中”。关闭浏览器不会中断；完成后会在右上角提示。</p>
-      </div>
-    </span>
-  {% else %}
-    <a href="{{ url_for('student_home') }}">我的学习</a>
-    <a href="{{ url_for('student_home') }}#student-homework">作业</a>
-    <a href="{{ url_for('student_school_exams') }}">校内试卷</a>
-    <a href="{{ url_for('student_wrong_questions') }}">错题本</a>
-    <a href="{{ url_for('student_bank') }}">题库练习</a>
-    <a href="{{ url_for('student_cards') }}">我的卡片</a>
-  {% endif %}
-  <span class="nav-right">
-    <button type="button" class="nav-help" data-about-open>帮助</button>
-    <a href="{{ url_for('change_password') }}">{{ g.user.display_name }}</a>
-    <span class="role-badge">{{ {'admin':'管理员','teacher':'老师','student':'学生'}[g.user.role] }}</span>
-    <a href="{{ url_for('logout') }}">退出</a>
-  </span>
-</nav>
+{% set portal_page_title = self.title() %}
+{% include "_portal_nav.html" %}
 {% endif %}
 {% endif %}
 <main class="container">
@@ -158,6 +120,31 @@
   dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
 })();
 </script>
+{% if g.user and g.user.role != 'teacher' %}
+<script>
+// 学生 / 管理员侧边栏“更多”：主流浏览器用 <dialog>，旧浏览器（如 IE、旧 Safari）
+// 退化为带 open 属性的普通浮层，保证导航链接始终可点。
+(function () {
+  var dlg = document.getElementById('portal-more');
+  if (!dlg) return;
+  function openMore() {
+    if (typeof dlg.showModal === 'function') { dlg.showModal(); }
+    else { dlg.setAttribute('open', ''); dlg.classList.add('is-fallback-open'); }
+  }
+  function closeMore() {
+    if (typeof dlg.close === 'function') { dlg.close(); }
+    else { dlg.removeAttribute('open'); dlg.classList.remove('is-fallback-open'); }
+  }
+  Array.prototype.slice.call(document.querySelectorAll('[data-portal-more]')).forEach(function (btn) {
+    btn.addEventListener('click', openMore);
+  });
+  Array.prototype.slice.call(dlg.querySelectorAll('[data-portal-close]')).forEach(function (btn) {
+    btn.addEventListener('click', closeMore);
+  });
+  dlg.addEventListener('click', function (e) { if (e.target === dlg) closeMore(); });
+})();
+</script>
+{% endif %}
 {% if g.user and g.user.role == 'teacher' %}
 <script>
 // 后台任务队列：顶部图标 + 悬停/点按查看排队中与进行中的所有 AI 任务，
