@@ -10288,7 +10288,16 @@ def assistant_chat():
             msgs.append({"role": role, "content": content[:4000]})
     if not msgs or msgs[-1]["role"] != "user":
         return jsonify({"error": "请先输入问题"}), 400
-    if not assistant.is_in_scope(msgs):
+    role = g.user["role"]
+    extra = {}
+    if role == "student" and data.get("question_url"):
+        if not isinstance(data["question_url"], str):
+            return jsonify({"error": "库内题目路径无效。"}), 400
+        reference = assistant.my_library_question(g.user["id"], data["question_url"])
+        if reference.get("error"):
+            return jsonify({"error": reference["error"]}), 400
+        extra["question_url"] = data["question_url"]
+    if not assistant.is_in_scope(msgs, has_library_context=bool(extra)):
         return jsonify({"error": assistant.ASSISTANT_SCOPE_MESSAGE}), 400
     # 学生与管理员没有自己的 AI 配置，统一用平台已配置的接口（取第一个可用的老师配置或环境变量）
     role = g.user["role"]
@@ -10296,14 +10305,6 @@ def assistant_chat():
     # 助手是交互式的，单次请求很小，不受「仅闲时批阅」限制
     usage_events = []
     started = time.perf_counter()
-    extra = {}
-    if role == "student" and data.get("question_url"):
-        if not isinstance(data["question_url"], str):
-            return jsonify({"error": "库内题目路径无效。"}), 400
-        extra["question_url"] = data["question_url"]
-        reference = assistant.my_library_question(g.user["id"], data["question_url"])
-        if reference.get("error"):
-            return jsonify({"error": reference["error"]}), 400
     reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role,
                                         usage_hook=usage_events.append, **extra)
     duration_ms = (time.perf_counter() - started) * 1000
@@ -10325,9 +10326,10 @@ def assistant_chat():
         if step.get("tool") == "my_library_question":
             result = json.loads(step.get("result") or "{}")
             if isinstance(result, dict) and not result.get("error"):
-                reference = {key: result.get(key) for key in ("material", "no", "url")}
+                reference = {key: result.get(key) for key in ("material", "no", "part_no", "url")}
     return jsonify({"reply": reply, "trace": trace, "configured_model": model,
                     "answer_model": answer_model, "reference": reference,
+                    "generated_by": "system" if any(step.get("clarification") for step in trace) else "ai",
                     "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"})
 
 

@@ -52,7 +52,7 @@ def covered_part_keys(question, keys):
     return covered
 
 
-def decorate_parts(question, review, *, reviewing=False):
+def decorate_parts(question, review, *, reviewing=False, focus_key=""):
     keys = set(review["keys"] if review else [])
     whole = question["source_key"] in keys
 
@@ -61,9 +61,10 @@ def decorate_parts(question, review, *, reviewing=False):
         children = [decorate(child, selected) for child in part.get("subquestions") or []]
         part["collected"] = selected
         part["explicitly_selected"] = part["key"] in keys
+        part["focused"] = part["key"] == focus_key
         # 浏览时也以行标题选题，不用先展开每道小问；已选项及必要祖先仍默认展开。
-        part["review_open"] = selected or any(children)
-        return selected or any(children)
+        part["review_open"] = selected or any(children) or part["focused"]
+        return selected or any(children) or part["focused"]
 
     decorate(question["data"])
     question["review"] = review
@@ -154,6 +155,73 @@ def similarity_policy(db):
     return policy
 
 
+_ENGLISH_GENERIC_TAGS = {
+    "英语", "语法", "词汇", "语法和词汇", "语法与词汇", "语法综合", "单项选择", "选择题",
+    "选择最佳答案", "grammar", "vocabulary", "grammar & vocabulary", "grammar and vocabulary",
+}
+
+
+def _english_part_tags(part, field="tags"):
+    return {tag for tag in bank.tag_names(part.get(field)) if tag.strip().lower() not in _ENGLISH_GENERIC_TAGS}
+
+
+def _english_similar_parts(db, question, keys, paper, policy):
+    """英语按小问考法组合推荐，母题抬头及兄弟小问的标签都不参与匹配。"""
+    covered = covered_part_keys(question, keys) if keys else {p["key"] for p in bank.walk_parts(question["data"])}
+    references = [p for p in bank.walk_parts(question["data"]) if not p.get("subquestions") and p["key"] in covered]
+    rows = db.execute(
+        "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "
+        "JOIN system_bank_papers p ON p.id=b.paper_id WHERE p.subject='英语'").fetchall()
+    ranked = []
+    for row in rows:
+        mother = bank._question_view(row)
+        for part in bank.walk_parts(mother["data"]):
+            if part.get("subquestions"):
+                continue
+            if question.get("source") != "school" and mother["id"] == question["id"] and part["key"] in covered:
+                continue
+            tags, methods = _english_part_tags(part), _english_part_tags(part, "method_tags")
+            best = None
+            for reference in references:
+                own_tags = _english_part_tags(reference)
+                own_methods = _english_part_tags(reference, "method_tags")
+                common_tags, common_methods = own_tags & tags, own_methods & methods
+                if not common_tags and not common_methods:
+                    continue
+                coverage = len(common_tags) / len(own_tags) if own_tags else 0
+                complete = bool(own_tags) and own_tags <= tags
+                score = policy["tag_weight"] * len(common_tags) + policy["method_weight"] * len(common_methods)
+                reasons = []
+                if common_tags:
+                    prefix = "考点组合匹配：" if complete and len(own_tags) > 1 else "共同考点："
+                    reasons.append(prefix + "、".join(sorted(common_tags)))
+                    if not complete:
+                        reasons.append(f"部分考点匹配：{len(common_tags)}/{len(own_tags)}，不是完整同考法")
+                if common_methods:
+                    reasons.append("相同方法：" + "、".join(sorted(common_methods)[:2]))
+                if reference.get("difficulty") is not None and part.get("difficulty") is not None:
+                    gap = abs(float(reference["difficulty"]) - float(part["difficulty"]))
+                    if gap <= policy["difficulty_gap"]:
+                        score += policy["difficulty_weight"] / (1 + gap)
+                        reasons.append("难度接近")
+                if mother["exam_type"] == paper["exam_type"]:
+                    score += policy["same_exam_weight"]
+                rank = (complete, coverage, len(common_tags), len(common_methods), score)
+                if best is None or rank > best[0]:
+                    best = (rank, reasons, reference)
+            if best is None:
+                continue
+            rank, reasons, reference = best
+            item = dict(mother)
+            item.update(part_key=part["key"], part_no=part.get("source_no") or part.get("no"),
+                        stem=part.get("stem") or "查看小问题干", tags=sorted(tags), difficulty=part.get("difficulty"),
+                        matched_reference_no=reference.get("source_no") or reference.get("no"),
+                        reasons=reasons, similarity_score=rank[-1])
+            ranked.append((rank, item))
+    ranked.sort(key=lambda entry: (*[-float(v) for v in entry[0]], entry[1]["id"], entry[1]["part_key"]))
+    return [item for _, item in ranked[:policy["limit"]]], {**policy, "version": policy["version"] + "-english-parts", "granularity": "part"}
+
+
 def similar_questions(db, question, *, keys=(), paper=None):
     policy = similarity_policy(db)
     own_parts = list(bank.walk_parts(question["data"]))
@@ -182,6 +250,8 @@ def similar_questions(db, question, *, keys=(), paper=None):
                for name in ("物理", "化学", "数学", "英语", "语文", "生物", "历史", "地理",
                             "政治", "跨学科")}
     subject = aliases.get(subject, subject)
+    if subject == "英语":
+        return _english_similar_parts(db, question, keys, paper, policy)
     candidates = db.execute(
         "SELECT b.*,p.title AS paper_title,p.subject,p.year,p.exam_type FROM system_bank_questions b "
         "JOIN system_bank_papers p ON p.id=b.paper_id WHERE p.subject=? AND b.id<>?",

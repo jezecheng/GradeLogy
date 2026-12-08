@@ -22,7 +22,7 @@
     <input type="checkbox" name="part_key" value="{{ child.key }}" aria-label="收录第 {{ question.question_no }} 题的小问 {{ child.source_no }}" {% if child.explicitly_selected %}checked{% endif %}>
   </label>
   {% endif %}
-  <details class="sb-part {% if child.collected %}is-collected{% endif %}" data-part-key="{{ child.key }}" {% if child.review_open %}open{% endif %}>
+  <details class="sb-part {% if child.collected %}is-collected{% endif %} {% if child.focused %}is-focused{% endif %}" data-part-key="{{ child.key }}" {% if child.focused %}data-focused="true"{% endif %} {% if child.review_open %}open{% endif %}>
     <summary><span class="sb-part-title">小问 {{ child.source_no }}</span><span class="sb-part-state">{{ '已收录' if child.collected else '未收录 · 可展开' }}</span>{% if paper.source != 'school' %}{{ metadata_badges(child) }}{% endif %}</summary>
     <div class="sb-part-content">
       {{ part_body(child, paper) }}

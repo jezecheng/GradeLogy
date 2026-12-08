@@ -31,6 +31,7 @@
 .sb-select-row.has-selection > details > summary { padding-left: 54px; }
 .sb-part { border: 1px solid #e3e8f1; border-radius: 8px; background: #fff; overflow: hidden; }
 .sb-part.is-collected { border-color: #bed1fc; border-left: 3px solid #1456f0; }
+.sb-part.is-focused { outline: 2px solid #e7a82f; outline-offset: 2px; scroll-margin-top: 24px; }
 .sb-part > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 14px; cursor: pointer; color: #45546b; font-size: 13px; list-style: none; }
 .sb-part > summary::-webkit-details-marker { display: none; }
 .sb-part > summary::before { content: '▸'; color: #8a8f99; }

@@ -118,4 +118,6 @@
   }
   window.addEventListener('hashchange', openFeedback);
   openFeedback();
+  var focused = document.querySelector('[data-focused="true"]');
+  if (focused && window.location.hash !== '#feedback') focused.scrollIntoView({block: 'start'});
 })();

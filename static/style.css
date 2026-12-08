@@ -1190,6 +1190,9 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .assistant-question-context span { min-width: 0; overflow-wrap: anywhere; }
 .assistant-question-context button { flex: none; }
 .assistant-model-credit { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid #e3e8f1; color: #66758a; font-size: 11px; overflow-wrap: anywhere; }
+.assistant-ai-label, .assistant-system-label { display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; }
+.assistant-ai-label { color: #8a5b0a; background: #fff3d7; }
+.assistant-system-label { color: #45546b; background: #edf1f7; }
 #assistant-model { overflow-wrap: anywhere; }
 @media (max-width: 520px) {
   .assistant-panel { left: 10px; right: 10px; width: auto; border-radius: 14px;

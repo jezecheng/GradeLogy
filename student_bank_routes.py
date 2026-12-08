@@ -36,8 +36,11 @@ def register(registry, role_required):
         db = get_db()
         review = student.review_for(db, g.user["id"], question)
         reviewing = request.args.get("review") == "1" and review is not None
-        student.decorate_parts(question, review, reviewing=reviewing)
-        similar, policy = student.similar_questions(db, question, keys=review["keys"] if review else [])
+        focus = request.args.get("part", "")
+        if focus and focus not in {part["key"] for part in bank.walk_parts(question["data"])}:
+            abort(404, description="该小问不属于当前题目。")
+        student.decorate_parts(question, review, reviewing=reviewing, focus_key=focus)
+        similar, policy = student.similar_questions(db, question, keys=[focus] if focus else (review["keys"] if review else []))
         return render_template("student_bank_question.html", question=question,
                                paper=bank.get_paper(db, question["paper_id"]), reviewing=reviewing,
                                similar=similar, policy=policy, **extra)

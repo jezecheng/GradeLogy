@@ -1130,6 +1130,9 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_background_ai_and_grading_runners_share_one_execution_slot(self):
         class FakeDB:
+            # 模拟领取排队任务的 UPDATE 成功，符合真实 SQLite cursor 的契约。
+            rowcount = 1
+
             def execute(self, *_args, **_kwargs):
                 return self
 

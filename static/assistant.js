@@ -32,8 +32,9 @@
   function showQuestionContext() {
     if (!contextLabel) return;
     contextLabel.textContent = questionContext
-      ? '当前讨论：' + questionContext.material + ' 第 ' + questionContext.no + ' 题（库内）'
-      : '可叙述题目特征定位库内题；不接受贴图或粘贴试题。';
+      ? '当前讨论：' + questionContext.material + ' 第 ' + questionContext.no + ' 题'
+        + (questionContext.part_no ? ' · 小问 ' + questionContext.part_no : '') + '（库内）'
+      : '可讨论学科知识与解题方法；涉及卷内题时请说明试卷特征、题号或小问。';
     if (contextClear) contextClear.hidden = !questionContext;
   }
   function setQuestionContext(value) {
@@ -326,7 +327,7 @@
     })();
   }
 
-  function bubble(role, text, answerModel) {
+  function bubble(role, text, answerModel, generatedBy) {
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-' + role;
     if (role === 'assistant') {
@@ -334,13 +335,19 @@
       md.className = 'assistant-md';
       md.innerHTML = renderMarkdown(text);
       div.appendChild(md);
-      if (answerModel) {
-        const credit = document.createElement('p');
-        credit.className = 'assistant-model-credit';
-        credit.textContent = '解答模型：' + answerModel;
+      const credit = document.createElement('p');
+      credit.className = 'assistant-model-credit';
+      const label = document.createElement('span');
+      label.className = generatedBy === 'system' ? 'assistant-system-label' : 'assistant-ai-label';
+      label.textContent = generatedBy === 'system' ? '系统提示' : 'AI 生成 · 请核对';
+      credit.appendChild(label);
+      if (generatedBy !== 'system') {
+        const model = document.createElement('span');
+        model.textContent = '解答模型：' + (answerModel || '历史记录未记录模型');
+        credit.appendChild(model);
         credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
-        div.appendChild(credit);
       }
+      div.appendChild(credit);
     } else {
       div.textContent = text;
     }
@@ -380,7 +387,7 @@
       body.appendChild(hint);
       return;
     }
-    messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model); });
+    messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model, m.generated_by); });
   }
 
   function pending() {
@@ -426,8 +433,8 @@
       const answer = data.reply || '（没有返回内容）';
       if (data.configured_model && modelLabel) modelLabel.textContent = '当前配置：' + data.configured_model;
       if (data.reference) setQuestionContext(data.reference);
-      messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model });
-      bubble('assistant', answer, data.answer_model);
+      messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model, generated_by: data.generated_by });
+      bubble('assistant', answer, data.answer_model, data.generated_by);
       save();
     } catch (e) {
       dot.remove();
