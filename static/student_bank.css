@@ -103,7 +103,21 @@
 .sb-learning-entry { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border: 1px solid #dce7fc; background: #f8faff; }
 .sb-learning-entry h2 { margin-bottom: 4px; }
 .sb-learning-entry p { font-size: 13px; }
+/* 题库 / 校内真题：多列卡片网格，一屏展示更多试卷 */
+.bank-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-items: stretch; margin-bottom: 20px; }
+.bank-card-grid .bank-paper { display: flex; flex-direction: column; min-width: 0; margin-bottom: 0; padding: 16px 18px; }
+.bank-card-grid .bank-paper-head { align-items: flex-start; gap: 6px 10px; }
+.bank-card-grid .bank-paper h3 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0; line-height: 1.4; }
+.bank-card-grid .bank-paper-count { flex: none; }
+.bank-card-grid .bank-meta { margin: 8px 0; gap: 6px 10px; font-size: 12px; }
+.bank-card-grid .sb-source { margin: 4px 0 8px; }
+.bank-card-grid .sb-preview { margin: 8px 0; font-size: 13px; line-height: 1.65; }
+.bank-card-grid .bank-paper-foot { margin-top: auto; gap: 6px 10px; font-size: 12px; }
+.bank-card-grid .bank-paper-foot > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bank-card-grid .bank-paper-foot > a { margin-left: auto; white-space: nowrap; }
+.bank-card-grid .bank-paper-marks { margin-top: 8px; }
 @media (max-width: 600px) {
+  .bank-card-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .sb-intro { padding: 12px; gap: 8px; }
   .sb-step-arrow { display: none; }
   .sb-tabs { width: 100%; }
