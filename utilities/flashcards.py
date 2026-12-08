@@ -22,15 +22,31 @@ MAX_BACK_CHARS = 20000
 MAX_TAGS_CHARS = 300
 MAX_SUBJECT_CHARS = 40
 
-# 知识点考查式卡片模板：表头 + 两条示例（下载后可直接替换内容）
-DEFAULT_TSV_TEMPLATE = (
-    "正面\t背面\t标签\n"
-    "返滴定+置换滴定测 Al³⁺ 时，加入 NH₄F 煮沸的作用是什么？后续滴加的 Zn²⁺ 标准溶液滴定的是什么物质？"
-    "\t1. <b>NH₄F 作用</b>：F⁻ 与 Al³⁺ 生成更稳定的 [AlF₆]³⁻，将原先与 Al³⁺ 结合的 EDTA <b>定量置换（解蔽）</b>出来。"
-    "<br>2. <b>滴定对象</b>：Zn²⁺ 标准溶液滴定的是<b>被置换出来的游离 EDTA</b>。\t分析化学 配位滴定 错题复盘\n"
-    "在 pH=5~6 用二甲酚橙指示 EDTA 滴定 Zn²⁺ 时，加入 NH₄F 主要掩蔽哪三种常见金属离子？"
-    "\t1. <b>Al³⁺</b>：生成稳定的 [AlF₆]³⁻ 配离子；<br>2. <b>Ca²⁺、Mg²⁺</b>：生成难溶的 CaF₂、MgF₂ 沉淀。\t分析化学 掩蔽剂 错题复盘\n"
-)
+TSV_HEADER = "正面\t背面\t标签"
+
+# 示例卡片：知识点考查式，同时演示 HTML 排版与 $...$ LaTeX 公式。
+# 页面在无卡片时用它做翻转演示，也允许下载后修改再导入。
+SAMPLE_CARD = {
+    "front": ("返滴定 + 置换滴定测定 $\\mathrm{Al}^{3+}$ 时，加入 NH₄F 煮沸的作用是什么？"
+              "后续的 $\\mathrm{Zn}^{2+}$ 标准溶液滴定的是什么物质？"),
+    "back": ("1. <b>NH₄F 作用</b>：F⁻ 与 Al³⁺ 生成更稳定的 [AlF₆]³⁻，"
+             "把原先与 Al³⁺ 结合的 EDTA <b>定量置换（解蔽）</b>出来。"
+             "<br>2. <b>滴定对象</b>：Zn²⁺ 标准溶液滴定的是<b>被置换出的游离 EDTA</b>，"
+             "由 $n(\\mathrm{Al}^{3+})=n(\\mathrm{Zn}^{2+})$ 算得铝含量。"),
+    "tags": "分析化学 配位滴定 错题复盘",
+}
+
+
+def tsv_line(card: dict) -> str:
+    """把一张卡序列化为一行 TSV；单元格内的真实换行压成空格。"""
+    return "\t".join(" ".join(str(card.get(key, "")).splitlines())
+                     for key in ("front", "back", "tags"))
+
+
+# 单张示例卡（可直接下载、修改、手动导入）；模板与页面示例共用这一张。
+SAMPLE_TSV = f"{TSV_HEADER}\n{tsv_line(SAMPLE_CARD)}\n"
+
+DEFAULT_TSV_TEMPLATE = SAMPLE_TSV
 
 _ALLOWED_TAGS = frozenset({
     "b", "strong", "i", "em", "u", "s", "del", "br", "p", "div", "span",

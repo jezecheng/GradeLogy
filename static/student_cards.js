@@ -1,5 +1,21 @@
 (function () {
-  var cards = Array.prototype.slice.call(document.querySelectorAll('.fc-card'));
+  // 示例卡片：不入库，点击 / 空格 / 回车翻转，让新同学先看到效果。
+  var demo = document.querySelector('[data-demo-card]');
+  if (demo) {
+    var demoInner = demo.querySelector('.fc-inner');
+    var toggleDemo = function () { demo.classList.toggle('is-flipped'); };
+    if (demoInner) {
+      demoInner.addEventListener('click', toggleDemo);
+      demoInner.addEventListener('keydown', function (event) {
+        if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault();
+          toggleDemo();
+        }
+      });
+    }
+  }
+
+  var cards = Array.prototype.slice.call(document.querySelectorAll('.fc-stage .fc-card'));
   if (!cards.length) return;
 
   var idx = 0;

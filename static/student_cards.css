@@ -50,6 +50,11 @@
 .fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
 .fc-state.is-learning { background: #fff4e5; color: #a86400; }
 .fc-empty p { margin: 8px 0; }
+.fc-format { margin-bottom: 20px; }
+.fc-format .fc-rules { margin-top: 0; }
+.fc-format-actions { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0 0; }
+.fc-demo { margin: 14px 0 4px; }
+.fc-demo .fc-card { max-width: 760px; }
 
 .fc-rules { margin: 10px 0; padding-left: 22px; line-height: 1.9; font-size: 14px; }
 .fc-rules code { background: #eef2f9; border-radius: 4px; padding: 1px 5px; font-size: 13px; }

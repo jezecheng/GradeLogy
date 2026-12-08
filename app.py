@@ -11060,7 +11060,17 @@ def student_cards():
                           (sid,)).fetchone()[0]
     return render_template("student_cards.html", cards=cards, subjects=subjects, subject=subject,
                            stats={"total": total, "mastered": mastered,
-                                  "review": total - mastered})
+                                  "review": total - mastered},
+                           sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
+
+
+def _sample_card():
+    """示例卡片（不入库）：与真实卡片同样消毒，保证页面渲染效果一致。"""
+    return {
+        "front_html": flashcard_utils.sanitize_html(flashcard_utils.SAMPLE_CARD["front"]),
+        "back_html": flashcard_utils.sanitize_html(flashcard_utils.SAMPLE_CARD["back"]),
+        "tags": flashcard_utils.SAMPLE_CARD["tags"],
+    }
 
 
 @_routes.route("/student/cards/import", methods=["GET", "POST"])
@@ -11100,6 +11110,16 @@ def student_cards_import():
         message += f"，跳过 {len(errors)} 处：" + "；".join(errors[:3])
     flash(message)
     return redirect(url_for("student_cards", subject=subject))
+
+
+@_routes.route("/student/cards/sample.tsv")
+@role_required("student")
+def student_cards_sample():
+    """下载单张示例卡片（TSV），可修改后手动导入。"""
+    return Response(
+        flashcard_utils.SAMPLE_TSV,
+        mimetype="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=flashcard-sample.tsv"})
 
 
 @_routes.route("/student/cards/template.tsv")

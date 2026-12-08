@@ -102,3 +102,47 @@ def test_card_template_download(client_for):
     assert response.status_code == 200
     assert "text/tab-separated-values" in response.headers["Content-Type"]
     assert response.data.decode("utf-8").startswith("正面\t背面\t标签")
+
+
+def test_default_template_contains_single_sample_card():
+    cards, errors = flashcards.parse_tsv(flashcards.DEFAULT_TSV_TEMPLATE)
+    assert errors == []
+    assert len(cards) == 1
+    assert cards[0]["front"] == flashcards.SAMPLE_CARD["front"]
+    assert cards[0]["tags"] == flashcards.SAMPLE_CARD["tags"]
+
+
+def test_sample_card_shown_and_downloadable(client_for):
+    client = client_for(3)
+    page = client.get("/student/cards")
+    html = page.data.decode("utf-8")
+    assert "data-demo-card" in html
+    assert "下载这张示例卡片" in html
+    assert "导入格式说明" in html
+
+    response = client.get("/student/cards/sample.tsv")
+    assert response.status_code == 200
+    assert "text/tab-separated-values" in response.headers["Content-Type"]
+    cards, errors = flashcards.parse_tsv(response.data.decode("utf-8"))
+    assert errors == []
+    assert len(cards) == 1
+    assert cards[0]["front"] == flashcards.SAMPLE_CARD["front"]
+    assert "$" in cards[0]["front"]
+
+
+def test_sample_tsv_can_be_edited_and_imported(client_for, teaching_app):
+    client = client_for(3)
+    edited = flashcards.SAMPLE_TSV.replace("返滴定", "配位滴定")
+    response = client.post("/student/cards/import", data={
+        "_csrf": "regression-token",
+        "subject": "分析化学",
+        "content": edited,
+    }, follow_redirects=True)
+    assert response.status_code == 200
+
+    with teaching_app.app_context():
+        row = a.get_db().execute(
+            "SELECT * FROM student_flashcards WHERE student_id=3").fetchone()
+    assert "配位滴定" in row["front_html"]
+    assert "<b>" in row["back_html"]
+    assert row["subject"] == "分析化学"
