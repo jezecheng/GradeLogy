@@ -160,3 +160,146 @@ def parse_tsv(text) -> tuple[list[dict], list[str]]:
     if not cards and not errors:
         errors.append("没有解析到有效卡片")
     return cards, errors
+
+
+# ---------- 复习调度（简化 SM-2，对齐 Anki 的卡片状态） ----------
+DAY_SECONDS = 86400
+LEARNING_STEPS_MIN = (10, 24 * 60)  # 10 分钟 → 1 天；校园场景不做分钟级反复
+GRADUATING_INTERVAL_DAYS = 3.0
+EASY_INTERVAL_DAYS = 5.0
+MAX_INTERVAL_DAYS = 180.0
+INITIAL_EASE = 2.5
+MIN_EASE = 1.3
+MATURE_INTERVAL_DAYS = 21
+LEECH_LAPSES = 8
+DAILY_NEW_LIMIT = 20
+
+RATINGS = ("again", "hard", "good", "easy")
+RATING_LABELS = {"again": "忘记", "hard": "困难", "good": "良好", "easy": "简单"}
+
+
+def _num(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _state_of(card):
+    state = str(card.get("state") or "new")
+    return state if state in ("new", "learning", "relearning", "review") else "new"
+
+
+def _finish_review(interval, ease, now):
+    interval = max(1.0, min(MAX_INTERVAL_DAYS, round(interval, 1)))
+    return {"state": "review", "step": 0, "interval_days": interval,
+            "ease": max(MIN_EASE, round(ease, 2)),
+            "due_at": now + int(round(interval * DAY_SECONDS))}
+
+
+def _stay_in_steps(state, step, minutes, interval, ease, now):
+    return {"state": state, "step": step, "interval_days": interval,
+            "ease": max(MIN_EASE, round(ease, 2)),
+            "due_at": now + int(minutes * 60)}
+
+
+def schedule(card, rating, now):
+    """按评分返回下一状态字段（state/step/interval_days/ease/due_at）。
+
+    card 需要包含 state、step、interval_days、ease；其余字段不参与计算。
+    """
+    if rating not in RATINGS:
+        raise ValueError(f"未知评分：{rating}")
+    state = _state_of(card)
+    step = max(0, int(_num(card.get("step"), 0)))
+    interval = max(0.0, _num(card.get("interval_days"), 0.0))
+    ease = max(MIN_EASE, _num(card.get("ease"), INITIAL_EASE))
+    steps = LEARNING_STEPS_MIN
+
+    if state == "review":
+        if rating == "again":
+            return {"state": "relearning", "step": 0, "interval_days": interval,
+                    "ease": max(MIN_EASE, round(ease - 0.2, 2)),
+                    "due_at": now + steps[0] * 60}
+        if rating == "hard":
+            return _finish_review(interval * 1.2, ease - 0.15, now)
+        if rating == "easy":
+            return _finish_review(interval * ease * 1.3, ease + 0.15, now)
+        return _finish_review(interval * ease, ease, now)
+
+    # 新卡、学习中、重学中：按学习步骤推进
+    step = 0 if state == "new" else min(step, len(steps) - 1)
+    working_state = "learning" if state == "new" else state
+    if rating == "again":
+        return _stay_in_steps(working_state, 0, steps[0], interval, ease, now)
+    if rating == "hard":
+        return _stay_in_steps(working_state, step, steps[step], interval, ease, now)
+    if rating == "good" and step + 1 < len(steps):
+        return _stay_in_steps(working_state, step + 1, steps[step + 1], interval, ease, now)
+    # 学习最后一步选「良好」或任意步骤选「简单」→ 毕业
+    if state == "relearning":
+        graduate = max(1.0, interval * 0.5)
+    else:
+        graduate = EASY_INTERVAL_DAYS if rating == "easy" else GRADUATING_INTERVAL_DAYS
+    return _finish_review(graduate, ease, now)
+
+
+def _wait_text(seconds):
+    minutes = int(round(max(0, seconds) / 60))
+    if minutes < 60:
+        return f"{minutes} 分钟后" if minutes else "现在"
+    if minutes < 24 * 60:
+        return f"{int(round(minutes / 60))} 小时后"
+    days = int(round(minutes / (24 * 60)))
+    return "明天" if days == 1 else f"{days} 天后"
+
+
+def preview_labels(card, now):
+    """四个评分按钮上的「下次再见」提示，如 {'good': '明天', ...}。"""
+    return {rating: _wait_text(schedule(card, rating, now)["due_at"] - now)
+            for rating in RATINGS}
+
+
+def due_text(due_at, now):
+    """到期时间的人话描述：现在 / 3 分钟后 / 逾期 2 天。"""
+    if due_at is None:
+        return "未安排"
+    diff = int(due_at) - now
+    if diff > 0:
+        return _wait_text(diff)
+    overdue_days = (now - int(due_at)) // DAY_SECONDS
+    return "现在" if overdue_days < 1 else f"逾期 {overdue_days} 天"
+
+
+def state_label(card):
+    if card.get("suspended"):
+        return "已暂停"
+    state = _state_of(card)
+    if state == "new":
+        return "新卡"
+    if state == "learning":
+        return "学习中"
+    if state == "relearning":
+        return "重学中"
+    return "已熟练" if _num(card.get("interval_days")) >= MATURE_INTERVAL_DAYS else "复习中"
+
+
+def state_class(card):
+    if card.get("suspended"):
+        return "is-suspended"
+    state = _state_of(card)
+    if state == "review":
+        return "is-mastered" if _num(card.get("interval_days")) >= MATURE_INTERVAL_DAYS else "is-review"
+    return {"new": "is-new", "learning": "is-learning", "relearning": "is-relearning"}.get(state, "is-new")
+
+
+def is_due(card, now):
+    """到期待复习（不含新卡与已暂停）；due_at 缺失按立即到期处理。"""
+    if card.get("suspended"):
+        return False
+    state = _state_of(card)
+    if state == "new":
+        return False
+    if card.get("due_at") is None:
+        return True
+    return int(card["due_at"]) <= now

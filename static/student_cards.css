@@ -47,8 +47,20 @@
 .fc-tag { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border-radius: 10px;
   background: #eef4ff; color: #1456f0; font-size: 12px; }
 .fc-state { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #f1f3f7; color: #5a6473; }
-.fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
+.fc-state.is-new { background: #f1f3f7; color: #5a6473; }
 .fc-state.is-learning { background: #fff4e5; color: #a86400; }
+.fc-state.is-relearning { background: #fdecec; color: #b3261e; }
+.fc-state.is-review { background: #eaf1ff; color: #1456f0; }
+.fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
+.fc-state.is-suspended { background: #eef0f3; color: #7b8494; }
+.fc-label .fc-state { margin-left: 8px; letter-spacing: 0; }
+.fc-review-form button { min-width: 96px; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+.fc-review-form small { font-size: 11px; color: #8aa0c8; font-weight: 400; }
+.fc-review-form button:disabled { opacity: .55; cursor: not-allowed; }
+.fc-done h2 { margin-bottom: 6px; }
+.fc-actions { white-space: nowrap; }
+.fc-actions form { display: inline; }
+.fc-actions .btn-link { margin-right: 10px; }
 .fc-empty p { margin: 8px 0; }
 .fc-format { margin-bottom: 20px; }
 .fc-format .fc-rules { margin-top: 0; }

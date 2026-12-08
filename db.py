@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -476,14 +477,37 @@ CREATE TABLE IF NOT EXISTS student_flashcards(
   front_html TEXT NOT NULL,
   back_html TEXT NOT NULL,
   tags TEXT NOT NULL DEFAULT '',
-  mastery INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'new'
+    CHECK(state IN ('new','learning','relearning','review')),
+  step INTEGER NOT NULL DEFAULT 0,
+  interval_days REAL NOT NULL DEFAULT 0,
+  ease REAL NOT NULL DEFAULT 2.5,
+  due_at INTEGER DEFAULT NULL,
   reps INTEGER NOT NULL DEFAULT 0,
   lapses INTEGER NOT NULL DEFAULT 0,
+  suspended INTEGER NOT NULL DEFAULT 0,
   last_reviewed_at TEXT DEFAULT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_sfc_student_subject
   ON student_flashcards(student_id, subject);
+-- 每次评分的复习日志：今日统计、正确率与后续标签维度分析都从这里汇总。
+CREATE TABLE IF NOT EXISTS student_flashcard_reviews(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER NOT NULL REFERENCES student_flashcards(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  rating TEXT NOT NULL CHECK(rating IN ('again','hard','good','easy')),
+  prev_state TEXT NOT NULL DEFAULT '',
+  next_state TEXT NOT NULL DEFAULT '',
+  prev_interval_days REAL NOT NULL DEFAULT 0,
+  next_interval_days REAL NOT NULL DEFAULT 0,
+  ease_before REAL NOT NULL DEFAULT 0,
+  ease_after REAL NOT NULL DEFAULT 0,
+  reviewed_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_sfcr_student_time
+  ON student_flashcard_reviews(student_id, reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_sfcr_card
+  ON student_flashcard_reviews(card_id, reviewed_at);
 -- 活动收录物理删除后的短时撤销快照，不属于学生的活动错题记录。
 CREATE TABLE IF NOT EXISTS student_wrong_question_undo(
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -916,6 +940,32 @@ def _migrate_student_exam_review_status(con):
         raise
 
 
+def _migrate_flashcard_schema(con):
+    """旧版卡片只有 mastery；补齐 Anki 式状态字段并迁移既有进度。"""
+    cols = {row[1] for row in con.execute("PRAGMA table_info(student_flashcards)")}
+    if not cols:
+        return
+    for column, ddl in (("state", "TEXT NOT NULL DEFAULT 'new'"),
+                        ("step", "INTEGER NOT NULL DEFAULT 0"),
+                        ("interval_days", "REAL NOT NULL DEFAULT 0"),
+                        ("ease", "REAL NOT NULL DEFAULT 2.5"),
+                        ("due_at", "INTEGER DEFAULT NULL"),
+                        ("suspended", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in cols:
+            con.execute(f"ALTER TABLE student_flashcards ADD COLUMN {column} {ddl}")
+    if "mastery" in cols:
+        now = int(time.time())
+        con.execute("UPDATE student_flashcards SET state=CASE mastery "
+                    "WHEN 2 THEN 'review' WHEN 1 THEN 'learning' ELSE 'new' END "
+                    "WHERE state='new'")
+        con.execute("UPDATE student_flashcards SET interval_days=21 "
+                    "WHERE state='review' AND interval_days=0")
+        con.execute("UPDATE student_flashcards SET due_at=? "
+                    "WHERE due_at IS NULL AND state='learning'", (now,))
+        con.execute("UPDATE student_flashcards SET due_at=? "
+                    "WHERE due_at IS NULL AND state='review'", (now + 21 * 86400,))
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -945,6 +995,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     con.executescript(SCHEMA)
     migrate_student_reviews_schema(con)
     _migrate_student_exam_review_status(con)
+    _migrate_flashcard_schema(con)
     # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。
     sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
     if "ai_marks" not in sub_cols:

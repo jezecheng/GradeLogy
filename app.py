@@ -11034,7 +11034,7 @@ def _student_deadline_tasks(lectures, now=None):
 @_routes.route("/student/cards")
 @role_required("student")
 def student_cards():
-    """我的卡片：TSV 导入的记忆卡片，支持翻转复习。"""
+    """我的卡片：TSV 导入的记忆卡片，按 Anki 式队列翻转复习。"""
     db = get_db()
     sid = g.user["id"]
     subject = (request.args.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
@@ -11043,24 +11043,59 @@ def student_cards():
         where += " AND subject=?"
         params.append(subject)
     rows = db.execute(
-        "SELECT id, subject, front_html, back_html, tags, mastery, reps, lapses, last_reviewed_at "
+        "SELECT id, subject, front_html, back_html, tags, state, step, interval_days, ease, "
+        "due_at, reps, lapses, suspended, last_reviewed_at "
         f"FROM student_flashcards WHERE {where} ORDER BY id", params).fetchall()
+    now = int(time.time())
     cards = []
     for row in rows:
         item = dict(row)
         item["front_text"] = flashcard_utils.plain_text(item["front_html"], 90)
         item["tag_list"] = item["tags"].split() if item["tags"] else []
+        item["state_label"] = flashcard_utils.state_label(item)
+        item["state_class"] = flashcard_utils.state_class(item)
+        item["due_text"] = flashcard_utils.due_text(item["due_at"], now)
         cards.append(item)
     subjects = [r["subject"] for r in db.execute(
         "SELECT DISTINCT subject FROM student_flashcards "
         "WHERE student_id=? AND subject<>'' ORDER BY subject", (sid,))]
-    total = db.execute("SELECT COUNT(*) FROM student_flashcards WHERE student_id=?",
-                       (sid,)).fetchone()[0]
-    mastered = db.execute("SELECT COUNT(*) FROM student_flashcards WHERE student_id=? AND mastery=2",
-                          (sid,)).fetchone()[0]
-    return render_template("student_cards.html", cards=cards, subjects=subjects, subject=subject,
-                           stats={"total": total, "mastered": mastered,
-                                  "review": total - mastered},
+
+    # 今日队列：到期学习卡 → 到期复习卡 → 新卡（受每日上限约束）
+    learning_due = [c for c in cards
+                    if c["state"] in ("learning", "relearning") and flashcard_utils.is_due(c, now)]
+    review_due = [c for c in cards
+                  if c["state"] == "review" and flashcard_utils.is_due(c, now)]
+    day_start = int(datetime.now().replace(hour=0, minute=0, second=0,
+                                           microsecond=0).timestamp())
+    new_studied = db.execute(
+        "SELECT COUNT(*) FROM student_flashcard_reviews "
+        "WHERE student_id=? AND prev_state='new' AND reviewed_at>=?",
+        (sid, day_start)).fetchone()[0]
+    new_limit = max(0, flashcard_utils.DAILY_NEW_LIMIT - new_studied)
+    new_cards = [c for c in cards
+                 if c["state"] == "new" and not c["suspended"]][:new_limit]
+    queue = learning_due + review_due + new_cards
+    for item in queue:
+        item["previews"] = flashcard_utils.preview_labels(item, now)
+
+    activity = db.execute(
+        "SELECT COUNT(*) AS total, "
+        "SUM(CASE WHEN rating='again' THEN 1 ELSE 0 END) AS again "
+        "FROM student_flashcard_reviews WHERE student_id=? AND reviewed_at>=?",
+        (sid, day_start)).fetchone()
+    reviewed_today = int(activity["total"] or 0)
+    accuracy = (round((reviewed_today - int(activity["again"] or 0)) * 100 / reviewed_today)
+                if reviewed_today else None)
+    mastered = sum(1 for c in cards
+                   if c["state"] == "review" and not c["suspended"]
+                   and c["interval_days"] >= flashcard_utils.MATURE_INTERVAL_DAYS)
+    stats = {"total": len(cards), "due": len(learning_due) + len(review_due),
+             "reviewed_today": reviewed_today, "accuracy": accuracy,
+             "new": len(new_cards), "new_limit": flashcard_utils.DAILY_NEW_LIMIT,
+             "mastered": mastered,
+             "suspended": sum(1 for c in cards if c["suspended"])}
+    return render_template("student_cards.html", cards=cards, queue=queue, subjects=subjects,
+                           subject=subject, stats=stats,
                            sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 
@@ -11135,24 +11170,58 @@ def student_cards_template():
 @_routes.route("/student/cards/<int:card_id>/review", methods=["POST"])
 @role_required("student")
 def student_cards_review(card_id):
-    """复习结果：已掌握（mastery=2）或再练一遍（mastery=1）。"""
-    action = request.form.get("action") or ""
+    """按四档评分（again/hard/good/easy）推进调度并写入复习日志。"""
+    rating = request.form.get("rating") or request.form.get("action") or ""
+    if rating == "mastered":  # 兼容旧前端
+        rating = "good"
     subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
-    if action not in ("mastered", "again"):
+    if rating not in flashcard_utils.RATINGS:
         flash("未知的复习操作。")
         return redirect(url_for("student_cards", subject=subject))
     db = get_db()
-    if action == "mastered":
-        db.execute(
-            "UPDATE student_flashcards SET mastery=2, reps=reps+1, "
-            "last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
-            "WHERE id=? AND student_id=?", (card_id, g.user["id"]))
-    else:
-        db.execute(
-            "UPDATE student_flashcards SET mastery=1, reps=reps+1, lapses=lapses+1, "
-            "last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
-            "WHERE id=? AND student_id=?", (card_id, g.user["id"]))
+    row = db.execute(
+        "SELECT * FROM student_flashcards WHERE id=? AND student_id=?",
+        (card_id, g.user["id"])).fetchone()
+    if not row:
+        flash("卡片不存在或已删除。")
+        return redirect(url_for("student_cards", subject=subject))
+    now = int(time.time())
+    card = dict(row)
+    result = flashcard_utils.schedule(card, rating, now)
+    lapses = int(card["lapses"] or 0)
+    if rating == "again" and card["state"] == "review":
+        lapses += 1
+    db.execute(
+        "UPDATE student_flashcards SET state=?, step=?, interval_days=?, ease=?, due_at=?, "
+        "reps=reps+1, lapses=?, last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+        "WHERE id=? AND student_id=?",
+        (result["state"], result["step"], result["interval_days"], result["ease"],
+         result["due_at"], lapses, card_id, g.user["id"]))
+    db.execute(
+        "INSERT INTO student_flashcard_reviews(card_id,student_id,rating,prev_state,next_state,"
+        "prev_interval_days,next_interval_days,ease_before,ease_after,reviewed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (card_id, g.user["id"], rating, card["state"], result["state"],
+         card["interval_days"], result["interval_days"], card["ease"], result["ease"], now))
     db.commit()
+    return redirect(url_for("student_cards", subject=subject))
+
+
+@_routes.route("/student/cards/<int:card_id>/suspend", methods=["POST"])
+@role_required("student")
+def student_cards_suspend(card_id):
+    """暂停/恢复卡片：暂停后不进入今日队列，保留全部复习记录。"""
+    action = request.form.get("action") or "suspend"
+    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
+    if action not in ("suspend", "resume"):
+        flash("未知的暂停操作。")
+        return redirect(url_for("student_cards", subject=subject))
+    db = get_db()
+    db.execute("UPDATE student_flashcards SET suspended=?, updated_at=CURRENT_TIMESTAMP "
+               "WHERE id=? AND student_id=?",
+               (1 if action == "suspend" else 0, card_id, g.user["id"]))
+    db.commit()
+    flash("已暂停该卡片。" if action == "suspend" else "已恢复该卡片。")
     return redirect(url_for("student_cards", subject=subject))
 
 

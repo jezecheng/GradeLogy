@@ -7,8 +7,11 @@
 
 <div class="fc-summary">
   <span class="fc-stat"><b>{{ stats.total }}</b> 张卡片</span>
-  <span class="fc-stat"><b>{{ stats.review }}</b> 待复习</span>
-  <span class="fc-stat"><b>{{ stats.mastered }}</b> 已掌握</span>
+  <span class="fc-stat"><b>{{ stats.mastered }}</b> 已熟练</span>
+  <span class="fc-stat"><b>{{ stats.due }}</b> 今日待复习</span>
+  <span class="fc-stat"><b>{{ stats.reviewed_today }}</b> 今日已复习</span>
+  <span class="fc-stat"><b>{{ stats.new }}</b> 新卡（每日上限 {{ stats.new_limit }}）</span>
+  <span class="fc-stat"><b>{{ stats.accuracy if stats.accuracy is not none else '—' }}{% if stats.accuracy is not none %}%{% endif %}</b> 今日正确率</span>
   <a class="fc-import-link" href="{{ url_for('student_cards_import') }}">批量导入 TSV</a>
 </div>
 
@@ -41,21 +44,24 @@
 </details>
 
 {% if cards %}
+{% if queue %}
 <section class="fc-stage" aria-label="卡片复习">
   <div class="fc-stage-head">
-    <span class="fc-progress">第 <b id="fc-progress">1</b> / {{ cards|length }} 张</span>
-    <span class="muted small">点击卡片、按空格或回车翻转；← → 切换卡片</span>
+    <span class="fc-progress">今日队列：第 <b id="fc-progress">1</b> / {{ queue|length }} 张</span>
+    <span class="muted small">点击卡片、按空格或回车翻转；← → 切换；按 1–4 选择评分</span>
   </div>
-  {% for c in cards %}
+  {% for c in queue %}
   <div class="fc-card{% if not loop.first %} is-hidden{% endif %}" data-id="{{ c.id }}"
-       data-review-url="{{ url_for('student_cards_review', card_id=c.id) }}">
+       data-review-url="{{ url_for('student_cards_review', card_id=c.id) }}"
+       data-preview-again="{{ c.previews.again }}" data-preview-hard="{{ c.previews.hard }}"
+       data-preview-good="{{ c.previews.good }}" data-preview-easy="{{ c.previews.easy }}">
     <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
       <div class="fc-face fc-front">
-        <span class="fc-label">正面</span>
+        <span class="fc-label">正面<span class="fc-state {{ c.state_class }}">{{ c.state_label }}</span></span>
         <div class="fc-content">{{ c.front_html|safe }}</div>
       </div>
       <div class="fc-face fc-back">
-        <span class="fc-label">背面</span>
+        <span class="fc-label">背面 · 核对后按记忆程度评分</span>
         <div class="fc-content">{{ c.back_html|safe }}</div>
       </div>
     </div>
@@ -65,22 +71,33 @@
     <button type="button" class="ghost" id="fc-prev">上一张</button>
     <button type="button" id="fc-flip">翻转</button>
     <button type="button" class="ghost" id="fc-next">下一张</button>
-    <form method="post" class="fc-review-form" id="fc-review-form"
-          action="{{ url_for('student_cards_review', card_id=cards[0].id) }}">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <input type="hidden" name="subject" value="{{ subject }}">
-      <button type="submit" class="ghost" name="action" value="again">再练一遍</button>
-      <button type="submit" name="action" value="mastered">已掌握</button>
-    </form>
   </div>
+  <form method="post" class="fc-review-form" id="fc-review-form"
+        action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="subject" value="{{ subject }}">
+    <button type="submit" class="ghost fc-rate-again" name="rating" value="again">忘记<small data-next-for="again"></small></button>
+    <button type="submit" class="ghost fc-rate-hard" name="rating" value="hard">困难<small data-next-for="hard"></small></button>
+    <button type="submit" class="fc-rate-good" name="rating" value="good">良好<small data-next-for="good"></small></button>
+    <button type="submit" class="ghost fc-rate-easy" name="rating" value="easy">简单<small data-next-for="easy"></small></button>
+  </form>
 </section>
+{% else %}
+<section class="card fc-done">
+  <h2>今日复习已完成</h2>
+  <p class="muted">到期的卡片都已复习。想多练几张，可以继续导入新卡，或明天再来。</p>
+  <p class="fc-format-actions">
+    <a class="btn-link" href="{{ url_for('student_cards_import') }}">批量导入卡片 →</a>
+  </p>
+</section>
+{% endif %}
 
 <section class="card">
   <h2>全部卡片（{{ cards|length }}）</h2>
-  <p class="muted small">删除不可撤销；重新导入同一份 TSV 会生成重复卡片，请先删除旧卡。</p>
+  <p class="muted small">状态按复习进度自动变化；删除不可撤销，重新导入同一份 TSV 会生成重复卡片。</p>
   <div class="table-scroll">
     <table class="fc-table">
-      <thead><tr><th>正面</th><th>学科</th><th>标签</th><th>状态</th><th>复习次数</th><th></th></tr></thead>
+      <thead><tr><th>正面</th><th>学科</th><th>标签</th><th>状态</th><th>复习</th><th></th></tr></thead>
       <tbody>
       {% for c in cards %}
         <tr>
@@ -88,12 +105,17 @@
           <td>{{ c.subject or '—' }}</td>
           <td>{% for t in c.tag_list %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
           <td>
-            {% if c.mastery == 2 %}<span class="fc-state is-mastered">已掌握</span>
-            {% elif c.mastery == 1 %}<span class="fc-state is-learning">再练</span>
-            {% else %}<span class="fc-state">新卡</span>{% endif %}
+            <span class="fc-state {{ c.state_class }}">{{ c.state_label }}</span>
+            <span class="muted small">{{ c.due_text }}</span>
           </td>
           <td>{{ c.reps }}{% if c.lapses %}（错 {{ c.lapses }} 次）{% endif %}</td>
-          <td>
+          <td class="fc-actions">
+            <form method="post" action="{{ url_for('student_cards_suspend', card_id=c.id) }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <input type="hidden" name="subject" value="{{ subject }}">
+              <button type="submit" name="action" value="{{ 'resume' if c.suspended else 'suspend' }}"
+                      class="btn-link">{{ '恢复' if c.suspended else '暂停' }}</button>
+            </form>
             <form method="post" action="{{ url_for('student_cards_delete', card_id=c.id) }}"
                   onsubmit="return confirm('删除这张卡片？此操作不可撤销。');">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

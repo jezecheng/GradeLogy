@@ -25,6 +25,7 @@
   var prevBtn = document.getElementById('fc-prev');
   var nextBtn = document.getElementById('fc-next');
   var flipBtn = document.getElementById('fc-flip');
+  var rateButtons = form ? Array.prototype.slice.call(form.querySelectorAll('button[name="rating"]')) : [];
 
   function render() {
     cards.forEach(function (card, i) {
@@ -33,6 +34,13 @@
     });
     if (progress) progress.textContent = String(idx + 1);
     if (form && cards[idx].dataset.reviewUrl) form.action = cards[idx].dataset.reviewUrl;
+    rateButtons.forEach(function (btn) {
+      // 与 Anki 一致：先翻面核对答案，再评分；按钮上显示下次间隔
+      btn.disabled = !flipped;
+      var hint = btn.querySelector('[data-next-for]');
+      var key = 'preview' + btn.value.charAt(0).toUpperCase() + btn.value.slice(1);
+      if (hint) hint.textContent = cards[idx].dataset[key] || '';
+    });
     if (prevBtn) prevBtn.disabled = idx === 0;
     if (nextBtn) nextBtn.disabled = idx === cards.length - 1;
   }
@@ -77,6 +85,13 @@
     } else if (event.key === ' ') {
       event.preventDefault();
       flip();
+    } else if (event.key >= '1' && event.key <= '4') {
+      // 1–4 对应 忘记 / 困难 / 良好 / 简单
+      var button = rateButtons[Number(event.key) - 1];
+      if (button && !button.disabled) {
+        event.preventDefault();
+        button.click();
+      }
     }
   });
 
