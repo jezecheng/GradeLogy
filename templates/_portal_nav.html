@@ -1,7 +1,7 @@
 {% set endpoint = request.endpoint or '' %}
 {% set role_label = {'admin': '管理员', 'teacher': '老师', 'student': '学生'}[g.user.role] %}
 {% if g.user.role == 'admin' %}
-  {% set primary = [('admin_users', '系统管理'), ('admin_prompts', '提示词')] %}
+  {% set primary = [('admin_users', '系统管理'), ('admin_flashcards', '系统卡片'), ('admin_prompts', '提示词')] %}
 {% else %}
   {% set primary = [
     ('student_home', '我的学习'),

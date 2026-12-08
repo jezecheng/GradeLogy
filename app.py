@@ -11031,34 +11031,214 @@ def _student_deadline_tasks(lectures, now=None):
     return upcoming, overdue
 
 
+def _flashcard_arg(name, limit=40):
+    return (request.args.get(name) or "").strip()[:limit]
+
+
+def _flashcard_form(name, limit=40):
+    return (request.form.get(name) or "").strip()[:limit]
+
+
+def _flashcard_int_arg(name):
+    raw = (request.args.get(name) or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def _sync_course_deck_subscriptions(db, student_id):
+    """课程系统卡组随选课自动加入；学科通用卡组由学生手动加入。"""
+    db.execute(
+        "INSERT OR IGNORE INTO student_deck_subscriptions(student_id,deck_id) "
+        "SELECT ?, d.id FROM flashcard_decks d "
+        "JOIN enrollments e ON e.course_id=d.course_id AND e.student_id=? "
+        "WHERE d.scope='system' AND d.status='published'",
+        (student_id, student_id))
+    db.commit()
+
+
+def _discover_decks(db, student_id):
+    """学生可发现的卡组：自己的个人卡组 + 已发布的系统卡组。"""
+    return db.execute(
+        "SELECT d.*, u.display_name AS owner_name, co.name AS course_name, "
+        " (SELECT COUNT(*) FROM flashcards c WHERE c.deck_id=d.id) AS card_count, "
+        " (SELECT COUNT(*) FROM student_flashcard_states s "
+        "   JOIN flashcards c2 ON c2.id=s.card_id "
+        "   WHERE c2.deck_id=d.id AND s.student_id=? AND s.state<>'new') AS progress_count, "
+        " EXISTS(SELECT 1 FROM student_deck_subscriptions sub "
+        "   WHERE sub.deck_id=d.id AND sub.student_id=?) AS joined "
+        "FROM flashcard_decks d "
+        "LEFT JOIN users u ON u.id=d.owner_id "
+        "LEFT JOIN courses co ON co.id=d.course_id "
+        "WHERE (d.scope='personal' AND d.owner_id=?) "
+        "   OR (d.scope='system' AND d.status='published') "
+        "ORDER BY CASE d.scope WHEN 'system' THEN 0 ELSE 1 END, d.subject, d.name",
+        (student_id, student_id, student_id)).fetchall()
+
+
+def _filter_decks(decks, source, stage, subject, course_id, deck_id):
+    result = []
+    for deck in decks:
+        if source and deck["scope"] != source:
+            continue
+        if stage and deck["stage"] != stage:
+            continue
+        if subject and deck["subject"] != subject:
+            continue
+        if course_id and deck["course_id"] != course_id:
+            continue
+        if deck_id and deck["id"] != deck_id:
+            continue
+        result.append(deck)
+    return result
+
+
+def _load_student_cards(db, student_id, deck_ids):
+    """读取筛选后卡组内的卡片，并把个人调度状态合并为一张卡。"""
+    if not deck_ids:
+        return []
+    marks = ",".join("?" * len(deck_ids))
+    rows = db.execute(
+        "SELECT c.id, c.front_html, c.back_html, c.template, "
+        " d.id AS deck_id, d.name AS deck_name, d.scope AS deck_scope, "
+        " d.subject, d.stage, n.tags, "
+        " COALESCE(s.state,'new') AS state, COALESCE(s.step,0) AS step, "
+        " COALESCE(s.interval_days,0) AS interval_days, COALESCE(s.ease,2.5) AS ease, "
+        " s.due_at, COALESCE(s.reps,0) AS reps, COALESCE(s.lapses,0) AS lapses, "
+        " COALESCE(s.suspended,0) AS suspended, s.last_reviewed_at "
+        "FROM flashcards c "
+        "JOIN flashcard_decks d ON d.id=c.deck_id "
+        "JOIN flashcard_notes n ON n.id=c.note_id "
+        "LEFT JOIN student_flashcard_states s ON s.card_id=c.id AND s.student_id=? "
+        f"WHERE c.deck_id IN ({marks}) "
+        "ORDER BY d.name, c.position, c.id",
+        (student_id, *deck_ids)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _card_view(item, now):
+    item["front_text"] = flashcard_utils.plain_text(item["front_html"], 90)
+    item["tag_list"] = item["tags"].split() if item["tags"] else []
+    item["state_label"] = flashcard_utils.state_label(item)
+    item["state_class"] = flashcard_utils.state_class(item)
+    item["due_text"] = flashcard_utils.due_text(item["due_at"], now)
+    item["editable"] = item["deck_scope"] == "personal"
+    item["source_label"] = "系统" if item["deck_scope"] == "system" else "自导入"
+    return item
+
+
+def _student_can_access_card(db, student_id, card_id):
+    row = db.execute(
+        "SELECT c.id, d.id AS deck_id, d.scope, d.owner_id, d.status, d.course_id "
+        "FROM flashcards c JOIN flashcard_decks d ON d.id=c.deck_id "
+        "WHERE c.id=?", (card_id,)).fetchone()
+    if not row:
+        return None
+    if row["scope"] == "personal":
+        return row if row["owner_id"] == student_id else None
+    if row["status"] != "published":
+        return None
+    if row["course_id"]:
+        enrolled = db.execute(
+            "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+            (row["course_id"], student_id)).fetchone()
+        if enrolled:
+            return row
+    joined = db.execute(
+        "SELECT 1 FROM student_deck_subscriptions WHERE deck_id=? AND student_id=?",
+        (row["deck_id"], student_id)).fetchone()
+    return row if joined else None
+
+
+def _ensure_personal_deck(db, student_id, name, subject="", stage=""):
+    name = (name or "").strip()[:flashcard_utils.MAX_DECK_NAME_CHARS] or "我的导入"
+    deck = db.execute(
+        "SELECT * FROM flashcard_decks WHERE scope='personal' AND owner_id=? AND name=?",
+        (student_id, name)).fetchone()
+    if deck:
+        return dict(deck)
+    cur = db.execute(
+        "INSERT INTO flashcard_decks(scope,owner_id,name,description,subject,stage,status) "
+        "VALUES('personal',?,?,'',?,?,'published')",
+        (student_id, name, (subject or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS],
+         (stage or "").strip()[:20]))
+    db.commit()
+    return dict(db.execute("SELECT * FROM flashcard_decks WHERE id=?",
+                           (cur.lastrowid,)).fetchone())
+
+
+def _store_import_cards(db, deck_id, cards, source="import"):
+    """批量写入卡组：同一卡组内按内容哈希去重，返回 (新增, 跳过)。"""
+    existing = {row["content_hash"] for row in db.execute(
+        "SELECT content_hash FROM flashcards WHERE deck_id=? AND content_hash<>''",
+        (deck_id,))}
+    position = db.execute(
+        "SELECT COALESCE(MAX(position),0) FROM flashcards WHERE deck_id=?",
+        (deck_id,)).fetchone()[0]
+    added = skipped = 0
+    for card in cards:
+        front = flashcard_utils.sanitize_html(card["front"])
+        back = flashcard_utils.sanitize_html(card["back"])
+        digest = flashcard_utils.content_hash(front, back)
+        if digest in existing:
+            skipped += 1
+            continue
+        note = db.execute(
+            "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) "
+            "VALUES(?,?,?,?,?)",
+            (deck_id, front, back, card.get("tags", ""), source))
+        position += 1
+        db.execute(
+            "INSERT INTO flashcards(note_id,deck_id,template,front_html,back_html,"
+            "content_hash,uid,position) VALUES(?,?,'basic',?,?,?,?,?)",
+            (note.lastrowid, deck_id, front, back, digest,
+             secrets.token_hex(12), position))
+        existing.add(digest)
+        added += 1
+    return added, skipped
+
+
+def _personal_decks(db, student_id):
+    return db.execute(
+        "SELECT d.*, (SELECT COUNT(*) FROM flashcards c WHERE c.deck_id=d.id) AS card_count "
+        "FROM flashcard_decks d WHERE d.scope='personal' AND d.owner_id=? "
+        "ORDER BY d.subject, d.name", (student_id,)).fetchall()
+
+
+def _course_options(db):
+    return db.execute("SELECT id, name, subject FROM courses ORDER BY name").fetchall()
+
+
+def _flashcard_lint_messages(cards):
+    messages = []
+    for card in cards:
+        for warning in flashcard_utils.lint_card(card["front"], card["back"]):
+            message = f"《{flashcard_utils.plain_text(card['front'], 24)}》：{warning}"
+            if message not in messages:
+                messages.append(message)
+    return messages[:3]
+
+
 @_routes.route("/student/cards")
 @role_required("student")
 def student_cards():
-    """我的卡片：TSV 导入的记忆卡片，按 Anki 式队列翻转复习。"""
+    """我的卡片：系统卡组 + 自导入卡组，扁平卡组加学段/学科/课程筛选。"""
     db = get_db()
     sid = g.user["id"]
-    subject = (request.args.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
-    where, params = "student_id=?", [sid]
-    if subject:
-        where += " AND subject=?"
-        params.append(subject)
-    rows = db.execute(
-        "SELECT id, subject, front_html, back_html, tags, state, step, interval_days, ease, "
-        "due_at, reps, lapses, suspended, last_reviewed_at "
-        f"FROM student_flashcards WHERE {where} ORDER BY id", params).fetchall()
+    _sync_course_deck_subscriptions(db, sid)
+    source = _flashcard_arg("source", 12)
+    if source not in ("system", "personal"):
+        source = ""
+    stage = _flashcard_arg("stage", 20)
+    subject = _flashcard_arg("subject", flashcard_utils.MAX_SUBJECT_CHARS)
+    course_id = _flashcard_int_arg("course")
+    deck_id = _flashcard_int_arg("deck")
+
+    all_decks = _discover_decks(db, sid)
+    decks = _filter_decks(all_decks, source, stage, subject, course_id, deck_id)
+    # 未加入的系统卡组只展示卡组本身，不把卡片放进复习队列与全部卡片表。
+    active_ids = [d["id"] for d in decks if d["scope"] == "personal" or d["joined"]]
+    cards = [_card_view(item, int(time.time()))
+             for item in _load_student_cards(db, sid, active_ids)]
     now = int(time.time())
-    cards = []
-    for row in rows:
-        item = dict(row)
-        item["front_text"] = flashcard_utils.plain_text(item["front_html"], 90)
-        item["tag_list"] = item["tags"].split() if item["tags"] else []
-        item["state_label"] = flashcard_utils.state_label(item)
-        item["state_class"] = flashcard_utils.state_class(item)
-        item["due_text"] = flashcard_utils.due_text(item["due_at"], now)
-        cards.append(item)
-    subjects = [r["subject"] for r in db.execute(
-        "SELECT DISTINCT subject FROM student_flashcards "
-        "WHERE student_id=? AND subject<>'' ORDER BY subject", (sid,))]
 
     # 今日队列：到期学习卡 → 到期复习卡 → 新卡（受每日上限约束）
     learning_due = [c for c in cards
@@ -11093,10 +11273,20 @@ def student_cards():
              "reviewed_today": reviewed_today, "accuracy": accuracy,
              "new": len(new_cards), "new_limit": flashcard_utils.DAILY_NEW_LIMIT,
              "mastered": mastered,
-             "suspended": sum(1 for c in cards if c["suspended"])}
-    return render_template("student_cards.html", cards=cards, queue=queue, subjects=subjects,
-                           subject=subject, stats=stats,
-                           sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
+             "suspended": sum(1 for c in cards if c["suspended"]),
+             "decks": len(decks), "joined": sum(1 for d in all_decks if d["joined"])}
+
+    subjects = sorted({d["subject"] for d in all_decks if d["subject"]})
+    stages = sorted({d["stage"] for d in all_decks if d["stage"]})
+    courses = {}
+    for deck in all_decks:
+        if deck["course_id"] and deck["course_name"]:
+            courses[deck["course_id"]] = deck["course_name"]
+    return render_template(
+        "student_cards.html", cards=cards, queue=queue, decks=decks, all_decks=all_decks,
+        subjects=subjects, stages=stages, courses=sorted(courses.items(), key=lambda kv: kv[1]),
+        source=source, stage=stage, subject=subject, course_id=course_id, deck_id=deck_id,
+        stats=stats, sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 
 def _sample_card():
@@ -11111,40 +11301,56 @@ def _sample_card():
 @_routes.route("/student/cards/import", methods=["GET", "POST"])
 @role_required("student")
 def student_cards_import():
-    """批量导入 TSV：首行可为表头，正面 / 背面 / 标签。"""
+    """批量导入 TSV 到个人卡组：同一卡组内按内容哈希去重。"""
+    db = get_db()
+    sid = g.user["id"]
+    decks = _personal_decks(db, sid)
     if request.method == "GET":
-        return render_template("student_cards_import.html",
+        deck_id = _flashcard_int_arg("deck")
+        return render_template("student_cards_import.html", decks=decks,
+                               selected_deck_id=deck_id,
                                template_text=flashcard_utils.DEFAULT_TSV_TEMPLATE)
-    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
+    deck_id = request.form.get("deck_id", "").strip()
+    new_deck_name = _flashcard_form("new_deck_name", flashcard_utils.MAX_DECK_NAME_CHARS)
+    subject = _flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS)
+    stage = _flashcard_form("stage", 20)
+    if new_deck_name or not deck_id:
+        deck = _ensure_personal_deck(db, sid, new_deck_name or subject or "我的导入",
+                                     subject=subject, stage=stage)
+        deck_id = deck["id"]
+    else:
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE id=? AND scope='personal' AND owner_id=?",
+            (deck_id, sid)).fetchone()
+        if not deck:
+            flash("目标卡组不存在或不属于你。")
+            return redirect(url_for("student_cards_import"))
     upload = request.files.get("file")
     if upload and upload.filename:
         try:
             text = upload.read().decode("utf-8-sig")
         except UnicodeDecodeError:
             flash("文件不是 UTF-8 编码，请另存为 UTF-8 后再导入。")
-            return redirect(url_for("student_cards_import"))
+            return redirect(url_for("student_cards_import", deck=deck_id))
     else:
         text = request.form.get("content") or ""
     cards, errors = flashcard_utils.parse_tsv(text)
     if not cards:
         for message in errors[:5] or ["没有可导入的卡片。"]:
             flash(message)
-        return redirect(url_for("student_cards_import"))
-    db = get_db()
-    for card in cards:
-        db.execute(
-            "INSERT INTO student_flashcards(student_id,subject,front_html,back_html,tags) "
-            "VALUES(?,?,?,?,?)",
-            (g.user["id"], subject,
-             flashcard_utils.sanitize_html(card["front"]),
-             flashcard_utils.sanitize_html(card["back"]),
-             card["tags"]))
+        return redirect(url_for("student_cards_import", deck=deck_id))
+    added, skipped = _store_import_cards(db, deck_id, cards)
     db.commit()
-    message = f"已导入 {len(cards)} 张卡片"
+    message = f"已导入 {added} 张卡片到「{deck['name']}」"
+    if skipped:
+        message += f"，跳过 {skipped} 张重复卡片"
     if errors:
-        message += f"，跳过 {len(errors)} 处：" + "；".join(errors[:3])
+        message += f"，跳过 {len(errors)} 处格式问题：" + "；".join(errors[:3])
     flash(message)
-    return redirect(url_for("student_cards", subject=subject))
+    quality = _flashcard_lint_messages(cards)
+    if quality:
+        flash("质量提示：" + "；".join(quality))
+    return redirect(url_for("student_cards", deck=deck_id, source="personal"))
 
 
 @_routes.route("/student/cards/sample.tsv")
@@ -11167,6 +11373,16 @@ def student_cards_template():
         headers={"Content-Disposition": "attachment; filename=flashcards-template.tsv"})
 
 
+def _flashcard_redirect(**extra):
+    args = {}
+    for key in ("source", "stage", "subject", "course", "deck"):
+        value = request.form.get(key)
+        if value:
+            args[key] = value
+    args.update(extra)
+    return redirect(url_for("student_cards", **args))
+
+
 @_routes.route("/student/cards/<int:card_id>/review", methods=["POST"])
 @role_required("student")
 def student_cards_review(card_id):
@@ -11174,37 +11390,48 @@ def student_cards_review(card_id):
     rating = request.form.get("rating") or request.form.get("action") or ""
     if rating == "mastered":  # 兼容旧前端
         rating = "good"
-    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
     if rating not in flashcard_utils.RATINGS:
         flash("未知的复习操作。")
-        return redirect(url_for("student_cards", subject=subject))
+        return _flashcard_redirect()
     db = get_db()
-    row = db.execute(
-        "SELECT * FROM student_flashcards WHERE id=? AND student_id=?",
-        (card_id, g.user["id"])).fetchone()
-    if not row:
-        flash("卡片不存在或已删除。")
-        return redirect(url_for("student_cards", subject=subject))
+    sid = g.user["id"]
+    if not _student_can_access_card(db, sid, card_id):
+        flash("卡片不存在、已下架或尚未加入该卡组。")
+        return _flashcard_redirect()
+    state = db.execute(
+        "SELECT * FROM student_flashcard_states WHERE student_id=? AND card_id=?",
+        (sid, card_id)).fetchone()
+    card = dict(state) if state else {
+        "state": "new", "step": 0, "interval_days": 0, "ease": flashcard_utils.INITIAL_EASE,
+        "due_at": None, "reps": 0, "lapses": 0, "suspended": 0}
+    if card.get("suspended"):
+        flash("该卡片已暂停，恢复后才能复习。")
+        return _flashcard_redirect()
     now = int(time.time())
-    card = dict(row)
     result = flashcard_utils.schedule(card, rating, now)
     lapses = int(card["lapses"] or 0)
     if rating == "again" and card["state"] == "review":
         lapses += 1
+    reps = int(card["reps"] or 0) + 1
     db.execute(
-        "UPDATE student_flashcards SET state=?, step=?, interval_days=?, ease=?, due_at=?, "
-        "reps=reps+1, lapses=?, last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
-        "WHERE id=? AND student_id=?",
-        (result["state"], result["step"], result["interval_days"], result["ease"],
-         result["due_at"], lapses, card_id, g.user["id"]))
+        "INSERT INTO student_flashcard_states(student_id,card_id,state,step,interval_days,"
+        "ease,due_at,reps,lapses,suspended,last_reviewed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,0,CURRENT_TIMESTAMP) "
+        "ON CONFLICT(student_id,card_id) DO UPDATE SET "
+        "state=excluded.state, step=excluded.step, interval_days=excluded.interval_days, "
+        "ease=excluded.ease, due_at=excluded.due_at, reps=excluded.reps, "
+        "lapses=excluded.lapses, last_reviewed_at=CURRENT_TIMESTAMP, "
+        "updated_at=CURRENT_TIMESTAMP",
+        (sid, card_id, result["state"], result["step"], result["interval_days"],
+         result["ease"], result["due_at"], reps, lapses))
     db.execute(
         "INSERT INTO student_flashcard_reviews(card_id,student_id,rating,prev_state,next_state,"
         "prev_interval_days,next_interval_days,ease_before,ease_after,reviewed_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (card_id, g.user["id"], rating, card["state"], result["state"],
+        (card_id, sid, rating, card["state"], result["state"],
          card["interval_days"], result["interval_days"], card["ease"], result["ease"], now))
     db.commit()
-    return redirect(url_for("student_cards", subject=subject))
+    return _flashcard_redirect()
 
 
 @_routes.route("/student/cards/<int:card_id>/suspend", methods=["POST"])
@@ -11212,29 +11439,367 @@ def student_cards_review(card_id):
 def student_cards_suspend(card_id):
     """暂停/恢复卡片：暂停后不进入今日队列，保留全部复习记录。"""
     action = request.form.get("action") or "suspend"
-    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
     if action not in ("suspend", "resume"):
         flash("未知的暂停操作。")
-        return redirect(url_for("student_cards", subject=subject))
+        return _flashcard_redirect()
     db = get_db()
-    db.execute("UPDATE student_flashcards SET suspended=?, updated_at=CURRENT_TIMESTAMP "
-               "WHERE id=? AND student_id=?",
-               (1 if action == "suspend" else 0, card_id, g.user["id"]))
+    sid = g.user["id"]
+    if not _student_can_access_card(db, sid, card_id):
+        flash("卡片不存在或无权操作。")
+        return _flashcard_redirect()
+    db.execute(
+        "INSERT INTO student_flashcard_states(student_id,card_id,suspended) VALUES(?,?,?) "
+        "ON CONFLICT(student_id,card_id) DO UPDATE SET suspended=excluded.suspended, "
+        "updated_at=CURRENT_TIMESTAMP",
+        (sid, card_id, 1 if action == "suspend" else 0))
     db.commit()
     flash("已暂停该卡片。" if action == "suspend" else "已恢复该卡片。")
-    return redirect(url_for("student_cards", subject=subject))
+    return _flashcard_redirect()
 
 
 @_routes.route("/student/cards/<int:card_id>/delete", methods=["POST"])
 @role_required("student")
 def student_cards_delete(card_id):
+    """只允许删除自己个人卡组里的卡片；系统卡组请用暂停或复制。"""
     db = get_db()
-    db.execute("DELETE FROM student_flashcards WHERE id=? AND student_id=?",
-               (card_id, g.user["id"]))
+    sid = g.user["id"]
+    row = db.execute(
+        "SELECT c.note_id, d.scope, d.owner_id FROM flashcards c "
+        "JOIN flashcard_decks d ON d.id=c.deck_id WHERE c.id=?", (card_id,)).fetchone()
+    if not row or row["scope"] != "personal" or row["owner_id"] != sid:
+        flash("系统卡片不能删除；可暂停，或复制到我的卡组后修改。")
+        return _flashcard_redirect()
+    db.execute("DELETE FROM student_flashcard_reviews WHERE card_id=?", (card_id,))
+    db.execute("DELETE FROM student_flashcard_states WHERE card_id=?", (card_id,))
+    db.execute("DELETE FROM flashcards WHERE id=?", (card_id,))
+    remaining = db.execute("SELECT COUNT(*) FROM flashcards WHERE note_id=?",
+                           (row["note_id"],)).fetchone()[0]
+    if not remaining:
+        db.execute("DELETE FROM flashcard_notes WHERE id=?", (row["note_id"],))
     db.commit()
     flash("卡片已删除。")
-    return redirect(url_for("student_cards",
-                            subject=(request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]))
+    return _flashcard_redirect()
+
+
+@_routes.route("/student/cards/decks", methods=["POST"])
+@role_required("student")
+def student_cards_deck_create():
+    """新建个人卡组；名称在同一学生的个人卡组内唯一。"""
+    name = _flashcard_form("name", flashcard_utils.MAX_DECK_NAME_CHARS)
+    if not name:
+        flash("卡组名称不能为空。")
+        return _flashcard_redirect()
+    db = get_db()
+    _ensure_personal_deck(db, g.user["id"], name,
+                          subject=_flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS),
+                          stage=_flashcard_form("stage", 20))
+    flash(f"已创建卡组「{name}」。")
+    return _flashcard_redirect(source="personal")
+
+
+@_routes.route("/student/cards/decks/<int:deck_id>/join", methods=["POST"])
+@role_required("student")
+def student_cards_deck_join(deck_id):
+    """加入/退出系统卡组；课程卡组已由选课自动加入。"""
+    action = request.form.get("action") or "join"
+    db = get_db()
+    deck = db.execute(
+        "SELECT * FROM flashcard_decks WHERE id=? AND scope='system' AND status='published'",
+        (deck_id,)).fetchone()
+    if not deck:
+        flash("卡组不存在或未发布。")
+        return _flashcard_redirect()
+    if action == "leave":
+        db.execute("DELETE FROM student_deck_subscriptions WHERE student_id=? AND deck_id=?",
+                   (g.user["id"], deck_id))
+        flash("已退出该卡组，学习进度会保留。")
+    else:
+        db.execute("INSERT OR IGNORE INTO student_deck_subscriptions(student_id,deck_id) "
+                   "VALUES(?,?)", (g.user["id"], deck_id))
+        flash("已加入该卡组。")
+    db.commit()
+    return _flashcard_redirect()
+
+
+@_routes.route("/student/cards/new", methods=["GET", "POST"])
+@role_required("student")
+def student_cards_new():
+    """手动创建一张个人卡片。"""
+    db = get_db()
+    sid = g.user["id"]
+    decks = _personal_decks(db, sid)
+    if request.method == "GET":
+        return render_template("student_cards_form.html", card=None, decks=decks,
+                               stage_choices=flashcard_utils.STAGES,
+                               selected_deck_id=_flashcard_int_arg("deck"))
+    front = request.form.get("front") or ""
+    back = request.form.get("back") or ""
+    tags = _flashcard_form("tags", flashcard_utils.MAX_TAGS_CHARS)
+    deck_id = request.form.get("deck_id", "").strip()
+    new_deck_name = _flashcard_form("new_deck_name", flashcard_utils.MAX_DECK_NAME_CHARS)
+    if new_deck_name or not deck_id:
+        deck = _ensure_personal_deck(
+            db, sid, new_deck_name or "我的导入",
+            subject=_flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS),
+            stage=_flashcard_form("stage", 20))
+        deck_id = deck["id"]
+    else:
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE id=? AND scope='personal' AND owner_id=?",
+            (deck_id, sid)).fetchone()
+        if not deck:
+            flash("目标卡组不存在或不属于你。")
+            return redirect(url_for("student_cards_new"))
+    front_html = flashcard_utils.sanitize_html(front)
+    back_html = flashcard_utils.sanitize_html(back)
+    if not flashcard_utils.plain_text(front_html, 0) or not flashcard_utils.plain_text(back_html, 0):
+        flash("正面和背面都不能为空。")
+        return render_template("student_cards_form.html", card=None, decks=decks,
+                               stage_choices=flashcard_utils.STAGES,
+                               selected_deck_id=int(deck_id), form=request.form)
+    digest = flashcard_utils.content_hash(front_html, back_html)
+    duplicated = db.execute(
+        "SELECT 1 FROM flashcards WHERE deck_id=? AND content_hash=?",
+        (deck_id, digest)).fetchone()
+    if duplicated:
+        flash("这个卡组里已经有相同的卡片了。")
+        return redirect(url_for("student_cards", deck=deck_id, source="personal"))
+    note = db.execute(
+        "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) "
+        "VALUES(?,?,?,?,'manual')", (deck_id, front_html, back_html, tags))
+    position = db.execute(
+        "SELECT COALESCE(MAX(position),0)+1 FROM flashcards WHERE deck_id=?",
+        (deck_id,)).fetchone()[0]
+    db.execute(
+        "INSERT INTO flashcards(note_id,deck_id,template,front_html,back_html,"
+        "content_hash,uid,position) VALUES(?,?,'basic',?,?,?,?,?)",
+        (note.lastrowid, deck_id, front_html, back_html, digest,
+         secrets.token_hex(12), position))
+    db.commit()
+    quality = flashcard_utils.lint_card(front_html, back_html)
+    if quality:
+        flash("质量提示：" + "；".join(quality))
+    flash(f"已创建卡片到「{deck['name']}」。")
+    return redirect(url_for("student_cards", deck=deck_id, source="personal"))
+
+
+@_routes.route("/student/cards/<int:card_id>/edit", methods=["GET", "POST"])
+@role_required("student")
+def student_cards_edit(card_id):
+    """编辑个人卡片内容；调度状态按 card_id 保留。"""
+    db = get_db()
+    sid = g.user["id"]
+    row = db.execute(
+        "SELECT c.*, d.name AS deck_name, d.scope, d.owner_id AS deck_owner "
+        "FROM flashcards c JOIN flashcard_decks d ON d.id=c.deck_id WHERE c.id=?",
+        (card_id,)).fetchone()
+    if not row or row["scope"] != "personal" or row["deck_owner"] != sid:
+        flash("只能编辑自己卡组里的卡片。")
+        return _flashcard_redirect()
+    decks = _personal_decks(db, sid)
+    if request.method == "GET":
+        card = dict(row)
+        card["tags"] = db.execute("SELECT tags FROM flashcard_notes WHERE id=?",
+                                  (row["note_id"],)).fetchone()["tags"]
+        return render_template("student_cards_form.html", card=card, decks=decks,
+                               stage_choices=flashcard_utils.STAGES,
+                               selected_deck_id=row["deck_id"])
+    front_html = flashcard_utils.sanitize_html(request.form.get("front") or "")
+    back_html = flashcard_utils.sanitize_html(request.form.get("back") or "")
+    tags = _flashcard_form("tags", flashcard_utils.MAX_TAGS_CHARS)
+    if not flashcard_utils.plain_text(front_html, 0) or not flashcard_utils.plain_text(back_html, 0):
+        flash("正面和背面都不能为空。")
+        return redirect(url_for("student_cards_edit", card_id=card_id))
+    digest = flashcard_utils.content_hash(front_html, back_html)
+    duplicated = db.execute(
+        "SELECT 1 FROM flashcards WHERE deck_id=? AND content_hash=? AND id<>?",
+        (row["deck_id"], digest, card_id)).fetchone()
+    if duplicated:
+        flash("这个卡组里已经有相同的卡片了。")
+        return redirect(url_for("student_cards_edit", card_id=card_id))
+    db.execute("UPDATE flashcard_notes SET front_html=?, back_html=?, tags=?, "
+               "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+               (front_html, back_html, tags, row["note_id"]))
+    db.execute("UPDATE flashcards SET front_html=?, back_html=?, content_hash=? WHERE id=?",
+               (front_html, back_html, digest, card_id))
+    db.commit()
+    flash("卡片已更新，学习进度保留。")
+    return redirect(url_for("student_cards", deck=row["deck_id"], source="personal"))
+
+
+@_routes.route("/student/cards/<int:card_id>/copy", methods=["POST"])
+@role_required("student")
+def student_cards_copy(card_id):
+    """把系统卡片复制到个人卡组，便于按自己的理解改写。"""
+    db = get_db()
+    sid = g.user["id"]
+    if not _student_can_access_card(db, sid, card_id):
+        flash("卡片不存在或无权复制。")
+        return _flashcard_redirect()
+    row = db.execute(
+        "SELECT c.*, n.tags, d.subject FROM flashcards c "
+        "JOIN flashcard_notes n ON n.id=c.note_id "
+        "JOIN flashcard_decks d ON d.id=c.deck_id WHERE c.id=?", (card_id,)).fetchone()
+    deck_id = request.form.get("deck_id", "").strip()
+    if deck_id:
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE id=? AND scope='personal' AND owner_id=?",
+            (deck_id, sid)).fetchone()
+    else:
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE scope='personal' AND owner_id=? "
+            "AND subject=? ORDER BY id LIMIT 1", (sid, row["subject"])).fetchone()
+        if not deck:
+            deck = _ensure_personal_deck(db, sid, "我的导入", subject=row["subject"])
+    if not deck:
+        flash("目标卡组不存在。")
+        return _flashcard_redirect()
+    digest = flashcard_utils.content_hash(row["front_html"], row["back_html"])
+    exists = db.execute("SELECT 1 FROM flashcards WHERE deck_id=? AND content_hash=?",
+                        (deck["id"], digest)).fetchone()
+    if exists:
+        flash("该卡组里已有相同卡片。")
+        return _flashcard_redirect()
+    note = db.execute(
+        "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) "
+        "VALUES(?,?,?,?,'manual')",
+        (deck["id"], row["front_html"], row["back_html"], row["tags"]))
+    position = db.execute(
+        "SELECT COALESCE(MAX(position),0)+1 FROM flashcards WHERE deck_id=?",
+        (deck["id"],)).fetchone()[0]
+    db.execute(
+        "INSERT INTO flashcards(note_id,deck_id,template,front_html,back_html,"
+        "content_hash,uid,position) VALUES(?,?,'basic',?,?,?,?,?)",
+        (note.lastrowid, deck["id"], row["front_html"], row["back_html"], digest,
+         secrets.token_hex(12), position))
+    db.commit()
+    flash(f"已复制到「{deck['name']}」，可自由编辑。")
+    return _flashcard_redirect(source="personal")
+
+
+def _admin_flashcard_redirect(deck_id=None):
+    args = {"deck": deck_id} if deck_id else {}
+    return redirect(url_for("admin_flashcards", **args))
+
+
+@_routes.route("/admin/flashcards")
+@role_required("admin")
+def admin_flashcards():
+    """系统卡片：管理员维护卡组、批量导入、发布与下架。"""
+    db = get_db()
+    decks = db.execute(
+        "SELECT d.*, co.name AS course_name, "
+        " (SELECT COUNT(*) FROM flashcards c WHERE c.deck_id=d.id) AS card_count "
+        "FROM flashcard_decks d LEFT JOIN courses co ON co.id=d.course_id "
+        "WHERE d.scope='system' ORDER BY d.status, d.subject, d.name").fetchall()
+    deck_id = _flashcard_int_arg("deck")
+    cards = []
+    if deck_id:
+        cards = db.execute(
+            "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags "
+            "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
+            "WHERE c.deck_id=? ORDER BY c.position, c.id", (deck_id,)).fetchall()
+    return render_template("admin_flashcards.html", decks=decks, courses=_course_options(db),
+                           stage_choices=flashcard_utils.STAGES, selected_deck_id=deck_id,
+                           cards=cards, sample_tsv=flashcard_utils.SAMPLE_TSV)
+
+
+@_routes.route("/admin/flashcards/decks", methods=["POST"])
+@role_required("admin")
+def admin_flashcards_deck_create():
+    """创建系统卡组，初始为草稿，导入内容后手动发布。"""
+    name = _flashcard_form("name", flashcard_utils.MAX_DECK_NAME_CHARS)
+    if not name:
+        flash("卡组名称不能为空。")
+        return _admin_flashcard_redirect()
+    stage = _flashcard_form("stage", 20)
+    subject = _flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS)
+    course_raw = request.form.get("course_id", "").strip()
+    course_id = int(course_raw) if course_raw.isdigit() else None
+    if course_id and not get_db().execute("SELECT 1 FROM courses WHERE id=?",
+                                          (course_id,)).fetchone():
+        course_id = None
+    db = get_db()
+    existing = db.execute(
+        "SELECT 1 FROM flashcard_decks WHERE scope='system' AND name=?", (name,)).fetchone()
+    if existing:
+        flash("已有同名系统卡组。")
+        return _admin_flashcard_redirect()
+    cur = db.execute(
+        "INSERT INTO flashcard_decks(scope,owner_id,name,description,subject,stage,course_id,status) "
+        "VALUES('system',NULL,?,?,?,?,?,'draft')",
+        (name, _flashcard_form("description", 200), subject, stage, course_id))
+    db.commit()
+    flash(f"已创建系统卡组「{name}」，导入卡片后发布。")
+    return _admin_flashcard_redirect(cur.lastrowid)
+
+
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/import", methods=["POST"])
+@role_required("admin")
+def admin_flashcards_deck_import(deck_id):
+    """向系统卡组导入 TSV；同卡组内按内容哈希去重。"""
+    db = get_db()
+    deck = db.execute(
+        "SELECT * FROM flashcard_decks WHERE id=? AND scope='system'", (deck_id,)).fetchone()
+    if not deck:
+        flash("系统卡组不存在。")
+        return _admin_flashcard_redirect()
+    upload = request.files.get("file")
+    if upload and upload.filename:
+        try:
+            text = upload.read().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            flash("文件不是 UTF-8 编码，请另存为 UTF-8 后再导入。")
+            return _admin_flashcard_redirect(deck_id)
+    else:
+        text = request.form.get("content") or ""
+    cards, errors = flashcard_utils.parse_tsv(text)
+    if not cards:
+        for message in errors[:5] or ["没有可导入的卡片。"]:
+            flash(message)
+        return _admin_flashcard_redirect(deck_id)
+    added, skipped = _store_import_cards(db, deck_id, cards, source="system")
+    db.execute("UPDATE flashcard_decks SET updated_at=CURRENT_TIMESTAMP WHERE id=?", (deck_id,))
+    db.commit()
+    message = f"已向「{deck['name']}」导入 {added} 张卡片"
+    if skipped:
+        message += f"，跳过 {skipped} 张重复卡片"
+    if errors:
+        message += f"，跳过 {len(errors)} 处格式问题"
+    flash(message)
+    quality = _flashcard_lint_messages(cards)
+    if quality:
+        flash("质量提示：" + "；".join(quality))
+    return _admin_flashcard_redirect(deck_id)
+
+
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/publish", methods=["POST"])
+@role_required("admin")
+def admin_flashcards_deck_publish(deck_id):
+    """发布系统卡组：至少一张卡，版本号 +1，已订阅学生的进度不受影响。"""
+    db = get_db()
+    count = db.execute("SELECT COUNT(*) FROM flashcards WHERE deck_id=?",
+                       (deck_id,)).fetchone()[0]
+    if not count:
+        flash("空卡组不能发布，请先导入卡片。")
+        return _admin_flashcard_redirect(deck_id)
+    db.execute("UPDATE flashcard_decks SET status='published', version=version+1, "
+               "updated_at=CURRENT_TIMESTAMP WHERE id=? AND scope='system'", (deck_id,))
+    db.commit()
+    flash("系统卡组已发布，所有学生可见。")
+    return _admin_flashcard_redirect(deck_id)
+
+
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/archive", methods=["POST"])
+@role_required("admin")
+def admin_flashcards_deck_archive(deck_id):
+    """下架系统卡组：保留内容与学生进度，只是不再出现在学生端。"""
+    db = get_db()
+    db.execute("UPDATE flashcard_decks SET status='archived', updated_at=CURRENT_TIMESTAMP "
+               "WHERE id=? AND scope='system'", (deck_id,))
+    db.commit()
+    flash("系统卡组已下架。")
+    return _admin_flashcard_redirect(deck_id)
 
 
 @_routes.route("/student")

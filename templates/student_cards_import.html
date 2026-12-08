@@ -1,45 +1,72 @@
 {% extends "base.html" %}
-{% block title %}导入我的卡片{% endblock %}
+{% block title %}批量导入卡片{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
-<h1>导入我的卡片</h1>
-<p class="muted">支持一次导入多张知识点考查式卡片，导入后即可在「我的卡片」翻面复习。</p>
+<h1>批量导入卡片</h1>
+<p class="muted">把 Excel / Anki 导出的 TSV 粘贴或上传，导入到你自己的卡组。同一卡组内相同内容会自动去重，不会产生重复卡片。</p>
 
-<section class="card">
-  <h2>默认 TSV 格式</h2>
-  <p>一行一张卡片，用 <b>Tab 制表符</b>分成三列：<b>正面</b>（问题）、<b>背面</b>（答案与解析）、<b>标签</b>。可直接从 Excel 复制、Anki 导出或手写后粘贴。</p>
-  <ul class="fc-rules">
-    <li>首行可以是表头「正面 / 背面 / 标签」，导入时会自动跳过。</li>
-    <li>一个单元格内需要换行时写 <code>&lt;br&gt;</code>，不要用真实换行（真实换行会拆成两张卡）。</li>
-    <li>支持轻量 HTML：<code>&lt;b&gt; &lt;i&gt; &lt;u&gt; &lt;sub&gt; &lt;sup&gt; &lt;br&gt; &lt;ul&gt; &lt;li&gt;</code> 等；其它标签与全部属性会被移除。</li>
-    <li>公式用 <code>$...$</code>（行内）或 <code>$$...$$</code>（独立成行），例如 <code>$n(\mathrm{Al}^{3+})=n(\mathrm{Zn}^{2+})$</code>。</li>
-    <li>标签用空格分隔，可留空；单次最多导入 500 张。</li>
-    <li>文件需为 UTF-8 编码；上传的文件优先于下方粘贴框。</li>
-  </ul>
-  <pre class="fc-tsv">{{ template_text }}</pre>
-  <p><a class="btn-link" href="{{ url_for('student_cards_template') }}">下载 TSV 模板（含表头与示例）</a></p>
-</section>
-
-<form class="card fc-import-form" method="post" enctype="multipart/form-data">
+<form method="post" enctype="multipart/form-data" class="card fc-form">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-  <h2>导入内容</h2>
-  <label class="fc-field">学科（可选，用于分类筛选）
-    <input name="subject" maxlength="40" list="fc-subject-options" placeholder="例如：分析化学">
-  </label>
-  <datalist id="fc-subject-options">
-    <option value="语文"><option value="数学"><option value="英语"><option value="物理">
-    <option value="化学"><option value="生物"><option value="政治"><option value="历史"><option value="地理">
-    <option value="分析化学"><option value="无机化学"><option value="有机化学">
-  </datalist>
-  <label class="fc-field">上传 TSV / TXT 文件
-    <input type="file" name="file" accept=".tsv,.txt,.csv,text/tab-separated-values,text/plain">
-  </label>
-  <label class="fc-field">或直接粘贴
-    <textarea name="content" rows="12" placeholder="正面&#9;背面&#9;标签"></textarea>
-  </label>
-  <div class="fc-import-actions">
+
+  <fieldset>
+    <legend>目标卡组</legend>
+    {% if decks %}
+    <label>选择已有卡组
+      <select name="deck_id">
+        <option value="">— 新建卡组 —</option>
+        {% for d in decks %}
+        <option value="{{ d.id }}"{% if selected_deck_id == d.id %} selected{% endif %}>
+          {{ d.name }}{% if d.subject %}（{{ d.subject }}）{% endif %} · {{ d.card_count }} 张
+        </option>
+        {% endfor %}
+      </select>
+    </label>
+    {% else %}
+    <input type="hidden" name="deck_id" value="">
+    <p class="muted small">你还没有个人卡组，下面填写名称即可新建。</p>
+    {% endif %}
+    <div class="fc-form-grid">
+      <label>新卡组名称
+        <input type="text" name="new_deck_name" maxlength="40" placeholder="例如：高一物理错题">
+      </label>
+      <label>学科
+        <input type="text" name="subject" maxlength="40" placeholder="例如：物理">
+      </label>
+      <label>学段
+        <select name="stage">
+          <option value="">未指定</option>
+          {% for s in ['小学','初中','高中','大学','通用'] %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <p class="muted small">选择已有卡组时，学科/学段以原卡组为准；不选卡组则按上面的名称新建。</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>导入内容</legend>
+    <label>上传 TSV 文件（UTF-8）
+      <input type="file" name="file" accept=".tsv,.txt,text/tab-separated-values,text/plain">
+    </label>
+    <label>或直接粘贴
+      <textarea name="content" rows="12" class="fc-textarea" placeholder="{{ template_text }}"></textarea>
+    </label>
+  </fieldset>
+
+  <div class="fc-form-actions">
     <button type="submit">开始导入</button>
     <a class="btn-link" href="{{ url_for('student_cards') }}">返回我的卡片</a>
+    <a class="btn-link" href="{{ url_for('student_cards_template') }}">下载完整模板</a>
   </div>
 </form>
+
+<section class="card fc-format">
+  <h2>导入格式说明</h2>
+  <ul class="fc-rules">
+    <li>一行一张卡片，用 <b>Tab 制表符</b>分成三列：<b>正面</b>、<b>背面</b>、<b>标签</b>；首行表头可省略。</li>
+    <li>卡片内需要换行时写 <code>&lt;br&gt;</code>；支持轻量 HTML 与 <code>$...$</code> LaTeX 公式。</li>
+    <li>标签用空格分隔，可留空；单次最多导入 500 张。</li>
+    <li>同一卡组内按内容哈希去重；不同卡组可以保留相同题目。</li>
+  </ul>
+  <pre class="fc-tsv">{{ template_text }}</pre>
+</section>
 {% endblock %}

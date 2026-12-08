@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 from html.parser import HTMLParser
@@ -21,6 +22,12 @@ MAX_FRONT_CHARS = 4000
 MAX_BACK_CHARS = 20000
 MAX_TAGS_CHARS = 300
 MAX_SUBJECT_CHARS = 40
+MAX_DECK_NAME_CHARS = 40
+
+# 学段是卡组属性而非物理目录：与学科、课程一样只用于筛选。
+STAGES = ("小学", "初中", "高中", "大学", "通用")
+STAGE_CHOICES = STAGES
+DECK_SCOPES = ("system", "personal")
 
 TSV_HEADER = "正面\t背面\t标签"
 
@@ -114,6 +121,36 @@ def plain_text(value, limit: int = 120) -> str:
     if limit and len(text) > limit:
         return text[:limit] + "…"
     return text
+
+
+def content_hash(front_html, back_html, template="basic") -> str:
+    """卡片内容的稳定指纹，用于同一卡组内导入去重。
+
+    忽略标签与多余空白，只比较最终呈现的文本与模板，避免同一道题
+    因 HTML 写法不同被重复导入。
+    """
+    text = f"{template} {plain_text(front_html, 0)} {plain_text(back_html, 0)}"
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+def lint_card(front_html, back_html) -> list[str]:
+    """发布/创建前的轻量质量门禁，返回可读提示（不阻断保存）。
+
+    依据 SuperMemo 20 Rules 与 Anki 社区实践：一张卡只考一个点、
+    正面保持简短、答案尽量自足，避免把整段讲义塞进一张卡。
+    """
+    warnings: list[str] = []
+    front = plain_text(front_html, 0)
+    back = plain_text(back_html, 0)
+    if len(front) < 2:
+        warnings.append("正面过短，建议写成一个明确的问题")
+    if len(front) > 160:
+        warnings.append(f"正面 {len(front)} 字，建议拆成多张更小的卡片")
+    if len(back) > 1200:
+        warnings.append(f"背面 {len(back)} 字，建议提炼关键结论，把推导放到解析里")
+    if front.count("？") + front.count("?") > 1:
+        warnings.append("正面包含多个问号，可能一次考了多个知识点")
+    return warnings
 
 
 def parse_tsv(text) -> tuple[list[dict], list[str]]:

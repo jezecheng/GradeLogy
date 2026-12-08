@@ -4,6 +4,7 @@
 app.py 只通过 get_db() 取连接，不再自己持有建表语句；
 后续引入仓储层或切换数据库时，只需改这一个模块。
 """
+import hashlib
 import json
 import logging
 import os
@@ -508,6 +509,85 @@ CREATE INDEX IF NOT EXISTS idx_sfcr_student_time
   ON student_flashcard_reviews(student_id, reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_sfcr_card
   ON student_flashcard_reviews(card_id, reviewed_at);
+-- 卡片卡组：内容与个人调度状态分离后的最外层容器。
+-- scope='system' 为管理员维护的系统卡组；scope='personal' 为学生自建卡组。
+-- 不做「学段→学科→课程」物理嵌套，学段/学科/课程只作为筛选属性；
+-- 系统卡组以 status/version 管理发布生命周期，软下架用 archived。
+CREATE TABLE IF NOT EXISTS flashcard_decks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL DEFAULT 'personal' CHECK(scope IN ('system','personal')),
+  owner_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT '',
+  course_id INTEGER DEFAULT NULL REFERENCES courses(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'published'
+    CHECK(status IN ('draft','published','archived')),
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_fd_personal_name
+  ON flashcard_decks(owner_id, name) WHERE scope='personal';
+CREATE INDEX IF NOT EXISTS idx_fd_scope_status
+  ON flashcard_decks(scope, status, stage, subject);
+CREATE INDEX IF NOT EXISTS idx_fd_course
+  ON flashcard_decks(course_id);
+-- 笔记（Note）：一个知识点；卡片（Card）是它的具体问法。
+-- 现在只有 basic 模板，保留 template 字段以便后续 cloze / 反向卡扩展。
+CREATE TABLE IF NOT EXISTS flashcard_notes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  deck_id INTEGER NOT NULL REFERENCES flashcard_decks(id) ON DELETE CASCADE,
+  front_html TEXT NOT NULL,
+  back_html TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual'
+    CHECK(source IN ('manual','import','system')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_fn_deck ON flashcard_notes(deck_id);
+CREATE TABLE IF NOT EXISTS flashcards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_id INTEGER NOT NULL REFERENCES flashcard_notes(id) ON DELETE CASCADE,
+  deck_id INTEGER NOT NULL REFERENCES flashcard_decks(id) ON DELETE CASCADE,
+  template TEXT NOT NULL DEFAULT 'basic',
+  front_html TEXT NOT NULL,
+  back_html TEXT NOT NULL,
+  content_hash TEXT NOT NULL DEFAULT '',
+  uid TEXT NOT NULL UNIQUE,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_fc_deck ON flashcards(deck_id, position);
+CREATE INDEX IF NOT EXISTS idx_fc_note ON flashcards(note_id);
+CREATE INDEX IF NOT EXISTS idx_fc_hash ON flashcards(deck_id, content_hash);
+-- 每个学生对每张卡的调度状态。系统卡组更新内容时保留这里的个人进度。
+CREATE TABLE IF NOT EXISTS student_flashcard_states(
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES flashcards(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'new'
+    CHECK(state IN ('new','learning','relearning','review')),
+  step INTEGER NOT NULL DEFAULT 0,
+  interval_days REAL NOT NULL DEFAULT 0,
+  ease REAL NOT NULL DEFAULT 2.5,
+  due_at INTEGER DEFAULT NULL,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  last_reviewed_at TEXT DEFAULT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(student_id, card_id));
+CREATE INDEX IF NOT EXISTS idx_sfs_due
+  ON student_flashcard_states(student_id, state, due_at);
+-- 学生加入的系统卡组；课程卡组在打开页面时自动加入。
+CREATE TABLE IF NOT EXISTS student_deck_subscriptions(
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  deck_id INTEGER NOT NULL REFERENCES flashcard_decks(id) ON DELETE CASCADE,
+  added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(student_id, deck_id));
+-- 一次性数据迁移标记，保证旧的 student_flashcards 只搬一次。
+CREATE TABLE IF NOT EXISTS flashcard_migrations(
+  name TEXT PRIMARY KEY,
+  applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 -- 活动收录物理删除后的短时撤销快照，不属于学生的活动错题记录。
 CREATE TABLE IF NOT EXISTS student_wrong_question_undo(
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -966,6 +1046,68 @@ def _migrate_flashcard_schema(con):
                     "WHERE due_at IS NULL AND state='review'", (now + 21 * 86400,))
 
 
+def _flashcard_content_hash(front_html, back_html, template="basic"):
+    """与 utilities.flashcards.content_hash 保持一致的稳定内容指纹。"""
+    text = re.sub(r"<[^>]+>", " ", f"{template} {front_html or ''} {back_html or ''}")
+    import html as _html
+    text = " ".join(_html.unescape(text).split())
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _migrate_flashcards_to_decks(con):
+    """把旧 student_flashcards 搬入卡组/笔记/卡片/状态四表，只执行一次。
+
+    旧表的 id 原样保留到 flashcards.id，使 student_flashcard_reviews.card_id
+    的复习日志与统计不断线；旧表本身保留只读，便于回滚。
+    """
+    applied = con.execute(
+        "SELECT 1 FROM flashcard_migrations WHERE name='legacy_v1'").fetchone()
+    if applied:
+        return
+    legacy = con.execute("SELECT * FROM student_flashcards ORDER BY student_id, id").fetchall()
+    deck_cache = {}
+    for row in legacy:
+        student_id = row["student_id"]
+        subject = (row["subject"] or "").strip()
+        key = (student_id, subject)
+        deck_id = deck_cache.get(key)
+        if not deck_id:
+            name = subject or "我的导入"
+            found = con.execute(
+                "SELECT id FROM flashcard_decks WHERE scope='personal' AND owner_id=? AND name=?",
+                (student_id, name)).fetchone()
+            if found:
+                deck_id = found["id"]
+            else:
+                cur = con.execute(
+                    "INSERT INTO flashcard_decks(scope,owner_id,name,description,subject,stage,status) "
+                    "VALUES('personal',?,?,'',?,'','published')",
+                    (student_id, name, subject))
+                deck_id = cur.lastrowid
+            deck_cache[key] = deck_id
+        if con.execute("SELECT 1 FROM flashcards WHERE id=?", (row["id"],)).fetchone():
+            continue
+        note = con.execute(
+            "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) "
+            "VALUES(?,?,?,?,'import')",
+            (deck_id, row["front_html"], row["back_html"], row["tags"] or ""))
+        con.execute(
+            "INSERT INTO flashcards(id,note_id,deck_id,template,front_html,back_html,"
+            "content_hash,uid,position) VALUES(?,?,?,'basic',?,?,?,?,?)",
+            (row["id"], note.lastrowid, deck_id, row["front_html"], row["back_html"],
+             _flashcard_content_hash(row["front_html"], row["back_html"]),
+             f"legacy-{row['id']}", row["id"]))
+        con.execute(
+            "INSERT INTO student_flashcard_states(student_id,card_id,state,step,interval_days,"
+            "ease,due_at,reps,lapses,suspended,last_reviewed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (student_id, row["id"], row["state"] or "new", row["step"] or 0,
+             row["interval_days"] or 0, row["ease"] or 2.5, row["due_at"],
+             row["reps"] or 0, row["lapses"] or 0, row["suspended"] or 0,
+             row["last_reviewed_at"]))
+    con.execute("INSERT INTO flashcard_migrations(name) VALUES('legacy_v1')")
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -996,6 +1138,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     migrate_student_reviews_schema(con)
     _migrate_student_exam_review_status(con)
     _migrate_flashcard_schema(con)
+    _migrate_flashcards_to_decks(con)
     # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。
     sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
     if "ai_marks" not in sub_cols:

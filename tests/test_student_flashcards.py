@@ -49,6 +49,22 @@ def test_sanitize_html_closes_unclosed_tags():
     assert flashcards.sanitize_html("<b>未闭合") == "<b>未闭合</b>"
 
 
+def _first_personal_card(db, student_id):
+    return db.execute(
+        "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags, "
+        " d.name AS deck_name, d.subject, d.scope, d.owner_id "
+        "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
+        "JOIN flashcard_decks d ON d.id=c.deck_id "
+        "WHERE d.scope='personal' AND d.owner_id=? ORDER BY c.id LIMIT 1",
+        (student_id,)).fetchone()
+
+
+def _state_row(db, student_id, card_id):
+    return db.execute(
+        "SELECT * FROM student_flashcard_states WHERE student_id=? AND card_id=?",
+        (student_id, card_id)).fetchone()
+
+
 def test_card_import_and_review(client_for, teaching_app):
     client = client_for(3)
     response = client.post("/student/cards/import", data={
@@ -59,24 +75,22 @@ def test_card_import_and_review(client_for, teaching_app):
     assert response.status_code == 200
 
     with teaching_app.app_context():
-        row = a.get_db().execute(
-            "SELECT * FROM student_flashcards WHERE student_id=3").fetchone()
+        db = a.get_db()
+        row = _first_personal_card(db, 3)
+        # 内容与调度状态分离：复习前不存在状态行，按 new 处理
+        assert _state_row(db, 3, row["id"]) is None
     assert row["front_html"] == "正面"
     assert row["back_html"] == "<b>背面</b>"
     assert row["subject"] == "分析化学"
+    assert row["deck_name"] == "分析化学"
     assert row["tags"] == "标签一 标签二"
-    assert row["state"] == "new"
-    assert row["step"] == 0
-    assert row["due_at"] is None
 
     response = client.post(f"/student/cards/{row['id']}/review",
                            data={"_csrf": "regression-token", "rating": "good"})
     assert response.status_code == 302
     with teaching_app.app_context():
         db = a.get_db()
-        updated = db.execute(
-            "SELECT state, step, interval_days, ease, due_at, reps, lapses "
-            "FROM student_flashcards WHERE id=?", (row["id"],)).fetchone()
+        updated = _state_row(db, 3, row["id"])
         log = db.execute(
             "SELECT rating, prev_state, next_state, prev_interval_days, next_interval_days "
             "FROM student_flashcard_reviews WHERE card_id=?", (row["id"],)).fetchone()
@@ -99,21 +113,18 @@ def test_card_actions_are_scoped_to_owner(client_for, teaching_app):
         "content": "问题\t答案\n",
     })
     with teaching_app.app_context():
-        card_id = a.get_db().execute(
-            "SELECT id FROM student_flashcards WHERE student_id=3").fetchone()["id"]
+        db = a.get_db()
+        card_id = _first_personal_card(db, 3)["id"]
 
     other = client_for(4)
     other.post(f"/student/cards/{card_id}/delete", data={"_csrf": "regression-token"})
     other.post(f"/student/cards/{card_id}/review",
                data={"_csrf": "regression-token", "rating": "again"})
     with teaching_app.app_context():
-        row = a.get_db().execute(
-            "SELECT state, reps, due_at FROM student_flashcards WHERE id=?",
-            (card_id,)).fetchone()
-    assert row is not None
-    assert row["state"] == "new"
-    assert row["reps"] == 0
-    assert row["due_at"] is None
+        db = a.get_db()
+        assert db.execute("SELECT 1 FROM flashcards WHERE id=?", (card_id,)).fetchone()
+        assert _state_row(db, 4, card_id) is None
+        assert db.execute("SELECT 1 FROM student_flashcard_reviews WHERE card_id=?", (card_id,)).fetchone() is None
 
 
 def test_card_template_download(client_for):
@@ -160,8 +171,7 @@ def test_sample_tsv_can_be_edited_and_imported(client_for, teaching_app):
     assert response.status_code == 200
 
     with teaching_app.app_context():
-        row = a.get_db().execute(
-            "SELECT * FROM student_flashcards WHERE student_id=3").fetchone()
+        row = _first_personal_card(a.get_db(), 3)
     assert "配位滴定" in row["front_html"]
     assert "<b>" in row["back_html"]
     assert row["subject"] == "分析化学"
@@ -307,16 +317,13 @@ def test_suspend_and_resume_card(client_for, teaching_app):
     client = client_for(3)
     _import_one(client)
     with teaching_app.app_context():
-        card_id = a.get_db().execute(
-            "SELECT id FROM student_flashcards WHERE student_id=3").fetchone()["id"]
+        card_id = _first_personal_card(a.get_db(), 3)["id"]
 
     response = client.post(f"/student/cards/{card_id}/suspend",
                            data={"_csrf": "regression-token", "action": "suspend"})
     assert response.status_code == 302
     with teaching_app.app_context():
-        assert a.get_db().execute(
-            "SELECT suspended FROM student_flashcards WHERE id=?",
-            (card_id,)).fetchone()["suspended"] == 1
+        assert _state_row(a.get_db(), 3, card_id)["suspended"] == 1
 
     # 暂停的卡不进入今日队列
     html = client.get("/student/cards").data.decode("utf-8")
@@ -326,9 +333,7 @@ def test_suspend_and_resume_card(client_for, teaching_app):
     client.post(f"/student/cards/{card_id}/suspend",
                 data={"_csrf": "regression-token", "action": "resume"})
     with teaching_app.app_context():
-        assert a.get_db().execute(
-            "SELECT suspended FROM student_flashcards WHERE id=?",
-            (card_id,)).fetchone()["suspended"] == 0
+        assert _state_row(a.get_db(), 3, card_id)["suspended"] == 0
 
 
 def test_page_shows_queue_stats_and_rating_buttons(client_for):
@@ -343,3 +348,160 @@ def test_page_shows_queue_stats_and_rating_buttons(client_for):
         assert f'name="rating" value="{rating}"' in html
     assert "data-preview-good" in html
     assert "滴定" in html
+
+
+def test_manual_create_edit_and_keep_progress(client_for, teaching_app):
+    client = client_for(3)
+    response = client.post("/student/cards/new", data={
+        "_csrf": "regression-token",
+        "new_deck_name": "物理错题",
+        "subject": "物理",
+        "stage": "高中",
+        "front": "牛顿第二定律的表达式？",
+        "back": "$F=ma$",
+        "tags": "力学 公式",
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with teaching_app.app_context():
+        db = a.get_db()
+        card = _first_personal_card(db, 3)
+        assert card["deck_name"] == "物理错题"
+        assert card["subject"] == "物理"
+        assert card["tags"] == "力学 公式"
+    assert "牛顿第二定律" in client.get(
+        f"/student/cards/{card['id']}/edit").data.decode("utf-8")
+
+    # 先复习一次，再改内容，调度状态不应被重置
+    client.post(f"/student/cards/{card['id']}/review",
+                data={"_csrf": "regression-token", "rating": "good"})
+    client.post(f"/student/cards/{card['id']}/edit", data={
+        "_csrf": "regression-token",
+        "front": "牛顿第二定律写成什么？",
+        "back": "$F=ma$，方向与合外力相同",
+        "tags": "力学 公式 已修订",
+    })
+    with teaching_app.app_context():
+        db = a.get_db()
+        card = _first_personal_card(db, 3)
+        state = _state_row(db, 3, card["id"])
+    assert "牛顿第二定律写成什么" in card["front_html"]
+    assert "方向与合外力相同" in card["back_html"]
+    assert card["tags"] == "力学 公式 已修订"
+    assert state["reps"] == 1
+    assert state["state"] == "learning"
+
+
+def test_import_deduplicates_within_a_deck(client_for, teaching_app):
+    client = client_for(3)
+    content = "同一个问题\t同一个答案\t标签\n"
+    response = client.post("/student/cards/import", data={
+        "_csrf": "regression-token", "new_deck_name": "去重测试", "content": content,
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    client.post("/student/cards/import", data={
+        "_csrf": "regression-token", "deck_id": "", "new_deck_name": "去重测试",
+        "content": content,
+    })
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck = db.execute(
+            "SELECT id FROM flashcard_decks WHERE scope='personal' AND owner_id=3 "
+            "AND name='去重测试'").fetchone()
+        count = db.execute("SELECT COUNT(*) FROM flashcards WHERE deck_id=?",
+                           (deck["id"],)).fetchone()[0]
+    assert count == 1
+
+
+def test_system_deck_publish_join_and_protection(client_for, teaching_app):
+    admin = client_for(1)
+    with teaching_app.app_context():
+        a.get_db().execute("UPDATE users SET must_change_password=0 WHERE id=1")
+        a.get_db().commit()
+    admin.post("/admin/flashcards/decks", data={
+        "_csrf": "regression-token", "name": "力学系统卡组",
+        "stage": "高中", "subject": "物理",
+    })
+    with teaching_app.app_context():
+        deck_id = a.get_db().execute(
+            "SELECT id FROM flashcard_decks WHERE scope='system' AND name='力学系统卡组'"
+        ).fetchone()["id"]
+    admin.post(f"/admin/flashcards/decks/{deck_id}/import", data={
+        "_csrf": "regression-token", "content": "系统问题\t系统答案\t力学\n",
+    })
+
+    student = client_for(3)
+    # 草稿状态对学生不可见
+    assert "力学系统卡组" not in student.get("/student/cards").data.decode("utf-8")
+    admin.post(f"/admin/flashcards/decks/{deck_id}/publish",
+               data={"_csrf": "regression-token"})
+    html = student.get("/student/cards?source=system").data.decode("utf-8")
+    assert "力学系统卡组" in html
+    assert "加入卡组" in html
+    assert "系统问题" not in html
+
+    student.post(f"/student/cards/decks/{deck_id}/join",
+                 data={"_csrf": "regression-token", "action": "join"})
+    html = student.get(f"/student/cards?deck={deck_id}").data.decode("utf-8")
+    assert "系统问题" in html
+    with teaching_app.app_context():
+        card_id = a.get_db().execute(
+            "SELECT id FROM flashcards WHERE deck_id=?", (deck_id,)).fetchone()["id"]
+    student.post(f"/student/cards/{card_id}/review",
+                 data={"_csrf": "regression-token", "rating": "good"})
+    student.post(f"/student/cards/{card_id}/delete",
+                 data={"_csrf": "regression-token"})
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT 1 FROM flashcards WHERE id=?", (card_id,)).fetchone()
+        assert _state_row(db, 3, card_id)["reps"] == 1
+
+
+def test_course_deck_is_auto_subscribed(client_for, teaching_app):
+    admin = client_for(1)
+    with teaching_app.app_context():
+        a.get_db().execute("UPDATE users SET must_change_password=0 WHERE id=1")
+        a.get_db().commit()
+    admin.post("/admin/flashcards/decks", data={
+        "_csrf": "regression-token", "name": "课程绑定卡组",
+        "subject": "物理", "course_id": "10",
+    })
+    with teaching_app.app_context():
+        deck_id = a.get_db().execute(
+            "SELECT id FROM flashcard_decks WHERE name='课程绑定卡组'").fetchone()["id"]
+    admin.post(f"/admin/flashcards/decks/{deck_id}/import", data={
+        "_csrf": "regression-token", "content": "课程问题\t课程答案\n",
+    })
+    admin.post(f"/admin/flashcards/decks/{deck_id}/publish",
+               data={"_csrf": "regression-token"})
+
+    enrolled = client_for(3).get("/student/cards").data.decode("utf-8")
+    assert "课程问题" in enrolled
+    not_enrolled = client_for(5).get("/student/cards").data.decode("utf-8")
+    assert "课程问题" not in not_enrolled
+    assert "加入卡组" in not_enrolled
+
+
+def test_legacy_flashcards_migrate_once(teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("DELETE FROM flashcard_migrations WHERE name='legacy_v1'")
+        db.execute(
+            "INSERT INTO student_flashcards(id,student_id,subject,front_html,back_html,tags,"
+            "state,step,interval_days,ease,due_at,reps,lapses,suspended) "
+            "VALUES(9901,3,'旧学科','旧正面','旧背面','旧标签','review',0,7.0,2.5,0,3,1,0)")
+        db.commit()
+        a.database._migrate_flashcards_to_decks(db)
+        db.commit()
+        card = db.execute("SELECT * FROM flashcards WHERE id=9901").fetchone()
+        state = _state_row(db, 3, 9901)
+        deck = db.execute("SELECT * FROM flashcard_decks WHERE id=?",
+                          (card["deck_id"],)).fetchone()
+        a.database._migrate_flashcards_to_decks(db)
+        db.commit()
+        count = db.execute("SELECT COUNT(*) FROM flashcards WHERE id=9901").fetchone()[0]
+    assert card["front_html"] == "旧正面"
+    assert deck["scope"] == "personal"
+    assert deck["name"] == "旧学科"
+    assert state["state"] == "review"
+    assert state["reps"] == 3
+    assert count == 1

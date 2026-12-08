@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑卡片' if card else '新建卡片' }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
+{% block content %}
+{% set front_value = form.get('front', '') if form else (card.front_html if card else '') %}
+{% set back_value = form.get('back', '') if form else (card.back_html if card else '') %}
+{% set tags_value = form.get('tags', '') if form else (card.tags if card else '') %}
+<h1>{{ '编辑卡片' if card else '新建卡片' }}</h1>
+<p class="muted">一张卡只考一个知识点：正面写明确的问题，背面写自足的答案。支持轻量 HTML 与 <code>$...$</code> LaTeX。</p>
+
+<form method="post" class="card fc-form"
+      action="{{ url_for('student_cards_edit', card_id=card.id) if card else url_for('student_cards_new') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+  <fieldset>
+    <legend>所属卡组</legend>
+    {% if card %}
+    <p><b>{{ card.deck_name }}</b> <span class="muted small">（编辑内容不会重置学习进度）</span></p>
+    {% elif decks %}
+    <label>选择已有卡组
+      <select name="deck_id">
+        <option value="">— 新建卡组 —</option>
+        {% for d in decks %}
+        <option value="{{ d.id }}"{% if selected_deck_id == d.id %} selected{% endif %}>
+          {{ d.name }}{% if d.subject %}（{{ d.subject }}）{% endif %} · {{ d.card_count }} 张
+        </option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="fc-form-grid">
+      <label>新卡组名称
+        <input type="text" name="new_deck_name" maxlength="40" placeholder="例如：分析化学错题">
+      </label>
+      <label>学科
+        <input type="text" name="subject" maxlength="40" placeholder="例如：化学">
+      </label>
+      <label>学段
+        <select name="stage">
+          <option value="">未指定</option>
+          {% for s in stage_choices %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% else %}
+    <input type="hidden" name="deck_id" value="">
+    <div class="fc-form-grid">
+      <label>新卡组名称
+        <input type="text" name="new_deck_name" maxlength="40" value="我的导入">
+      </label>
+      <label>学科
+        <input type="text" name="subject" maxlength="40" placeholder="例如：化学">
+      </label>
+      <label>学段
+        <select name="stage">
+          <option value="">未指定</option>
+          {% for s in stage_choices %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    {% endif %}
+  </fieldset>
+
+  <fieldset>
+    <legend>卡片内容</legend>
+    <label>正面（问题）
+      <textarea name="front" rows="4" class="fc-textarea" required>{{ front_value }}</textarea>
+    </label>
+    <label>背面（答案与解析）
+      <textarea name="back" rows="10" class="fc-textarea" required>{{ back_value }}</textarea>
+    </label>
+    <label>标签
+      <input type="text" name="tags" maxlength="300" value="{{ tags_value }}" placeholder="用空格分隔，例如：配位滴定 错题复盘">
+    </label>
+  </fieldset>
+
+  <div class="fc-form-actions">
+    <button type="submit">{{ '保存修改' if card else '创建卡片' }}</button>
+    <a class="btn-link" href="{{ url_for('student_cards', deck=card.deck_id if card else (selected_deck_id or None), source='personal') }}">取消</a>
+  </div>
+</form>
+
+<section class="card fc-format">
+  <h2>写卡建议</h2>
+  <ul class="fc-rules">
+    <li><b>最小信息原则</b>：一张卡只问一件事，正面尽量控制在一句话内。</li>
+    <li>把结论放在背面开头，推导过程随后；避免把整段讲义塞进一张卡。</li>
+    <li>需要多个问法时，拆成多张卡，而不是在一张卡里连续追问。</li>
+    <li>公式用 <code>$...$</code>；换行用 <code>&lt;br&gt;</code>，列表可用 <code>&lt;ul&gt;&lt;li&gt;</code>。</li>
+  </ul>
+</section>
+{% endblock %}

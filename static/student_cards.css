@@ -137,3 +137,65 @@
   .fc-label { padding: 10px 24px 0; }
   .fc-body { padding: 8px 24px 20px; }
 }
+
+/* ---------- 卡组：两个一级入口 + 扁平卡组筛选 ---------- */
+.fc-import-link.is-secondary { background: #eef3ff; color: #1456f0; }
+.fc-import-link.is-secondary:hover { background: #e0eaff; }
+.fc-entry { display: flex; gap: 6px; margin: 0 0 16px; padding: 4px;
+  background: #eef2f9; border-radius: 10px; width: fit-content; max-width: 100%; overflow-x: auto; }
+.fc-entry-tab { padding: 7px 18px; border-radius: 7px; color: #4a566b; font-size: 14px;
+  text-decoration: none; white-space: nowrap; }
+.fc-entry-tab:hover { color: #1456f0; }
+.fc-entry-tab.is-active { background: #fff; color: #1456f0; font-weight: 600;
+  box-shadow: 0 2px 6px rgba(18, 42, 96, .1); }
+.fc-filter { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; padding: 14px 18px; }
+.fc-filter label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: #5a6473; }
+.fc-filter select { min-width: 130px; padding: 6px 8px; border: 1px solid #d7e1f5; border-radius: 6px;
+  background: #fff; font-size: 14px; color: #1b2438; }
+.fc-filter-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.fc-section-head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; justify-content: space-between;
+  margin-bottom: 10px; }
+.fc-section-head h2 { margin: 0; }
+.fc-decks { margin-bottom: 18px; }
+.fc-deck-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.fc-deck { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px;
+  border: 1px solid #e2e9f7; border-radius: 12px; background: #fff; }
+.fc-deck.is-current { border-color: #1456f0; box-shadow: 0 0 0 2px rgba(20, 86, 240, .12); }
+.fc-deck-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fc-deck h3 { margin: 2px 0; font-size: 16px; }
+.fc-deck h3 a { color: #1b2438; text-decoration: none; }
+.fc-deck h3 a:hover { color: #1456f0; }
+.fc-deck-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; color: #6b778c; font-size: 12px; }
+.fc-deck-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 6px; }
+.fc-joined { color: #1a7f45; font-size: 13px; }
+.fc-join-btn { padding: 5px 14px; border-radius: 6px; border: 1px solid #1456f0;
+  background: #1456f0; color: #fff; font-size: 13px; cursor: pointer; }
+.fc-join-btn:hover { background: #0e45c8; }
+.fc-deck-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
+  letter-spacing: .02em; }
+.fc-deck-badge.is-system { background: #eaf1ff; color: #1456f0; }
+.fc-deck-badge.is-personal { background: #e8f7ee; color: #1a7f45; }
+.fc-deck-status { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; }
+.fc-deck-status.is-published { background: #e8f7ee; color: #1a7f45; }
+.fc-deck-status.is-draft { background: #fff4e5; color: #a86400; }
+.fc-deck-status.is-archived { background: #eef0f3; color: #7b8494; }
+
+/* ---------- 创建/导入表单 ---------- */
+.fc-form fieldset { border: 1px solid #e6ecf7; border-radius: 10px; padding: 12px 16px 16px; margin: 0 0 16px; }
+.fc-form legend { padding: 0 6px; font-size: 14px; font-weight: 600; color: #3d4b63; }
+.fc-form label { display: block; margin: 10px 0; font-size: 14px; color: #3d4b63; }
+.fc-form input[type="text"], .fc-form select, .fc-form textarea {
+  display: block; width: 100%; margin-top: 6px; box-sizing: border-box; padding: 8px 10px;
+  border: 1px solid #d7e1f5; border-radius: 6px; background: #fff; font-size: 14px; color: #1b2438;
+  font-family: inherit; }
+.fc-form textarea { line-height: 1.7; resize: vertical; }
+.fc-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; }
+.fc-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 6px; }
+.fc-textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.fc-table tr.is-current td { background: #f5f8ff; }
+
+@media (max-width: 700px) {
+  .fc-filter-actions { margin-left: 0; }
+  .fc-entry { width: 100%; }
+  .fc-import-link { margin-left: 0; }
+}

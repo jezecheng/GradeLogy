@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}系统卡片{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
+{% block content %}
+<h1>系统卡片</h1>
+<p class="muted">系统卡组默认面向全体学生；绑定课程后，选课学生会自动加入。内容按稳定 uid 增量维护，学生个人的复习进度不会因内容更新而丢失。</p>
+
+<section class="card fc-form">
+  <h2>新建系统卡组</h2>
+  <form method="post" action="{{ url_for('admin_flashcards_deck_create') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="fc-form-grid">
+      <label>卡组名称
+        <input type="text" name="name" maxlength="40" required placeholder="例如：高一物理 · 力学基础">
+      </label>
+      <label>学段
+        <select name="stage">
+          <option value="">未指定</option>
+          {% for s in stage_choices %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>学科
+        <input type="text" name="subject" maxlength="40" placeholder="例如：物理">
+      </label>
+      <label>绑定课程（可选）
+        <select name="course_id">
+          <option value="">不绑定课程</option>
+          {% for c in courses %}<option value="{{ c.id }}">{{ c.name }}{% if c.subject %}（{{ c.subject }}）{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <label>说明
+        <input type="text" name="description" maxlength="200" placeholder="卡组范围、适用讲次等">
+      </label>
+    </div>
+    <div class="fc-form-actions"><button type="submit">创建草稿卡组</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>系统卡组（{{ decks|length }}）</h2>
+  {% if decks %}
+  <div class="table-scroll">
+    <table class="fc-table">
+      <thead><tr><th>卡组</th><th>范围</th><th>卡片</th><th>状态</th><th>版本</th><th></th></tr></thead>
+      <tbody>
+      {% for d in decks %}
+        <tr{% if d.id == selected_deck_id %} class="is-current"{% endif %}>
+          <td><a href="{{ url_for('admin_flashcards', deck=d.id) }}">{{ d.name }}</a>{% if d.description %}<span class="muted small"> · {{ d.description }}</span>{% endif %}</td>
+          <td>
+            {% if d.stage %}<span class="fc-tag">{{ d.stage }}</span>{% endif %}
+            {% if d.subject %}<span class="fc-tag">{{ d.subject }}</span>{% endif %}
+            {% if d.course_name %}<span class="fc-tag">{{ d.course_name }}</span>{% elif not d.course_id %}<span class="fc-tag">全体学生</span>{% endif %}
+          </td>
+          <td>{{ d.card_count }}</td>
+          <td><span class="fc-deck-status {{ 'is-published' if d.status == 'published' else ('is-draft' if d.status == 'draft' else 'is-archived') }}">{{ {'draft':'草稿','published':'已发布','archived':'已下架'}.get(d.status, d.status) }}</span></td>
+          <td>v{{ d.version }}</td>
+          <td class="fc-actions">
+            {% if d.status != 'published' %}
+            <form method="post" action="{{ url_for('admin_flashcards_deck_publish', deck_id=d.id) }}">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <button type="submit" class="btn-link">发布</button>
+            </form>
+            {% endif %}
+            {% if d.status != 'archived' %}
+            <form method="post" action="{{ url_for('admin_flashcards_deck_archive', deck_id=d.id) }}"
+                  onsubmit="return confirm('下架后学生端不再显示，但保留内容与进度。继续？');">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <button type="submit" class="btn-link danger">下架</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有系统卡组，先在上方创建一个草稿。</p>
+  {% endif %}
+</section>
+
+{% if selected_deck_id %}
+<section class="card fc-form">
+  <div class="fc-section-head">
+    <h2>导入卡片</h2>
+    <span class="muted small">TSV：正面 / 背面 / 标签；同卡组内自动去重</span>
+  </div>
+  <form method="post" enctype="multipart/form-data"
+        action="{{ url_for('admin_flashcards_deck_import', deck_id=selected_deck_id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>上传 TSV 文件（UTF-8）
+      <input type="file" name="file" accept=".tsv,.txt,text/tab-separated-values,text/plain">
+    </label>
+    <label>或直接粘贴
+      <textarea name="content" rows="10" class="fc-textarea">{{ sample_tsv }}</textarea>
+    </label>
+    <div class="fc-form-actions"><button type="submit">导入到当前卡组</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>当前卡组卡片（{{ cards|length }}）</h2>
+  {% if cards %}
+  <div class="table-scroll">
+    <table class="fc-table">
+      <thead><tr><th>正面</th><th>背面摘要</th><th>标签</th></tr></thead>
+      <tbody>
+      {% for c in cards %}
+      <tr>
+        <td class="fc-cell-front">{{ c.front_html|safe }}</td>
+        <td class="muted small">{{ c.back_html|striptags|truncate(80) }}</td>
+        <td>{% for t in (c.tags or '').split() %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">该卡组还没有卡片，导入后再发布。</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
