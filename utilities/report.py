@@ -314,6 +314,7 @@ def render_markdown(md, *, server_mathml=True):
         s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
         s = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, s)
         s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"==(.+?)==", r'<span class="md-red">\1</span>', s)
         return s
 
     def _restore(s):

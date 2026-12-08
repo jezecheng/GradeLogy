@@ -56,6 +56,17 @@ def _get_dedup_prompt():
         return f"[提示词加载失败: {e}]"
 
 
+def _get_paper_prompt(key):
+    """从 prompts_paper.py 获取智能出题提示词。"""
+    try:
+        from . import prompts_paper
+        return dict(
+            (item[0], item[3]) for item in prompts_paper.catalog_texts()
+        ).get(key, f"[{key} 未找到]")
+    except ImportError as e:
+        return f"[提示词加载失败: {e}]"
+
+
 def _get_relevance_prompt(subject=None):
     """从 kg_relevance.py 获取提示词（包含学科占位符）。"""
     try:
@@ -448,6 +459,23 @@ PROMPT_CATALOG = [
         "category": "考试",
         "has_subject_variant": True,
         "builder": lambda subject=None: _get_exam_prompt_with_subject("BATCH_ANALYSIS_PROMPT_AUTO_ANSWER", subject),
+    },
+    # 智能出题（当前仅英语）
+    {
+        "key": "paper_blueprint_prompt",
+        "name": "英语智能出题·命题蓝图提示词",
+        "description": "拆解教师勾选的参考试卷，输出题型结构、考查范围、词汇范围与命题风格蓝图",
+        "category": "出题",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_paper_prompt("paper_blueprint_prompt"),
+    },
+    {
+        "key": "paper_generate_prompt",
+        "name": "英语智能出题·试卷生成提示词",
+        "description": "依据命题蓝图与互联网文章线索生成完整 Markdown 英语试卷，逐题红色标注答案、思路、题眼与易错陷阱",
+        "category": "出题",
+        "has_subject_variant": False,
+        "builder": lambda subject=None: _get_paper_prompt("paper_generate_prompt"),
     },
 ]
 

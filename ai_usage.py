@@ -35,6 +35,7 @@ AI_OPERATION_LABEL = {
     "exam_grading": "考试答卷批改",
     "bank_deconstruct": "系统题库试卷解构",
     "bank_generate": "系统题库资料生成",
+    "paper_generate": "英语智能出题",
     "question_tagging": "知识点标注",
     "tag_horizontal": "横向知识点分析",
     "tag_vertical": "纵向知识点分析",

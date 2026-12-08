@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}智能出题{% endblock %}
+{% block body_class %}paper-generator-page{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='paper_generator.css') }}">{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>智能出题</h1>
+    <p class="muted">选择要学习和借鉴的试卷，AI 先拆解题型结构、考查范围、词汇范围与命题风格，再原创一份带答案解析的英语试卷。</p>
+  </div>
+  <span class="pg-badge">当前仅支持英语</span>
+</div>
+
+{% with messages = get_flashed_messages() %}
+  {% if messages %}
+  <div class="pg-flash" role="alert">
+    {% for message in messages %}<p>{{ message }}</p>{% endfor %}
+  </div>
+  {% endif %}
+{% endwith %}
+
+{% if op_id %}
+<section class="card pg-job" id="pg-job"
+         data-op-id="{{ op_id }}"
+         data-status-url="{{ url_for('paper_generator_status', op_id=op_id) }}">
+  <div class="pg-job-head">
+    <h2>出题任务 #{{ op_id }}</h2>
+    <span class="pg-status" id="pg-status">{{ '已完成' if op and op.status == 'success' else '失败' if op and op.status == 'failed' else '排队中' }}</span>
+  </div>
+  <p class="muted small">任务在后台执行，可关闭页面稍后凭任务编号回来查看。生成内容为 AI 初稿，请教师逐题审校。</p>
+  <pre class="pg-progress" id="pg-progress">{{ op.progress_log if op else '' }}</pre>
+  <p class="pg-error" id="pg-error"{% if not (op and op.status == 'failed') %} hidden{% endif %}>{{ op.error if op else '' }}</p>
+  <div class="pg-result" id="pg-result" hidden>
+    <div class="pg-toolbar">
+      <button type="button" class="pg-button" id="pg-download">下载 Markdown</button>
+      <button type="button" class="pg-button pg-button-secondary" id="pg-copy">复制 Markdown</button>
+      <span class="pg-warn" id="pg-warn" hidden>输出达到长度上限，试卷可能被截断。可调大「英语智能出题·试卷生成」token 上限后重新生成。</span>
+    </div>
+    <article class="markdown-body pg-paper" id="pg-paper"></article>
+  </div>
+</section>
+{% endif %}
+
+<form method="post" action="{{ url_for('paper_generator_generate') }}" class="pg-form" id="pg-form">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+  <section class="card pg-pick">
+    <div class="pg-pick-head">
+      <div>
+        <h2>1. 系统题库试卷</h2>
+        <p class="muted small">仅列出英语试卷；勾选后 AI 会学习其题型、考点与风格，不会复制原题。</p>
+      </div>
+      <div class="pg-select-actions">
+        <button type="button" class="pg-mini" data-pg-target="pg-system-papers" data-pg-action="all">全选</button>
+        <button type="button" class="pg-mini" data-pg-target="pg-system-papers" data-pg-action="invert">反选</button>
+        <button type="button" class="pg-mini" data-pg-target="pg-system-papers" data-pg-action="none">全不选</button>
+      </div>
+    </div>
+    {% if system_papers %}
+    <ul class="pg-check-list" id="pg-system-papers">
+      {% for paper in system_papers %}
+      <li>
+        <label>
+          <input type="checkbox" name="system_paper_ids" value="{{ paper.id }}">
+          <span class="pg-title">{{ paper.title }}</span>
+          <span class="pg-meta">
+            {% if paper.year %}{{ paper.year }}{% endif %}
+            {% if paper.exam_type %} · {{ paper.exam_type }}{% endif %}
+            {% if paper.full_score is not none %} · 满分 {{ '%g'|format(paper.full_score) }}{% endif %}
+          </span>
+        </label>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted small">暂无英语系统题库试卷，可先在系统题库中导入。</p>
+    {% endif %}
+  </section>
+
+  <section class="card pg-pick">
+    <div class="pg-pick-head">
+      <div>
+        <h2>2. 课程考试题库</h2>
+        <p class="muted small">列出已有解析题目的英语课程考试；工作台草稿不在此列。</p>
+      </div>
+      <div class="pg-select-actions">
+        <button type="button" class="pg-mini" data-pg-target="pg-course-exams" data-pg-action="all">全选</button>
+        <button type="button" class="pg-mini" data-pg-target="pg-course-exams" data-pg-action="invert">反选</button>
+        <button type="button" class="pg-mini" data-pg-target="pg-course-exams" data-pg-action="none">全不选</button>
+      </div>
+    </div>
+    {% if course_exams %}
+    <ul class="pg-check-list" id="pg-course-exams">
+      {% for exam in course_exams %}
+      <li>
+        <label>
+          <input type="checkbox" name="exam_ids" value="{{ exam.id }}">
+          <span class="pg-title">{{ exam.title }}</span>
+          <span class="pg-meta">
+            {{ exam.course_name }}
+            {% if exam.exam_date %} · {{ exam.exam_date }}{% endif %}
+            {% if exam.full_score is not none %} · 满分 {{ '%g'|format(exam.full_score) }}{% endif %}
+          </span>
+        </label>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted small">暂无可用的英语课程考试试卷。</p>
+    {% endif %}
+  </section>
+
+  <section class="card pg-settings">
+    <h2>3. 出题设置</h2>
+    <div class="pg-grid">
+      <label class="pg-field">
+        <span>目标年级</span>
+        <select name="grade">
+          {% for grade in grade_options %}
+          <option value="{{ grade }}"{% if grade == '九年级' %} selected{% endif %}>{{ grade }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="pg-field">
+        <span>试卷名称（可选）</span>
+        <input type="text" name="paper_title" maxlength="80" placeholder="留空则由 AI 拟定">
+      </label>
+    </div>
+    <label class="pg-field">
+      <span>补充要求（可选）</span>
+      <textarea name="extra" rows="3" maxlength="2000" placeholder="例如：难度略高于参考试卷；阅读理解 3 篇；书面表达贴近校园生活；不要出现听力数字计算等。"></textarea>
+    </label>
+  </section>
+
+  <div class="pg-submit">
+    <button type="submit" class="pg-button" id="pg-submit">开始出题</button>
+    <span class="muted small">阅读语料会尽力联网检索近 5 年文章；检索不可用时由 AI 基于主题原创改编，出处请教师核对。</span>
+  </div>
+</form>
+
+<script src="{{ url_for('static', filename='paper_generator.js') }}" defer></script>
+{% endblock %}

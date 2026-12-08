@@ -68,6 +68,9 @@ from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
 from utilities import exam_workspace
+from utilities import article_search
+from utilities import paper_generator as paper_generator_utils
+from utilities import prompts_paper
 from utilities import kg_transfer
 from utilities import kg_archive
 from utilities import kg_dedup as kg_dedup_utils
@@ -7406,6 +7409,218 @@ def plan_delete(pid):
     db.execute("DELETE FROM lesson_plans WHERE id=?", (pid,))
     db.commit()
     return redirect(url_for("course_detail", cid=plan["course_id"]))
+
+
+# ---------- 老师：智能出题（当前仅英语） ----------
+_PAPER_GENERATOR_MAX_SELECTION = 20
+
+
+def _paper_generator_exams(db, teacher_id):
+    """列出教师可选作参考的课程考试（非工作台草稿、英语课程、已有解析题目）。"""
+    sql = ("SELECT e.id,e.title,e.exam_date,e.full_score,e.scope_candidates,"
+           "c.name AS course_name FROM exams e JOIN courses c ON c.id=e.course_id "
+           "WHERE COALESCE(c.workspace_owner_id,0)=0 AND c.subject='英语'")
+    values = []
+    if not cfg.TEMPORARY_GLOBAL_TEACHER_ACCESS:
+        sql += (" AND EXISTS(SELECT 1 FROM course_teachers ct "
+                "WHERE ct.course_id=c.id AND ct.teacher_id=?)")
+        values.append(teacher_id)
+    sql += " ORDER BY e.id DESC LIMIT 500"
+    result = []
+    for row in db.execute(sql, tuple(values)).fetchall():
+        try:
+            scope = json.loads(row["scope_candidates"] or "[]")
+        except (TypeError, ValueError):
+            scope = []
+        if isinstance(scope, list) and scope:
+            result.append(row)
+    return result
+
+
+def _paper_generator_selection(db, teacher_id, system_ids, exam_ids):
+    """校验勾选，返回 (有效系统卷 ID, 有效考试 ID)；全是非法选择时返回空。"""
+    valid_system = []
+    if system_ids:
+        marks = ",".join("?" for _ in system_ids)
+        valid_system = [row["id"] for row in db.execute(
+            "SELECT id FROM system_bank_papers WHERE subject='英语' "
+            f"AND id IN ({marks})", tuple(system_ids)).fetchall()]
+    valid_exams = []
+    if exam_ids:
+        allowed = {row["id"] for row in _paper_generator_exams(db, teacher_id)}
+        valid_exams = [eid for eid in exam_ids if eid in allowed]
+    return valid_system, valid_exams
+
+
+@_routes.route("/paper-generator")
+@role_required("teacher")
+def paper_generator_page():
+    from utilities.prompts_paper import GRADE_OPTIONS
+
+    db = get_db()
+    system_papers = db.execute(
+        "SELECT id,title,year,exam_type,full_score FROM system_bank_papers "
+        "WHERE subject='英语' ORDER BY id DESC LIMIT 500").fetchall()
+    course_exams = _paper_generator_exams(db, g.user["id"])
+    op = None
+    op_id = request.args.get("op", type=int)
+    if op_id:
+        row = db.execute(
+            "SELECT id,status,error,progress_log FROM ai_operations "
+            "WHERE id=? AND operation_type='paper_generate' AND teacher_id=?",
+            (op_id, g.user["id"])).fetchone()
+        op = row
+        if not op:
+            op_id = None
+    return render_template("paper_generator.html", system_papers=system_papers,
+                           course_exams=course_exams, op=op, op_id=op_id,
+                           grade_options=GRADE_OPTIONS)
+
+
+@_routes.route("/paper-generator/generate", methods=["POST"])
+@role_required("teacher")
+def paper_generator_generate():
+    from utilities.prompts_paper import GRADE_OPTIONS
+
+    def _ids(field):
+        values = []
+        for raw in request.form.getlist(field):
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0 and value not in values:
+                values.append(value)
+        return values[:_PAPER_GENERATOR_MAX_SELECTION]
+
+    system_ids = _ids("system_paper_ids")
+    exam_ids = _ids("exam_ids")
+    if not system_ids and not exam_ids:
+        flash("请至少勾选一份参考试卷（系统题库或课程考试）。")
+        return redirect(url_for("paper_generator_page"))
+
+    grade = request.form.get("grade", "").strip()
+    if grade not in GRADE_OPTIONS:
+        grade = "九年级"
+    paper_title = request.form.get("paper_title", "").strip()[:80]
+    extra = request.form.get("extra", "").strip()[:2000]
+
+    db = get_db()
+    system_ids, exam_ids = _paper_generator_selection(
+        db, g.user["id"], system_ids, exam_ids)
+    if not system_ids and not exam_ids:
+        flash("所选试卷没有可用的题目资料（需为英语且已完成解析），请重新选择。")
+        return redirect(url_for("paper_generator_page"))
+
+    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
+    if error:
+        flash(error)
+        return redirect(url_for("paper_generator_page"))
+    teacher_id = g.user["id"]
+    blueprint_tokens = _get_max_tokens(teacher_id, "max_tokens_paper_blueprint")
+    generate_tokens = _get_max_tokens(teacher_id, "max_tokens_paper_generate")
+    title_hint = f"本次试卷名称：{paper_title}。" if paper_title else ""
+
+    def runner(database, operation):
+        reference, stats = paper_generator_utils.collect_reference_material(
+            database, system_paper_ids=system_ids, exam_ids=exam_ids,
+            teacher_id=teacher_id)
+        if not reference.strip():
+            _finish_ai_operation(operation, "failed",
+                                 "没有读取到参考试卷题目，请确认所选试卷已完成解析")
+            return
+        _log_ai_progress(
+            operation,
+            f"已读取 {stats['system_papers']} 份系统题库试卷、"
+            f"{stats['course_exams']} 份课程考试，共 {stats['questions']} 道参考题目")
+        _log_ai_progress(operation, "阶段 1/3：学习题型结构、考查范围、词汇范围与命题风格…")
+        blueprint_prompt = prompts_paper.build_blueprint_prompt(
+            reference=reference, extra=f"{title_hint}{extra}", grade=grade)
+        blueprint_reply, _finish, blueprint_error = llm.chat(
+            api_url, api_key, model, blueprint_prompt,
+            max_tokens=blueprint_tokens, usage_hook=operation["usage_hook"],
+            stage="paper_generate.blueprint")
+        if blueprint_error:
+            _finish_ai_operation(operation, "failed", f"命题蓝图分析失败：{blueprint_error}")
+            return
+        blueprint_text = paper_generator_utils.strip_fence(blueprint_reply)
+        blueprint = paper_generator_utils.extract_json(blueprint_text) or {}
+        directions = paper_generator_utils.reading_directions(blueprint)
+        articles = []
+        if directions:
+            _log_ai_progress(operation, "阶段 2/3：检索近 5 年适合中学生的英语阅读语料线索…")
+            try:
+                articles = article_search.search_for_directions(directions)
+            except Exception as exc:  # 检索失败不能阻断出题
+                log.warning("智能出题联网检索失败 operation=%s error=%s", operation["id"], exc)
+            _log_ai_progress(operation, f"阅读语料线索：{len(articles)} 条"
+                                        f"{'（联网检索不可用，将基于主题原创改编）' if not articles else ''}")
+        else:
+            _log_ai_progress(operation, "阶段 2/3：蓝图未给出阅读主题，跳过联网检索")
+        _log_ai_progress(operation, "阶段 3/3：生成试卷与逐题红色批注…")
+        generation_prompt = prompts_paper.build_generation_prompt(
+            blueprint=blueprint_text,
+            articles=paper_generator_utils.format_article_hints(articles),
+            reference=reference[:9000], extra=f"{title_hint}{extra}", grade=grade)
+        markdown, finish_reason, generate_error = llm.chat(
+            api_url, api_key, model, generation_prompt,
+            max_tokens=generate_tokens, usage_hook=operation["usage_hook"],
+            stage="paper_generate.paper")
+        if generate_error:
+            _finish_ai_operation(operation, "failed", f"试卷生成失败：{generate_error}")
+            return
+        markdown = paper_generator_utils.strip_fence(markdown)
+        if not markdown:
+            _finish_ai_operation(operation, "failed", "模型未返回试卷内容，请稍后重试")
+            return
+        _finish_ai_operation(operation, "success", result={
+            "markdown": markdown,
+            "truncated": finish_reason == "length",
+            "grade": grade,
+            "paper_title": paper_title,
+            "references": stats,
+            "articles": articles,
+            "generated_at": beijing_wall_now().isoformat(sep=" ", timespec="seconds"),
+        })
+
+    operation, queue_error = _ai_task_queue.submit(
+        teacher_id, "paper_generate", model=model, runner=runner,
+        dedup_key=f"paper_generate|{teacher_id}")
+    if queue_error:
+        flash(queue_error)
+        return redirect(url_for("paper_generator_page"))
+    return redirect(url_for("paper_generator_page", op=operation["id"]))
+
+
+@_routes.route("/paper-generator/operations/<int:op_id>")
+@role_required("teacher")
+def paper_generator_status(op_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT id,status,error,progress_log,result_json FROM ai_operations "
+        "WHERE id=? AND operation_type='paper_generate' AND teacher_id=?",
+        (op_id, g.user["id"])).fetchone()
+    if not row:
+        abort(404)
+    result = {}
+    if row["result_json"]:
+        try:
+            result = json.loads(row["result_json"])
+        except (TypeError, ValueError):
+            result = {}
+    markdown = result.get("markdown") or ""
+    return jsonify({
+        "id": row["id"],
+        "status": row["status"],
+        "error": row["error"] or "",
+        "progress": row["progress_log"] or "",
+        "truncated": bool(result.get("truncated")),
+        "markdown": markdown,
+        "html": render_markdown(markdown) if markdown else "",
+        "articles": result.get("articles") or [],
+        "references": result.get("references") or {},
+        "generated_at": result.get("generated_at") or "",
+    })
 
 
 # ---------- 老师：我的提示词 ----------
