@@ -4,7 +4,7 @@ body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
 a { color: #1456f0; text-decoration: none; }
 a:hover { text-decoration: underline; }
 
-.nav { background: #1456f0; padding: 12px 24px; display: flex; gap: 20px; align-items: center; }
+.nav { background: #1456f0; padding: 12px 24px; display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
 .nav a { color: #fff; font-weight: 500; }
 .nav .brand { font-size: 18px; font-weight: 700; margin-right: 16px; }
 .brand-home { display: inline-flex; align-items: center; gap: 9px; }

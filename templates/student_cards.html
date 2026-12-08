@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}我的卡片{% endblock %}
+{% block content %}
+<h1>我的卡片</h1>
+<p class="muted">从你的错题状态中提炼知识点与理解薄弱点，生成可反复练习的记忆卡片。</p>
+
+<section class="card">
+  <h2>还没有记忆卡片</h2>
+  <p class="muted">卡片将按学科整理，来源是该学科历次考试与作业的错题状态，包括错因、关联知识点与解题方法标签。</p>
+  <p class="muted small">该功能尚未开放：现在不会自动生成卡片。开放后可在本页按学科查看卡片、逐张练习并标记掌握程度。</p>
+  <p>
+    <a class="btn-link" href="{{ url_for('student_wrong_questions') }}">先去错题本复习</a>
+    <a class="btn-link" href="{{ url_for('student_weak_points') }}">查看我的薄弱点图谱</a>
+  </p>
+</section>
+{% endblock %}

@@ -11030,6 +11030,13 @@ def _student_deadline_tasks(lectures, now=None):
     return upcoming, overdue
 
 
+@_routes.route("/student/cards")
+@role_required("student")
+def student_cards():
+    """我的卡片：未来从单一学科错题状态生成记忆卡片，目前为入口占位页。"""
+    return render_template("student_cards.html")
+
+
 @_routes.route("/student")
 @role_required("student")
 def student_home():

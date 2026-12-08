@@ -32,7 +32,7 @@
 
 <section class="card sb-learning-entry" aria-label="自主练习与题库错题">
   <div><h2>自主练习与复习</h2><p class="muted">从系统题库或本班已发布考试挑选小问，保留母题上下文。系统题库已收录 {{ bank_counts.total }} 组 · 待复习 {{ bank_counts.open }} 组。</p></div>
-  <div class="bank-file-links"><a class="bank-button" href="{{ url_for('student_bank') }}">去题库选题</a><a class="bank-button bank-button-secondary" href="{{ url_for('student_school_exams') }}">校内考试真题</a><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook',review='open') }}">复习题库错题</a></div>
+  <div class="bank-file-links"><a class="bank-button" href="{{ url_for('student_bank') }}">去题库选题</a><a class="bank-button bank-button-secondary" href="{{ url_for('student_bank_notebook',review='open') }}">复习题库错题</a></div>
 </section>
 
 <section class="student-deadlines" aria-labelledby="student-deadlines-title">
@@ -79,7 +79,7 @@
   {% endif %}
 </section>
 
-<h2>作业批阅</h2>
+<h2 id="student-homework">作业批阅</h2>
 {% if course_groups %}
 {% for group in course_groups %}
 <details class="course-frame" {% if loop.first %}open{% endif %}>
