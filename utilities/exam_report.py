@@ -950,8 +950,10 @@ def render_report_markdown(report: dict) -> str:
             L.append("")
             L.append("把每位实考学生的错题知识点集合两两算 **Jaccard 相似度**：")
             L.append("")
+            threshold_jaccard = clusters_info.get("threshold_jaccard", 0.6)
             L.append("$$ J(A, B) = \\frac{|\\text{学生}A\\text{错的知识点} \\cap \\text{学生}B\\text{错的知识点}|} "
-                     f"{{|\\text{学生}A\\text{错的知识点} \\cup \\text{学生}B\\text{错的知识点}|}} \\ge {clusters_info.get('threshold_jaccard', 0.6)}$$")
+                     f"{{|\\text{{学生}}A\\text{{错的知识点}} \\cup \\text{{学生}}B\\text{{错的知识点}}|}} "
+                     f"\\ge {threshold_jaccard}$$")
             L.append("")
             L.append(f"达到阈值的学生两两连边，用并查集聚成 **{len(clusters_info['clusters'])} 个群体**，另外有"
                      f" {clusters_info.get('n_single_students', 0)} 位学生独自成一个群体（和任何同学错题画像都不太像）。")
