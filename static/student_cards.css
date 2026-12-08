@@ -28,15 +28,29 @@
 .fc-inner:focus-visible { border-radius: 16px; box-shadow: 0 0 0 3px #bcd0ff; }
 .fc-face { position: absolute; top: 0; right: 0; bottom: 0; left: 0;
   backface-visibility: hidden; -webkit-backface-visibility: hidden;
-  background: #fff; border: 1px solid #e2e9f7; border-radius: 16px; padding: 30px 34px;
-  overflow: auto; box-shadow: 0 10px 30px rgba(18, 42, 96, .08);
+  display: flex; flex-direction: column; overflow: hidden;
+  --fc-surface: #fff;
+  background: var(--fc-surface); border: 1px solid #e2e9f7; border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(18, 42, 96, .08);
   transition: visibility 0s linear .225s; }
-.fc-back { transform: rotateY(180deg); -webkit-transform: rotateY(180deg); background: #f7fbff; }
+.fc-back { --fc-surface: #f7fbff; transform: rotateY(180deg); -webkit-transform: rotateY(180deg); }
 /* WebKit 旧版对 3D backface-visibility 支持不稳定，用 visibility 在翻转中途切换两面 */
 .fc-card:not(.is-flipped) .fc-back { visibility: hidden; }
 .fc-card.is-flipped .fc-front { visibility: hidden; }
-.fc-label { position: absolute; top: 12px; right: 18px; font-size: 12px; color: #8aa0c8; letter-spacing: .08em; }
-.fc-content { font-size: 16px; line-height: 1.85; color: #1b2438; }
+.fc-label { flex: 0 0 auto; align-self: flex-end; padding: 14px 34px 0;
+  font-size: 12px; color: #8aa0c8; letter-spacing: .08em; }
+.fc-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  overflow: auto; padding: 12px 34px 30px;
+  /* 上下渐隐提示可滚动，内容不足时渐变随内容遮盖阴影，不出现多余提示 */
+  background:
+    linear-gradient(var(--fc-surface) 30%, rgba(255, 255, 255, 0)) center top,
+    linear-gradient(rgba(255, 255, 255, 0), var(--fc-surface) 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(18, 42, 96, .12), rgba(0, 0, 0, 0)) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(18, 42, 96, .12), rgba(0, 0, 0, 0)) center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 32px, 100% 32px, 100% 10px, 100% 10px;
+  background-attachment: local, local, scroll, scroll; }
+.fc-content { margin: auto; width: 100%; max-width: 68ch; font-size: 16px; line-height: 1.85; color: #1b2438; }
 .fc-content b, .fc-content strong { color: #0f3d91; }
 .fc-content ul, .fc-content ol { padding-left: 22px; margin: 6px 0; }
 .fc-content code { background: #eef2f9; border-radius: 4px; padding: 1px 5px; font-size: 13px; }
@@ -45,7 +59,19 @@
 
 .fc-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
 .fc-review-form { display: flex; gap: 10px; margin-left: auto; }
-.fc-review-form button { min-width: 92px; }
+.fc-review-form button { min-width: 96px; display: inline-flex; flex-direction: column; align-items: center; gap: 3px;
+  border: 1px solid transparent; }
+.fc-rate-label { display: inline-flex; align-items: center; gap: 6px; }
+.fc-key { font-family: inherit; font-size: 10px; line-height: 1.5; padding: 0 5px;
+  border: 1px solid currentColor; border-radius: 4px; opacity: .55; font-weight: 400; }
+.fc-rate-again { background: #fdf1f0; color: #b3261e; border-color: #f0c9c5; }
+.fc-rate-again:hover { background: #fbe4e2; }
+.fc-rate-hard { background: #fff8ec; color: #a86400; border-color: #f0d8b4; }
+.fc-rate-hard:hover { background: #ffefd6; }
+.fc-rate-good { background: #1456f0; color: #fff; border-color: #1456f0; }
+.fc-rate-good:hover { background: #0e45c8; border-color: #0e45c8; }
+.fc-rate-easy { background: #f0faf4; color: #1a7f45; border-color: #bfe4cd; }
+.fc-rate-easy:hover { background: #e2f5ea; }
 
 .fc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .fc-table th, .fc-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef1f6; vertical-align: top; }
@@ -61,7 +87,6 @@
 .fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
 .fc-state.is-suspended { background: #eef0f3; color: #7b8494; }
 .fc-label .fc-state { margin-left: 8px; letter-spacing: 0; }
-.fc-review-form button { min-width: 96px; display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
 .fc-review-form small { font-size: 11px; color: #8aa0c8; font-weight: 400; }
 .fc-review-form button:disabled { opacity: .55; cursor: not-allowed; }
 .fc-done h2 { margin-bottom: 6px; }
@@ -86,7 +111,8 @@
 .fc-import-actions { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
 
 @media (max-width: 700px) {
-  .fc-face { padding: 22px 20px; }
+  .fc-label { padding: 12px 20px 0; }
+  .fc-body { padding: 10px 20px 22px; }
   .fc-card { height: 66vh; }
   .fc-review-form { margin-left: 0; }
   .fc-summary .fc-import-link { margin-left: 0; }
@@ -108,5 +134,6 @@
 /* 横屏矮视口：压缩卡片高度，内容区内部滚动 */
 @media (orientation: landscape) and (max-height: 540px) {
   .fc-stage .fc-card { height: 300px; max-width: 680px; }
-  .fc-face { padding: 20px 24px; }
+  .fc-label { padding: 10px 24px 0; }
+  .fc-body { padding: 8px 24px 20px; }
 }

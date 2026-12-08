@@ -58,11 +58,11 @@
     <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
       <div class="fc-face fc-front">
         <span class="fc-label">正面<span class="fc-state {{ c.state_class }}">{{ c.state_label }}</span></span>
-        <div class="fc-content">{{ c.front_html|safe }}</div>
+        <div class="fc-body"><div class="fc-content">{{ c.front_html|safe }}</div></div>
       </div>
       <div class="fc-face fc-back">
         <span class="fc-label">背面 · 核对后按记忆程度评分</span>
-        <div class="fc-content">{{ c.back_html|safe }}</div>
+        <div class="fc-body"><div class="fc-content">{{ c.back_html|safe }}</div></div>
       </div>
     </div>
   </div>
@@ -76,10 +76,10 @@
         action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="subject" value="{{ subject }}">
-    <button type="submit" class="ghost fc-rate-again" name="rating" value="again">忘记<small data-next-for="again"></small></button>
-    <button type="submit" class="ghost fc-rate-hard" name="rating" value="hard">困难<small data-next-for="hard"></small></button>
-    <button type="submit" class="fc-rate-good" name="rating" value="good">良好<small data-next-for="good"></small></button>
-    <button type="submit" class="ghost fc-rate-easy" name="rating" value="easy">简单<small data-next-for="easy"></small></button>
+    <button type="submit" class="fc-rate-again" name="rating" value="again"><span class="fc-rate-label">忘记<kbd class="fc-key">1</kbd></span><small data-next-for="again"></small></button>
+    <button type="submit" class="fc-rate-hard" name="rating" value="hard"><span class="fc-rate-label">困难<kbd class="fc-key">2</kbd></span><small data-next-for="hard"></small></button>
+    <button type="submit" class="fc-rate-good" name="rating" value="good"><span class="fc-rate-label">良好<kbd class="fc-key">3</kbd></span><small data-next-for="good"></small></button>
+    <button type="submit" class="fc-rate-easy" name="rating" value="easy"><span class="fc-rate-label">简单<kbd class="fc-key">4</kbd></span><small data-next-for="easy"></small></button>
   </form>
 </section>
 {% else %}
@@ -138,11 +138,11 @@
       <div class="fc-inner" tabindex="0" role="button" aria-label="翻转示例卡片">
         <div class="fc-face fc-front">
           <span class="fc-label">示例 · 正面</span>
-          <div class="fc-content">{{ sample_card.front_html|safe }}</div>
+          <div class="fc-body"><div class="fc-content">{{ sample_card.front_html|safe }}</div></div>
         </div>
         <div class="fc-face fc-back">
           <span class="fc-label">示例 · 背面</span>
-          <div class="fc-content">{{ sample_card.back_html|safe }}</div>
+          <div class="fc-body"><div class="fc-content">{{ sample_card.back_html|safe }}</div></div>
         </div>
       </div>
     </div>
