@@ -4894,6 +4894,58 @@ def exam_detail(eid):
                            bank_exam_types=bank_exam_types, score_matrix=score_matrix)
 
 
+@_routes.route("/exam/<int:eid>/report", methods=["GET"])
+@role_required("teacher")
+def exam_class_report(eid):
+    """返回本次考试的班级评价报告（纯统计，不调 AI）。
+
+    输入数据全部来自系统已落库的原始记录：
+      - exams.scope_candidates（每题 tags / method_tags / full_score / analysis.difficulty）
+      - exam_scores.per_question_scores（每位学生每道题的得分）
+      - enrollments（选课 / 缺考名单）
+
+    返回 JSON：{ report: {...dict}, markdown: "...", ok: true }。
+    """
+    db = get_db()
+    exam = dict(own_exam(eid))
+    course = dict(own_course(exam["course_id"]))
+    rows = db.execute("""
+        SELECT u.id, u.username, u.display_name, u.student_no,
+           s.score, s.comment, COALESCE(s.status,'pending') AS score_status,
+           s.per_question_scores
+        FROM enrollments e
+        JOIN users u ON u.id=e.student_id
+        LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
+        WHERE e.course_id=? AND u.active=1 ORDER BY u.display_name""", (eid, exam["course_id"])).fetchall()
+    import json as _json
+    try:
+        candidates = _json.loads(exam["scope_candidates"] or "[]")
+    except (TypeError, ValueError):
+        candidates = []
+    matrix_input = []
+    for r in rows:
+        try:
+            pqs = _json.loads(r["per_question_scores"]) if r["per_question_scores"] else {}
+        except (TypeError, ValueError):
+            pqs = {}
+        matrix_input.append({
+            "student_id": r["id"],
+            "display_name": r["display_name"],
+            "student_no": r["student_no"] or "",
+            "score": r["score"],
+            "status": r["score_status"],
+            "per_question_scores": pqs,
+        })
+    from utilities.exam_wrong import build_exam_score_matrix
+    from utilities.exam_report import build_report, render_report_markdown
+    score_matrix = build_exam_score_matrix(exam, matrix_input, candidates)
+    exam_with_subject = {**exam, "subject": course.get("subject") or exam.get("subject", "")}
+    report = build_report(exam_with_subject, candidates, score_matrix,
+                          exam_full_score=float(exam.get("full_score") or 100))
+    markdown = render_report_markdown(report)
+    return jsonify({"ok": True, "report": report, "markdown": markdown})
+
+
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])
 @role_required("teacher")
 def exam_ai_marks(eid):
