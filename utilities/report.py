@@ -286,6 +286,8 @@ def render_markdown(md, *, server_mathml=True):
     # 块级 $$...$$ / \[...\]（允许跨行），必须在行内公式之前处理
     text = re.sub(r"\$\$[\s\S]+?\$\$", _stash, md or "")
     text = re.sub(r"\\\[[\s\S]+?\\\]", _stash, text)
+    block_math_keys = {key for key, raw in math_store.items()
+                       if raw.startswith("$$") or raw.startswith("\\[")}
     # 行内 $...$（不跨行、不含 $）与 \(...\)
     text = re.sub(r"\$[^$\n]+\$", _stash, text)
     text = re.sub(r"\\\([\s\S]+?\\\)", _stash, text)
@@ -445,13 +447,22 @@ def render_markdown(md, *, server_mathml=True):
             html.append("<ol>" + "".join(f"<li>{_restore(inline(x))}</li>" for x in items)
                         + "</ol>")
             continue
-        if line.startswith("- "):
+        if re.match(r"^\s*[-*]\s+", line):
             items = []
-            while i < len(lines) and lines[i].startswith("- "):
-                items.append(lines[i][2:])
+            while i < len(lines) and re.match(r"^\s*[-*]\s+", lines[i]):
+                mo = re.match(r"^(\s*)[-*]\s+(.*)$", lines[i])
+                indent = len(mo.group(1).expandtabs(2))
+                # 每两级空格视为一个缩进层级，用 em 让嵌套项有可见缩进
+                extra = (' style="margin-left:%.1fem;list-style-type:circle"'
+                         % (indent / 2 * 1.2)) if indent else ""
+                items.append(f"<li{extra}>{_restore(inline(mo.group(2)))}</li>")
                 i += 1
-            html.append("<ul>" + "".join(f"<li>{_restore(inline(x))}</li>" for x in items)
-                        + "</ul>")
+            html.append("<ul>" + "".join(items) + "</ul>")
+            continue
+        # 整行只有一个块级公式时不要包 <p>，避免块级 KaTeX 嵌在段落里导致间距/裁切异常
+        if line.strip() in block_math_keys:
+            html.append(f'<div class="math-block">{_restore(line.strip())}</div>')
+            i += 1
             continue
         html.append(f"<p>{_restore(inline(line))}</p>")
         i += 1
