@@ -8,6 +8,7 @@
 </nav>
 <h1>我的错题本</h1>
 <p class="muted">作业错题、题库练习和校内真题统一汇总；自主收录题保留完整母题上下文。</p>
+<button type="button" class="manual-upload-open" id="student-manual-upload-open">＋ 拍照 / 上传错题</button>
 {% include "_student_notebook_sources.html" %}
 {% set tags_arg = tag_filter | join(',') %}
 
@@ -16,6 +17,7 @@
   <a class="wp-filter-btn {% if source_filter == 'homework' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='homework',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">作业 {{ source_counts.homework }}</a>
   <a class="wp-filter-btn {% if source_filter == 'bank' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='bank',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">题库 {{ source_counts.bank }}</a>
   <a class="wp-filter-btn {% if source_filter == 'school' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='school',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">校内真题 {{ source_counts.school }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'manual' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='manual',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">自主录入 {{ source_counts.manual }}</a>
 </div>
 <form class="wq-search-form" method="get" role="search">
   <input type="hidden" name="source" value="{{ source_filter }}">
@@ -67,7 +69,7 @@
 {% endif %}
 
 {% if notebook_cards %}
-<div class="wq-board" data-review-filter="{{ review_filter }}">
+<div class="wq-board" data-review-filter="{{ review_filter }}" data-source-filter="{{ source_filter }}" data-subject-filter="{{ subject_filter }}" data-course-filter="{{ filters.get('course','') }}" data-search-filter="{{ search }}" data-verdict-filter="{{ verdict_filter }}" data-tag-filter='{{ tag_filter|tojson }}'>
   <div class="wq-board-head">
     <div><h2>错题卡片</h2><p class="muted small">当前显示 {{ notebook_cards | length }} 道 · 作业、题库与校内真题统一复习</p></div>
     <div class="wq-board-tools">
@@ -161,5 +163,6 @@
 {% endif %}
 
 {% include "_pdf_panel.html" %}
+{% include "_student_upload_modal.html" %}
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_upload.js') }}"></script>{% endblock %}

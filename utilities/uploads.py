@@ -152,6 +152,16 @@ def save_correction_image(file_storage, student_id):
     return f"{rel_dir}/{fname}"
 
 
+def save_student_manual_upload(file_storage, student_id):
+    """保存学生自主录入题图/PDF；访问权限由 manual question 行归属授权。"""
+    fname = _validate_upload(file_storage)
+    rel_dir = f"manual_questions/student_{int(student_id)}"
+    abs_dir = os.path.join(cfg.get("STORAGE_DIR"), *rel_dir.split("/"))
+    os.makedirs(abs_dir, exist_ok=True)
+    file_storage.save(os.path.join(abs_dir, fname))
+    return f"{rel_dir}/{fname}"
+
+
 def _student_files(uid):
     """学生可访问的文件白名单：自己的提交原件 + 自己提交下的题目裁剪图 + 所选课程的作业学生版讲义 + 自己的订正图片。
 
@@ -172,7 +182,10 @@ def _student_files(uid):
             WHERE h.student_pdf != ''""", (uid,)):
         paths.add(os.path.normpath(r["student_pdf"]).replace("\\", "/"))
     for r in db.execute("SELECT image_path FROM question_corrections "
-                        "WHERE student_id=? AND image_path != ''", (uid,)):
+                         "WHERE student_id=? AND image_path != ''", (uid,)):
+        paths.add(os.path.normpath(r["image_path"]).replace("\\", "/"))
+    for r in db.execute("SELECT image_path FROM student_manual_wrong_questions "
+                         "WHERE student_id=? AND image_path != ''", (uid,)):
         paths.add(os.path.normpath(r["image_path"]).replace("\\", "/"))
     return paths
 

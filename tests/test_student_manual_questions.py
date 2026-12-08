@@ -1,0 +1,92 @@
+"""学生自主录题、知识图谱匹配与薄弱点联动。"""
+import io
+from unittest import mock
+
+import app as a
+from utilities import student_manual_questions as manual
+
+
+def _graph(db):
+    db.execute("INSERT INTO knowledge_graphs(id,subject,name,created_by) VALUES(90,'物理','自主录题测试图',2)")
+    db.execute("INSERT INTO course_knowledge_graphs(course_id,graph_id) VALUES(10,90)")
+    db.executemany(
+        "INSERT INTO kg_nodes(id,graph_id,name,normalized,category,definition,aliases) VALUES(?,?,?,?,?,?,?)",
+        [(901, 90, "家庭电路与安全用电", "家庭电路与安全用电", "电学/家庭电路",
+          "家庭电路的组成与安全用电规范", '["家庭电路"]'),
+         (902, 90, "牛顿第二定律", "牛顿第二定律", "力学/运动",
+          "物体加速度与合外力、质量的关系", '[]')],
+    )
+
+
+def test_kg_node_auto_association_matches_question_phrase(teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        _graph(db)
+        db.commit()
+        matches = manual.match_knowledge_nodes(
+            db, student_id=3, course_id=10, subject="物理",
+            stem="关于家庭电路与安全用电，下列说法正确的是（ ）")
+    assert matches and matches[0]["node_id"] == 901
+    assert matches[0]["score"] >= 0.8
+
+
+def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
+        teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        _graph(db)
+        db.commit()
+    client = client_for(3)
+    image = (io.BytesIO(b"\x89PNG\r\n\x1a\nmanual-question-image"), "question.png")
+    with mock.patch.object(a, "_student_manual_ai_teacher",
+                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
+            mock.patch.object(manual, "extract_single_question", return_value=(
+                {"stem": "关于家庭电路与安全用电，下列说法正确的是（ ）", "source_no": "1"}, "")), \
+            mock.patch.object(manual, "generate_solution", return_value=(
+                {"answer": "B", "solution": "先检查保护接地，再判断用电器连接。"}, "")):
+        response = client.post(
+            "/student/manual-wrong-question/upload",
+            data={"_csrf": "regression-token", "course_id": "10", "file": image},
+            headers={"X-CSRF-Token": "regression-token", "Accept": "application/json"},
+            content_type="multipart/form-data")
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert response.json["ok"] is True
+    question = response.json["question"]
+    assert question["source_type"] == "manual" and question["tags"] == ["家庭电路与安全用电"]
+    assert "安全用电" in client.get("/student/wrong-questions?source=manual").get_data(as_text=True)
+    assert client.get(question["image_url"]).status_code == 200
+    assert client_for(4).get(question["image_url"]).status_code in (403, 404)
+
+    with teaching_app.app_context():
+        db = a.get_db()
+        saved = db.execute("SELECT status,answer,solution,image_path FROM student_manual_wrong_questions "
+                           "WHERE id=? AND student_id=3", (question["id"],)).fetchone()
+        assert tuple(saved[:3]) == ("open", "B", "先检查保护接地，再判断用电器连接。")
+        assert db.execute("SELECT node_id FROM student_manual_question_nodes WHERE question_id=?",
+                          (question["id"],)).fetchone()[0] == 901
+        row = db.execute("SELECT status,node_id FROM student_weak_points "
+                         "WHERE student_id=3 AND course_id=10 AND graph_id=90").fetchone()
+        assert tuple(row) == ("weak", 901)
+
+    mastered = client.post("/student/wrong-questions/status", json={
+        "source_type": "manual", "record_id": question["id"], "status": "mastered",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert mastered.status_code == 200
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT status FROM student_weak_points WHERE student_id=3 AND node_id=901")\
+            .fetchone()[0] == "mastered"
+    galaxy = client.get("/student/weak-points/galaxy.json").json
+    node = next(node for course in galaxy["courses"] for node in course["nodes"] if node["id"] == 901)
+    assert node["weak"] is False and node["status"] == "mastered"
+
+
+def test_student_upload_rejects_non_enrolled_course_before_ai_call(client_for):
+    image = (io.BytesIO(b"\x89PNG\r\n\ninvalid"), "question.png")
+    response = client_for(3).post(
+        "/student/manual-wrong-question/upload",
+        data={"_csrf": "regression-token", "course_id": "11", "file": image},
+        headers={"X-CSRF-Token": "regression-token", "Accept": "application/json"},
+        content_type="multipart/form-data")
+    assert response.status_code == 403
+    assert "课程" in response.json["error"]

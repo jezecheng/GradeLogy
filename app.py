@@ -81,7 +81,8 @@ from utilities.sessions import (
     IDLE_TIMEOUT_SECONDS, auth_session_activity, create_auth_session,
     revoke_auth_session, revoke_sessions, session_epoch, touch_auth_session)
 from utilities.uploads import (_student_files, _validate_upload, _safe_upload_name, allowed_file, file_list,
-                               save_upload, can_read_file, save_correction_image)
+                               save_upload, can_read_file, save_correction_image,
+                               save_student_manual_upload)
 from utilities.pdfgrade import (DEFAULT_GRADE_PROMPT, DEFAULT_REPORT_PROMPT,
                                 DEFAULT_TAG_HORIZONTAL_PROMPT,
                                 DEFAULT_TAG_VERTICAL_PROMPT, LECTURE_SUMMARY_PROMPT,
@@ -10200,6 +10201,8 @@ def knowledge_graph_delete(gid):
     db.execute("DELETE FROM kg_members WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_chunks WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_edges WHERE graph_id=?", (gid,))
+    db.execute("DELETE FROM student_manual_question_nodes WHERE graph_id=?", (gid,))
+    db.execute("DELETE FROM student_weak_points WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_nodes WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM kg_materials WHERE graph_id=?", (gid,))
     db.execute("DELETE FROM course_knowledge_graphs WHERE graph_id=?", (gid,))
@@ -11967,9 +11970,47 @@ def _weak_point_groups(db, student_id):
         if not item["total_count"]:
             (item["right_count"], item["partial_count"],
              item["wrong_count"], item["total_count"]) = item["stored"]
+
+    # 学生自主上传题也点亮本人所选课程的关联知识节点；掌握状态由 upload 状态同步。
+    manual_rows = db.execute(
+        "SELECT q.id,q.course_id,q.status,q.created_at,c.name AS course_name,"
+        "n.graph_id,n.node_id,k.name AS node_name,k.definition "
+        "FROM student_manual_wrong_questions q JOIN courses c ON c.id=q.course_id "
+        "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+        "JOIN student_manual_question_nodes n ON n.question_id=q.id "
+        "JOIN kg_nodes k ON k.id=n.node_id AND k.graph_id=n.graph_id "
+        "WHERE q.student_id=? AND q.dismissed=0 ORDER BY q.created_at,q.id",
+        (student_id,)).fetchall()
+    for row in manual_rows:
+        key = f"n:{row['graph_id']}:{row['node_id']}"
+        item = groups.get(key)
+        if item is None:
+            item = groups[key] = {
+                "key": key, "course_id": row["course_id"],
+                "course_name": row["course_name"], "title": row["node_name"],
+                "definition": row["definition"] or "", "status": row["status"],
+                "graph_id": row["graph_id"], "node_id": row["node_id"],
+                "tags": [], "note": "", "note_at": "", "last_seen_at": row["created_at"] or "",
+                "right_count": 0, "partial_count": 0, "wrong_count": 0,
+                "total_count": 0, "stored": (0, 0, 0, 0), "prerequisites": [],
+                "verdicts": [], "lectures": {},
+            }
+        tag_meta.setdefault((row["course_id"], row["node_name"]), key)
+        item["wrong_count"] += 1
+        item["total_count"] += 1
+        item["verdicts"].append("错")
+        if (row["created_at"] or "") > (item["last_seen_at"] or ""):
+            item["last_seen_at"] = row["created_at"]
+        if WEAK_STATUS_RANK.get(row["status"], 0) < WEAK_STATUS_RANK.get(item["status"], 0):
+            item["status"] = row["status"]
+        lecture = item["lectures"].setdefault(0, {
+            "id": 0, "title": "自主录题", "wrong": 0, "partial": 0, "total": 0})
+        lecture["wrong"] += 1
+        lecture["total"] += 1
+    for item in groups.values():
         item["verdicts"] = item["verdicts"][-5:]
         item["lectures"] = sorted(item["lectures"].values(),
-                                  key=lambda lecture: lecture["id"])
+                                  key=lambda lecture: (lecture["id"] != 0, lecture["id"]))
     return groups
 
 
@@ -12125,7 +12166,7 @@ def student_weak_points_galaxy():
                 "category": node["category"] or "",
                 "definition": node["definition"] or "",
                 "degree": degree.get(node["id"], 0),
-                "weak": node["id"] in weak_map,
+                "weak": (node["id"] in weak_map and weak_map[node["id"]]["status"] != "mastered"),
             }
             item = weak_map.get(node["id"])
             if item is not None:
@@ -12456,6 +12497,41 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
             "paper_title": publication.get("title", ""), "course_id": publication.get("course_id"),
         })
 
+    manual_sql = ("SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
+                  "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
+                  "AND e.student_id=q.student_id WHERE q.student_id=? AND q.dismissed=0")
+    manual_params = [student_id]
+    if subject_filter:
+        manual_sql += " AND q.subject=?"
+        manual_params.append(subject_filter)
+    for word in search.split():
+        manual_sql += " AND instr(lower(q.stem || char(10) || q.answer || char(10) || q.solution),lower(?))>0"
+        manual_params.append(word)
+    manual_total = get_db().execute(f"SELECT COUNT(*) FROM ({manual_sql})", manual_params).fetchone()[0]
+    manual_rows = get_db().execute(manual_sql + " ORDER BY q.created_at DESC,q.id DESC LIMIT 30",
+                                   manual_params).fetchall()
+    for question in manual_rows:
+        manual_is_pdf = str(question["image_path"]).lower().endswith(".pdf")
+        manual_image_url = url_for("uploaded_file", filename=question["image_path"], page=1) if manual_is_pdf else (
+            url_for("uploaded_file", filename=question["image_path"]) if question["image_path"] else "")
+        tags = [row[0] for row in get_db().execute(
+            "SELECT n.name FROM student_manual_question_nodes qn JOIN kg_nodes n "
+            "ON n.id=qn.node_id AND n.graph_id=qn.graph_id WHERE qn.question_id=? "
+            "ORDER BY qn.relevance DESC,n.name", (question["id"],))]
+        cards.append({
+            "record_id": question["id"], "qid": question["id"], "source_type": "manual",
+            "source_label": "自主录题", "subject": question["subject"],
+            "context": question["course_name"], "no": question["source_no"] or question["id"], "verdict": "自主录入",
+            "status": question["status"], "date": question["created_at"],
+            "stem": question["stem"], "tags": tags,
+            "image_url": manual_image_url,
+            "image_title": "自主上传题图", "detail_url": url_for("student_wrong_questions", source="manual") + f"#manual-{question['id']}",
+            "source_url": url_for("uploaded_file", filename=question["image_path"]) if manual_is_pdf else "",
+            "source_is_pdf": manual_is_pdf,
+            "answer": question["answer"], "solution": question["solution"],
+            "course_id": question["course_id"],
+        })
+
     # Query-level visibility filtering precedes these UI filters; never infer source permission in the template.
     if subject_filter:
         cards = [card for card in cards if card["subject"] == subject_filter]
@@ -12466,10 +12542,11 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
     if course_filter:
         cards = [card for card in cards if card.get("course_id") == course_filter]
     source_counts = {source: sum(card["source_type"] == source for card in cards)
-                     for source in ("homework", "bank", "school")}
+                     for source in ("homework", "bank", "school", "manual")}
     if not tag_filter and not verdict_filter and not course_filter:
         source_counts["bank"] = bank_result["total"]
         source_counts["school"] = school_result["total"]
+        source_counts["manual"] = manual_total
     if source_filter != "all":
         cards = [card for card in cards if card["source_type"] == source_filter]
     counts = {"all": len(cards), "wrong": sum(card["verdict"] == "错" for card in cards),
@@ -12495,7 +12572,7 @@ def student_wrong_questions():
     source_filter = (request.args.get("source") or "all").strip()
     subject_filter = (request.args.get("subject") or "").strip()
     search = (request.args.get("q") or "").strip()
-    if source_filter not in ("all", "homework", "bank", "school"):
+    if source_filter not in ("all", "homework", "bank", "school", "manual"):
         abort(400)
     if len(subject_filter) > 40 or len(search) > 200 or "\x00" in subject_filter + search:
         abort(400)
@@ -12506,6 +12583,9 @@ def student_wrong_questions():
         tag_filter=tag_filter, verdict_filter=verdict_filter, course_filter=course_filter,
         subject_filter=subject_filter, search=search)
     db = get_db()
+    manual_courses = [dict(row) for row in db.execute(
+        "SELECT DISTINCT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+        "WHERE e.student_id=? ORDER BY c.name", (g.user["id"],))]
     subjects = {row[0] for row in db.execute(
         "SELECT DISTINCT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
         "WHERE e.student_id=?", (g.user["id"],)) if row[0]}
@@ -12519,7 +12599,146 @@ def student_wrong_questions():
         tag_filter=tag_filter, verdict_filter=verdict_filter,
         review_filter=review_filter, source_filter=source_filter,
         source_counts=source_counts, subject_filter=subject_filter, search=search,
-        subjects=sorted(subjects))
+        subjects=sorted(subjects), manual_courses=manual_courses)
+
+
+def _student_manual_ai_teacher(db, student_id, course_id):
+    """选取该学生课程的教师 AI 配置，不借用无关课程的 Key。"""
+    rows = db.execute(
+        "SELECT u.id FROM courses c JOIN enrollments e ON e.course_id=c.id "
+        "JOIN users u ON u.id=c.teacher_id WHERE e.student_id=? AND c.id=? "
+        "AND u.active=1 AND u.role='teacher' UNION "
+        "SELECT u.id FROM course_teachers ct JOIN enrollments e ON e.course_id=ct.course_id "
+        "JOIN users u ON u.id=ct.teacher_id WHERE e.student_id=? AND ct.course_id=? "
+        "AND u.active=1 AND u.role='teacher'",
+        (student_id, course_id, student_id, course_id)).fetchall()
+    errors = []
+    for row in rows:
+        api_url, api_key, model, error = _ai_endpoint(row["id"])
+        if not error:
+            return row["id"], (api_url, api_key, model), ""
+        errors.append(error)
+    return 0, ("", "", ""), errors[0] if errors else "请先加入一门已配置 AI 服务的课程"
+
+
+@_routes.route("/student/manual-wrong-question/upload", methods=["POST"])
+@role_required("student")
+def student_manual_wrong_question_upload():
+    """上传单题图片/PDF，OCR 后匹配本人课程图谱并保存学生自建错题。"""
+    db = get_db()
+    student_id = g.user["id"]
+    course_id = request.form.get("course_id", type=int) or 0
+    course = db.execute(
+        "SELECT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+        "WHERE c.id=? AND e.student_id=?", (course_id, student_id)).fetchone()
+    if not course:
+        return jsonify(ok=False, error="请选择本人已加入的有效课程"), 403
+    upload = request.files.get("file") or request.files.get("image")
+    if not upload or not upload.filename:
+        return jsonify(ok=False, error="请选择题目图片或 PDF 文件"), 400
+    try:
+        _validate_upload(upload)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    teacher_id, endpoint, config_error = _student_manual_ai_teacher(db, student_id, course_id)
+    if config_error:
+        return jsonify(ok=False, error=config_error), 503
+    attempts = db.execute(
+        "SELECT COUNT(*) FROM student_manual_question_attempts WHERE student_id=? "
+        "AND created_at>=datetime('now','-1 minute')", (student_id,)).fetchone()[0]
+    if attempts >= 3:
+        return jsonify(ok=False, error="识别次数较频繁，请稍等一分钟后重试"), 429
+    db.execute("DELETE FROM student_manual_question_attempts WHERE created_at<datetime('now','-1 day')")
+    db.execute("INSERT INTO student_manual_question_attempts(student_id) VALUES(?)", (student_id,))
+    db.commit()
+
+    image_path = ""
+    operation = None
+    question_saved = False
+    try:
+        image_path = save_student_manual_upload(upload, student_id)
+        api_url, api_key, model = endpoint
+        operation = _start_ai_operation(teacher_id, "student_manual_question", model,
+                                       course_id=course_id, resource_key=f"student:{student_id}")
+        from utilities import student_manual_questions as manual_service
+        absolute_path = os.path.join(_upload_dir(), *image_path.split("/"))
+        parsed, ocr_error = manual_service.extract_single_question(
+            absolute_path, api_url, api_key, model, usage_hook=operation.get("usage_hook"))
+        if ocr_error:
+            _finish_ai_operation(operation, "failed", ocr_error)
+            os.remove(absolute_path)
+            return jsonify(ok=False, error=ocr_error), 422
+        solution, solution_error = manual_service.generate_solution(
+            parsed["stem"], course["subject"], api_url, api_key, model,
+            usage_hook=operation.get("usage_hook"))
+        matches = manual_service.match_knowledge_nodes(
+            db, student_id, course_id, course["subject"], parsed["stem"], limit=3)
+
+        db.execute("BEGIN IMMEDIATE")
+        cursor = db.execute(
+            "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,source_no,stem,answer,solution,image_path) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (student_id, course_id, course["subject"], parsed["source_no"], parsed["stem"], solution["answer"],
+             solution["solution"], image_path))
+        question_id = cursor.lastrowid
+        for node in matches:
+            db.execute("INSERT INTO student_manual_question_nodes(question_id,graph_id,node_id,relevance) "
+                       "VALUES(?,?,?,?)", (question_id, node["graph_id"], node["node_id"], node["score"]))
+            db.execute(
+                "INSERT INTO student_weak_points(student_id,course_id,graph_id,node_id,tag,node_name,definition,"
+                "source_submission_id,status,status_lecture_id,wrong_count,partial_count,right_count,total_count) "
+                "VALUES(?,?,?,?,?,?,?,0,'weak',0,0,0,0,0) "
+                "ON CONFLICT(student_id,course_id,tag) DO UPDATE SET graph_id=excluded.graph_id,"
+                "node_id=excluded.node_id,node_name=excluded.node_name,definition=excluded.definition,"
+                "status='weak',status_lecture_id=0,updated_at=CURRENT_TIMESTAMP",
+                (student_id, course_id, node["graph_id"], node["node_id"], node["name"], node["name"], node["definition"]))
+        db.commit()
+        question_saved = True
+        _sync_manual_weak_point_status(db, student_id, question_id)
+        db.commit()
+        warning = solution_error or ("未匹配到知识图谱节点；错题已保存，可稍后补充标签。" if not matches else "")
+        _finish_ai_operation(operation, "success", result={
+            "question_id": question_id, "kg_nodes": [node["node_id"] for node in matches],
+            "solution_warning": warning})
+        image_is_pdf = image_path.lower().endswith(".pdf")
+        question = {
+            "id": question_id, "record_id": question_id, "source_type": "manual",
+            "source_label": "自主录题", "subject": course["subject"],
+            "no": parsed["source_no"] or question_id, "stem": parsed["stem"],
+            "answer": solution["answer"], "solution": solution["solution"],
+            "tags": [node["name"] for node in matches], "status": "open",
+            "context": course["name"], "course_id": course_id,
+            "image_url": url_for("uploaded_file", filename=image_path, page=1 if image_is_pdf else None),
+            "source_url": url_for("uploaded_file", filename=image_path) if image_is_pdf else "",
+            "source_is_pdf": image_is_pdf, "source_page_no": 1 if image_is_pdf else None,
+            "image_title": "自主上传题图", "detail_url": url_for("student_wrong_questions", source="manual") + f"#manual-{question_id}",
+            "csrf": csrf_token(),
+            "created_at": db.execute("SELECT created_at FROM student_manual_wrong_questions WHERE id=?",
+                                      (question_id,)).fetchone()[0],
+        }
+        return jsonify(ok=True, question=question, warning=warning,
+                       message="已识别并关联知识点，错题已加入统一卡片流")
+    except ValueError as exc:
+        db.rollback()
+        if operation:
+            _finish_ai_operation(operation, "failed", str(exc))
+        if image_path and not question_saved:
+            try:
+                os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+            except OSError:
+                pass
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception as exc:
+        db.rollback()
+        log.exception("学生自主错题识别失败 student=%s course=%s", student_id, course_id)
+        if operation:
+            _finish_ai_operation(operation, "failed", str(exc))
+        if image_path and not question_saved:
+            try:
+                os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+            except OSError:
+                pass
+        return jsonify(ok=False, error="错题识别暂时失败，请稍后重试"), 500
 
 
 def _student_owned_question(db, question_id, student_id):
@@ -12553,7 +12772,7 @@ def _wrong_question_items(value):
             return None
         source = item.get("source_type")
         record_id = item.get("id", item.get("record_id"))
-        if source not in ("homework", "bank", "school"):
+        if source not in ("homework", "bank", "school", "manual"):
             return None
         try:
             record_id = int(record_id)
@@ -12583,6 +12802,11 @@ def _student_wrong_item_exists(db, student_id, item):
             "SELECT r.id FROM student_bank_question_reviews r "
             "JOIN system_bank_questions q ON q.id=r.question_id "
             "WHERE r.id=? AND r.student_id=?", (record_id, student_id)).fetchone()
+    if source == "manual":
+        return db.execute(
+            "SELECT r.id FROM student_manual_wrong_questions r "
+            "JOIN enrollments e ON e.course_id=r.course_id AND e.student_id=r.student_id "
+            "WHERE r.id=? AND r.student_id=?", (record_id, student_id)).fetchone()
     # Only published or the student's own exam snapshots are addressable.
     return db.execute(
         "SELECT r.id FROM student_exam_question_reviews r "
@@ -12591,6 +12815,40 @@ def _student_wrong_item_exists(db, student_id, item):
         "AND e.student_id=r.student_id WHERE r.id=? AND r.student_id=? "
         "AND p.visibility IN ('students','self')",
         (record_id, student_id)).fetchone()
+
+
+def _sync_manual_weak_point_status(db, student_id, question_id):
+    """自主录题掌握/移出后同步该题关联节点的薄弱点状态。"""
+    question = db.execute("SELECT course_id FROM student_manual_wrong_questions WHERE id=? AND student_id=?",
+                          (question_id, student_id)).fetchone()
+    if not question:
+        return
+    course_id = question["course_id"]
+    nodes = db.execute("SELECT graph_id,node_id FROM student_manual_question_nodes WHERE question_id=?",
+                       (question_id,)).fetchall()
+    for node in nodes:
+        stats = db.execute(
+            "SELECT COUNT(*) AS total,COALESCE(SUM(q.status='open'),0) AS open_count,"
+            "COALESCE(SUM(q.status='reviewed'),0) AS reviewed_count "
+            "FROM student_manual_wrong_questions q JOIN student_manual_question_nodes n ON n.question_id=q.id "
+            "WHERE q.student_id=? AND q.course_id=? AND q.dismissed=0 AND n.graph_id=? AND n.node_id=?",
+            (student_id, course_id, node["graph_id"], node["node_id"])).fetchone()
+        point = db.execute("SELECT id,wrong_count,partial_count FROM student_weak_points "
+                           "WHERE student_id=? AND course_id=? AND graph_id=? AND node_id=?",
+                           (student_id, course_id, node["graph_id"], node["node_id"])).fetchone()
+        if not point:
+            continue
+        if stats["open_count"]:
+            status = "weak"
+        elif stats["reviewed_count"]:
+            status = "reviewed"
+        elif point["wrong_count"] or point["partial_count"]:
+            # Existing teacher-marked mistakes keep a node weak even when self-entered items are mastered.
+            status = "weak"
+        else:
+            status = "mastered" if stats["total"] else "removed"
+        db.execute("UPDATE student_weak_points SET status=?,status_lecture_id=0,updated_at=CURRENT_TIMESTAMP "
+                   "WHERE id=?", (status, point["id"]))
 
 
 def _student_wrong_item_undo_payload(db, student_id, item):
@@ -12647,8 +12905,9 @@ def _selected_wrong_question_cards(student_id, items):
         card = lookup.get((item["source_type"], item["id"]))
         if not card:
             return None, "部分题目已不在当前错题列表中，请刷新后重新选择"
-        # 学生作业页原始扫描可能包含手写答案；不把整页答卷带入空白重做卷。
-        selected.append({**card, "image_url": card["image_url"] if item["source_type"] != "homework" else ""})
+        # 作业页/自主录题原始扫描可能包含手写答案；空白重做卷只带题库或发布快照中的题目配图。
+        selected.append({**card, "image_url": card["image_url"]
+                         if item["source_type"] in ("bank", "school") else ""})
     return selected, ""
 
 
@@ -12755,10 +13014,16 @@ def student_wrong_question_status():
         db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
                    "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
                    (status, record_id, g.user["id"]))
-    else:
+    elif source == "school":
         db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
                    "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
                    (status, record_id, g.user["id"]))
+    else:
+        db.execute("UPDATE student_manual_wrong_questions SET status=?,"
+                   "mastered_at=CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                   (status, status, record_id, g.user["id"]))
+        _sync_manual_weak_point_status(db, g.user["id"], record_id)
     db.commit()
     label = {"open": "未掌握", "reviewed": "学习中", "mastered": "熟练掌握"}[status]
     return _wrong_question_response(True, status=status, message=f"已标记为{label}")
@@ -12790,10 +13055,16 @@ def student_wrong_questions_batch_status():
             db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
                        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
                        (status, record_id, g.user["id"]))
-        else:
+        elif source == "school":
             db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
                        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
                        (status, record_id, g.user["id"]))
+        else:
+            db.execute("UPDATE student_manual_wrong_questions SET status=?,"
+                       "mastered_at=CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,"
+                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                       (status, status, record_id, g.user["id"]))
+            _sync_manual_weak_point_status(db, g.user["id"], record_id)
     db.commit()
     return _wrong_question_response(True, status=status, count=len(items), message=f"已更新 {len(items)} 道错题")
 
@@ -12813,7 +13084,13 @@ def student_wrong_questions_dismiss():
     if action == "restore":
         valid = True
         for item in items:
-            if item["source_type"] == "homework":
+            if item["source_type"] == "manual":
+                restored_in_time = db.execute(
+                    "SELECT 1 FROM student_manual_wrong_questions WHERE id=? AND student_id=? "
+                    "AND dismissed=1 AND updated_at>=datetime('now','-5 seconds')",
+                    (item["id"], g.user["id"])).fetchone()
+                valid = bool(restored_in_time) and valid
+            elif item["source_type"] == "homework":
                 valid = bool(_student_wrong_item_exists(db, g.user["id"], item)) and valid
             else:
                 snapshot = _student_wrong_item_undo_payload(db, g.user["id"], item)
@@ -12826,15 +13103,25 @@ def student_wrong_questions_dismiss():
         return _wrong_question_response(False, 404, error="部分错题不存在、撤销已过期或无权访问")
     for item in items:
         source, record_id = item["source_type"], item["id"]
-        if source == "homework":
+        if source in ("homework", "manual"):
             if action == "dismiss":
-                db.execute("INSERT INTO student_question_reviews(student_id,question_id,dismissed,updated_at) "
-                           "VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(student_id,question_id) "
-                           "DO UPDATE SET dismissed=1,updated_at=CURRENT_TIMESTAMP",
-                           (g.user["id"], record_id))
+                if source == "homework":
+                    db.execute("INSERT INTO student_question_reviews(student_id,question_id,dismissed,updated_at) "
+                               "VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(student_id,question_id) "
+                               "DO UPDATE SET dismissed=1,updated_at=CURRENT_TIMESTAMP",
+                               (g.user["id"], record_id))
+                else:
+                    db.execute("UPDATE student_manual_wrong_questions SET dismissed=1,updated_at=CURRENT_TIMESTAMP "
+                               "WHERE id=? AND student_id=?", (record_id, g.user["id"]))
             else:
-                db.execute("UPDATE student_question_reviews SET dismissed=0,updated_at=CURRENT_TIMESTAMP "
-                           "WHERE student_id=? AND question_id=?", (g.user["id"], record_id))
+                if source == "homework":
+                    db.execute("UPDATE student_question_reviews SET dismissed=0,updated_at=CURRENT_TIMESTAMP "
+                               "WHERE student_id=? AND question_id=?", (g.user["id"], record_id))
+                else:
+                    db.execute("UPDATE student_manual_wrong_questions SET dismissed=0,updated_at=CURRENT_TIMESTAMP "
+                               "WHERE id=? AND student_id=?", (record_id, g.user["id"]))
+            if source == "manual":
+                _sync_manual_weak_point_status(db, g.user["id"], record_id)
         elif action == "restore":
             table = "student_bank_question_reviews" if source == "bank" else "student_exam_question_reviews"
             snapshot = snapshots[(source, record_id)]

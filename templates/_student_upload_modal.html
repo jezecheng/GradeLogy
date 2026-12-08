@@ -1,0 +1,36 @@
+<dialog class="student-upload-dialog" id="student-upload-modal" aria-labelledby="student-upload-title">
+  <header class="student-upload-head">
+    <div><p class="paper-eyebrow">PERSONAL QUESTION CAPTURE</p><h2 id="student-upload-title">拍照 / 上传错题</h2></div>
+    <button type="button" class="student-upload-close" aria-label="关闭上传窗口">×</button>
+  </header>
+  {% if manual_courses %}
+  <form id="student-manual-upload-form" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="paper-field">课程与学科
+      <select name="course_id" required>
+        {% for course in manual_courses %}<option value="{{ course.id }}" data-subject="{{ course.subject }}">{{ course.name }} · {{ course.subject }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="student-upload-drop" id="student-upload-drop">
+      <input type="file" name="file" id="student-manual-file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" required>
+      <span class="student-upload-icon">＋</span><strong>选择 / 拖入图片或 PDF</strong>
+      <small>也可在此窗口打开时粘贴截图（Ctrl/⌘ + V）</small>
+    </label>
+    <div class="student-upload-preview" id="student-upload-preview" hidden>
+      <div class="student-upload-canvas-wrap"><canvas id="student-upload-canvas" aria-label="试题图像，可拖动框选裁剪区域"></canvas></div>
+      <div class="student-upload-tools">
+        <span class="muted small" id="student-upload-file-name"></span>
+        <button type="button" class="ghost small" data-rotate="-90">↶ 左旋</button>
+        <button type="button" class="ghost small" data-rotate="90">↷ 右旋</button>
+        <button type="button" class="ghost small" id="student-upload-crop">裁剪所选区域</button>
+        <button type="button" class="ghost small" id="student-upload-reset">清除选择</button>
+      </div>
+    </div>
+    <p class="student-upload-note">请一次上传一道题；若试卷中有多题，请先在画布上框选单题。AI 会识别题干并尝试匹配该课程知识图谱。</p>
+    <div class="student-upload-error" id="student-upload-error" role="alert" hidden></div>
+    <div class="student-upload-actions"><button type="button" class="ghost student-upload-close">取消</button><button type="submit" class="paper-generate-button" id="student-upload-submit">识别并收录</button></div>
+  </form>
+  {% else %}
+  <div class="student-upload-empty"><p>自主录题需要先加入至少一门课程，才能按课程学科匹配知识图谱。</p><a class="btn-link" href="{{ url_for('student_home') }}">返回我的学习</a></div>
+  {% endif %}
+</dialog>

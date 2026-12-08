@@ -21,6 +21,13 @@ def delete_submissions(db, where, params):
     return ns, nq
 
 
+def delete_manual_questions(db, where, params):
+    """清理学生自建错题及其图谱映射；where 只允许本模块固定语句调用。"""
+    ids = f"SELECT id FROM student_manual_wrong_questions WHERE {where}"
+    db.execute(f"DELETE FROM student_manual_question_nodes WHERE question_id IN ({ids})", params)
+    return db.execute(f"DELETE FROM student_manual_wrong_questions WHERE {where}", params).rowcount
+
+
 def delete_lecture(db, lecture_id):
     delete_submissions(db, "lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
@@ -30,6 +37,7 @@ def delete_lecture(db, lecture_id):
 
 
 def delete_course(db, course_id):
+    delete_manual_questions(db, "course_id=?", (course_id,))
     db.execute("DELETE FROM student_exam_question_reviews WHERE exam_id IN (SELECT id FROM exams WHERE course_id=?)", (course_id,))
     for row in db.execute("SELECT id FROM lectures WHERE course_id=?", (course_id,)).fetchall():
         delete_lecture(db, row[0])
@@ -41,6 +49,7 @@ def delete_course(db, course_id):
 
 
 def unenroll(db, course_id, student_id):
+    delete_manual_questions(db, "student_id=? AND course_id=?", (student_id, course_id))
     db.execute("DELETE FROM student_exam_question_reviews WHERE student_id=? AND exam_id IN "
                "(SELECT id FROM exams WHERE course_id=?)", (student_id, course_id))
     ns, nq = delete_submissions(db,
@@ -55,6 +64,7 @@ def unenroll(db, course_id, student_id):
 
 def delete_user(db, user_id, administrator_id):
     delete_submissions(db, "student_id=?", (user_id,))
+    delete_manual_questions(db, "student_id=?", (user_id,))
     db.execute("DELETE FROM course_teachers WHERE teacher_id=?", (user_id,))
     for course in db.execute("SELECT id FROM courses WHERE teacher_id=?", (user_id,)).fetchall():
         heir = db.execute("SELECT teacher_id FROM course_teachers WHERE course_id=? ORDER BY teacher_id LIMIT 1",
@@ -63,7 +73,7 @@ def delete_user(db, user_id, administrator_id):
             db.execute("UPDATE courses SET teacher_id=? WHERE id=?", (heir[0], course[0]))
         else:
             delete_course(db, course[0])
-    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_wrong_question_undo", "student_weak_points", "question_corrections"):
+    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_wrong_question_undo", "student_manual_question_attempts", "student_weak_points", "question_corrections"):
         db.execute(f"DELETE FROM {table} WHERE student_id=?", (user_id,))
     db.execute("DELETE FROM tag_analyses WHERE student_id=?", (user_id,))
     for table in ("settings", "ai_api_keys", "model_sync", "model_sync_state"):

@@ -478,6 +478,39 @@ CREATE TABLE IF NOT EXISTS student_wrong_question_undo(
   PRIMARY KEY(student_id,source_type,original_id));
 CREATE INDEX IF NOT EXISTS idx_student_wrong_question_undo_created
   ON student_wrong_question_undo(created_at);
+-- 学生自主录入错题与图谱匹配，不写入教师批改 questions。
+CREATE TABLE IF NOT EXISTS student_manual_wrong_questions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL,
+  source_no TEXT NOT NULL DEFAULT '',
+  stem TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  solution TEXT NOT NULL DEFAULT '',
+  image_path TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+  dismissed INTEGER NOT NULL DEFAULT 0,
+  mastered_at TEXT DEFAULT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_manual_wrong_student
+  ON student_manual_wrong_questions(student_id,dismissed,created_at);
+CREATE TABLE IF NOT EXISTS student_manual_question_nodes(
+  question_id INTEGER NOT NULL REFERENCES student_manual_wrong_questions(id) ON DELETE CASCADE,
+  graph_id INTEGER NOT NULL REFERENCES knowledge_graphs(id) ON DELETE CASCADE,
+  node_id INTEGER NOT NULL REFERENCES kg_nodes(id) ON DELETE CASCADE,
+  relevance REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(question_id,graph_id,node_id));
+CREATE INDEX IF NOT EXISTS idx_student_manual_question_node
+  ON student_manual_question_nodes(graph_id,node_id,question_id);
+CREATE TABLE IF NOT EXISTS student_manual_question_attempts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_manual_question_attempts
+  ON student_manual_question_attempts(student_id,created_at);
 -- 错题订正记录：学生对错题的文字/图片订正，可多次提交
 CREATE TABLE IF NOT EXISTS question_corrections (
     id INTEGER PRIMARY KEY,
