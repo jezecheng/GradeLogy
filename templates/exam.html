@@ -645,9 +645,7 @@
 
   function compareRows(a, b, key) {
     if (key === 'student_no') {
-      var na = (a.student_no || '').toString();
-      var nb = (b.student_no || '').toString();
-      return na.localeCompare(nb, undefined, {numeric:true, sensitivity:'base'});
+      return String(a.student_no || '').localeCompare(String(b.student_no || ''), undefined, {numeric:true, sensitivity:'base'});
     }
     if (key === 'total') {
       var ta = a.total, tb = b.total;
@@ -670,44 +668,61 @@
     return 0;
   }
 
-  function sortMatrix(sortKey) {
+  // 把 tbody 的 tr 按 sortKey 排好，原地重排 DOM
+  function applySort(sortKey) {
     var tbody = matrix.querySelector('tbody');
     if (!tbody) return;
-    var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
-    var rowData = rows.map(function(tr) {
+    var desc = /_desc$/.test(sortKey);
+    var baseKey = sortKey.replace(/_asc$|_desc$/, '');
+    var rowNodes = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-student-id]'));
+    var rowData = rowNodes.map(function(tr) {
       var tds = tr.querySelectorAll('td');
+      // tds[0]=姓名 tds[1]=学籍号 tds[2]=总分 tds[3..]=各题
+      var studentNoTd = tds[1];
+      var totalTd = tds[2];
+      var cells = Array.prototype.slice.call(tds, 3);
+      var totalRaw = (totalTd && totalTd.getAttribute('data-total')) || '';
+      var total = (totalRaw === '') ? null : parseFloat(totalRaw);
+      if (total !== null && isNaN(total)) total = null;
       return {
         tr: tr,
-        student_no: (tds[1] || {}).textContent || '',
-        total: cellScore(tds[2]),
-        cells: Array.prototype.slice.call(tds, 3),  // 每题单元格
+        student_no: (studentNoTd ? studentNoTd.textContent : '').replace(/\s+/g, '').trim(),
+        total: total,
+        cells: cells,
       };
     });
-    var desc = sortKey.indexOf('_desc') !== -1;
-    var baseKey = sortKey.replace(/_asc|_desc/, '');
     rowData.sort(function(a, b) {
       var c = compareRows(a, b, baseKey);
-      return desc ? -c : c;
+      if (c !== 0) return desc ? -c : c;
+      // 次选：学籍号稳定排序
+      return String(a.student_no).localeCompare(String(b.student_no), undefined, {numeric:true, sensitivity:'base'});
     });
-    // detach & reattach
-    rows.forEach(function(r){ tbody.removeChild(r); });
+    // detach & reattach（appendChild 自动从旧位置摘下）
     rowData.forEach(function(item){ tbody.appendChild(item.tr); });
-    // 更新视觉上的 sticky left-col top（保持原状即可）
   }
 
   var sortSelect = document.getElementById('score-matrix-sort');
   if (sortSelect) {
-    sortSelect.addEventListener('change', function() { sortMatrix(sortSelect.value); });
+    sortSelect.addEventListener('change', function() { applySort(sortSelect.value); });
+    // 默认值和下拉框一致：初始化立即按下拉默认值排一次
+    applySort(sortSelect.value);
   }
-  // 点击题头直接排序
+
+  // 点击题头直接排序：同一点击切升/降序；不同点先升序
+  var lastThKey = null, lastAsc = false;
   matrix.addEventListener('click', function(ev) {
     var th = ev.target.closest('th[data-sort-key]');
     if (!th) return;
     var key = th.getAttribute('data-sort-key');
-    var current = sortSelect.value;
-    var asc = current.indexOf(key + '_asc') === 0;
-    sortMatrix(asc ? key + '_desc' : key + '_asc');
-    if (sortSelect) sortSelect.value = asc ? key + '_desc' : key + '_asc';
+    var asc;
+    if (lastThKey === key) {
+      asc = !lastAsc;     // 同列点击 → 切换方向
+    } else {
+      asc = true;          // 换列 → 默认升序
+    }
+    lastThKey = key; lastAsc = asc;
+    applySort(key + (asc ? '_asc' : '_desc'));
+    if (sortSelect) sortSelect.value = key + (asc ? '_asc' : '_desc');
   });
 })();
 </script>
