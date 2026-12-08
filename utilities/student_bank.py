@@ -33,7 +33,7 @@ def review_for(db, student_id, question):
         return None
     result = dict(row)
     result["keys"] = selected_keys(row, question)
-    result["status"] = "open" if row["status"] == "open" else "reviewed"
+    result["status"] = row["status"] if row["status"] in ("open", "reviewed", "mastered") else "open"
     return result
 
 
@@ -113,7 +113,11 @@ def notebook_counts(db, student_id):
 def notebook(db, student_id, *, status="", subject="", q="", page=1):
     clauses, params = ["r.student_id=?"], [student_id]
     if status:
-        clauses.append("r.status='open'" if status == "open" else "r.status<>'open'")
+        if status == "reviewed":
+            clauses.append("r.status IN ('reviewed','mastered')")
+        else:
+            clauses.append("r.status=?")
+            params.append(status)
     if subject:
         clauses.append("p.subject=?")
         params.append(subject)

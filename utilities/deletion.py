@@ -63,7 +63,7 @@ def delete_user(db, user_id, administrator_id):
             db.execute("UPDATE courses SET teacher_id=? WHERE id=?", (heir[0], course[0]))
         else:
             delete_course(db, course[0])
-    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_weak_points", "question_corrections"):
+    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_wrong_question_undo", "student_weak_points", "question_corrections"):
         db.execute(f"DELETE FROM {table} WHERE student_id=?", (user_id,))
     db.execute("DELETE FROM tag_analyses WHERE student_id=?", (user_id,))
     for table in ("settings", "ai_api_keys", "model_sync", "model_sync_state"):

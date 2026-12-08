@@ -85,6 +85,35 @@ def test_only_selected_published_stems_are_read_and_can_be_collected(school_pape
         assert db.execute("SELECT student_id FROM student_exam_question_reviews").fetchone()[0] == 3
 
 
+def test_school_review_can_be_physically_removed_and_undone_for_five_seconds(
+        school_paper, client_for, route_url, teaching_app):
+    client = client_for(3)
+    collect(client, route_url, school_paper, ["q0.1"])
+    with teaching_app.app_context():
+        db = a.get_db()
+        row = db.execute("SELECT id,selected_parts FROM student_exam_question_reviews "
+                         "WHERE student_id=3").fetchone()
+        review_id, selected_parts = row["id"], row["selected_parts"]
+    request_data = {"items": [{"source_type": "school", "id": review_id}]}
+    headers = {"X-CSRF-Token": "regression-token"}
+    removed = client.post("/student/wrong-questions/dismiss", json=request_data, headers=headers)
+    assert removed.status_code == 200
+    with teaching_app.app_context():
+        assert a.get_db().execute("SELECT COUNT(*) FROM student_exam_question_reviews WHERE id=?",
+                                  (review_id,)).fetchone()[0] == 0
+    assert client_for(4).post("/student/wrong-questions/dismiss", json={
+        **request_data, "action": "restore",
+    }, headers=headers).status_code == 404
+    restored = client.post("/student/wrong-questions/dismiss", json={
+        **request_data, "action": "restore",
+    }, headers=headers)
+    assert restored.status_code == 200
+    with teaching_app.app_context():
+        row = a.get_db().execute("SELECT id,selected_parts FROM student_exam_question_reviews "
+                                 "WHERE student_id=3").fetchone()
+        assert tuple(row) == (review_id, selected_parts)
+
+
 @pytest.mark.parametrize("endpoint", ["student_school_paper", "student_school_question", "student_school_selection", "student_school_review"])
 def test_school_access_rejects_private_and_outside_publications(school_paper, client_for, route_url, endpoint):
     client = client_for(3)

@@ -1711,13 +1711,14 @@ def my_wrong_questions(student_id, course=None, source="", limit=30):
         if source in ("", "homework"):
             sql = ("SELECT q.id, q.no, q.verdict, s.created_at AS submitted_at, "
                    "s.lecture_id, l.title AS lecture_title, l.course_id, c.name AS course_name, "
-                   "CASE WHEN r.status='reviewed' THEN 1 ELSE 0 END AS student_reviewed "
+                   "CASE WHEN r.status IN ('reviewed','mastered') THEN 1 ELSE 0 END AS student_reviewed "
                    "FROM questions q JOIN submissions s ON s.id=q.submission_id "
                    "JOIN lectures l ON l.id=s.lecture_id JOIN courses c ON c.id=l.course_id "
                    "JOIN enrollments en ON en.course_id=l.course_id AND en.student_id=s.student_id "
                    "LEFT JOIN student_question_reviews r "
                    "  ON r.question_id=q.id AND r.student_id=s.student_id "
                    "WHERE s.student_id=? AND q.verdict IN ('错','半对') "
+                   "AND COALESCE(r.dismissed,0)=0 "
                    "AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
                    "  WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id) "
                    "AND s.report_published=1")

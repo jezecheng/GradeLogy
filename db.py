@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS student_exam_question_reviews(
   publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
   source_key TEXT NOT NULL,
   selected_parts TEXT NOT NULL DEFAULT '[]',
-  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
   revision INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -461,11 +461,23 @@ CREATE TABLE IF NOT EXISTS student_question_reviews(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER NOT NULL,
   question_id INTEGER NOT NULL REFERENCES questions(id),
-  status TEXT NOT NULL DEFAULT 'open',
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+  dismissed INTEGER NOT NULL DEFAULT 0,
+  mastered_at TEXT DEFAULT NULL,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(student_id, question_id));
 CREATE INDEX IF NOT EXISTS idx_sqr_student_status
   ON student_question_reviews(student_id, status);
+-- 活动收录物理删除后的短时撤销快照，不属于学生的活动错题记录。
+CREATE TABLE IF NOT EXISTS student_wrong_question_undo(
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK(source_type IN ('bank','school')),
+  original_id INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(student_id,source_type,original_id));
+CREATE INDEX IF NOT EXISTS idx_student_wrong_question_undo_created
+  ON student_wrong_question_undo(created_at);
 -- 错题订正记录：学生对错题的文字/图片订正，可多次提交
 CREATE TABLE IF NOT EXISTS question_corrections (
     id INTEGER PRIMARY KEY,
@@ -792,6 +804,61 @@ def _backfill_exam_ai_marks(con):
                         (json.dumps(candidates, ensure_ascii=False), row[0]))
 
 
+def migrate_student_reviews_schema(db):
+    """为作业错题复习记录增加可逆移出及掌握时间字段。"""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(student_question_reviews)")}
+    if "status" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
+    if "dismissed" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
+    if "mastered_at" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN mastered_at TEXT DEFAULT NULL")
+
+
+def _migrate_student_exam_review_status(con):
+    """扩展校内考试错题状态约束，保留旧收录 ID、状态和外键关系。"""
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                      "AND name='student_exam_question_reviews'").fetchone()
+    if not row or "mastered" in (row[0] or "").lower():
+        return
+    con.execute("SAVEPOINT student_exam_review_status")
+    try:
+        con.execute("""CREATE TABLE student_exam_question_reviews_migration(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+          publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
+          source_key TEXT NOT NULL,
+          selected_parts TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+          revision INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(student_id,exam_id,source_key))""")
+        con.execute("INSERT INTO student_exam_question_reviews_migration "
+                    "SELECT id,student_id,exam_id,publication_id,source_key,selected_parts,status,revision,created_at,updated_at "
+                    "FROM student_exam_question_reviews")
+        for trigger in ("student_exam_review_exam_deleted", "student_exam_review_publication_deleted",
+                        "student_exam_review_user_deleted"):
+            con.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        con.execute("DROP TABLE student_exam_question_reviews")
+        con.execute("ALTER TABLE student_exam_question_reviews_migration "
+                    "RENAME TO student_exam_question_reviews")
+        con.execute("CREATE INDEX idx_student_exam_review "
+                    "ON student_exam_question_reviews(student_id,status)")
+        con.execute("CREATE TRIGGER student_exam_review_exam_deleted AFTER DELETE ON exams "
+                    "BEGIN DELETE FROM student_exam_question_reviews WHERE exam_id=OLD.id; END")
+        con.execute("CREATE TRIGGER student_exam_review_publication_deleted AFTER DELETE ON exam_publications "
+                    "BEGIN DELETE FROM student_exam_question_reviews WHERE publication_id=OLD.id; END")
+        con.execute("CREATE TRIGGER student_exam_review_user_deleted AFTER DELETE ON users "
+                    "BEGIN DELETE FROM student_exam_question_reviews WHERE student_id=OLD.id; END")
+        con.execute("RELEASE student_exam_review_status")
+    except BaseException:
+        con.execute("ROLLBACK TO student_exam_review_status")
+        con.execute("RELEASE student_exam_review_status")
+        raise
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -819,6 +886,8 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    migrate_student_reviews_schema(con)
+    _migrate_student_exam_review_status(con)
     # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。
     sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
     if "ai_marks" not in sub_cols:

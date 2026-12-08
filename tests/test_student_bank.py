@@ -145,7 +145,7 @@ def test_nested_selection_expands_ancestors_but_not_siblings(student_paper, clie
     assert not part_open(html, "q0.3.2") and not part_open(html, "q0.1")
 
 
-def test_two_statuses_repeat_selection_and_new_child(student_paper, client_for, route_url):
+def test_two_statuses_repeat_selection_and_new_child(student_paper, client_for, route_url, bank_app):
     client, qid = client_for(3), student_paper["question"]["id"]
     selection(client, route_url, student_paper, ["q0.1"])
     response = client.post(route_url("student_bank_review", qid=qid), data={"_csrf": "regression-token", "status": "reviewed", "revision": 1})
@@ -157,7 +157,11 @@ def test_two_statuses_repeat_selection_and_new_child(student_paper, client_for, 
     assert "母题公共条件" in client.get(route_url("student_bank_notebook", review="reviewed")).get_data(as_text=True)
     response = selection(client, route_url, student_paper, ["q0.1", "q0.2"], revision=3)
     assert response.json["status"] == "open"
-    assert client.post(route_url("student_bank_review", qid=qid), data={"_csrf": "regression-token", "status": "mastered", "revision": 4}).status_code == 400
+    mastered = client.post(route_url("student_bank_review", qid=qid), data={"_csrf": "regression-token", "status": "mastered", "revision": 4})
+    assert mastered.status_code == 302
+    with bank_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT status FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0] == "mastered"
     assert client_for(4).post(route_url("student_bank_review", qid=qid), data={"_csrf": "regression-token", "status": "reviewed", "revision": 4}).status_code == 404
 
 

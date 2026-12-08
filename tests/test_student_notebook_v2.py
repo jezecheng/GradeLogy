@@ -1,0 +1,200 @@
+"""阶段一：学生错题状态、移出操作、迁移兼容及跨学生隔离。"""
+import sqlite3
+
+import pytest
+
+import app as a
+import db as db_module
+from tests.test_system_bank import import_zip, package
+from tests.test_student_bank import selection
+from utilities import system_bank as bank
+
+
+@pytest.fixture
+def bank_app(teaching_app):
+    return teaching_app
+
+
+@pytest.fixture
+def student_paper(bank_app):
+    manifest = {
+        "version": "1.0", "exam": {"title": "错题本阶段一试卷", "subject": "物理", "year": 2026,
+                                    "exam_type": "模拟考试", "full_score": 10},
+        "files": {}, "images": [], "questions": [
+            {"key": "q0", "no": "1", "stem": "阶段一收录测试题", "answer": "答案"}],
+    }
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        rows = bank.paper_questions(db, result.paper_id)["rows"]
+        return {"paper_id": result.paper_id, "question": rows[0], "version":
+                bank.get_paper(db, result.paper_id)["content_hash"]}
+
+
+def test_review_schema_migration_preserves_existing_data():
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE student_question_reviews(id INTEGER PRIMARY KEY, student_id INTEGER, "
+                "question_id INTEGER, status TEXT NOT NULL DEFAULT 'open', updated_at TEXT, "
+                "UNIQUE(student_id,question_id))")
+    con.execute("INSERT INTO student_question_reviews VALUES(1,3,40,'reviewed','2026-01-01')")
+    db_module.migrate_student_reviews_schema(con)
+    row = con.execute("SELECT student_id,question_id,status,dismissed,mastered_at "
+                      "FROM student_question_reviews WHERE id=1").fetchone()
+    assert row == (3, 40, "reviewed", 0, None)
+    con.commit()
+    con.close()
+
+
+def test_exam_review_status_migration_preserves_rows_and_accepts_mastered():
+    con = sqlite3.connect(":memory:")
+    con.execute("PRAGMA foreign_keys=ON")
+    con.executescript("""
+        CREATE TABLE users(id INTEGER PRIMARY KEY);
+        CREATE TABLE exams(id INTEGER PRIMARY KEY);
+        CREATE TABLE exam_publications(id INTEGER PRIMARY KEY);
+        INSERT INTO users VALUES(3);
+        INSERT INTO exams VALUES(50);
+        INSERT INTO exam_publications VALUES(60);
+        CREATE TABLE student_exam_question_reviews(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+          publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
+          source_key TEXT NOT NULL, selected_parts TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed')),
+          revision INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(student_id,exam_id,source_key));
+        CREATE INDEX idx_student_exam_review ON student_exam_question_reviews(student_id,status);
+        CREATE TRIGGER student_exam_review_exam_deleted AFTER DELETE ON exams
+          BEGIN DELETE FROM student_exam_question_reviews WHERE exam_id=OLD.id; END;
+        CREATE TRIGGER student_exam_review_publication_deleted AFTER DELETE ON exam_publications
+          BEGIN DELETE FROM student_exam_question_reviews WHERE publication_id=OLD.id; END;
+        CREATE TRIGGER student_exam_review_user_deleted AFTER DELETE ON users
+          BEGIN DELETE FROM student_exam_question_reviews WHERE student_id=OLD.id; END;
+        INSERT INTO student_exam_question_reviews(id,student_id,exam_id,publication_id,source_key,status)
+          VALUES(7,3,50,60,'q0','reviewed');
+    """)
+    db_module._migrate_student_exam_review_status(con)
+    con.execute("UPDATE student_exam_question_reviews SET status='mastered' WHERE id=7")
+    assert con.execute("SELECT id,status FROM student_exam_question_reviews").fetchone() == (7, "mastered")
+    assert con.execute("SELECT name FROM sqlite_master WHERE type='index' "
+                        "AND name='idx_student_exam_review'").fetchone()
+    con.execute("DELETE FROM exams WHERE id=50")
+    assert con.execute("SELECT COUNT(*) FROM student_exam_question_reviews").fetchone()[0] == 0
+    con.close()
+
+
+def _status(client, source, record_id, status):
+    return client.post("/student/wrong-questions/status", json={
+        "source_type": source, "record_id": record_id, "status": status,
+    }, headers={"X-CSRF-Token": "regression-token"})
+
+
+def test_student_toggle_mastered_status_and_back(client_for, teaching_app):
+    client = client_for(3)
+    response = _status(client, "homework", 40, "mastered")
+    assert response.status_code == 200 and response.json["status"] == "mastered"
+    with teaching_app.app_context():
+        row = a.get_db().execute("SELECT status,mastered_at FROM student_question_reviews "
+                                 "WHERE student_id=3 AND question_id=40").fetchone()
+        assert row["status"] == "mastered" and row["mastered_at"]
+    response = _status(client, "homework", 40, "open")
+    assert response.status_code == 200
+    with teaching_app.app_context():
+        row = a.get_db().execute("SELECT status,mastered_at FROM student_question_reviews "
+                                 "WHERE student_id=3 AND question_id=40").fetchone()
+        assert tuple(row) == ("open", None)
+    form = client.post("/student/wrong-questions/status", data={
+        "source_type": "homework", "record_id": "40", "status": "reviewed",
+        "_csrf": "regression-token",
+    })
+    assert form.status_code == 302
+    with teaching_app.app_context():
+        assert a.get_db().execute("SELECT status FROM student_question_reviews "
+                                  "WHERE student_id=3 AND question_id=40").fetchone()[0] == "reviewed"
+
+
+def test_dismiss_homework_hides_notebook_without_deleting_grading(client_for, teaching_app):
+    client = client_for(3)
+    response = client.post("/student/wrong-questions/dismiss", json={
+        "items": [{"source_type": "homework", "id": 40}], "action": "dismiss",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 200 and response.json["count"] == 1
+    assert "合成作答" not in client.get("/student/wrong-questions").get_data(as_text=True)
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT verdict FROM questions WHERE id=40").fetchone()[0] == "错"
+        assert db.execute("SELECT report_published FROM submissions WHERE id=30").fetchone()[0] == 1
+        assert db.execute("SELECT dismissed FROM student_question_reviews "
+                          "WHERE student_id=3 AND question_id=40").fetchone()[0] == 1
+    restored = client.post("/student/wrong-questions/dismiss", json={
+        "items": [{"source_type": "homework", "id": 40}], "action": "restore",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert restored.status_code == 200
+    assert "合成作答" in client.get("/student/wrong-questions").get_data(as_text=True)
+
+
+def test_dismiss_bank_review_physically_removes_student_entry(student_paper, client_for, route_url, bank_app):
+    client = client_for(3)
+    selection(client, route_url, student_paper, ["q0"])
+    with bank_app.app_context():
+        db = a.get_db()
+        review_id = db.execute("SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
+        question_id = student_paper["question"]["id"]
+    status_response = _status(client, "bank", review_id, "mastered")
+    assert status_response.status_code == 200
+    assert status_response.json["status"] == "mastered"
+    assert _status(client_for(4), "bank", review_id, "open").status_code == 404
+    response = client.post("/student/wrong-questions/dismiss", json={
+        "items": [{"source_type": "bank", "id": review_id}],
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 200
+    with bank_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT COUNT(*) FROM student_bank_question_reviews WHERE id=?", (review_id,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM system_bank_questions WHERE id=?", (question_id,)).fetchone()[0] == 1
+    restored = client.post("/student/wrong-questions/dismiss", json={
+        "items": [{"source_type": "bank", "id": review_id}], "action": "restore",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert restored.status_code == 200 and restored.json["count"] == 1
+    with bank_app.app_context():
+        db = a.get_db()
+        row = db.execute("SELECT status,question_id FROM student_bank_question_reviews WHERE id=?",
+                         (review_id,)).fetchone()
+        assert tuple(row) == ("mastered", question_id)
+    request_data = {
+        "items": [{"source_type": "bank", "id": review_id}],
+    }
+    removed_again = client.post("/student/wrong-questions/dismiss", json=request_data,
+                                headers={"X-CSRF-Token": "regression-token"})
+    assert removed_again.status_code == 200
+    with bank_app.app_context():
+        a.get_db().execute("UPDATE student_wrong_question_undo SET created_at=datetime('now','-10 seconds') "
+                           "WHERE student_id=3 AND source_type='bank' AND original_id=?", (review_id,))
+        a.get_db().commit()
+    expired = client.post("/student/wrong-questions/dismiss", json={
+        **request_data, "action": "restore",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert expired.status_code == 404
+
+
+def test_batch_dismiss_and_mastered_and_cross_student_security(client_for, teaching_app):
+    with teaching_app.app_context():
+        a.get_db().execute("INSERT INTO questions(id,submission_id,no,ocr_text,verdict,reviewed,confidence) "
+                           "VALUES(43,30,'2','第二道合成作答','半对',1,0.9)")
+        a.get_db().commit()
+    client = client_for(3)
+    response = client.post("/student/wrong-questions/batch-status", json={
+        "items": [{"source_type": "homework", "id": 40}, {"source_type": "homework", "id": 43}],
+        "status": "mastered",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 200 and response.json["count"] == 2
+    with teaching_app.app_context():
+        assert a.get_db().execute("SELECT COUNT(*) FROM student_question_reviews "
+                                  "WHERE student_id=3 AND status='mastered'").fetchone()[0] == 2
+    response = client.post("/student/wrong-questions/dismiss", json={
+        "items": [{"source_type": "homework", "id": 40}, {"source_type": "homework", "id": 43}],
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 200 and response.json["count"] == 2
+    forbidden = _status(client, "homework", 41, "mastered")
+    assert forbidden.status_code == 404

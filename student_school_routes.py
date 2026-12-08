@@ -110,7 +110,7 @@ def register(registry, role_required):
     def student_school_notebook():
         db, filters = get_db(), _filters()
         status = request.args.get("review", "")
-        if status not in ("", "open", "reviewed"):
+        if status not in ("", "open", "reviewed", "mastered"):
             abort(400)
         result = school.notebook(db, g.user["id"], status=status, subject=filters["subject"], q=filters["q"],
                                  page=request.args.get("page", 1, type=int) or 1)
@@ -127,7 +127,7 @@ def register(registry, role_required):
         status = request.form.get("status", "")
         if request.form.get("review_checkbox") == "1":
             status = "reviewed" if request.form.get("reviewed") == "1" else "open"
-        if status not in ("open", "reviewed"):
+        if status not in ("open", "reviewed", "mastered"):
             abort(400)
         db = get_db()
         db.execute("BEGIN IMMEDIATE")
@@ -141,7 +141,8 @@ def register(registry, role_required):
         db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
                    (status, review["id"]))
         db.commit()
-        flash("已标记为已复习" if status == "reviewed" else "已重新放入待复习")
+        flash({"open": "已标记为未掌握", "reviewed": "已标记为学习中",
+               "mastered": "已标记为熟练掌握"}[status])
         if request.form.get("return_to") == "question":
             return redirect(url_for("student_school_question", pid=pid, key=question["source_key"], review=1))
         return redirect(url_for("student_school_notebook", review=request.form.get("review_filter", ""),

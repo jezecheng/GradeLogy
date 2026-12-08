@@ -12251,7 +12251,8 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
         "SELECT q.*, s.created_at AS submitted_at, s.lecture_id, s.file_path, "
         "l.title AS lecture_title, l.course_id, c.name AS course_name, "
         "l.scope_candidates, l.scope_selected, "
-        "CASE WHEN r.status='reviewed' THEN 1 ELSE 0 END AS student_reviewed "
+        "COALESCE(r.status,'open') AS student_status, "
+        "CASE WHEN r.status IN ('reviewed','mastered') THEN 1 ELSE 0 END AS student_reviewed "
         "FROM questions q "
         "JOIN submissions s ON s.id=q.submission_id "
         "JOIN lectures l ON l.id=s.lecture_id "
@@ -12260,6 +12261,7 @@ def _get_wrong_questions_data(student_id, course_filter=0, tag_filter=None,
         "LEFT JOIN student_question_reviews r "
         "  ON r.question_id=q.id AND r.student_id=s.student_id "
         "WHERE s.student_id=? AND q.verdict IN ('错','半对') "
+        "AND COALESCE(r.dismissed,0)=0 "
         "AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
         "  WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id) "
         "AND s.report_published=1 "
@@ -12385,13 +12387,249 @@ def _student_owned_question(db, question_id, student_id):
         "WHERE q.id=? AND s.student_id=?", (question_id, student_id)).fetchone()
 
 
+def _wrong_question_payload():
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        return payload
+    payload = request.form.to_dict()
+    if payload.get("items"):
+        try:
+            payload["items"] = json.loads(payload["items"])
+        except (TypeError, ValueError):
+            payload["items"] = None
+    return payload
+
+
+def _wrong_question_items(value):
+    if not isinstance(value, list) or not value or len(value) > 100:
+        return None
+    items = []
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        source = item.get("source_type")
+        record_id = item.get("id", item.get("record_id"))
+        if source not in ("homework", "bank", "school"):
+            return None
+        try:
+            record_id = int(record_id)
+        except (TypeError, ValueError):
+            return None
+        if record_id <= 0:
+            return None
+        normalized = {"source_type": source, "id": record_id}
+        if normalized not in items:
+            items.append(normalized)
+    return items
+
+
+def _student_wrong_item_exists(db, student_id, item):
+    source, record_id = item["source_type"], item["id"]
+    if source == "homework":
+        return db.execute(
+            "SELECT q.id FROM questions q JOIN submissions s ON s.id=q.submission_id "
+            "JOIN lectures l ON l.id=s.lecture_id "
+            "JOIN enrollments e ON e.course_id=l.course_id AND e.student_id=s.student_id "
+            "WHERE q.id=? AND s.student_id=? AND q.verdict IN ('错','半对') AND s.report_published=1 "
+            "AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
+            "WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id)",
+            (record_id, student_id)).fetchone()
+    if source == "bank":
+        return db.execute(
+            "SELECT r.id FROM student_bank_question_reviews r "
+            "JOIN system_bank_questions q ON q.id=r.question_id "
+            "WHERE r.id=? AND r.student_id=?", (record_id, student_id)).fetchone()
+    # Only published or the student's own exam snapshots are addressable.
+    return db.execute(
+        "SELECT r.id FROM student_exam_question_reviews r "
+        "JOIN exam_publications p ON p.id=r.publication_id "
+        "JOIN exams x ON x.id=r.exam_id JOIN enrollments e ON e.course_id=x.course_id "
+        "AND e.student_id=r.student_id WHERE r.id=? AND r.student_id=? "
+        "AND p.visibility IN ('students','self')",
+        (record_id, student_id)).fetchone()
+
+
+def _student_wrong_item_undo_payload(db, student_id, item):
+    """验证并读取本人主动收录在 5 秒内的撤销快照。"""
+    row = db.execute(
+        "SELECT payload_json FROM student_wrong_question_undo WHERE student_id=? "
+        "AND source_type=? AND original_id=? AND created_at>=datetime('now','-5 seconds')",
+        (student_id, item["source_type"], item["id"])).fetchone()
+    if not row:
+        return None
+    try:
+        saved = json.loads(row["payload_json"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(saved, dict) or saved.get("id") != item["id"]:
+        return None
+    if item["source_type"] == "bank":
+        if not db.execute("SELECT 1 FROM system_bank_questions WHERE id=?", (saved.get("question_id"),)).fetchone():
+            return None
+        if db.execute("SELECT 1 FROM student_bank_question_reviews WHERE student_id=? AND question_id=?",
+                      (student_id, saved.get("question_id"))).fetchone():
+            return None
+    else:
+        accessible = db.execute(
+            "SELECT 1 FROM exam_publications p JOIN exams x ON x.id=p.exam_id "
+            "JOIN enrollments e ON e.course_id=x.course_id AND e.student_id=? "
+            "WHERE p.id=? AND x.id=? AND p.visibility IN ('students','self')",
+            (student_id, saved.get("publication_id"), saved.get("exam_id"))).fetchone()
+        if not accessible:
+            return None
+        if db.execute("SELECT 1 FROM student_exam_question_reviews WHERE student_id=? AND exam_id=? "
+                      "AND source_key=?", (student_id, saved.get("exam_id"), saved.get("source_key"))).fetchone():
+            return None
+    return saved
+
+
+def _wrong_question_response(ok, status_code=200, **values):
+    if _ajax_request():
+        return jsonify(ok=ok, **values), status_code
+    flash(values.get("message") if ok else values.get("error", "操作失败"))
+    return redirect(url_for("student_wrong_questions"))
+
+
+@_routes.route("/student/wrong-questions/status", methods=["POST"])
+@role_required("student")
+def student_wrong_question_status():
+    """统一更新本人作业、题库及校内真题错题的掌握状态。"""
+    payload = _wrong_question_payload()
+    items = _wrong_question_items([{
+        "source_type": payload.get("source_type"),
+        "id": payload.get("record_id", payload.get("id")),
+    }])
+    status = payload.get("status")
+    if not items or status not in ("open", "reviewed", "mastered"):
+        return _wrong_question_response(False, 400, error="错题或掌握状态无效")
+    item = items[0]
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    if not _student_wrong_item_exists(db, g.user["id"], item):
+        db.rollback()
+        return _wrong_question_response(False, 404, error="找不到该题目或无权访问")
+    source, record_id = item["source_type"], item["id"]
+    if source == "homework":
+        db.execute(
+            "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
+            "VALUES(?,?,?,CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,CURRENT_TIMESTAMP) "
+            "ON CONFLICT(student_id,question_id) DO UPDATE SET status=excluded.status,"
+            "mastered_at=excluded.mastered_at,updated_at=CURRENT_TIMESTAMP",
+            (g.user["id"], record_id, status, status))
+    elif source == "bank":
+        db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                   (status, record_id, g.user["id"]))
+    else:
+        db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                   (status, record_id, g.user["id"]))
+    db.commit()
+    label = {"open": "未掌握", "reviewed": "学习中", "mastered": "熟练掌握"}[status]
+    return _wrong_question_response(True, status=status, message=f"已标记为{label}")
+
+
+@_routes.route("/student/wrong-questions/batch-status", methods=["POST"])
+@role_required("student")
+def student_wrong_questions_batch_status():
+    payload = _wrong_question_payload()
+    items = _wrong_question_items(payload.get("items"))
+    status = payload.get("status")
+    if not items or status not in ("open", "reviewed", "mastered"):
+        return _wrong_question_response(False, 400, error="错题列表或掌握状态无效")
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    if any(not _student_wrong_item_exists(db, g.user["id"], item) for item in items):
+        db.rollback()
+        return _wrong_question_response(False, 404, error="部分错题不存在或无权访问")
+    for item in items:
+        source, record_id = item["source_type"], item["id"]
+        if source == "homework":
+            db.execute(
+                "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
+                "VALUES(?,?,?,CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,CURRENT_TIMESTAMP) "
+                "ON CONFLICT(student_id,question_id) DO UPDATE SET status=excluded.status,"
+                "mastered_at=excluded.mastered_at,updated_at=CURRENT_TIMESTAMP",
+                (g.user["id"], record_id, status, status))
+        elif source == "bank":
+            db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
+                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                       (status, record_id, g.user["id"]))
+        else:
+            db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
+                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                       (status, record_id, g.user["id"]))
+    db.commit()
+    return _wrong_question_response(True, status=status, count=len(items), message=f"已更新 {len(items)} 道错题")
+
+
+@_routes.route("/student/wrong-questions/dismiss", methods=["POST"])
+@role_required("student")
+def student_wrong_questions_dismiss():
+    payload = _wrong_question_payload()
+    items = _wrong_question_items(payload.get("items"))
+    action = payload.get("action", "dismiss")
+    if not items or action not in ("dismiss", "restore"):
+        return _wrong_question_response(False, 400, error="错题列表或操作无效")
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM student_wrong_question_undo WHERE created_at<datetime('now','-5 seconds')")
+    snapshots = {}
+    if action == "restore":
+        valid = True
+        for item in items:
+            if item["source_type"] == "homework":
+                valid = bool(_student_wrong_item_exists(db, g.user["id"], item)) and valid
+            else:
+                snapshot = _student_wrong_item_undo_payload(db, g.user["id"], item)
+                snapshots[(item["source_type"], item["id"])] = snapshot
+                valid = (snapshot is not None) and valid
+    else:
+        valid = all(_student_wrong_item_exists(db, g.user["id"], item) for item in items)
+    if not valid:
+        db.rollback()
+        return _wrong_question_response(False, 404, error="部分错题不存在、撤销已过期或无权访问")
+    for item in items:
+        source, record_id = item["source_type"], item["id"]
+        if source == "homework":
+            if action == "dismiss":
+                db.execute("INSERT INTO student_question_reviews(student_id,question_id,dismissed,updated_at) "
+                           "VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(student_id,question_id) "
+                           "DO UPDATE SET dismissed=1,updated_at=CURRENT_TIMESTAMP",
+                           (g.user["id"], record_id))
+            else:
+                db.execute("UPDATE student_question_reviews SET dismissed=0,updated_at=CURRENT_TIMESTAMP "
+                           "WHERE student_id=? AND question_id=?", (g.user["id"], record_id))
+        elif action == "restore":
+            table = "student_bank_question_reviews" if source == "bank" else "student_exam_question_reviews"
+            snapshot = snapshots[(source, record_id)]
+            columns = tuple(snapshot)
+            placeholders = ",".join("?" for _ in columns)
+            db.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders})",
+                       tuple(snapshot[column] for column in columns))
+            db.execute("DELETE FROM student_wrong_question_undo WHERE student_id=? "
+                       "AND source_type=? AND original_id=?", (g.user["id"], source, record_id))
+        else:
+            table = "student_bank_question_reviews" if source == "bank" else "student_exam_question_reviews"
+            saved = db.execute(f"SELECT * FROM {table} WHERE id=? AND student_id=?",
+                               (record_id, g.user["id"])).fetchone()
+            db.execute("INSERT INTO student_wrong_question_undo(student_id,source_type,original_id,payload_json) "
+                       "VALUES(?,?,?,?) ON CONFLICT(student_id,source_type,original_id) DO UPDATE SET "
+                       "payload_json=excluded.payload_json,created_at=CURRENT_TIMESTAMP",
+                       (g.user["id"], source, record_id, json.dumps(dict(saved), ensure_ascii=False)))
+            db.execute(f"DELETE FROM {table} WHERE id=? AND student_id=?", (record_id, g.user["id"]))
+    db.commit()
+    message = f"成功{'移出' if action == 'dismiss' else '恢复'} {len(items)} 道错题"
+    return _wrong_question_response(True, count=len(items), message=message)
+
+
 @_routes.route("/student/wrong-questions/review", methods=["POST"])
 @role_required("student")
 def student_question_review():
     """学生标记单道错题是否已复习。"""
     status = (request.form.get("status") or "").strip()
     question_id = request.form.get("question_id", type=int) or 0
-    if status not in ("open", "reviewed"):
+    if status not in ("open", "reviewed", "mastered"):
         flash("复习状态不合法")
         return redirect(url_for("student_wrong_questions"))
     db = get_db()
@@ -12399,13 +12637,14 @@ def student_question_review():
     if not owned:
         abort(404)
     db.execute(
-        "INSERT INTO student_question_reviews(student_id,question_id,status,updated_at) "
-        "VALUES(?,?,?,CURRENT_TIMESTAMP) "
+        "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
+        "VALUES(?,?,?,CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,CURRENT_TIMESTAMP) "
         "ON CONFLICT(student_id,question_id) DO UPDATE SET "
-        "status=excluded.status, updated_at=CURRENT_TIMESTAMP",
-        (g.user["id"], question_id, status))
+        "status=excluded.status,mastered_at=excluded.mastered_at,updated_at=CURRENT_TIMESTAMP",
+        (g.user["id"], question_id, status, status))
     db.commit()
-    flash("已标记为已复习" if status == "reviewed" else "已取消复习标记")
+    flash({"open": "已标记为未掌握", "reviewed": "已标记为学习中",
+           "mastered": "已标记为熟练掌握"}[status])
     args = {key: request.form.get(key) for key in
             ("course", "tags", "verdict", "review") if request.form.get(key)}
     return redirect(url_for("student_wrong_questions", **args))
@@ -12474,7 +12713,7 @@ def student_question_corrections(qid):
 @_routes.route("/student/question/<int:qid>/mastered", methods=["POST"])
 @role_required("student")
 def student_question_mastered(qid):
-    """学生将某题标记为已掌握（等同于 reviewed 状态）。"""
+    """兼容旧入口，将某题明确标记为熟练掌握。"""
     db = get_db()
     owned = _student_owned_question(db, qid, g.user["id"])
     if not owned:
@@ -12482,10 +12721,10 @@ def student_question_mastered(qid):
             return jsonify(ok=False, error="找不到该题目或无权访问"), 404
         abort(404)
     db.execute(
-        "INSERT INTO student_question_reviews(student_id,question_id,status,updated_at) "
-        "VALUES(?,?,'reviewed',CURRENT_TIMESTAMP) "
+        "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
+        "VALUES(?,?,'mastered',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) "
         "ON CONFLICT(student_id,question_id) DO UPDATE SET "
-        "status='reviewed', updated_at=CURRENT_TIMESTAMP",
+        "status='mastered',mastered_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP",
         (g.user["id"], qid))
     db.commit()
     if _ajax_request():
