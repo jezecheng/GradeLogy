@@ -4894,17 +4894,13 @@ def exam_detail(eid):
                            bank_exam_types=bank_exam_types, score_matrix=score_matrix)
 
 
-@_routes.route("/exam/<int:eid>/report", methods=["GET"])
-@role_required("teacher")
-def exam_class_report(eid):
-    """返回本次考试的班级评价报告（纯统计，不调 AI）。
+def _class_report_payload(eid):
+    """汇总一次考试的班级评价报告数据（纯统计，不调 AI）。
 
     输入数据全部来自系统已落库的原始记录：
       - exams.scope_candidates（每题 tags / method_tags / full_score / analysis.difficulty）
       - exam_scores.per_question_scores（每位学生每道题的得分）
       - enrollments（选课 / 缺考名单）
-
-    返回 JSON：{ report: {...dict}, markdown: "...", ok: true }。
     """
     db = get_db()
     exam = dict(own_exam(eid))
@@ -4947,7 +4943,27 @@ def exam_class_report(eid):
     # 未装 latex2mathml 时回退为原始 $...$ 文本交给前端 KaTeX。
     from utilities.report import render_markdown as _render_md
     markdown_html = _render_md(markdown, server_mathml=False)
-    return jsonify({"ok": True, "report": report, "markdown": markdown, "markdown_html": markdown_html})
+    return {"exam": exam, "course": course, "report": report,
+            "markdown": markdown, "markdown_html": markdown_html}
+
+
+@_routes.route("/exam/<int:eid>/report", methods=["GET"])
+@role_required("teacher")
+def exam_class_report(eid):
+    """返回班级评价报告 JSON：{ report, markdown, markdown_html, ok }。"""
+    payload = _class_report_payload(eid)
+    return jsonify({"ok": True, **payload})
+
+
+@_routes.route("/exam/<int:eid>/report/view", methods=["GET"])
+@role_required("teacher")
+def exam_class_report_view(eid):
+    """班级评价报告独立页面（新标签页打开，便于阅读、打印和导出 PDF）。"""
+    payload = _class_report_payload(eid)
+    return render_template("exam_report_page.html",
+                           exam=payload["exam"], course=payload["course"],
+                           report=payload["report"],
+                           markdown_html=payload["markdown_html"])
 
 
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])

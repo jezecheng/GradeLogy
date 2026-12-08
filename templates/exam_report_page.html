@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}班级评价报告 · {{ exam.title }}{% endblock %}
+{% block body_class %}report-page-body{% endblock %}
+{% block content %}
+<nav class="back-navigation no-print" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('exam_detail', eid=exam.id) }}">← 返回考试</a>
+  <button type="button" class="btn secondary small" id="report-print-btn">🖨️ 打印 / 导出 PDF</button>
+</nav>
+
+<header class="report-page-header">
+  <h1>📊 班级评价报告</h1>
+  <p class="report-page-meta">
+    <strong>{{ exam.title }}</strong>
+    {% if course %}<span>· {{ course.name }}{% if course.subject %}（{{ course.subject }}）{% endif %}</span>{% endif %}
+    <span>· {{ report.present_count }}/{{ report.student_count }} 人实考</span>
+    {% if report.questions %}<span>· {{ report.questions|length }} 题</span>{% endif %}
+    <span>· 满分 {{ report.full_score }}</span>
+  </p>
+</header>
+
+<article class="markdown-body report-page-content">
+{{ markdown_html|safe }}
+</article>
+
+<style>
+.report-page-body .app-shell,
+.report-page-body main { max-width: 1080px; margin: 0 auto; }
+.report-page-header h1 { font-size: 1.4rem; margin: 0 0 6px; }
+.report-page-meta { color: #475569; font-size: 13px; margin: 0 0 18px; }
+.report-page-content { line-height: 1.75; padding-bottom: 60px; }
+.report-page-content h1 { font-size: 1.25rem; margin: 0 0 14px; }
+.report-page-content h2 { border-bottom: 1px solid #e5e7eb; padding-bottom: 5px; margin: 26px 0 12px; font-size: 1.12rem; }
+.report-page-content h3 { margin: 16px 0 8px; font-size: 1rem; }
+.report-page-content blockquote { background: #f8fafc; border-left: 3px solid #94a3b8; padding: 8px 12px; color: #334155; margin: 12px 0; }
+.report-page-content table { border-collapse: collapse; margin: 10px 0 18px; width: 100%; font-size: 13px; display: block; overflow-x: auto; }
+.report-page-content th, .report-page-content td { border: 1px solid #e2e8f0; padding: 5px 9px; text-align: left; vertical-align: top; }
+.report-page-content th { background: #f1f5f9; font-weight: 600; white-space: nowrap; }
+.report-page-content ul, .report-page-content ol { margin: 6px 0; padding-left: 22px; }
+.report-page-content li { margin: 3px 0; }
+.report-page-content code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+.report-page-content pre { background: #1e293b; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.report-page-content hr { border: 0; border-top: 1px dashed #cbd5e1; margin: 22px 0; }
+/* 长公式/宽公式允许横向滚动，避免撑破版心或被裁切 */
+.report-page-content .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0 6px; }
+.report-page-content .katex { font-size: 1.05em; }
+@media print {
+  .no-print, nav, .sidebar, header.app-header { display: none !important; }
+  .report-page-content { line-height: 1.6; font-size: 12px; }
+  .report-page-content table { display: table; font-size: 11px; }
+  .report-page-content .katex-display { overflow: visible; }
+  .report-page-content h2 { break-after: avoid; }
+  .report-page-content tr, .report-page-content blockquote { break-inside: avoid; }
+}
+</style>
+
+<script>
+document.getElementById('report-print-btn').addEventListener('click', function () { window.print(); });
+</script>
+{% endblock %}
