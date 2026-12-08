@@ -53,7 +53,12 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
     assert response.json["ok"] is True
     question = response.json["question"]
     assert question["source_type"] == "manual" and question["tags"] == ["家庭电路与安全用电"]
-    assert "安全用电" in client.get("/student/wrong-questions?source=manual").get_data(as_text=True)
+    all_questions = client.get("/student/wrong-questions").get_data(as_text=True)
+    assert 'id="student-manual-upload-open"' in all_questions
+    assert 'id="student-upload-modal"' in all_questions
+    assert 'id="student-upload-canvas"' in all_questions and 'id="student-upload-crop"' in all_questions
+    assert 'data-source-type="manual"' in all_questions and "安全用电" in all_questions
+    assert "student_upload.js" in all_questions
     assert client.get(question["image_url"]).status_code == 200
     assert client_for(4).get(question["image_url"]).status_code in (403, 404)
 

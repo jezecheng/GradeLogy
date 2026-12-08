@@ -1,6 +1,7 @@
 <nav class="sb-tabs" aria-label="错题来源">
   <a href="{{ url_for('student_wrong_questions',source='all') }}" {% if request.endpoint == 'student_wrong_questions' and request.args.get('source','all') == 'all' %}aria-current="page"{% endif %}>全部错题</a>
   <a href="{{ url_for('student_wrong_questions',source='homework') }}" {% if request.endpoint == 'student_wrong_questions' and request.args.get('source','all') == 'homework' %}aria-current="page"{% endif %}>作业错题</a>
+  <a href="{{ url_for('student_wrong_questions',source='manual') }}" {% if request.endpoint == 'student_wrong_questions' and request.args.get('source','all') == 'manual' %}aria-current="page"{% endif %}>自主录入</a>
   <a href="{{ url_for('student_bank_notebook') }}" {% if request.endpoint == 'student_bank_notebook' %}aria-current="page"{% endif %}>题库收录</a>
   <a href="{{ url_for('student_school_notebook') }}" {% if request.endpoint == 'student_school_notebook' %}aria-current="page"{% endif %}>校内考试收录</a>
 </nav>
