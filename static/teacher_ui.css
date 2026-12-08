@@ -35,6 +35,9 @@
 .teacher-ui .ai-toast-container { top: 84px; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
 .page-heading h1 { margin-bottom: 0; }
+.page-heading-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-heading-actions .link-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border: 1px solid #1456f0; border-radius: 8px; background: #fff; color: #1456f0; font-size: 14px; font-weight: 600; line-height: 1.4; text-decoration: none; white-space: nowrap; }
+.page-heading-actions .link-button:hover { background: #edf3ff; }
 .ui-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 20px; }
 .ui-tabs button { background: #fff; color: #526078; border: 1px solid #d8e0eb; }
 .ui-tabs button[aria-selected=true] { background: #edf3ff; border-color: #a7c2ff; color: #1456f0; }
