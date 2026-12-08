@@ -468,6 +468,22 @@ CREATE TABLE IF NOT EXISTS student_question_reviews(
   UNIQUE(student_id, question_id));
 CREATE INDEX IF NOT EXISTS idx_sqr_student_status
   ON student_question_reviews(student_id, status);
+-- 学生自建记忆卡片（Anki 式翻转卡）：支持 TSV 批量导入，正面/背面为已消毒的 HTML。
+CREATE TABLE IF NOT EXISTS student_flashcards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '',
+  front_html TEXT NOT NULL,
+  back_html TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  mastery INTEGER NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  last_reviewed_at TEXT DEFAULT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_sfc_student_subject
+  ON student_flashcards(student_id, subject);
 -- 活动收录物理删除后的短时撤销快照，不属于学生的活动错题记录。
 CREATE TABLE IF NOT EXISTS student_wrong_question_undo(
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

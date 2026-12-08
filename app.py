@@ -68,6 +68,7 @@ from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
 from utilities import exam_workspace
+from utilities import flashcards as flashcard_utils
 from utilities import article_search
 from utilities import paper_generator as paper_generator_utils
 from utilities import prompts_paper
@@ -11033,8 +11034,118 @@ def _student_deadline_tasks(lectures, now=None):
 @_routes.route("/student/cards")
 @role_required("student")
 def student_cards():
-    """我的卡片：未来从单一学科错题状态生成记忆卡片，目前为入口占位页。"""
-    return render_template("student_cards.html")
+    """我的卡片：TSV 导入的记忆卡片，支持翻转复习。"""
+    db = get_db()
+    sid = g.user["id"]
+    subject = (request.args.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
+    where, params = "student_id=?", [sid]
+    if subject:
+        where += " AND subject=?"
+        params.append(subject)
+    rows = db.execute(
+        "SELECT id, subject, front_html, back_html, tags, mastery, reps, lapses, last_reviewed_at "
+        f"FROM student_flashcards WHERE {where} ORDER BY id", params).fetchall()
+    cards = []
+    for row in rows:
+        item = dict(row)
+        item["front_text"] = flashcard_utils.plain_text(item["front_html"], 90)
+        item["tag_list"] = item["tags"].split() if item["tags"] else []
+        cards.append(item)
+    subjects = [r["subject"] for r in db.execute(
+        "SELECT DISTINCT subject FROM student_flashcards "
+        "WHERE student_id=? AND subject<>'' ORDER BY subject", (sid,))]
+    total = db.execute("SELECT COUNT(*) FROM student_flashcards WHERE student_id=?",
+                       (sid,)).fetchone()[0]
+    mastered = db.execute("SELECT COUNT(*) FROM student_flashcards WHERE student_id=? AND mastery=2",
+                          (sid,)).fetchone()[0]
+    return render_template("student_cards.html", cards=cards, subjects=subjects, subject=subject,
+                           stats={"total": total, "mastered": mastered,
+                                  "review": total - mastered})
+
+
+@_routes.route("/student/cards/import", methods=["GET", "POST"])
+@role_required("student")
+def student_cards_import():
+    """批量导入 TSV：首行可为表头，正面 / 背面 / 标签。"""
+    if request.method == "GET":
+        return render_template("student_cards_import.html",
+                               template_text=flashcard_utils.DEFAULT_TSV_TEMPLATE)
+    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
+    upload = request.files.get("file")
+    if upload and upload.filename:
+        try:
+            text = upload.read().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            flash("文件不是 UTF-8 编码，请另存为 UTF-8 后再导入。")
+            return redirect(url_for("student_cards_import"))
+    else:
+        text = request.form.get("content") or ""
+    cards, errors = flashcard_utils.parse_tsv(text)
+    if not cards:
+        for message in errors[:5] or ["没有可导入的卡片。"]:
+            flash(message)
+        return redirect(url_for("student_cards_import"))
+    db = get_db()
+    for card in cards:
+        db.execute(
+            "INSERT INTO student_flashcards(student_id,subject,front_html,back_html,tags) "
+            "VALUES(?,?,?,?,?)",
+            (g.user["id"], subject,
+             flashcard_utils.sanitize_html(card["front"]),
+             flashcard_utils.sanitize_html(card["back"]),
+             card["tags"]))
+    db.commit()
+    message = f"已导入 {len(cards)} 张卡片"
+    if errors:
+        message += f"，跳过 {len(errors)} 处：" + "；".join(errors[:3])
+    flash(message)
+    return redirect(url_for("student_cards", subject=subject))
+
+
+@_routes.route("/student/cards/template.tsv")
+@role_required("student")
+def student_cards_template():
+    """下载默认 TSV 模板（表头 + 知识点考查式示例）。"""
+    return Response(
+        flashcard_utils.DEFAULT_TSV_TEMPLATE,
+        mimetype="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=flashcards-template.tsv"})
+
+
+@_routes.route("/student/cards/<int:card_id>/review", methods=["POST"])
+@role_required("student")
+def student_cards_review(card_id):
+    """复习结果：已掌握（mastery=2）或再练一遍（mastery=1）。"""
+    action = request.form.get("action") or ""
+    subject = (request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]
+    if action not in ("mastered", "again"):
+        flash("未知的复习操作。")
+        return redirect(url_for("student_cards", subject=subject))
+    db = get_db()
+    if action == "mastered":
+        db.execute(
+            "UPDATE student_flashcards SET mastery=2, reps=reps+1, "
+            "last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND student_id=?", (card_id, g.user["id"]))
+    else:
+        db.execute(
+            "UPDATE student_flashcards SET mastery=1, reps=reps+1, lapses=lapses+1, "
+            "last_reviewed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND student_id=?", (card_id, g.user["id"]))
+    db.commit()
+    return redirect(url_for("student_cards", subject=subject))
+
+
+@_routes.route("/student/cards/<int:card_id>/delete", methods=["POST"])
+@role_required("student")
+def student_cards_delete(card_id):
+    db = get_db()
+    db.execute("DELETE FROM student_flashcards WHERE id=? AND student_id=?",
+               (card_id, g.user["id"]))
+    db.commit()
+    flash("卡片已删除。")
+    return redirect(url_for("student_cards",
+                            subject=(request.form.get("subject") or "").strip()[:flashcard_utils.MAX_SUBJECT_CHARS]))
 
 
 @_routes.route("/student")

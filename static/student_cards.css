@@ -1,0 +1,70 @@
+/* 我的卡片：翻转复习与导入表单 */
+.fc-summary { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; margin: 14px 0 18px; }
+.fc-stat { color: #5a6473; font-size: 14px; }
+.fc-stat b { color: #1456f0; font-size: 18px; margin-right: 2px; }
+.fc-import-link { margin-left: auto; background: #1456f0; color: #fff; padding: 8px 16px; border-radius: 6px;
+  font-size: 14px; text-decoration: none; }
+.fc-import-link:hover { background: #0e45c8; }
+
+.fc-subjects { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+.fc-subject { padding: 4px 12px; border-radius: 14px; border: 1px solid #d7e1f5; background: #fff;
+  color: #3d4b63; font-size: 13px; text-decoration: none; }
+.fc-subject:hover { border-color: #1456f0; color: #1456f0; }
+.fc-subject.is-active { background: #1456f0; border-color: #1456f0; color: #fff; }
+
+.fc-stage { margin: 0 0 24px; }
+.fc-stage-head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between;
+  align-items: baseline; margin-bottom: 10px; }
+.fc-progress { font-size: 14px; color: #3d4b63; }
+.fc-progress b { color: #1456f0; }
+
+.fc-card { perspective: 1600px; height: min(460px, 62vh); min-height: 320px; }
+.fc-card.is-hidden { display: none; }
+.fc-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d;
+  transition: transform .45s ease; cursor: pointer; outline: none; }
+.fc-card.is-flipped .fc-inner { transform: rotateY(180deg); }
+.fc-inner:focus-visible { border-radius: 16px; box-shadow: 0 0 0 3px #bcd0ff; }
+.fc-face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  background: #fff; border: 1px solid #e2e9f7; border-radius: 16px; padding: 30px 34px;
+  overflow: auto; box-shadow: 0 10px 30px rgba(18, 42, 96, .08); }
+.fc-back { transform: rotateY(180deg); background: #f7fbff; }
+.fc-label { position: absolute; top: 12px; right: 18px; font-size: 12px; color: #8aa0c8; letter-spacing: .08em; }
+.fc-content { font-size: 16px; line-height: 1.85; color: #1b2438; }
+.fc-content b, .fc-content strong { color: #0f3d91; }
+.fc-content ul, .fc-content ol { padding-left: 22px; margin: 6px 0; }
+.fc-content code { background: #eef2f9; border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+.fc-content table { border-collapse: collapse; }
+.fc-content th, .fc-content td { border: 1px solid #dfe6f2; padding: 4px 8px; }
+
+.fc-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+.fc-review-form { display: flex; gap: 10px; margin-left: auto; }
+.fc-review-form button { min-width: 92px; }
+
+.fc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fc-table th, .fc-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef1f6; vertical-align: top; }
+.fc-table th { background: #f8fafd; color: #5a6473; font-weight: 600; white-space: nowrap; }
+.fc-cell-front { max-width: 420px; }
+.fc-tag { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border-radius: 10px;
+  background: #eef4ff; color: #1456f0; font-size: 12px; }
+.fc-state { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #f1f3f7; color: #5a6473; }
+.fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
+.fc-state.is-learning { background: #fff4e5; color: #a86400; }
+.fc-empty p { margin: 8px 0; }
+
+.fc-rules { margin: 10px 0; padding-left: 22px; line-height: 1.9; font-size: 14px; }
+.fc-rules code { background: #eef2f9; border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+.fc-tsv { background: #f6f8fc; border: 1px solid #e6ecf7; border-radius: 8px; padding: 12px 14px;
+  overflow-x: auto; font-size: 12px; line-height: 1.7; white-space: pre; }
+.fc-import-form .fc-field { display: block; margin: 14px 0; font-size: 14px; color: #3d4b63; }
+.fc-import-form .fc-field input[type="text"], .fc-import-form .fc-field input:not([type]),
+.fc-import-form .fc-field textarea { display: block; width: 100%; margin-top: 6px; box-sizing: border-box; }
+.fc-import-form textarea { font-family: inherit; font-size: 14px; line-height: 1.7; }
+.fc-import-actions { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
+
+@media (max-width: 700px) {
+  .fc-face { padding: 22px 20px; }
+  .fc-card { height: 66vh; }
+  .fc-review-form { margin-left: 0; }
+  .fc-summary .fc-import-link { margin-left: 0; }
+  .fc-cell-front { max-width: none; }
+}

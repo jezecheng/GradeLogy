@@ -1,16 +1,101 @@
 {% extends "base.html" %}
 {% block title %}我的卡片{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
 <h1>我的卡片</h1>
-<p class="muted">从你的错题状态中提炼知识点与理解薄弱点，生成可反复练习的记忆卡片。</p>
+<p class="muted">知识点考查式记忆卡片：先回忆正面问题，点击翻面核对背面答案。支持 <b>HTML</b> 排版与 <code>$...$</code> LaTeX 公式。</p>
+
+<div class="fc-summary">
+  <span class="fc-stat"><b>{{ stats.total }}</b> 张卡片</span>
+  <span class="fc-stat"><b>{{ stats.review }}</b> 待复习</span>
+  <span class="fc-stat"><b>{{ stats.mastered }}</b> 已掌握</span>
+  <a class="fc-import-link" href="{{ url_for('student_cards_import') }}">批量导入 TSV</a>
+</div>
+
+{% if subjects %}
+<nav class="fc-subjects">
+  <a class="fc-subject{% if not subject %} is-active{% endif %}" href="{{ url_for('student_cards') }}">全部</a>
+  {% for s in subjects %}
+  <a class="fc-subject{% if subject == s %} is-active{% endif %}" href="{{ url_for('student_cards', subject=s) }}">{{ s }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% if cards %}
+<section class="fc-stage" aria-label="卡片复习">
+  <div class="fc-stage-head">
+    <span class="fc-progress">第 <b id="fc-progress">1</b> / {{ cards|length }} 张</span>
+    <span class="muted small">点击卡片、按空格或回车翻转；← → 切换卡片</span>
+  </div>
+  {% for c in cards %}
+  <div class="fc-card{% if not loop.first %} is-hidden{% endif %}" data-id="{{ c.id }}"
+       data-review-url="{{ url_for('student_cards_review', card_id=c.id) }}">
+    <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
+      <div class="fc-face fc-front">
+        <span class="fc-label">正面</span>
+        <div class="fc-content">{{ c.front_html|safe }}</div>
+      </div>
+      <div class="fc-face fc-back">
+        <span class="fc-label">背面</span>
+        <div class="fc-content">{{ c.back_html|safe }}</div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  <div class="fc-controls">
+    <button type="button" class="ghost" id="fc-prev">上一张</button>
+    <button type="button" id="fc-flip">翻转</button>
+    <button type="button" class="ghost" id="fc-next">下一张</button>
+    <form method="post" class="fc-review-form" id="fc-review-form"
+          action="{{ url_for('student_cards_review', card_id=cards[0].id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="subject" value="{{ subject }}">
+      <button type="submit" class="ghost" name="action" value="again">再练一遍</button>
+      <button type="submit" name="action" value="mastered">已掌握</button>
+    </form>
+  </div>
+</section>
 
 <section class="card">
-  <h2>还没有记忆卡片</h2>
-  <p class="muted">卡片将按学科整理，来源是该学科历次考试与作业的错题状态，包括错因、关联知识点与解题方法标签。</p>
-  <p class="muted small">该功能尚未开放：现在不会自动生成卡片。开放后可在本页按学科查看卡片、逐张练习并标记掌握程度。</p>
-  <p>
-    <a class="btn-link" href="{{ url_for('student_wrong_questions') }}">先去错题本复习</a>
-    <a class="btn-link" href="{{ url_for('student_weak_points') }}">查看我的薄弱点图谱</a>
-  </p>
+  <h2>全部卡片（{{ cards|length }}）</h2>
+  <p class="muted small">删除不可撤销；重新导入同一份 TSV 会生成重复卡片，请先删除旧卡。</p>
+  <div class="table-scroll">
+    <table class="fc-table">
+      <thead><tr><th>正面</th><th>学科</th><th>标签</th><th>状态</th><th>复习次数</th><th></th></tr></thead>
+      <tbody>
+      {% for c in cards %}
+        <tr>
+          <td class="fc-cell-front">{{ c.front_text }}</td>
+          <td>{{ c.subject or '—' }}</td>
+          <td>{% for t in c.tag_list %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
+          <td>
+            {% if c.mastery == 2 %}<span class="fc-state is-mastered">已掌握</span>
+            {% elif c.mastery == 1 %}<span class="fc-state is-learning">再练</span>
+            {% else %}<span class="fc-state">新卡</span>{% endif %}
+          </td>
+          <td>{{ c.reps }}{% if c.lapses %}（错 {{ c.lapses }} 次）{% endif %}</td>
+          <td>
+            <form method="post" action="{{ url_for('student_cards_delete', card_id=c.id) }}"
+                  onsubmit="return confirm('删除这张卡片？此操作不可撤销。');">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <input type="hidden" name="subject" value="{{ subject }}">
+              <button type="submit" class="btn-link danger">删除</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
+{% else %}
+<section class="card fc-empty">
+  <h2>{{ '该学科下还没有卡片' if subject else '还没有记忆卡片' }}</h2>
+  <p class="muted">支持一次性粘贴或上传 TSV：一行一张卡，三列分别为<b>正面</b>（问题）、<b>背面</b>（答案/解析）、<b>标签</b>，首行可以是表头。</p>
+  <p><a class="btn-link" href="{{ url_for('student_cards_import') }}">批量导入卡片 →</a></p>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='student_cards.js') }}"></script>
 {% endblock %}
