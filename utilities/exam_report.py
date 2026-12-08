@@ -50,23 +50,32 @@ class QuestionRow:
     score_rate: float      # (mean / full_score)
     full_rate: float       # (full_correct / attempted)
     correct_rate: float    # ((full+partial)/attempted)
-    discrimination: float  # 得分率 × 标准差（越高越"好题"）
-
+    discrimination: float  # 得分率 × 标准差（仅统计量，不评价好坏）
     def verdict(self) -> str:
-        """纯数据得出的题目定性，不猜。"""
+        """纯数据难度定性，**不评价题目好坏**。
+
+        只根据得分率（$p$）和 AI 难度评级（若有）给出：
+        - 超易 / 易 / 中等 / 难 / 超难
+        绝不出现"好题 / 送分题 / 超难题"这类带评价色彩的标签。
+        """
         if self.attempted == 0:
             return "无作答"
-        if self.score_rate >= 0.85 and self.full_rate >= 0.7:
-            return "送分题（全班几乎都会）"
-        if self.score_rate <= 0.25 and self.wrong >= self.attempted * 0.6:
-            return "超难题（全班普遍错）"
-        if self.std_dev >= 0.6 and self.correct_rate >= 0.3 and self.correct_rate <= 0.75:
-            return "好题（区分度明显）"
-        if self.difficulty is not None and 4 <= self.difficulty <= 5 and self.score_rate < 0.4:
-            return "高难度题（AI 标 4-5 星，得分率低）"
-        if self.score_rate >= 0.6 and self.score_rate < 0.85:
-            return "常规题（多数通过）"
-        return "一般题"
+        p = self.score_rate
+        if p >= 0.85:
+            level = "超易"
+        elif p >= 0.65:
+            level = "易"
+        elif p >= 0.45:
+            level = "中等"
+        elif p >= 0.25:
+            level = "难"
+        else:
+            level = "超难"
+        # 若有 AI 难度评级，标注一下，供老师判断"是题真难还是教学没覆盖"
+        if self.difficulty is not None:
+            if (self.difficulty >= 4 and p >= 0.65) or (self.difficulty <= 2 and p <= 0.45):
+                return f"{level}（AI 标 {self.difficulty:.0f} 星，得分率 {p*100:.0f}%）"
+        return level
 
 
 def build_report(
@@ -423,34 +432,67 @@ def render_report_markdown(report: dict) -> str:
         L.append("")
 
     # ============================================================
-    # 二、题目整体质量分析
+    # 二、题目整体难度分布（只看难易，不评价题目好坏）
     # ============================================================
     questions = report.get("questions") or []
     if questions:
-        L.append("## 二、题目整体质量分析")
+        L.append("## 二、题目整体难度分布")
         L.append("")
-        easy = [q for q in questions if q["score_rate"] >= 0.85 and q["attempted"] >= 5]
-        hard = [q for q in questions if q["score_rate"] <= 0.40 and q["attempted"] >= 5]
-        good = [q for q in questions if 0.3 <= q["score_rate"] <= 0.75 and q["std_dev"] >= 0.4 and q["attempted"] >= 5]
-        L.append(f"- 总题数：**{len(questions)}**，其中")
-        L.append(f"  - 🟢 **送分题**（得分率 ≥ 85%）：{len(easy)} 道 — "
-                 + ("、".join(f"第{q['num']}题({q['score_rate']*100:.0f}%)" for q in easy[:6])
-                    + (" …" if len(easy) > 6 else "")) if easy else "  - 🟢 无明显送分题")
-        L.append(f"  - 🔴 **难题**（得分率 ≤ 40%）：{len(hard)} 道 — "
-                 + ("、".join(f"第{q['num']}题({q['score_rate']*100:.0f}%)" for q in hard[:6])
-                    + (" …" if len(hard) > 6 else "")) if hard else "  - 🔴 无明显难题")
-        L.append(f"  - ⭐ **好题**（区分度明显，得分率 30%–75% 且标准差 ≥ 0.4）：{len(good)} 道 — "
-                 + ("、".join(f"第{q['num']}题(D={q['discrimination']:.2f})" for q in good[:6])
-                    + (" …" if len(good) > 6 else "")) if good else "  - ⭐ 无显著好题")
+        L.append("难度分档**只按得分率**（$p = \\text{该题均分} / \\text{该题满分}$）划定，不评价题目出得好不好：")
+        L.append("")
+        L.append("| 难度 | 得分率 $p$ | 含义 |")
+        L.append("|---|---|---|")
+        L.append("| 🟢 超易 | $p \\ge 85\\%$ | 全班几乎都会 |")
+        L.append("| 🔵 易 | $65\\% \\le p < 85\\%$ | 多数学生通过 |")
+        L.append("| 🟡 中等 | $45\\% \\le p < 65\\%$ | 约一半学生能过 |")
+        L.append("| 🟠 难 | $25\\% \\le p < 45\\%$ | 多数学生答错 |")
+        L.append("| 🔴 超难 | $p < 25\\%$ | 少数学生能过 |")
         L.append("")
 
-        if easy:
-            L.append(f"> 💡 **送分题处理建议**（覆盖 {len(easy)} 道）：全班得分率超过 85%，可在后续变式加深或与其他知识点综合出题，避免简单重复。")
-        if hard:
-            L.append(f"> 💡 **难题处理建议**（覆盖 {len(hard)} 道）：得分率 ≤ 40% 的题目需逐一确认——是题目本身偏难、还是知识点讲解未覆盖、还是题干表述有歧义。")
-        if good:
-            L.append(f"> 💡 **好题可复用**（覆盖 {len(good)} 道）：得分率和区分度平衡良好，适合作为后续考试的蓝本。")
+        bands = {"超易": [], "易": [], "中等": [], "难": [], "超难": []}
+        for q in questions:
+            p = q["score_rate"]
+            if p >= 0.85: bands["超易"].append(q)
+            elif p >= 0.65: bands["易"].append(q)
+            elif p >= 0.45: bands["中等"].append(q)
+            elif p >= 0.25: bands["难"].append(q)
+            else: bands["超难"].append(q)
+
+        L.append(f"- 总题数：**{len(questions)}**，其中")
+        label_icon = {"超易": "🟢", "易": "🔵", "中等": "🟡", "难": "🟠", "超难": "🔴"}
+        for level in ["超易", "易", "中等", "难", "超难"]:
+            qs = bands[level]
+            if not qs:
+                continue
+            nums = "、".join(f"第{q['num']}题({q['score_rate']*100:.0f}%)" for q in qs[:6])
+            tail = " …" if len(qs) > 6 else ""
+            L.append(f"  - {label_icon[level]} **{level}**：{len(qs)} 道 — {nums}{tail}")
         L.append("")
+
+        # 题目难度 vs AI 难度交叉（若有 AI 评级）
+        if any(q["difficulty"] is not None for q in questions):
+            L.append("### 2.1 题目得分率 vs AI 难度评级交叉")
+            L.append("")
+            L.append("下表对比" + "**全班实际得分表现**" + "和" + "**AI 对题目的难度估算**" + "，帮助老师区分：")
+            L.append("- AI 标易但全班得分率低 → 可能**教学覆盖不到位**")
+            L.append("- AI 标难但全班得分率高 → 可能**题目比预期好答**，或 AI 评级偏难")
+            L.append("")
+            L.append("| 题号 | AI 难度 | 得分率 $p$ | 差值 $p - \\text{预期}$ | 解读 |")
+            L.append("|---|---|---|---|---|")
+            for q in questions:
+                if q["difficulty"] is None:
+                    continue
+                # AI 难度 1-5 星映射到"预期得分率"：1星=90%, 2星=75%, 3星=60%, 4星=40%, 5星=25%
+                expected = {1: 0.90, 2: 0.75, 3: 0.60, 4: 0.40, 5: 0.25}.get(int(q["difficulty"]), 0.60)
+                diff_rate = q["score_rate"] - expected
+                if diff_rate > 0.15:
+                    note = "↑ 得分率远超 AI 预期"
+                elif diff_rate < -0.15:
+                    note = "↓ 得分率低于 AI 预期"
+                else:
+                    note = "≈ 基本吻合"
+                L.append(f"| 第{q['num']}题 | {q['difficulty']:.0f}★ | ${q['score_rate']*100:.0f}\\%$ | ${diff_rate*100:+.0f}\\%$ | {note} |")
+            L.append("")
 
     # ============================================================
     # 三、知识点掌握情况
@@ -518,21 +560,15 @@ def render_report_markdown(report: dict) -> str:
                 f"{q['full_correct']} | {q['partial']} | {q['wrong']} | {q['mean']:.2f} | "
                 f"${q['score_rate']*100:.1f}\\%$ | ${q['discrimination']:.2f}$ | {q['verdict']} |")
         L.append("")
-        L.append("> 注：区分度 $D = p \\cdot \\sigma$，$p$ 为该题得分率，$\\sigma$ 为该题得分标准差。**区分度大 + 得分率中等** = 好题；**得分率极端 + 区分度小** = 送分/难题。")
+        L.append("> 注：**结论列只按得分率分档**（超易/易/中等/难/超难），不评价题目出得好不好。区分度 $D = p \\cdot \\sigma$ 供老师参考题目是否拉开层次。")
         L.append("")
 
-        # 每题详情（展开 5 个最关键的）
-        key_qs = []
-        # 合并选：最难 + 最好题
-        for q in sorted(questions, key=lambda x: x["score_rate"])[:3]:
-            key_qs.append(("🔴 最难题", q))
-        for q in sorted([qq for qq in questions if qq["discrimination"] > 0.4],
-                        key=lambda x: -x["discrimination"])[:3]:
-            key_qs.append(("⭐ 好题", q))
-        for label, q in key_qs[:5]:
-            L.append(f"### {label}：第 {q['num']} 题")
+        # 每题详情（纯最难题，去掉"好题"标签）
+        key_qs = sorted(questions, key=lambda x: x["score_rate"])[:5]
+        for q in key_qs:
+            L.append(f"### 🔴 得分率最低：第 {q['num']} 题")
             L.append("")
-            L.append(f"- 满分 **{q['full_score']:.1f}**  ·  AI 难度 {q['difficulty']:.1f} 星" if q["difficulty"] is not None else f"- 满分 **{q['full_score']:.1f}**")
+            L.append(f"- 满分 **{q['full_score']:.1f}**" + (f" ·  AI 难度 {q['difficulty']:.1f} 星" if q["difficulty"] is not None else ""))
             L.append(f"- 班级均值 ${q['mean']:.2f}$，得分率 ${q['score_rate']*100:.1f}\\%$，区分度 $D={q['discrimination']:.2f}$")
             L.append(f"- 作答 {q['attempted']} 人：全对 {q['full_correct']} · 半对 {q['partial']} · 错 {q['wrong']}")
             if q["tags"]:
