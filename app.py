@@ -4943,7 +4943,11 @@ def exam_class_report(eid):
     report = build_report(exam_with_subject, candidates, score_matrix,
                           exam_full_score=float(exam.get("full_score") or 100))
     markdown = render_report_markdown(report)
-    return jsonify({"ok": True, "report": report, "markdown": markdown})
+    # 用系统的 render_markdown 过一遍——LaTeX $...$ / $$...$$ 会被保护/渲染，
+    # 未装 latex2mathml 时回退为原始 $...$ 文本交给前端 KaTeX。
+    from utilities.report import render_markdown as _render_md
+    markdown_html = _render_md(markdown, server_mathml=False)
+    return jsonify({"ok": True, "report": report, "markdown": markdown, "markdown_html": markdown_html})
 
 
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])

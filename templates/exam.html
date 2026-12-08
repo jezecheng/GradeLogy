@@ -189,7 +189,7 @@
 
 <dialog id="exam-report-dialog" class="modal">
   <h2>📊 班级评价报告 <span class="muted small" id="exam-report-subtitle"></span></h2>
-  <div id="exam-report-body" class="report-markdown">加载中…</div>
+  <div id="exam-report-body" class="report-markdown markdown-body">加载中…</div>
   <menu>
     <button type="button" id="exam-report-copy" class="btn small ghost">📋 复制 Markdown</button>
     <button type="button" id="exam-report-close" class="btn small">关闭</button>
@@ -207,27 +207,6 @@
   var currentMarkdown = '';
   if (!btn || !dlg) return;
 
-  function renderMd(mdText) {
-    // 用系统已有的 Markdown 渲染器（report 模块）
-    if (window.renderMarkdown) {
-      return window.renderMarkdown(mdText);
-    }
-    // fallback：极简 Markdown 表格渲染
-    var html = mdText
-      .replace(/^### (.*$)/gm, '<h3>$1</h3>')
-      .replace(/^## (.*$)/gm, '<h2>$1</h2>')
-      .replace(/^# (.*$)/gm, '<h1>$1</h1>')
-      .replace(/^> (.*$)/gm, '<blockquote>$1</blockquote>')
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/^- (.+)$/gm, '<li>$1</li>')
-      .replace(/(<li>.*<\/li>\n?)+/g, function(m){return '<ul>'+m+'</ul>';});
-    // 表格
-    html = html.replace(/^\|(.+)\|\s*$/gm, function(line){
-      return '<tr>' + line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(function(c){return '<td>'+c.trim()+'</td>';}).join('') + '</tr>';
-    });
-    return html;
-  }
-
   btn.addEventListener('click', function(){
     body.textContent = '⏳ 正在从原始数据计算…';
     subtitle.textContent = '';
@@ -240,7 +219,11 @@
         var rpt = d.report || {};
         subtitle.textContent = '· ' + rpt.present_count + '/' + rpt.student_count + ' 人实考 · ' +
                                (rpt.questions ? rpt.questions.length + ' 题' : '无逐题分');
-        body.innerHTML = renderMd(currentMarkdown);
+        // 后端已过 render_markdown() → HTML；KaTeX auto-render 会扫 .markdown-body
+        body.innerHTML = d.markdown_html || '';
+        if (typeof window.renderMathInElement === 'function') {
+          try { window.renderMathInElement(body, {throwOnError: false}); } catch(e) {}
+        }
       })
       .catch(function(err){ body.textContent = '❌ 请求失败：' + err; });
   });
@@ -253,15 +236,19 @@
 </script>
 
 <style>
-.report-markdown { max-height: 65vh; overflow: auto; line-height: 1.7; }
-.report-markdown h2 { border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; margin: 18px 0 10px; }
-.report-markdown h3 { margin: 14px 0 8px; }
-.report-markdown blockquote { background:#f8fafc; border-left: 3px solid #94a3b8; padding:8px 12px; color:#475569; }
+.report-markdown { max-height: 65vh; overflow: auto; line-height: 1.7; padding: 0 8px; }
+.report-markdown h1 { font-size: 1.25rem; margin: 0 0 12px; }
+.report-markdown h2 { border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; margin: 22px 0 10px; font-size: 1.1rem; }
+.report-markdown h3 { margin: 14px 0 8px; font-size: 1rem; }
+.report-markdown blockquote { background:#f8fafc; border-left: 3px solid #94a3b8; padding:8px 12px; color:#334155; margin: 10px 0; }
 .report-markdown table { border-collapse: collapse; margin: 8px 0 16px; width: 100%; font-size: 13px; }
 .report-markdown th, .report-markdown td { border: 1px solid #e2e8f0; padding: 4px 8px; text-align: left; }
 .report-markdown th { background: #f1f5f9; font-weight: 600; }
 .report-markdown ul { margin: 6px 0; padding-left: 20px; }
 .report-markdown li { margin: 2px 0; }
+.report-markdown code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+.report-markdown pre { background: #1e293b; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.report-markdown hr { border: 0; border-top: 1px dashed #cbd5e1; margin: 20px 0; }
 </style>
 
 {% if workspace %}

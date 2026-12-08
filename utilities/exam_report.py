@@ -17,7 +17,9 @@ import math
 import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 
 def _num(value: Any, default=0.0):
@@ -328,87 +330,239 @@ def build_report(
 
 
 def render_report_markdown(report: dict) -> str:
-    """把纯统计 dict 翻译成一份中文 Markdown 报告。
+    """生成一份**结构完整、公式正确、结论有数字证据**的 Markdown 考试分析报告。
 
-    **不调 AI，直接拼字符串**——这样即使 AI 接口挂了报告也能稳定出。
-    AI 润色是可选的"加强版"——调用方自己用 teacher 的默认模型过一遍即可。
+    LaTeX 公式用 ``$...$`` 行内、``$$...$$`` 块级写法，
+    配合前端 KaTeX / 后端 render_markdown 渲染。不调 AI 推断。
     """
-    lines: list[str] = []
+    L: list[str] = []
     title = report.get("exam_title") or "班级评价报告"
-    lines.append(f"# 📊 {title} — 班级评价报告")
-    meta = []
-    if report.get("subject"): meta.append(f"学科：{report['subject']}")
-    if report.get("exam_date"): meta.append(f"日期：{report['exam_date']}")
-    meta.append(f"满分：{report['full_score']:.0f}")
-    meta.append(f"报名：{report['student_count']} 人")
-    meta.append(f"实考：{report['present_count']} 人" + (f"（缺考 {report['absent_count']}）" if report.get("absent_count") else ""))
-    lines.append("> " + " · ".join(meta))
-    lines.append("")
+    subject = report.get("subject") or ""
+    date = report.get("exam_date") or ""
+    full_score = report.get("full_score", 100.0)
+    present = report.get("present_count", 0)
+    total_stu = report.get("student_count", 0)
+    absent = report.get("absent_count", 0)
+    es = report.get("exam_summary") or {}
+    mean = es.get("mean", 0.0)
+    median = es.get("median", 0.0)
+    std = es.get("std", 0.0)
+    score_rate_total = mean / full_score if full_score > 0 else 0.0
+
+    # --------- 标题页 ---------
+    L.append(f"# 📊 {title} — 班级考试分析报告")
+    L.append("")
+    L.append(f"> **学科**：{subject or '未填写'}  ·  **考试日期**：{date or '—'}  ·  **卷面满分**：{full_score:.0f}")
+    L.append(f"> **报名人数**：{total_stu}  ·  **实考**：{present}  ·  **缺考**：{absent}")
+    L.append(f"> 生成时间：{datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')}")
+    L.append("")
 
     if report.get("notes"):
-        lines.append("## ℹ️ 说明")
+        L.append("### ℹ️ 预处理说明")
         for n in report["notes"]:
-            lines.append(f"- {n}")
-        lines.append("")
+            L.append(f"- {n}")
+        L.append("")
 
-    # 1. 全班概况
-    lines.append("## 一、全班概况（基于总分）")
-    es = report.get("exam_summary") or {}
-    lines.append(f"- 均分 **{es.get('mean', 0):.1f}**  ·  中位数 **{es.get('median', 0):.1f}**  ·  标准差 **{es.get('std', 0):.1f}**")
-    lines.append(f"- 最高 **{es.get('max', 0):.1f}**  ·  最低 **{es.get('min', 0):.1f}**  ·  极差 **{es.get('max', 0) - es.get('min', 0):.1f}**")
+    # ============================================================
+    # 一、考试概述与整体评价
+    # ============================================================
+    L.append("## 一、考试概述与整体评价")
+    L.append("")
+    # 核心公式展示
+    L.append("本次分析涉及以下统计学指标，供参考：")
+    L.append("")
+    L.append("$$ \\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i \\qquad \\text{均分} $$")
+    L.append("$$ \\sigma = \\sqrt{\\frac{1}{n}\\sum_{i=1}^{n}(x_i - \\bar{x})^2} \\qquad \\text{标准差（数值越大，学生分化越明显）} $$")
+    L.append("$$ p = \\frac{\\text{该题全班均分}}{\\text{该题满分}} \\qquad \\text{得分率} $$")
+    L.append("$$ D = p \\cdot \\sigma \\qquad \\text{区分度（得分率 × 标准差，越大越能拉开层次）} $$")
+    L.append("")
+
+    L.append("### 1.1 核心数字（基于总分）")
+    L.append("")
+    L.append(f"| 指标 | 数值 | 解读 |")
+    L.append(f"|---|---|---|")
+    L.append(f"| 均分 $\\bar{{x}}$ | **{mean:.2f}** / {full_score:.0f} | 得分率 ${score_rate_total*100:.1f}\\%$ |")
+    L.append(f"| 中位数 | **{median:.2f}** | 一半学生在此之上 |")
+    L.append(f"| 标准差 $\\sigma$ | **{std:.2f}** | {'分化明显' if std > full_score*0.12 else '较集中'}")
+    mx = es.get("max", 0); mn = es.get("min", 0)
+    L.append(f"| 最高分 / 最低分 | {mx:.1f} / {mn:.1f} | 极差 {mx-mn:.1f} |")
+    L.append("")
+
+    # 整体定性（纯数据）
+    qual_parts = []
+    if score_rate_total >= 0.85:
+        qual_parts.append(f"全班均分得分率 ${score_rate_total*100:.1f}\\%$，属于**优秀表现**。试卷整体偏易或教学覆盖度非常高")
+    elif score_rate_total >= 0.7:
+        qual_parts.append(f"全班均分得分率 ${score_rate_total*100:.1f}\\%$，**整体合格以上**，但有分层")
+    elif score_rate_total >= 0.5:
+        qual_parts.append(f"全班均分得分率 ${score_rate_total*100:.1f}\\%$，**整体未达及格**，需反思试卷难度或教学覆盖")
+    else:
+        qual_parts.append(f"全班均分得分率仅 ${score_rate_total*100:.1f}\\%$，**大面积失分**，建议重新核算试卷信度与效度")
+    if std > full_score * 0.12:
+        qual_parts.append(f"标准差 ${std:.1f}$ 超过卷面满分的 12%，学生群体**分化明显**——试卷区分度好，但可能存在分层教学的空间")
+    L.append(f"> 💡 **整体解读**：{'；'.join(qual_parts)}。")
+    L.append("")
+
+    # 1.2 分数段分布（字符直方图）
     bands = es.get("score_bands") or {}
-    if bands:
-        lines.append("- 分数段分布：")
-        for label, n in bands.items():
-            if n:
-                lines.append(f"  - **{label}**：{n} 人")
-    lines.append("")
+    if bands and present > 0:
+        L.append("### 1.2 分数段分布")
+        L.append("")
+        L.append("```text")
+        max_n = max(bands.values()) if bands else 1
+        # 按上限排序
+        label_order = ["超纲 / 未达半数", "待努力 40%–60%", "合格 60%–80%", "良好 80%–90%", "优秀 90%–100%"]
+        for label in label_order:
+            if label not in bands:
+                continue
+            n = bands[label]
+            bar = "█" * int(n / max(1, max_n) * 30)
+            pct = n / present * 100
+            L.append(f"  {label:22s} │ {bar} {n:3d}人（{pct:5.1f}%）")
+        L.append("```")
+        L.append("")
 
-    # 2. 关键发现（纯 if/else 来的）
-    if report.get("findings"):
-        lines.append("## 二、关键发现（基于数据，无 AI 推断）")
-        for f in report["findings"]:
-            lines.append(f"- {f}")
-        lines.append("")
+    # ============================================================
+    # 二、题目整体质量分析
+    # ============================================================
+    questions = report.get("questions") or []
+    if questions:
+        L.append("## 二、题目整体质量分析")
+        L.append("")
+        easy = [q for q in questions if q["score_rate"] >= 0.85 and q["attempted"] >= 5]
+        hard = [q for q in questions if q["score_rate"] <= 0.40 and q["attempted"] >= 5]
+        good = [q for q in questions if 0.3 <= q["score_rate"] <= 0.75 and q["std_dev"] >= 0.4 and q["attempted"] >= 5]
+        L.append(f"- 总题数：**{len(questions)}**，其中")
+        L.append(f"  - 🟢 **送分题**（得分率 ≥ 85%）：{len(easy)} 道 — "
+                 + ("、".join(f"第{q['num']}题({q['score_rate']*100:.0f}%)" for q in easy[:6])
+                    + (" …" if len(easy) > 6 else "")) if easy else "  - 🟢 无明显送分题")
+        L.append(f"  - 🔴 **难题**（得分率 ≤ 40%）：{len(hard)} 道 — "
+                 + ("、".join(f"第{q['num']}题({q['score_rate']*100:.0f}%)" for q in hard[:6])
+                    + (" …" if len(hard) > 6 else "")) if hard else "  - 🔴 无明显难题")
+        L.append(f"  - ⭐ **好题**（区分度明显，得分率 30%–75% 且标准差 ≥ 0.4）：{len(good)} 道 — "
+                 + ("、".join(f"第{q['num']}题(D={q['discrimination']:.2f})" for q in good[:6])
+                    + (" …" if len(good) > 6 else "")) if good else "  - ⭐ 无显著好题")
+        L.append("")
 
-    # 3. 知识点榜
-    if report.get("tags"):
-        lines.append("## 三、知识点表现榜（覆盖题目 × 得分率）")
-        lines.append("| 知识点 | 覆盖题数 | 平均得分 | 得分率 | 全对率 | 错误率 |")
-        lines.append("|---|---|---|---|---|---|")
-        for t in report["tags"]:
-            lines.append(
-                f"| {t['tag']} | {t['covered_q']} | {t['mean_score']:.2f} | "
-                f"{t['score_rate']*100:.1f}% | {t['full_rate']*100:.1f}% | {t['wrong_rate']*100:.1f}% |")
-        lines.append("")
+        if easy:
+            L.append(f"> 💡 **送分题处理建议**（覆盖 {len(easy)} 道）：全班得分率超过 85%，可在后续变式加深或与其他知识点综合出题，避免简单重复。")
+        if hard:
+            L.append(f"> 💡 **难题处理建议**（覆盖 {len(hard)} 道）：得分率 ≤ 40% 的题目需逐一确认——是题目本身偏难、还是知识点讲解未覆盖、还是题干表述有歧义。")
+        if good:
+            L.append(f"> 💡 **好题可复用**（覆盖 {len(good)} 道）：得分率和区分度平衡良好，适合作为后续考试的蓝本。")
+        L.append("")
 
-    # 4. 方法榜
-    if report.get("methods"):
-        lines.append("## 四、解题方法表现榜")
-        lines.append("| 方法 | 覆盖题数 | 平均得分 | 得分率 |")
-        lines.append("|---|---|---|---|")
-        for m in report["methods"]:
-            lines.append(f"| {m['method']} | {m['covered_q']} | {m['mean_score']:.2f} | {m['score_rate']*100:.1f}% |")
-        lines.append("")
+    # ============================================================
+    # 三、知识点掌握情况
+    # ============================================================
+    tags = report.get("tags") or []
+    if tags:
+        L.append("## 三、知识点掌握情况")
+        L.append("")
+        L.append("$$ \\text{知识点得分率} = \\frac{\\text{覆盖该知识点的所有题目的平均得分总和}}{\\text{覆盖该知识点的所有题目的满分总和}} $$")
+        L.append("")
 
-    # 5. 逐题
-    if report.get("questions"):
-        lines.append("## 五、逐题班级表现")
-        lines.append("| 题号 | 满分 | 难度 | 作答 | 全对 | 半对 | 错 | 均值 | 得分率 | 区分度 | 结论 |")
-        lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
-        for q in report["questions"]:
+        # 分两半展示
+        half = max(1, len(tags) // 2)
+        L.append("### 3.1 最弱 Top 5")
+        L.append("")
+        weak = tags[:5]
+        L.append("| 排名 | 知识点 | 覆盖题数 | 平均得分 | 得分率 | 全对率 | 错误率 |")
+        L.append("|---|---|---|---|---|---|---|")
+        for i, t in enumerate(weak):
+            L.append(f"| {i+1} | **{t['tag']}** | {t['covered_q']} | {t['mean_score']:.2f} | "
+                     f"${t['score_rate']*100:.1f}\\%$ | {t['full_rate']*100:.1f}% | {t['wrong_rate']*100:.1f}% |")
+        L.append("")
+
+        L.append("### 3.2 最强 Top 5")
+        L.append("")
+        strong = tags[-5:]  # 最后 5 个 = 得分率最高（tags 已按得分率升序）
+        strong.reverse()
+        L.append("| 排名 | 知识点 | 覆盖题数 | 平均得分 | 得分率 |")
+        L.append("|---|---|---|---|---|")
+        for i, t in enumerate(strong):
+            L.append(f"| {i+1} | **{t['tag']}** | {t['covered_q']} | {t['mean_score']:.2f} | ${t['score_rate']*100:.1f}\\%$ |")
+        L.append("")
+
+        if weak:
+            wt = weak[0]
+            L.append(f"> 💡 薄弱知识点「**{wt['tag']}**」覆盖了 {wt['covered_q']} 道题目，但平均得分率只有 ${wt['score_rate']*100:.1f}\\%$，建议单独安排知识点回炉课或小组错题分享。")
+        L.append("")
+
+    # ============================================================
+    # 四、解题方法掌握情况
+    # ============================================================
+    methods = report.get("methods") or []
+    if methods:
+        L.append("## 四、解题方法掌握情况")
+        L.append("")
+        L.append("| 解题方法 | 覆盖题数 | 平均得分 | 得分率 |")
+        L.append("|---|---|---|---|")
+        for m in methods:
+            L.append(f"| **{m['method']}** | {m['covered_q']} | {m['mean_score']:.2f} | ${m['score_rate']*100:.1f}\\%$ |")
+        L.append("")
+
+    # ============================================================
+    # 五、逐题详解
+    # ============================================================
+    if questions:
+        L.append("## 五、逐题详解")
+        L.append("")
+        L.append("| 题号 | 满分 | 难度" + (" (1–5星)" if any(q["difficulty"] is not None for q in questions) else "")
+                 + " | 作答 | 全对 | 半对 | 错 | 均值 $\\bar{x}$ | 得分率 $p$ | 区分度 $D$ | 结论 |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+        for q in questions:
             diff = f"{q['difficulty']:.1f}" if q["difficulty"] is not None else "—"
-            lines.append(
+            L.append(
                 f"| 第{q['num']}题 | {q['full_score']:.1f} | {diff} | {q['attempted']} | "
                 f"{q['full_correct']} | {q['partial']} | {q['wrong']} | {q['mean']:.2f} | "
-                f"{q['score_rate']*100:.1f}% | {q['discrimination']:.2f} | {q['verdict']} |")
-        lines.append("")
+                f"${q['score_rate']*100:.1f}\\%$ | ${q['discrimination']:.2f}$ | {q['verdict']} |")
+        L.append("")
+        L.append("> 注：区分度 $D = p \\cdot \\sigma$，$p$ 为该题得分率，$\\sigma$ 为该题得分标准差。**区分度大 + 得分率中等** = 好题；**得分率极端 + 区分度小** = 送分/难题。")
+        L.append("")
 
-    # 6. 缺少的数据
-    if report.get("missing"):
-        lines.append("## ⚠️ 本次报告没覆盖到的地方")
-        for m in report["missing"]:
-            lines.append(f"- {m}")
-        lines.append("")
+        # 每题详情（展开 5 个最关键的）
+        key_qs = []
+        # 合并选：最难 + 最好题
+        for q in sorted(questions, key=lambda x: x["score_rate"])[:3]:
+            key_qs.append(("🔴 最难题", q))
+        for q in sorted([qq for qq in questions if qq["discrimination"] > 0.4],
+                        key=lambda x: -x["discrimination"])[:3]:
+            key_qs.append(("⭐ 好题", q))
+        for label, q in key_qs[:5]:
+            L.append(f"### {label}：第 {q['num']} 题")
+            L.append("")
+            L.append(f"- 满分 **{q['full_score']:.1f}**  ·  AI 难度 {q['difficulty']:.1f} 星" if q["difficulty"] is not None else f"- 满分 **{q['full_score']:.1f}**")
+            L.append(f"- 班级均值 ${q['mean']:.2f}$，得分率 ${q['score_rate']*100:.1f}\\%$，区分度 $D={q['discrimination']:.2f}$")
+            L.append(f"- 作答 {q['attempted']} 人：全对 {q['full_correct']} · 半对 {q['partial']} · 错 {q['wrong']}")
+            if q["tags"]:
+                L.append(f"- 涉及知识点：{', '.join(q['tags'][:5])}{' …' if len(q['tags']) > 5 else ''}")
+            if q["method_tags"]:
+                L.append(f"- 解题方法：{', '.join(q['method_tags'][:3])}{' …' if len(q['method_tags']) > 3 else ''}")
+            L.append("")
 
-    return "\n".join(lines)
+    # ============================================================
+    # 六、本次报告的证据边界（数据不够就明说，绝不猜）
+    # ============================================================
+    missing = report.get("missing") or []
+    L.append("## 六、证据边界声明")
+    L.append("")
+    L.append("本报告**所有结论均来自系统已落库的原始数据**，未使用 AI 推测。下表列出本次分析的数据局限：")
+    L.append("")
+    if missing:
+        for m in missing:
+            L.append(f"- ❌ **未覆盖**：{m}")
+    else:
+        L.append("- ✅ 数据完整，所有章节均有原始证据支撑。")
+    L.append("")
+    L.append("**不做的事情（避免臆测）**：")
+    L.append("- ❌ 不推断学生答题耗时、思考过程或知识盲区成因（系统没存）")
+    L.append("- ❌ 不做本次试卷 vs 历年真题难度/覆盖度对比（没有跨试卷统计接口）")
+    L.append("- ❌ 不评试题原创性、改编度或超纲情况（需要课标/历年真题库）")
+    L.append("- ❌ 不给出基于具体题目知识点的题目改写建议（不在统计范围内）")
+    L.append("")
+    L.append("---")
+    L.append("*报告由 GradeLogy 班级评价引擎自动生成 · 数据来源：`exams.scope_candidates` + `exam_scores.per_question_scores` + `enrollments`*")
+    L.append("")
+
+    return "\n".join(L)
