@@ -271,7 +271,7 @@
         {% if q.stem %}<div class="paper-question-stem question-stem">{{ q.stem }}</div>{% endif %}
         {% if q.image_url %}<img class="paper-question-image" src="{{ q.image_url }}" alt="题目配图" loading="eager">{% endif %}
         {% if answer_pos == 'after' and include_answers and (q.answer or q.solution) %}
-        <div class="paper-answer-inline"><strong>参考答案与解析</strong>{% if q.answer %}<div>{{ q.answer }}</div>{% endif %}{% if q.solution %}<div>{{ q.solution }}</div>{% endif %}</div>
+        <div class="paper-answer-inline"><strong>{{ 'AI 参考答案与解析（未核验）' if q.answer_unverified else '参考答案与解析' }}</strong>{% if q.answer %}<div>{{ q.answer }}</div>{% endif %}{% if q.solution %}<div>{{ q.solution }}</div>{% endif %}</div>
         {% endif %}
         {% if answer_space %}<div class="answer-space" aria-label="作答区"></div>{% endif %}
       </article>
@@ -282,7 +282,7 @@
       <h2>参考答案与详细思路</h2>
       {% for q in paper_questions %}
         {% if q.answer or q.solution %}<article class="paper-answer-item">
-          <h3>{{ loop.index }}. 第 {{ q.no }} 题</h3>
+          <h3>{{ loop.index }}. 第 {{ q.no }} 题{% if q.answer_unverified %} · AI 生成，未核验{% endif %}</h3>
           {% if q.answer %}<p class="paper-answer-text"><span class="paper-answer-label">参考答案：</span>{{ q.answer }}</p>{% endif %}
           {% if q.solution %}<p class="paper-answer-text"><span class="paper-answer-label">解题思路：</span>{{ q.solution }}</p>{% endif %}
         </article>{% endif %}

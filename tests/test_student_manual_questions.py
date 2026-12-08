@@ -3,7 +3,7 @@ import io
 from unittest import mock
 
 import app as a
-from utilities import student_manual_questions as manual
+from utilities import assistant, student_manual_questions as manual, variant_service
 
 
 def _graph(db):
@@ -30,8 +30,42 @@ def test_kg_node_auto_association_matches_question_phrase(teaching_app):
     assert matches[0]["score"] >= 0.8
 
 
+def test_variant_service_mock_generation_returns_three_validated_questions(monkeypatch):
+    import json
+
+    response = {"variants": [
+        {"title": f"变式{i}", "stem": f"题干{i}", "answer": f"答案{i}", "solution": f"解析{i}"}
+        for i in range(1, 4)]}
+    monkeypatch.setattr(manual.llm, "chat", lambda *args, **kwargs: (json.dumps(response), "stop", ""))
+    variants, error = variant_service.generate_variant_questions(
+        "家庭电路中开关应接在哪一侧？", ["家庭电路"], "物理",
+        "https://offline.example/v1", "not-a-real-key", "test-model")
+    assert not error and len(variants) == 3
+    assert variants[0]["stem"] == "题干1" and variants[2]["solution"] == "解析3"
+
+
+def test_variant_endpoint_rate_limit_blocks_extra_generation(teaching_app, client_for, monkeypatch):
+    with teaching_app.app_context():
+        db = a.get_db()
+        cursor = db.execute(
+            "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,stem) "
+            "VALUES(3,10,'物理','已知家庭电路电压为 220V')")
+        question_id = cursor.lastrowid
+        db.executemany("INSERT INTO student_variant_requests(student_id,source_type,record_id,created_at) "
+                       "VALUES(3,'manual',?,CURRENT_TIMESTAMP)", [(question_id,)] * 3)
+        db.commit()
+    with mock.patch.object(a, "_student_manual_ai_teacher",
+                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
+            mock.patch.object(variant_service, "generate_variant_questions") as generate:
+        response = client_for(3).post(
+            f"/student/wrong-question/manual/{question_id}/variants", json={},
+            headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 429
+    generate.assert_not_called()
+
+
 def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
-        teaching_app, client_for):
+        teaching_app, client_for, route_url, monkeypatch):
     with teaching_app.app_context():
         db = a.get_db()
         _graph(db)
@@ -61,6 +95,24 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
     assert "student_upload.js" in all_questions
     assert client.get(question["image_url"]).status_code == 200
     assert client_for(4).get(question["image_url"]).status_code in (403, 404)
+    detail_url = route_url("student_wrong_question_detail", source_type="manual", record_id=question["id"])
+    detail_html = client.get(detail_url).get_data(as_text=True)
+    assert f'data-assistant-question="{detail_url}"' in detail_html
+    assert 'data-question-subject="物理"' in detail_html
+    assert "家庭电路与安全用电" in detail_html
+    monkeypatch.setattr(assistant, "DB_PATH", teaching_app.config["DB_PATH"])
+    reference = assistant.my_library_question(3, detail_url)
+    assert reference["question_id"] == question["id"]
+    assert reference["tags"] == ["家庭电路与安全用电"]
+
+    variants = [{"title": f"变式{i}", "stem": f"变式题干{i}", "answer": "答案", "solution": "解析"}
+                for i in range(1, 4)]
+    with mock.patch.object(a, "_student_manual_ai_teacher",
+                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
+            mock.patch.object(variant_service, "generate_variant_questions", return_value=(variants, "")):
+        result = client.post(f"/student/wrong-question/manual/{question['id']}/variants", json={},
+                             headers={"X-CSRF-Token": "regression-token"})
+    assert result.status_code == 200 and len(result.json["variants"]) == 3
 
     with teaching_app.app_context():
         db = a.get_db()

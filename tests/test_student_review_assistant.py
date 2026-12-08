@@ -70,6 +70,57 @@ def test_similarity_school_snapshot_permissions(school_paper, assistant_db, clie
         assert "error" in assistant.my_similar_questions(3, route_url("student_school_question", pid=pid, key="q0"))
 
 
+def test_unified_detail_page_binds_bank_and_school_assistant_context(
+        student_paper, school_paper, assistant_db, client_for, route_url, bank_app, teaching_app):
+    client = client_for(3)
+    selection(client, route_url, student_paper, ["q0.1"])
+    with bank_app.app_context():
+        bank_review_id = a.get_db().execute(
+            "SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
+    bank_url = route_url("student_wrong_question_detail", source_type="bank", record_id=bank_review_id)
+    bank_html = client.get(bank_url).get_data(as_text=True)
+    assert f'data-assistant-question="{bank_url}"' in bank_html
+    assert assistant.my_library_question(3, bank_url)["subject"] == "物理"
+
+    collect(client, route_url, school_paper, ["q0.1"])
+    with teaching_app.app_context():
+        school_review_id = a.get_db().execute(
+            "SELECT id FROM student_exam_question_reviews WHERE student_id=3").fetchone()[0]
+    school_url = route_url("student_wrong_question_detail", source_type="school", record_id=school_review_id)
+    school_html = client.get(school_url).get_data(as_text=True)
+    assert f'data-assistant-question="{school_url}"' in school_html
+    reference = assistant.my_library_question(3, school_url)
+    assert reference["subject"] == "物理" and "PRIVATE_ANSWER" not in json.dumps(reference)
+
+
+def test_unified_wrong_question_detail_links_bind_all_source_contexts(
+        student_paper, school_paper, assistant_db, client_for, route_url, teaching_app):
+    client = client_for(3)
+    selection(client, route_url, student_paper, ["q0.1"])
+    with teaching_app.app_context():
+        db = a.get_db()
+        bank_review_id = db.execute(
+            "SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
+    bank_url = route_url("student_wrong_question_detail", source_type="bank", record_id=bank_review_id)
+    bank_reference = assistant.my_library_question(3, bank_url)
+    assert bank_reference["subject"] == "物理" and "selected_parts" in bank_reference
+
+    collect(client, route_url, school_paper, ["q0.1"])
+    with teaching_app.app_context():
+        exam_review_id = a.get_db().execute(
+            "SELECT id FROM student_exam_question_reviews WHERE student_id=3").fetchone()[0]
+    school_url = route_url("student_wrong_question_detail", source_type="school", record_id=exam_review_id)
+    school_reference = assistant.my_library_question(3, school_url)
+    assert school_reference["subject"] == "物理"
+    assert "PRIVATE_ANSWER" not in json.dumps(school_reference)
+
+    homework_url = route_url("student_wrong_question_detail", source_type="homework", record_id=40)
+    homework_reference = assistant.my_library_question(3, homework_url)
+    assert homework_reference["question_id"] == 40
+    assert homework_reference["subject"] == "物理"
+    assert homework_reference["student_answer"] == "合成作答"
+
+
 def test_review_checkbox_saves_and_unchecks_with_conflict_protection(student_paper, client_for, route_url):
     client, qid = client_for(3), student_paper["question"]["id"]
     selection(client, route_url, student_paper, ["q0.1"])

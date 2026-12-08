@@ -1940,6 +1940,103 @@ def _library_reference(db, student_id, question_url):
     if len(text) > 2048 or "\x00" in text:
         raise ValueError("题目链接无效。")
     parsed = urlsplit(text)
+    wrong_match = re.fullmatch(
+        r"/student/wrong-question/(homework|bank|school|manual)/(\d+)", parsed.path)
+    if wrong_match:
+        source, record_id = wrong_match.group(1), int(wrong_match.group(2))
+        requested_part = parse_qs(parsed.query).get("part", [""])[0]
+        if source == "homework":
+            row = db.execute(
+                "SELECT q.*,s.lecture_id,l.title AS lecture_title,l.scope_candidates,c.name AS course_name,"
+                "c.subject AS subject,r.dismissed FROM questions q JOIN submissions s ON s.id=q.submission_id "
+                "JOIN lectures l ON l.id=s.lecture_id JOIN courses c ON c.id=l.course_id "
+                "JOIN enrollments e ON e.course_id=l.course_id AND e.student_id=s.student_id "
+                "LEFT JOIN student_question_reviews r ON r.student_id=s.student_id AND r.question_id=q.id "
+                "WHERE q.id=? AND s.student_id=? AND s.report_published=1 AND q.verdict IN ('错','半对') "
+                "AND COALESCE(r.dismissed,0)=0 AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
+                "WHERE s2.lecture_id=s.lecture_id AND s2.student_id=s.student_id)",
+                (record_id, student_id)).fetchone()
+            if not row:
+                raise ValueError("错题不存在或已不可访问。")
+            try:
+                candidates = json.loads(row["scope_candidates"] or "[]")
+            except (TypeError, ValueError):
+                candidates = []
+            stem = ""
+            def walk(items):
+                nonlocal stem
+                for candidate in (items if isinstance(items, list) else []):
+                    if not isinstance(candidate, dict):
+                        continue
+                    if str(candidate.get("no") or "").strip() == str(row["no"] or "").strip():
+                        stem = str(candidate.get("combined_stem") or candidate.get("stem") or "")
+                        return
+                    walk(candidate.get("subquestions") or [])
+                    if stem:
+                        return
+            walk(candidates)
+            tag_rows = db.execute("SELECT tag FROM question_tags WHERE lecture_id=? AND question_no=?",
+                                  (row["lecture_id"], row["no"])).fetchall()
+            tags = list(dict.fromkeys(str(tag["tag"] or "").strip() for tag in tag_rows if tag["tag"]))
+            key = f"homework-{record_id}"
+            data = {"key": key, "no": row["no"], "stem": stem or row["ocr_text"] or "",
+                    "answer": row["standard_answer"] or "", "solution": row["ai_comment"] or row["note"] or "",
+                    "tags": tags, "subquestions": []}
+            question = {"id": record_id, "question_no": row["no"], "data": data,
+                        "student_answer": row["ocr_text"] or "",
+                        "teacher_note": row["ai_comment"] or row["note"] or ""}
+            paper = {"title": row["lecture_title"], "subject": row["subject"] or ""}
+            keys = [key]
+        elif source == "manual":
+            row = db.execute(
+                "SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
+                "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
+                "AND e.student_id=q.student_id WHERE q.id=? AND q.student_id=? AND q.dismissed=0",
+                (record_id, student_id)).fetchone()
+            if not row:
+                raise ValueError("自主录入题不存在或已不可访问。")
+            tags = [str(tag[0]) for tag in db.execute(
+                "SELECT n.name FROM student_manual_question_nodes qn JOIN kg_nodes n "
+                "ON n.id=qn.node_id AND n.graph_id=qn.graph_id WHERE qn.question_id=? ORDER BY qn.relevance DESC",
+                (record_id,))]
+            key = f"manual-{record_id}"
+            data = {"key": key, "no": row["source_no"] or str(record_id),
+                    "stem": row["stem"], "answer": row["answer"], "solution": row["solution"],
+                    "tags": tags, "subquestions": []}
+            question = {"id": record_id, "question_no": row["source_no"] or str(record_id), "data": data}
+            question["answer_is_unverified"] = True
+            paper = {"title": f"{row['course_name']} · 自主录题", "subject": row["subject"]}
+            keys = [key]
+        elif source == "bank":
+            review = db.execute("SELECT * FROM student_bank_question_reviews WHERE id=? AND student_id=?",
+                                (record_id, student_id)).fetchone()
+            question = bank.get_question(db, review["question_id"]) if review else None
+            if not question:
+                raise ValueError("题库题目不存在或已不可访问。")
+            paper = bank.get_paper(db, question["paper_id"])
+            review = student_bank_tools.review_for(db, student_id, question)
+            keys = review["keys"] if review else []
+            question["assistant_collected_keys"] = list(keys)
+        else:
+            review = db.execute("SELECT * FROM student_exam_question_reviews WHERE id=? AND student_id=?",
+                                (record_id, student_id)).fetchone()
+            pub = school_exams.get_publication(db, student_id, review["publication_id"]) if review else None
+            question = school_exams.question_view(pub, review["source_key"]) if review and pub else None
+            if not question:
+                raise ValueError("校内真题不存在或已不可访问。")
+            paper = {"title": pub["title"], "subject": pub["subject"], "exam_type": "校内考试"}
+            selected = school_exams.review_for(db, student_id, question)
+            keys = selected["keys"] if selected else []
+            question["assistant_collected_keys"] = list(keys)
+
+        valid_parts = list(bank.walk_parts(question["data"]))
+        if requested_part:
+            if requested_part not in {part["key"] for part in valid_parts}:
+                raise ValueError("小问不属于这道题，请重新打开题目页。")
+            keys = [requested_part]
+        question["assistant_collected_keys"] = question.get("assistant_collected_keys", list(keys))
+        return question, paper, keys
+
     bank_match = re.fullmatch(r"/student/bank/questions/([A-Za-z0-9_.-]+)", parsed.path)
     school_match = re.fullmatch(r"/student/bank/school/papers/([A-Za-z0-9_.-]+)/question", parsed.path)
     if parsed.scheme or parsed.netloc or not (bank_match or school_match):
@@ -1981,8 +2078,9 @@ def _library_view(question, paper, keys, url):
                 any(child["key"] in covered for child in bank.walk_parts(p))]
     focused_key = parse_qs(urlsplit(url).query).get("part", [""])[0]
     focused = next((p for p in parts if p["key"] == focused_key), None)
-    return {"material": paper["title"], "no": question["question_no"], "subject": paper["subject"],
-            "url": url, "selected_parts": keys,
+    result = {"material": paper["title"], "no": question["question_no"], "subject": paper["subject"],
+             "question_id": question.get("id"),
+             "url": url, "selected_parts": keys,
             "collected_parts": question.get("assistant_collected_keys", keys),
             "part_no": (focused.get("source_no") or focused.get("no")) if focused else "",
             "parts": [{"key": p["key"], "no": p.get("source_no") or p.get("no"),
@@ -1991,8 +2089,18 @@ def _library_view(question, paper, keys, url):
                        "solution": _cut(p.get("solution", ""), 2500),
                        "method": _cut(p.get("method", ""), 1200),
                        "has_stem_images": bool(p.get("stem_images"))} for p in relevant[:30]],
-            "truncated": len(relevant) > 30,
-            "note": "资料来自库内学生可见内容；无公开答案时只能讨论推理，不能声称官方答案。配图未传给模型，涉及图中条件需先在题目页核对，不得猜图。"}
+             "truncated": len(relevant) > 30,
+             "note": ("这是学生自主录入的题目，参考答案/解析由 AI 生成且未由教师核验，不得称为官方答案。"
+                      if question.get("answer_is_unverified") else
+                      "资料来自库内学生可见内容；无公开答案时只能讨论推理，不能声称官方答案。")
+                    + "配图未传给模型，涉及图中条件需先在题目页核对，不得猜图。"}
+    result["tags"] = list(dict.fromkeys(
+        tag for part in result["parts"] for tag in part.get("tags") or []))
+    if question.get("student_answer"):
+        result["student_answer"] = _cut(question["student_answer"], 2000)
+    if question.get("teacher_note"):
+        result["teacher_note"] = _cut(question["teacher_note"], 1500)
+    return result
 
 
 def my_library_question(student_id, question_url):

@@ -33,7 +33,10 @@
     if (!contextLabel) return;
     contextLabel.textContent = questionContext
       ? '当前讨论：' + questionContext.material + ' 第 ' + questionContext.no + ' 题'
-        + (questionContext.part_no ? ' · 小问 ' + questionContext.part_no : '') + '（库内）'
+        + (questionContext.part_no ? ' · 小问 ' + questionContext.part_no : '')
+        + (questionContext.subject ? ' · ' + questionContext.subject : '')
+        + (Array.isArray(questionContext.tags) && questionContext.tags.length ? ' · ' + questionContext.tags.slice(0, 3).join('、') : '')
+        + '（库内）'
       : '可讨论学科知识与解题方法；涉及卷内题时请说明试卷特征、题号或小问。';
     if (contextClear) contextClear.hidden = !questionContext;
   }
@@ -653,12 +656,19 @@
     if (!trigger || root.dataset.role !== 'student') return;
     const path = trigger.dataset.assistantQuestion;
     const draft = path
-      ? '我正在复习' + (trigger.dataset.questionLabel || '这道题') + '。题目站内链接：' + path
-        + '\n请先读取参考题和我的收录范围，分析相关知识点。我允许你检索3道相似练习，提供真实题目链接、试卷出处和匹配理由。我的错误过程是：（请在发送前补充）。不要将主动收录当作老师判错。'
+      ? (trigger.dataset.assistantPrompt
+        ? trigger.dataset.assistantPrompt + '\n当前题目的站内链接：' + path
+        : '我正在复习' + (trigger.dataset.questionLabel || '这道题') + '。题目站内链接：' + path
+          + '\n请先读取参考题和我的收录范围，分析相关知识点。我允许你检索3道相似练习，提供真实题目链接、试卷出处和匹配理由。我的错误过程是：（请在发送前补充）。不要将主动收录当作老师判错。')
       : trigger.dataset.assistantPrompt;
     if (input.value.trim() && !window.confirm('替换尚未发送的提问草稿？')) return;
     open();
-    if (path) setQuestionContext({url: path, material: trigger.dataset.questionMaterial || '库内题目', no: trigger.dataset.questionNo || ''});
+    if (path) {
+      let tags = [];
+      try { tags = JSON.parse(trigger.dataset.questionTags || '[]'); } catch (e) { tags = []; }
+      setQuestionContext({url: path, material: trigger.dataset.questionMaterial || '库内题目',
+        no: trigger.dataset.questionNo || '', subject: trigger.dataset.questionSubject || '', tags: tags});
+    }
     input.value = draft;
     input.focus();
     // 只填草稿；由学生补充错误过程并确认发送，不自动调用 AI。

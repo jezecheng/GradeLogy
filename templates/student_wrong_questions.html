@@ -109,10 +109,11 @@
       <details class="wq-detail">
         <summary>查看完整题干与原始页 · 答案与学习记录 <span>展开</span></summary>
         <div class="wq-detail-content">
+          <p><a class="wq-source-link" href="{{ q.detail_page_url }}">打开沉浸式详情与 AI 伴学 →</a></p>
           {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
           {% if q.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ q.ocr_text }}</pre></section>{% endif %}
           {% if q.ai_comment or q.note %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ q.ai_comment or q.note }}</p></section>{% endif %}
-          {% if q.answer %}<details class="wq-answer"><summary>{{ '查看标准答案' if q.source_type == 'homework' else '查看参考答案' }}</summary><pre class="wq-text question-comment">{{ q.answer }}</pre></details>{% endif %}
+          {% if q.answer %}<details class="wq-answer"><summary>{% if q.answer_unverified %}AI 参考答案（未核验）{% elif q.source_type == 'homework' %}查看标准答案{% else %}查看参考答案{% endif %}</summary><pre class="wq-text question-comment">{{ q.answer }}</pre></details>{% endif %}
           {% if q.solution %}<details class="wq-answer"><summary>查看解析</summary><pre class="wq-text question-comment">{{ q.solution }}</pre></details>{% endif %}
           {% if q.image_url %}<a class="wq-source-link" href="{{ q.image_url }}" target="_blank" rel="noopener">原始页{% if q.source_page_no %}（第 {{ q.source_page_no }} 页）{% else %} · 打开题图{% endif %}</a>{% endif %}
           {% if q.source_url %}<p><a class="wq-source-link" href="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-toggle data-pdf-src="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-title="原始{{ 'PDF' if q.source_is_pdf else '图片' }}">查看原始{{ 'PDF' if q.source_is_pdf else '图片' }}</a></p>{% endif %}

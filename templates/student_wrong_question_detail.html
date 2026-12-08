@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}错题详情 - 我的学习{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('student_wrong_questions') }}">← 返回错题本</a></nav>
+<div class="wrong-detail-layout" data-question-id="{{ question.qid }}" data-record-id="{{ question.record_id }}" data-source-type="{{ question.source_type }}" data-status="{{ question.status }}" data-subject="{{ question.subject }}" data-tags='{{ question.tags|tojson }}'>
+  <main class="wrong-detail-main">
+    <article class="card wrong-detail-card">
+      <header class="wrong-detail-head">
+        <div><span class="wq-source-badge source-{{ question.source_type }}">{{ question.source_label }}</span><h1>第 {{ question.no }} 题</h1><p class="muted">{{ question.subject }} · {{ question.context }}</p></div>
+        <button type="button" class="wq-mastery-btn state-{{ question.status }}" data-record-id="{{ question.record_id }}" data-source-type="{{ question.source_type }}" data-csrf="{{ csrf_token() }}">
+          {% if question.status == 'mastered' %}✓ 已掌握{% elif question.status == 'reviewed' %}◐ 学习中{% else %}○ 未掌握{% endif %}
+        </button>
+      </header>
+      {% if question.image_url %}<button type="button" class="wq-card-img-wrap wrong-detail-image" data-lightbox-src="{{ question.image_url }}"><img src="{{ question.image_url }}" alt="错题原始图片" loading="lazy"><span class="wq-img-zoom-hint">点击放大原题</span></button>{% endif %}
+      <section class="wq-block"><span class="wq-label">题干</span><div class="question-stem wq-text wrong-detail-stem">{{ question.stem or '未识别到文字题干，请参考原始题图。' }}</div></section>
+      {% if question.tags %}<div class="wq-card-tags">{% for tag in question.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=question.source_type,tags=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+      {% if question.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ question.ocr_text }}</pre></section>{% endif %}
+      {% if question.ai_comment %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ question.ai_comment }}</p></section>{% endif %}
+      {% if question.answer %}<details class="wq-answer" open><summary>{{ 'AI 参考答案（未核验）' if question.answer_unverified else '参考答案' }}</summary><pre class="wq-text question-comment">{{ question.answer }}</pre></details>{% endif %}
+      {% if question.solution %}<details class="wq-answer" open><summary>解析 / 解题思路</summary><pre class="wq-text question-comment">{{ question.solution }}</pre></details>{% endif %}
+      {% if corrections %}<section class="wrong-detail-corrections"><h2>我的订正历史</h2>{% for correction in corrections %}<article class="wq-history-item"><div class="wq-history-time">{{ correction.created_at|localtime }}</div>{% if correction.content %}<div class="wq-history-content">{{ correction.content }}</div>{% endif %}{% if correction.image_url %}<img class="wq-history-image" src="{{ correction.image_url }}" alt="订正图片" loading="lazy">{% endif %}</article>{% endfor %}</section>{% endif %}
+      {% if correction_endpoint %}<details class="wrong-detail-correction-form"><summary>＋ 添加一条订正</summary><form method="post" action="{{ correction_endpoint }}" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><label class="wq-label">文字订正<textarea name="content" class="wq-textarea" rows="3"></textarea></label><label class="wq-label">图片订正（可选）<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label><button type="submit" class="wq-submit-btn">保存订正</button></form></details>{% endif %}
+    </article>
+
+    <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-csrf="{{ csrf_token() }}">
+      <div class="variant-panel-head"><div><p class="paper-eyebrow">PRACTICE MORE</p><h2>举一反三 · 变式巩固</h2><p class="muted small">围绕当前题目的考点生成 3 道不同侧重点的练习题。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
+      <div class="variant-error" role="status" hidden></div><div class="variant-results" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <aside class="card wrong-detail-assistant">
+    <p class="paper-eyebrow">AI STUDY COMPANION</p><h2>这道题，陪你一起学</h2>
+    <p class="muted small">助手会携带当前题目的可见题干、学科与考点上下文；图片本身不会发送给模型，请把图中关键条件补充为文字。</p>
+    <button type="button" class="paper-generate-button assistant-context-open"
+            data-assistant-question="{{ question.assistant_url }}"
+            data-question-material="{{ question.context }}" data-question-no="{{ question.no }}"
+            data-question-label="{{ question.subject }}第 {{ question.no }} 题"
+            data-question-subject="{{ question.subject }}" data-question-tags='{{ question.tags|tojson }}'>打开上下文伴学</button>
+    <div class="assistant-study-prompts wrong-detail-prompts" aria-label="伴学快捷提问">
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请结合当前题目和考点，循序渐进地提示我：这道题通常错在哪一步？先给提示，不要直接公布答案。">❓ 这题错在哪一步？</button>
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请根据当前题目说明涉及的核心公式、适用条件和常见误用，并用简短例子解释。">🎯 核心公式是什么？</button>
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请为当前题目提供一步一步的启发式解题提示，每次只给一步并等待我继续，不要一开始就给最终答案。">💡 一步一步提示</button>
+    </div>
+  </aside>
+</div>
+<dialog class="wq-lightbox" id="wq-lightbox" aria-label="原题图片预览"><button type="button" class="wq-lightbox-close" aria-label="关闭图片预览">×</button><img alt="错题大图"></dialog>
+{% include "_pdf_panel.html" %}
+{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_question_detail.js') }}"></script>{% endblock %}

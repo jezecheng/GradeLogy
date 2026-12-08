@@ -50,6 +50,7 @@ AI_OPERATION_LABEL = {
     "assistant": "数字助手",
     "connection_test": "接口连接测试",
     "student_manual_question": "学生自主错题识别与解析",
+    "student_variants": "学生错题举一反三",
     "model_sync": "模型清单同步",
 }
 AI_STATUS_LABEL = {"queued": "排队中", "running": "进行中", "success": "成功", "failed": "失败", "interrupted": "已中断", "canceled": "已取消"}

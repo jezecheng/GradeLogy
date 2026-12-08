@@ -328,6 +328,13 @@
     details.appendChild(summary);
     var detail = document.createElement('div');
     detail.className = 'wq-detail-content';
+    var detailLink = document.createElement('p');
+    var detailAnchor = document.createElement('a');
+    detailAnchor.className = 'wq-source-link';
+    detailAnchor.href = question.detail_url;
+    detailAnchor.textContent = '打开沉浸式详情与 AI 伴学 →';
+    detailLink.appendChild(detailAnchor);
+    detail.appendChild(detailLink);
     function detailBlock(label, value, className) {
       if (!value) return;
       var section = document.createElement('section');

@@ -511,6 +511,14 @@ CREATE TABLE IF NOT EXISTS student_manual_question_attempts(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_student_manual_question_attempts
   ON student_manual_question_attempts(student_id,created_at);
+CREATE TABLE IF NOT EXISTS student_variant_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK(source_type IN ('homework','bank','school','manual')),
+  record_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_variant_requests_limit
+  ON student_variant_requests(student_id,source_type,record_id,created_at);
 -- 错题订正记录：学生对错题的文字/图片订正，可多次提交
 CREATE TABLE IF NOT EXISTS question_corrections (
     id INTEGER PRIMARY KEY,

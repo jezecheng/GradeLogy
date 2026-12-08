@@ -12529,6 +12529,7 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
             "source_url": url_for("uploaded_file", filename=question["image_path"]) if manual_is_pdf else "",
             "source_is_pdf": manual_is_pdf,
             "answer": question["answer"], "solution": question["solution"],
+            "answer_unverified": True,
             "course_id": question["course_id"],
         })
 
@@ -12557,6 +12558,10 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
     if review_filter:
         cards = [card for card in cards if card["status"] == review_filter]
     cards.sort(key=lambda card: str(card.get("date") or ""), reverse=True)
+    for card in cards:
+        card["detail_page_url"] = url_for(
+            "student_wrong_question_detail", source_type=card["source_type"],
+            record_id=card["record_id"])
     return cards, counts, source_counts
 
 
@@ -12707,11 +12712,13 @@ def student_manual_wrong_question_upload():
             "no": parsed["source_no"] or question_id, "stem": parsed["stem"],
             "answer": solution["answer"], "solution": solution["solution"],
             "tags": [node["name"] for node in matches], "status": "open",
+            "answer_unverified": True,
             "context": course["name"], "course_id": course_id,
             "image_url": url_for("uploaded_file", filename=image_path, page=1 if image_is_pdf else None),
             "source_url": url_for("uploaded_file", filename=image_path) if image_is_pdf else "",
             "source_is_pdf": image_is_pdf, "source_page_no": 1 if image_is_pdf else None,
-            "image_title": "自主上传题图", "detail_url": url_for("student_wrong_questions", source="manual") + f"#manual-{question_id}",
+            "image_title": "自主上传题图",
+            "detail_url": url_for("student_wrong_question_detail", source_type="manual", record_id=question_id),
             "csrf": csrf_token(),
             "created_at": db.execute("SELECT created_at FROM student_manual_wrong_questions WHERE id=?",
                                       (question_id,)).fetchone()[0],
@@ -12909,6 +12916,100 @@ def _selected_wrong_question_cards(student_id, items):
         selected.append({**card, "image_url": card["image_url"]
                          if item["source_type"] in ("bank", "school") else ""})
     return selected, ""
+
+
+@_routes.route("/student/wrong-question/<source_type>/<int:record_id>")
+@role_required("student")
+def student_wrong_question_detail(source_type, record_id):
+    """统一错题详情与上下文伴学入口；题目仍按来源服务端授权。"""
+    items = _wrong_question_items([{"source_type": source_type, "id": record_id}])
+    if not items or not _student_wrong_item_exists(get_db(), g.user["id"], items[0]):
+        abort(404)
+    questions, error = _selected_wrong_question_cards(g.user["id"], items)
+    if error or not questions:
+        abort(404)
+    question = questions[0]
+    question["assistant_url"] = url_for(
+        "student_wrong_question_detail", source_type=source_type, record_id=record_id)
+    corrections = []
+    if source_type == "homework":
+        corrections = [dict(row) for row in get_db().execute(
+            "SELECT id,content,image_path,created_at FROM question_corrections "
+            "WHERE student_id=? AND question_id=? ORDER BY created_at DESC",
+            (g.user["id"], record_id))]
+        for correction in corrections:
+            if correction["image_path"]:
+                correction["image_url"] = url_for("uploaded_file", filename=correction["image_path"])
+    return render_template("student_wrong_question_detail.html", question=question,
+                           corrections=corrections, correction_endpoint=(
+                               url_for("student_question_correction_add", qid=record_id)
+                               if source_type == "homework" else ""))
+
+
+def _student_wrong_question_ai_course(db, student_id, card):
+    course_id = card.get("course_id")
+    if not course_id:
+        row = db.execute("SELECT c.id FROM courses c JOIN enrollments e ON e.course_id=c.id "
+                         "WHERE e.student_id=? ORDER BY CASE WHEN c.subject=? THEN 0 "
+                         "WHEN instr(c.subject,?)>0 OR instr(?,c.subject)>0 THEN 1 ELSE 2 END,c.id LIMIT 1",
+                         (student_id, card.get("subject", ""), card.get("subject", ""),
+                          card.get("subject", ""))).fetchone()
+        course_id = row["id"] if row else 0
+    if not course_id or not db.execute(
+            "SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, course_id)).fetchone():
+        return 0, ("", "", ""), "没有找到可用于本题学科的已加入课程"
+    return _student_manual_ai_teacher(db, student_id, course_id)
+
+
+@_routes.route("/student/wrong-question/<source_type>/<int:record_id>/variants", methods=["POST"])
+@role_required("student")
+def student_wrong_question_variants(source_type, record_id):
+    """按本人当前可见错题生成三道变式练习，并实施小时/日配额。"""
+    item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
+    db = get_db()
+    if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
+        return jsonify(ok=False, error="题目不存在或无权访问"), 404
+    questions, error = _selected_wrong_question_cards(g.user["id"], item)
+    if error or not questions:
+        return jsonify(ok=False, error=error or "题目当前不可见"), 404
+    question = questions[0]
+    teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
+    if config_error:
+        return jsonify(ok=False, error=config_error), 503
+    db.execute("BEGIN IMMEDIATE")
+    per_question = db.execute(
+        "SELECT COUNT(*) FROM student_variant_requests WHERE student_id=? AND source_type=? "
+        "AND record_id=? AND created_at>=datetime('now','-1 hour')",
+        (g.user["id"], source_type, record_id)).fetchone()[0]
+    per_day = db.execute("SELECT COUNT(*) FROM student_variant_requests WHERE student_id=? "
+                         "AND created_at>=datetime('now','-1 day')", (g.user["id"],)).fetchone()[0]
+    if per_question >= 3 or per_day >= 10:
+        db.rollback()
+        return jsonify(ok=False, error="变式题生成次数已达上限，请稍后再试"), 429
+    db.execute("DELETE FROM student_variant_requests WHERE created_at<datetime('now','-30 days')")
+    db.execute("INSERT INTO student_variant_requests(student_id,source_type,record_id) VALUES(?,?,?)",
+               (g.user["id"], source_type, record_id))
+    db.commit()
+
+    api_url, api_key, model = endpoint
+    operation = _start_ai_operation(teacher_id, "student_variants", model,
+                                    course_id=question.get("course_id") or None,
+                                    resource_key=f"wrong-question:{source_type}:{record_id}")
+    from utilities import variant_service
+    try:
+        variants, generation_error = variant_service.generate_variant_questions(
+            question["stem"], question.get("tags") or [], question.get("subject") or "学科",
+            api_url, api_key, model, usage_hook=operation.get("usage_hook"))
+    except Exception as exc:
+        log.exception("学生错题变式生成异常 student=%s source=%s id=%s",
+                      g.user["id"], source_type, record_id)
+        _finish_ai_operation(operation, "failed", str(exc))
+        return jsonify(ok=False, error="变式题生成暂时失败，请稍后重试"), 502
+    if generation_error:
+        _finish_ai_operation(operation, "failed", generation_error)
+        return jsonify(ok=False, error=generation_error), 502
+    _finish_ai_operation(operation, "success", result={"variant_count": len(variants)})
+    return jsonify(ok=True, variants=variants, count=len(variants))
 
 
 @_routes.route("/student/paper-compose", methods=["GET", "POST"])
