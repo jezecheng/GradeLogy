@@ -503,16 +503,23 @@ def _name_similarity(a: str, b: str) -> float:
 
 SCORECARD_IMAGE_PROMPT = """你是阅卷助理。附件是一张小分表的照片或扫描图。
 
-请识别表格中的每一行学生成绩，输出严格的 JSON：
+请识别表格中的每一行学生成绩，输出严格的 JSON。
+
+⚠️ 关键区分：小分表常常把「原始答案列（写 A/B/C/D 或 AB、CD 等字母）」和「分数列（写 0/0.5/1/1.5/2/3 等数字）」排成两列甚至交替出现。
+- **分数列才放进 question_cols**，分数必须是数字（整数或小数）
+- **原始答案列（字母）一律跳过**，不要放进 question_cols，不要编造
+- 如何判断某一列是答案列还是分数列：看这一列所有非空单元格的内容——如果大多是 A/B/C/D/AB/CD 等字母组合，就是答案列，跳过；如果大多是 0-9 数字，才是分数列
+- 表头里题号 1,2,3... 连续出现两次（比如第 2 列和第 4 列表头都写 "1"）时，只有数字那一列算分数列，字母那一列跳过
+- 如果整张表每行题号列值全是 A/B/C/D（没有数字），说明这张表只含答案不含分数，notes 里提醒"未找到任何分数列，无法登分"，question_cols 留空
 
 ```json
 {
-  "notes": ["识别出的情况说明"],
+  "notes": ["识别出的情况说明，包括跳过了哪些答案列"],
   "columns": {
     "name_col": 0,       // 姓名所在列（0 起索引）
     "student_no_col": 1, // 准考证/学号列（-1 表示无）
     "total_col": 2,      // 总分列（-1 表示无）
-    "question_cols": [    // 逐题分数列 [{col: 3, num: 1}, {col: 4, num: 2}, ...]
+    "question_cols": [    // 只包含分数列，跳过答案列
       {"col": 3, "num": 1},
       {"col": 4, "num": 2}
     ]
@@ -523,18 +530,18 @@ SCORECARD_IMAGE_PROMPT = """你是阅卷助理。附件是一张小分表的照�
       "student_no": "41230999",
       "total_score": 134.0,
       "is_absent": false,
-      "per_question": {"1": 1, "2": 1, "3": 0.5, ..., "67": 2}
+      "per_question": {"1": 1, "2": 1, "3": 0.5, "4": 2}
     }
   ]
 }
 ```
 
 严格要求：
-1. **只认数字**：分数是整数或小数（如 1, 0.5, 2, 1.5）
+1. **只认数字进 per_question**：分数是整数或小数（如 1, 0.5, 2, 1.5），字母一律不落进 per_question
 2. **缺考**：总分栏写"缺考"的行 → is_absent=true，per_question 可以留空
-3. **模糊/无法识别**：分数写 null，不要编造
+3. **模糊/无法识别**：分数写 null，不要编造数字
 4. **空行跳过**：姓名列为空的行不要输出
-5. **逐题分数列**：表头是连续数字 1,2,3...N 的列；非数字表头（如"总分"、"语法词汇"）的列不要放 question_cols
+5. **逐题分数列**：表头是连续数字 1,2,3...N 的列；但如果该列实际值里大多是字母（A/B/C/D），即使表头是数字也判定为"答案列"并跳过
 6. 输出严格 JSON，不要 markdown，不要多余解释
 """
 
@@ -629,6 +636,10 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
             result.question_columns.append((int(index), number))
         if len({num for _, num in result.question_columns}) != len(result.question_columns):
             raise ScorecardError("VLM 返回重复题号列")
+
+        # --- 后处理：把 VLM 误收进来的"答案列（ABCD/字母）"清洗掉 ---
+        _drop_answer_columns(data["rows"], result)
+
         for raw in data["rows"]:
             if not isinstance(raw, dict):
                 raise ScorecardError("VLM 学生成绩行无效")
@@ -644,6 +655,72 @@ def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",
 
     result.notes.append(f"✅ VLM 识别 {len(result.rows)} 位学生，{len(result.question_columns)} 个题号列")
     return result
+
+
+def _looks_like_answer_value(value) -> bool:
+    """判断一个单元格值是否像 A/B/C/D/AB/CD 等原始答案（非分数）。"""
+    if value is None:
+        return False
+    text = cell_text(value)
+    if not text:
+        return False
+    if text in ("—", "-", "/"):
+        return False
+    # 分数特征：能被 float() 解析；答案特征：字母/字母组合（允许加数字序号如 A1）
+    try:
+        float(text)
+        return False  # 能转数字 → 分数，不是答案
+    except (TypeError, ValueError):
+        pass
+    # 只含 A-Za-z0-9+/，且至少有一个字母；同时不是"缺考""免考"等
+    if re.fullmatch(r"[A-Za-z0-9+\-]{1,8}", text) and re.search(r"[A-Za-z]", text):
+        return True
+    return False
+
+
+def _drop_answer_columns(raw_rows: list, result: "ScorecardParseResult") -> None:
+    """按题号聚合：如果某题号在所有行里 ≥30% 非空值像原始答案（ABCD），就把这列整体移除。
+
+    VLM 有时会把"原始答案列"也当成分数列收进来，分数里混着 A/B/C/D 会让 normalize_score_row
+    抛异常；这里先扫一遍把污染列剔掉，并在 notes 里告诉老师哪些列被跳过了。
+    """
+    total_by_num: dict[int, list[tuple[str, object]]] = {}
+    for raw in raw_rows:
+        if not isinstance(raw, dict):
+            continue
+        scores = raw.get("per_question") or {}
+        if not isinstance(scores, dict):
+            continue
+        for key, value in scores.items():
+            num = question_number(key)
+            if num is None:
+                continue
+            total_by_num.setdefault(num, []).append((key, value))
+
+    drop_nums: list[int] = []
+    for num, items in total_by_num.items():
+        non_empty = [(k, v) for k, v in items if cell_text(v)]
+        if not non_empty:
+            continue
+        answer_like = [(k, v) for k, v in non_empty if _looks_like_answer_value(v)]
+        # 超过 30% 非空值是答案形式 → 这列整体判定为答案列
+        if len(answer_like) / len(non_empty) >= 0.3:
+            drop_nums.append(num)
+
+    if not drop_nums:
+        return
+    drop_set = set(drop_nums)
+    result.notes.append(
+        f"⚠️ 自动识别并跳过了 {len(drop_nums)} 个原始答案列（题号 {', '.join(str(n) for n in sorted(drop_nums))}），"
+        f"这些列的值是 A/B/C/D 等字母而非分数。")
+    # 同时从 question_columns 和每行 per_question 里移除
+    result.question_columns = [(col, num) for col, num in result.question_columns
+                               if num not in drop_set]
+    for raw in raw_rows:
+        scores = raw.get("per_question") or {}
+        if isinstance(scores, dict):
+            raw["per_question"] = {k: v for k, v in scores.items()
+                                  if question_number(k) is None or question_number(k) not in drop_set}
 
 
 # ---------------------------------------------------------------------------
