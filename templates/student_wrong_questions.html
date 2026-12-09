@@ -7,16 +7,15 @@
   <a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a>
 </nav>
 <h1>我的错题本</h1>
-<p class="muted">作业错题、题库练习和校内真题统一汇总；自主收录题保留完整母题上下文。</p>
+<p class="muted">汇总老师已发布的作业错题和你主动收录的题目；主动收录不代表做错。</p>
 <button type="button" class="manual-upload-open" id="student-manual-upload-open">＋ 拍照 / 上传错题</button>
-{% include "_student_notebook_sources.html" %}
 {% set tags_arg = tag_filter | join(',') %}
 
 <div class="wp-filter wq-source-filter" role="group" aria-label="按错题来源筛选">
-  <a class="wp-filter-btn {% if source_filter == 'all' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='all',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">全部来源 {{ source_counts.homework + source_counts.bank + source_counts.school }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'all' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='all',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">全部来源 {{ source_counts.homework + source_counts.bank + source_counts.school + source_counts.manual }}</a>
   <a class="wp-filter-btn {% if source_filter == 'homework' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='homework',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,verdict=verdict_filter or None,review=review_filter or None,tags=tags_arg or None) }}">作业 {{ source_counts.homework }}</a>
-  <a class="wp-filter-btn {% if source_filter == 'bank' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='bank',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">题库 {{ source_counts.bank }}</a>
-  <a class="wp-filter-btn {% if source_filter == 'school' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='school',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">校内真题 {{ source_counts.school }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'bank' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='bank',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">题库收录 {{ source_counts.bank }}</a>
+  <a class="wp-filter-btn {% if source_filter == 'school' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='school',course=filters.get('course') or None,subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">校内考试收录 {{ source_counts.school }}</a>
   <a class="wp-filter-btn {% if source_filter == 'manual' %}is-active{% endif %}" href="{{ url_for('student_wrong_questions',source='manual',subject=subject_filter or None,q=search or None,review=review_filter or None,tags=tags_arg or None) }}">自主录入 {{ source_counts.manual }}</a>
 </div>
 <form class="wq-search-form" method="get" role="search">
@@ -77,7 +76,14 @@
       {% if source_filter in ('all','homework') %}<a class="wq-export-btn" href="{{ url_for('student_wrong_questions_print', course=filters.get('course') or None, tags=tags_arg or None, verdict=verdict_filter or None, review=review_filter or None) }}" target="_blank" rel="noopener">📄 打印作业错题</a>{% endif %}
     </div>
   </div>
-  {% if source_counts.bank > 30 or source_counts.school > 30 %}<p class="wq-more-sources muted small">题库与校内真题卡片各显示最近 30 道：{% if source_counts.bank > 30 %}<a href="{{ url_for('student_bank_notebook') }}">查看完整题库收录</a>{% endif %}{% if source_counts.bank > 30 and source_counts.school > 30 %} · {% endif %}{% if source_counts.school > 30 %}<a href="{{ url_for('student_school_notebook') }}">查看完整校内真题收录</a>{% endif %}</p>{% endif %}
+  {% if source_counts.bank or source_counts.school %}
+  <p class="wq-more-sources muted small">
+    {% if source_counts.bank %}题库收录 {{ source_counts.bank }} 条 · <a href="{{ url_for('student_bank_notebook') }}">打开完整题库收录</a>{% endif %}
+    {% if source_counts.bank and source_counts.school %} · {% endif %}
+    {% if source_counts.school %}校内考试收录 {{ source_counts.school }} 条 · <a href="{{ url_for('student_school_notebook') }}">打开完整校内考试收录</a>{% endif %}
+    {% if source_counts.bank > 30 or source_counts.school > 30 %}<span>（统一列表每个来源最多显示最近 30 道）</span>{% endif %}
+  </p>
+  {% endif %}
   <div class="wq-grid" id="wq-grid">
     {% for q in notebook_cards %}
     <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}" data-has-answer="{{ '1' if q.has_answer_note else '0' }}" data-answer-note='{{ q.answer_note|tojson }}'>

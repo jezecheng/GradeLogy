@@ -103,6 +103,16 @@ class ExamStatusTest(unittest.TestCase):
         outsider = self.client(6).get("/student")
         self.assertNotIn("阶段考试", outsider.text)
 
+    def test_exam_page_navigation_links_to_existing_sections(self):
+        response = self.client(2).get("/exam/20")
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn('aria-label="本页内容"', page)
+        for section_id in ("exam-materials", "scorecard-section", "exam-score-entry"):
+            with self.subTest(section_id=section_id):
+                self.assertIn(f'id="{section_id}"', page)
+                self.assertIn(f'href="#{section_id}"', page)
+
     def test_pending_save_clears_prior_result_and_absent_is_not_zero(self):
         db = self.app.config["DB_PATH"]
         with sqlite3.connect(db) as con:

@@ -85,6 +85,43 @@ class LoginHelpTest(unittest.TestCase):
         self.assertEqual(by_name["_csrf"].get("type"), "hidden")
         self.assertTrue(by_name["_csrf"].get("value"))
 
+    def test_help_root_redirects_to_the_current_role_manual(self):
+        with self.app.app_context():
+            db = a.get_db()
+            admin_id = db.execute(
+                "SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1"
+            ).fetchone()["id"]
+            teacher_id = db.execute(
+                "SELECT id FROM users WHERE username='known-user'"
+            ).fetchone()["id"]
+            db.execute(
+                "INSERT INTO users(username,password_hash,display_name,role,active) "
+                "VALUES('help-student','x','合成学生','student',1)")
+            student_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            db.commit()
+
+        self.assertTrue(self.client.get("/help").headers["Location"].startswith("/login"))
+        for uid, role in ((admin_id, "admin"), (teacher_id, "teacher"),
+                          (student_id, "student")):
+            with self.subTest(role=role):
+                client = self.app.test_client()
+                with client.session_transaction() as session:
+                    session["uid"] = uid
+                    session["auth_epoch"] = a.session_epoch(str(self.root))
+                response = client.get("/help")
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.headers["Location"], f"/help/{role}")
+                manual = client.get(response.headers["Location"])
+                self.assertEqual(manual.status_code, 200)
+                self.assertIn('href="/help"', manual.get_data(as_text=True))
+                self.assertIn("关于 GradeLogy", manual.get_data(as_text=True))
+
+        student = self.app.test_client()
+        with student.session_transaction() as session:
+            session["uid"] = student_id
+            session["auth_epoch"] = a.session_epoch(str(self.root))
+        self.assertEqual(student.get("/help/admin").status_code, 404)
+
     def test_bootstrap_admin_and_created_default_accounts_can_keep_initial_password(self):
         client = self.app.test_client()
         page = client.get("/login")

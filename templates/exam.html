@@ -223,6 +223,15 @@
   {{ mark_badges(exam_marks, remove_url=url_for('exam_ai_marks', eid=exam.id)) }}
   {{ mark_picker(url_for('exam_ai_marks', eid=exam.id), ai_vendors) }}
 </div>
+<nav class="exam-section-nav" aria-label="本页内容">
+  <a href="#exam-materials">试卷与答案</a>
+  {% if candidates %}<a href="#exam-questions">题目清单</a>{% endif %}
+  {% if not workspace %}
+  <a href="#scorecard-section">小分表导入</a>
+  {% if score_matrix and score_matrix.columns %}<a href="#exam-class-analysis">班级分析</a>{% endif %}
+  <a href="#exam-score-entry">成绩录入</a>
+  {% endif %}
+</nav>
 
 {# ---------- 试卷/答案 PDF 上传区（独立于作业） ---------- #}
 {% set upload_accept = 'application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document' if workspace else 'application/pdf' %}
@@ -230,7 +239,7 @@
 {% set has_answer_docx = has_answer_docx|default(false) %}
 {% set has_source = exam.exam_pdf or exam.answer_pdf or has_docx or has_answer_docx %}
 {% set has_paper = exam.exam_pdf or has_docx %}
-<div class="card">
+<div class="card" id="exam-materials">
   <div class="card-head">
     <h2>试卷与答案</h2>
     <button type="button" class="ghost small" id="exam-capture-open"
@@ -398,7 +407,7 @@
 {% set is_processing = exam.parse_status in ('queued', 'running', 'generating') %}
 {% if candidates %}
 {% set mother_parts_count = candidates|selectattr('subquestions')|list|length %}
-<div class="card {% if is_processing %}processing-locked{% endif %}">
+<div class="card {% if is_processing %}processing-locked{% endif %}" id="exam-questions">
   <div class="card-head">
     <h2>题目清单（{{ scope_items|length }} 个批改项）</h2>
     {% if is_processing %}<span class="processing-hint">⏳ 分析进行中，编辑已暂时锁定</span>{% endif %}
@@ -1034,7 +1043,7 @@
 
 {# ---------- 班级逐题分析（小分表导入后自动生成） ---------- #}
 {% if not workspace and score_matrix and score_matrix.columns %}
-<details class="card" open>
+<details class="card" id="exam-class-analysis" open>
   <summary class="card-head" style="cursor:pointer">
     <h2 style="display:inline;margin:0">📊 班级逐题分析（{{ score_matrix.summary.present_students }}/{{ score_matrix.summary.students }} 人有逐题分 · {{ score_matrix.columns|length }} 题）</h2>
     {% if score_matrix.summary.total_score_students %}
@@ -1127,7 +1136,7 @@
 
 {# ---------- 成绩录入（原有功能） ---------- #}
 {% if not workspace %}
-<div class="card">
+<div class="card" id="exam-score-entry">
   <h2>成绩录入（{{ rows|length }} 名学生）</h2>
   {% if rows %}
   <form method="post" action="{{ url_for('exam_scores_save', eid=exam.id) }}" data-exam-score-form>

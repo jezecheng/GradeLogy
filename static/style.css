@@ -1632,8 +1632,36 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
   font-size: 13px;
   font-weight: 500;
 }
+.student-next-action { display: flex; align-items: center; justify-content: space-between;
+  gap: 16px 24px; margin: 16px 0; padding: 16px 20px;
+  border: 1px solid #dbe6fb; background: linear-gradient(120deg, #f7faff, #fff); }
+.student-next-action-copy { min-width: 0; }
+.student-next-action-label { margin: 0 0 4px; color: #526078; font-size: 12px; font-weight: 650; }
+.student-next-action h2 { margin: 0; font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
+.student-next-action-copy > p:last-child { margin: 4px 0 0; }
+.student-next-action-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.student-next-primary, .student-next-secondary { display: inline-flex; align-items: center;
+  justify-content: center; min-height: 42px; padding: 8px 14px; border-radius: 8px;
+  font-size: 14px; font-weight: 600; text-decoration: none; }
+.student-next-primary { border: 1px solid #1456f0; background: #1456f0; color: #fff; }
+.student-next-primary:hover { border-color: #0e45c8; background: #0e45c8; color: #fff; }
+.student-next-secondary { border: 1px solid #d8e0eb; background: #fff; color: #45546b; }
+.student-next-secondary:hover { border-color: #a7c2ff; background: #f4f7fb; text-decoration: none; }
+.student-report-next { display: grid; gap: 10px; margin-top: 20px; padding: 16px;
+  border: 1px solid #dbe6fb; border-radius: 10px; background: #f7faff; }
+.student-report-next h2 { margin: 0; font-size: 18px; }
+.student-report-next p { margin: 4px 0 0; }
+.student-report-review-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.student-report-review-links a, .student-report-next-links a { display: inline-flex; align-items: center;
+  min-height: 40px; padding: 7px 11px; border: 1px solid #d8e0eb; border-radius: 8px;
+  background: #fff; color: #1456f0; text-decoration: none; }
+.student-report-review-links a:hover, .student-report-next-links a:hover { background: #edf3ff; text-decoration: none; }
+.student-report-next-links { display: flex; flex-wrap: wrap; gap: 8px; }
 
 @media (max-width: 640px) {
+  .student-next-action { align-items: stretch; flex-direction: column; padding: 14px; }
+  .student-next-action-links { align-items: stretch; }
+  .student-next-primary, .student-next-secondary { min-height: 44px; }
   .student-overview-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
@@ -1797,6 +1825,10 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .portal-sidebar nav a[aria-current] { color: #1456f0; background: #edf3ff; font-weight: 600; }
 .portal-sidebar-footer { margin-top: auto; display: grid; gap: 14px; }
 .portal-sidebar-footer .ghost { background: #f4f7fb; color: #45546b; border: 1px solid #e1e7f0; }
+.portal-sidebar-footer a.ghost, .portal-tools a.ghost { display: inline-flex; align-items: center;
+  justify-content: center; padding: 8px 12px; border-radius: 8px; text-decoration: none; }
+.portal-tools a.ghost { background: #fff; color: #4a5260; border: 1px solid #d0d5dd; }
+.portal-tools a.ghost:hover { background: #f4f6f8; text-decoration: none; }
 .portal-user { margin: 0; overflow-wrap: anywhere; }
 .portal-topbar { position: sticky; top: 0; z-index: 60; display: flex; justify-content: space-between;
   align-items: center; gap: 16px; min-height: 72px; padding: 12px 28px;

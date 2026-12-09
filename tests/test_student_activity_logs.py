@@ -138,13 +138,17 @@ def _parse_overview_numbers(html):
 
 
 def test_student_home_overview_merges_all_wrong_sources(teaching_app, client_for, route_url):
-    """首页的「错题未复习」「本周新增错题」应合并作业/题库自选/校内真题自选。"""
+    """首页的「待复习题目」「近 7 日新增错题」应合并三类题目来源。"""
     client = client_for(3)
     with teaching_app.app_context():
         db = a.get_db()
 
         # 先看一下初始值，后面做增量比对
         home_html = client.get(route_url("student_home")).get_data(as_text=True)
+        assert "待复习题目" in home_html
+        assert "错题未复习" not in home_html
+        assert "近 7 日新增错题" in home_html
+        assert "本周新增错题" not in home_html
         baseline = _parse_overview_numbers(home_html)
 
         # 在题库表里造一条最小 question，再给学生 3 插一条未复习的自选记录
@@ -192,8 +196,8 @@ def test_student_home_overview_merges_all_wrong_sources(teaching_app, client_for
 
     home_html = client.get(route_url("student_home")).get_data(as_text=True)
     after = _parse_overview_numbers(home_html)
-    # 自选的两条都是 open 状态，应计入「错题未复习」；created_at 都是刚造的，应计入「本周新增」
+    # 自选的两条都是 open 状态，应计入「待复习题目」和滚动 7 日新增。
     assert after["unreview"] == baseline["unreview"] + 2, (
         f"题库自选+校内自选应都计入未复习：baseline={baseline} after={after}")
     assert after["new_wrong"] == baseline["new_wrong"] + 2, (
-        f"题库自选+校内自选应都计入本周新增：baseline={baseline} after={after}")
+        f"题库自选+校内自选应都计入近 7 日新增：baseline={baseline} after={after}")

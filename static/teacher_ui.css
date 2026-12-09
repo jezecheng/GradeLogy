@@ -15,6 +15,9 @@
 .teacher-sidebar nav a { display: block; padding: 12px; border-radius: 8px; color: #45546b; }
 .teacher-sidebar nav a[aria-current] { color: #1456f0; background: #edf3ff; font-weight: 600; }
 .teacher-sidebar-footer { margin-top: auto; display: grid; gap: 14px; }
+.teacher-sidebar-footer a.ghost { display: block; padding: 8px 10px; border: 1px solid var(--ui-border);
+  border-radius: 8px; background: #f4f7fb; color: #45546b; text-decoration: none; }
+.teacher-sidebar-footer a.ghost:hover { background: #edf3ff; text-decoration: none; }
 .teacher-system-status { display: grid; gap: 7px; color: #526078; font-size: 11px; line-height: 1.4; }
 .teacher-system-status p { margin: 0; overflow-wrap: anywhere; }
 .teacher-system-status p > span:first-child { display: block; color: #8a94a6; }

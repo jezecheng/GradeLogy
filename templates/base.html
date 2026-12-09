@@ -90,14 +90,6 @@
     <dt>启动时间</dt>
     <dd>{{ app_started }}</dd>
   </dl>
-  {% if help_docs %}
-  <div class="about-docs">
-    <div class="col-title">使用文档</div>
-    {% for d in help_docs %}
-    <a class="btn-link" href="{{ url_for('help_doc', name=d.slug) }}" target="_blank">{{ d.title }}</a>
-    {% endfor %}
-  </div>
-  {% endif %}
   <div class="modal-actions">
     <button type="button" data-about-close>关闭</button>
   </div>

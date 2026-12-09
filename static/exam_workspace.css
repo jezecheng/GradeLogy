@@ -2,6 +2,26 @@
 .exam-workspace { --exam-preview-top: 72px; --exam-preview-width: clamp(440px, 34vw, 760px); }
 .exam-workspace .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .exam-workspace .card-head h2 { margin-bottom: 0; }
+.exam-section-nav { position: sticky; top: 72px; z-index: 45; display: flex; align-items: center;
+  flex-wrap: wrap; gap: 6px; margin: 12px 0 16px; padding: 8px;
+  border: 1px solid #e1e7f0; border-radius: 10px; background: rgba(255,255,255,.96);
+  box-shadow: 0 3px 12px rgba(20,32,64,.06); }
+.exam-section-nav a { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 11px;
+  border-radius: 7px; color: #45546b; font-size: 13px; text-decoration: none; }
+.exam-section-nav a:hover, .exam-section-nav a:focus-visible { background: #edf3ff; color: #1456f0; text-decoration: none; }
+#exam-materials, #exam-questions, #scorecard-section, #exam-class-analysis, #exam-score-entry {
+  scroll-margin-top: 132px;
+}
+@media (max-width: 767px) {
+  .exam-section-nav { top: calc(64px + var(--safe-top, 0px)); flex-wrap: nowrap; overflow-x: auto; }
+  .exam-section-nav a { flex: none; min-height: 40px; }
+  #exam-materials, #exam-questions, #scorecard-section, #exam-class-analysis, #exam-score-entry {
+    scroll-margin-top: 120px;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .exam-section-nav { top: 48px; }
+}
 /* 题目清单：母题小问折叠按钮 */
 .mother-fold-btn { margin-top: 4px; padding: 0 5px; min-width: 22px; border: 1px solid #d5dce8; border-radius: 4px; background: #fff; color: #1456f0; font-size: 12px; line-height: 20px; cursor: pointer; }
 .mother-fold-btn:hover { background: #edf3ff; border-color: #1456f0; }

@@ -323,7 +323,6 @@ HELP_DOCS = {
 @_routes.context_processor
 def _inject_app_meta():
     user = getattr(g, "user", None)
-    role = user["role"] if user else ""
     current_time = now_beijing()
     display_timezone = _display_timezone_name()
     public_anki_cutover = bool(user and (
@@ -342,8 +341,6 @@ def _inject_app_meta():
         "current_time_epoch_ms": int(current_time.timestamp() * 1000),
         "display_timezone": display_timezone,
         "display_timezone_options": DISPLAY_TIMEZONE_OPTIONS,
-        "help_docs": [{"slug": slug, "title": title}
-                      for slug, (title, roles) in HELP_DOCS.items() if role in roles],
         "public_anki_cutover": public_anki_cutover,
     }
 
@@ -1192,6 +1189,13 @@ def index():
         return redirect(url_for("login"))
     return redirect(url_for({"admin": "admin_users", "teacher": "courses",
                              "student": "student_home"}[g.user["role"]]))
+
+
+@_routes.route("/help")
+@login_required
+def help_home():
+    """Open the signed-in user's role-specific manual."""
+    return redirect(url_for("help_doc", name=g.user["role"]))
 
 
 @_routes.route("/help/<name>")
@@ -10950,7 +10954,7 @@ def _student_overview_stats(db, student_id, lectures):
         "WHERE student_id=? AND status='weak'",
         (student_id,)).fetchone()[0]
 
-    # 3. 错题未复习数：合并三类来源
+    # 3. 待复习题目数：合并已发布作业错题与学生主动收录的题目
     #    (a) 作业批阅：questions 里 verdict in ('错','半对') 且已公布批改、未标记 reviewed
     #    (b) 系统题库自选：student_bank_question_reviews.status NOT IN ('reviewed','mastered')
     #    (c) 校内真题自选：student_exam_question_reviews.status NOT IN ('reviewed')
@@ -10980,7 +10984,7 @@ def _student_overview_stats(db, student_id, lectures):
 
     unreview_count = homework_unreview + bank_unreview + exam_unreview
 
-    # 4. 本周新增错题数：三类来源各自的 created_at 在最近 7 天
+    # 4. 近 7 日新增错题数：三类来源各自的 created_at 在最近 7 天
     week_ago = (now - timedelta(days=7)).isoformat()
     homework_new = db.execute("""
         SELECT COUNT(*)
@@ -11058,6 +11062,21 @@ def _student_deadline_tasks(lectures, now=None):
     for item in upcoming + overdue:
         item.pop("_deadline_sort", None)
     return upcoming, overdue
+
+
+def _student_home_priority_action(overdue_tasks, due_soon_tasks, overview):
+    """Choose one explainable student action without inferring unread or mastery state."""
+    if overdue_tasks:
+        return {"kind": "overdue", "task": overdue_tasks[0]}
+    upcoming_unsubmitted = next(
+        (task for task in due_soon_tasks if not task.get("my_subs")), None)
+    if upcoming_unsubmitted:
+        return {"kind": "upcoming", "task": upcoming_unsubmitted}
+    if overview.get("unreview", 0):
+        return {"kind": "review", "count": overview["unreview"]}
+    if overview.get("weak", 0):
+        return {"kind": "weak", "count": overview["weak"]}
+    return {"kind": "none"}
 
 
 def _flashcard_arg(name, limit=40):
@@ -12220,10 +12239,12 @@ def student_home():
         ORDER BY x.id DESC""", (g.user["id"], g.user["id"])).fetchall()
     # 学习概览统计
     overview = _student_overview_stats(db, g.user["id"], lectures)
+    next_action = _student_home_priority_action(overdue_tasks, due_soon_tasks, overview)
     return render_template("student_home.html", course_groups=course_groups,
                            exams=exams, acc_by=acc_by,
                            grading_active_ids=grading_active_ids,
                            due_soon_tasks=due_soon_tasks, overdue_tasks=overdue_tasks,
+                           next_action=next_action,
                            deadline_window_days=STUDENT_DEADLINE_WINDOW_DAYS,
                            overview=overview,
                            bank_counts=student_bank_service.notebook_counts(db, g.user["id"]))
@@ -13411,11 +13432,14 @@ def student_report(sid):
     hw = db.execute("SELECT * FROM lectures WHERE id=?", (sub["lecture_id"],)).fetchone()
     course = db.execute("SELECT * FROM courses WHERE id=?", (hw["course_id"],)).fetchone()
     kg_diag = _kg_diagnosis(db, sub)
+    review_questions = [dict(row) for row in db.execute(
+        "SELECT id,no,verdict FROM questions WHERE submission_id=? AND verdict IN ('错','半对') "
+        "ORDER BY id", (sid,))]
     return render_template("report.html", sub=sub, hw=hw, course=course, md=sub["report_md"],
                             # 学生端统一交给 KaTeX 渲染，避免部分浏览器不支持服务端 MathML。
                             body=render_markdown(sub["report_md"], server_mathml=False),
                             student_name=g.user["display_name"], is_teacher=False,
-                           kg_diagnosis=kg_diag)
+                            kg_diagnosis=kg_diag, review_questions=review_questions)
 
 
 WEAK_STATUS_RANK = {"weak": 0, "reviewed": 1, "mastered": 2}
@@ -13425,7 +13449,7 @@ _KG_RELATION_ORDER = {"prerequisite": 0, "contains": 1, "related": 2}
 
 
 def _compute_review_order(weak_points, graph_nodes, graph_edges, limit=5):
-    """基于知识图谱前置关系计算最优复习顺序。
+    """基于知识图谱前置关系计算建议复习顺序。
 
     算法：
     1. 构建前置关系的邻接表（prerequisite: A -> B 表示学 B 需要先学 A）

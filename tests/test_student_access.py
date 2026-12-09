@@ -37,7 +37,10 @@ def test_wrong_questions_and_reports_only_show_self(private_records, client_for,
     assert "PRIVATE_ANSWER_A" in page.text
     assert "PRIVATE_ANSWER_B" not in page.text
     assert "PRIVATE_ANSWER_C" not in page.text
-    assert client_for(3).get(route_url("student_report", sid=30)).status_code == 200
+    report = client_for(3).get(route_url("student_report", sid=30))
+    assert report.status_code == 200
+    assert "接下来可以做" in report.text
+    assert 'href="/student/wrong-question/homework/40"' in report.text
     for sid in (31, 32):
         assert client_for(3).get(route_url("student_report", sid=sid)).status_code == 404
     assert client_for(3).get(route_url("student_lecture_page", hid=21)).status_code == 403

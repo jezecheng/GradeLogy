@@ -9,7 +9,7 @@
 <div class="card review-order-card">
   <h2>📚 今日推荐复习</h2>
   {% if review_order %}
-  <p class="muted small">基于知识图谱的前置关系，为你推荐最优复习顺序（先基础后综合）</p>
+  <p class="muted small">按当前薄弱点记录与知识图谱前置关系排序，供你参考；不代表已确认失分原因。</p>
   <ol class="review-order-list">
     {% for item in review_order %}
     <li class="review-order-item" data-target="{{ item.key }}">

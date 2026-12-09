@@ -285,6 +285,8 @@ def test_wrong_questions_page_renders_responsive_card_grid(client_for, teaching_
     assert "<details class=\"card wq-course\"" not in html
     assert 'href="/static/student_wrong_questions.css"' in html
     assert 'src="/static/student_wrong_questions.js"' in html
+    assert html.count('aria-label="按错题来源筛选"') == 1
+    assert 'aria-label="错题来源"' not in html
 
 
 def test_mastered_filter_uses_exact_three_state_status(client_for, teaching_app):
@@ -306,6 +308,7 @@ def test_unified_card_board_includes_only_students_own_bank_reviews(
     assert f'data-source-type="bank" data-status="open"' in own
     assert f'data-record-id="{review_id}"' in own
     assert "题库收录" in own and "阶段一收录测试题" in own
+    assert "打开完整题库收录" in own
     bank_only = client_for(3).get("/student/wrong-questions?source=bank").get_data(as_text=True)
     assert 'data-source-type="bank"' in bank_only and 'data-source-type="homework"' not in bank_only
     assert 'data-source-type="bank"' not in client_for(4).get("/student/wrong-questions").get_data(as_text=True)

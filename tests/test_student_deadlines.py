@@ -81,6 +81,9 @@ class StudentDeadlineTest(unittest.TestCase):
     def test_deadline_panel_scopes_sorts_formats_and_uses_latest_submission(self):
         response = self.student_client().get("/student")
         self.assertEqual(response.status_code, 200)
+        self.assertIn("优先处理 · 已逾期未交", response.text)
+        self.assertIn("OVERDUE_UNSUBMITTED", response.text)
+        self.assertIn("student-next-primary", response.text)
         match = re.search(r'<section class="student-deadlines".*?</section>',
                           response.text, flags=re.DOTALL)
         self.assertIsNotNone(match)
@@ -117,6 +120,44 @@ class StudentDeadlineTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("未来 7 天没有截止任务", response.text)
         self.assertIn("你还没有加入任何课程", response.text)
+        self.assertIn("目前没有未交的近期作业", response.text)
+
+    def test_home_priority_action_orders_deadlines_before_optional_review(self):
+        overdue = {"id": 1, "my_subs": 0}
+        upcoming = {"id": 2, "my_subs": 0}
+        submitted = {"id": 3, "my_subs": 1}
+        overview = {"unreview": 5, "weak": 2}
+
+        action = a._student_home_priority_action([overdue], [upcoming], overview)
+        self.assertEqual(action, {"kind": "overdue", "task": overdue})
+
+        action = a._student_home_priority_action([], [submitted, upcoming], overview)
+        self.assertEqual(action, {"kind": "upcoming", "task": upcoming})
+
+        action = a._student_home_priority_action([], [submitted], overview)
+        self.assertEqual(action, {"kind": "review", "count": 5})
+
+        action = a._student_home_priority_action([], [], {"unreview": 0, "weak": 2})
+        self.assertEqual(action, {"kind": "weak", "count": 2})
+
+        action = a._student_home_priority_action([], [], {"unreview": 0, "weak": 0})
+        self.assertEqual(action, {"kind": "none"})
+
+    def test_course_without_lectures_is_not_marked_all_submitted(self):
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(13,'无作业课程',2)")
+            db.execute("INSERT INTO enrollments(course_id,student_id) VALUES(13,3)")
+            db.commit()
+
+        response = self.student_client().get("/student")
+        self.assertEqual(response.status_code, 200)
+        blocks = re.findall(
+            r'<details class="course-frame"[^>]*>(.*?)</details>',
+            response.text, flags=re.DOTALL)
+        empty_course = next(block for block in blocks if "无作业课程" in block)
+        self.assertIn("暂无作业", empty_course)
+        self.assertNotIn("全部已提交", empty_course)
 
 
 if __name__ == "__main__":

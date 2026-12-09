@@ -24,3 +24,5 @@ Do not mark a plan completed merely because code changes are present. Update the
 | [学生行首选题与校内考试真题](student-school-exams-plan-2026-12-06.md) | completed | 行首 checkbox、母子题独立折叠、本人课程学生发布快照与校内考试错题收录；1085 项完整测试通过。 |
 | [统一学生卡片中心](unified-card-library-plan-2026-12-09.md) | Stage A–E implementation; Stage F synthetic rehearsal | 卡片中心、丰富导入、跨库查重和迁移前只读报告已实现；实际数据对账与切换仍阻塞。 |
 | [公共 Anki 切换/回滚手册](public-anki-cutover-runbook-2026-12-09.md) | blocked pending sanitized copy and approvals | 执行前清单、隔离副本演练和回滚限制；不授权访问生产数据。 |
+| [UX × 教研统一审阅意见](ux-education-unified-review-2026-12-10.md) | completed (review only) | 独立 UX/教研模型审阅、当前代码核对及学习辅助建议；未实施代码改动。 |
+| [UX 与教研分阶段实施计划](ux-education-implementation-plan-2026-12-10.md) | in progress (implementation done; mobile/accessibility validation pending) | 阶段 0–6 已实施；1470 项与 162 子测试通过；本地桌面合成页面通过，手机/键盘/读屏/缩放验收待完成。 |

@@ -72,6 +72,28 @@
   <p class="muted small" style="margin-top:12px">
     🔗 报告中的知识图谱诊断知识点会自动汇总到你的 <a href="{{ url_for('student_weak_points') }}">薄弱点图谱</a>，可在那里标记已复习/已掌握。
   </p>
+  <section class="student-report-next" aria-labelledby="student-report-next-title">
+    <div>
+      <h2 id="student-report-next-title">接下来可以做</h2>
+      <p class="muted small">先回想当时的思路，再打开题目复盘；是否继续练习由你决定。</p>
+    </div>
+    {% if review_questions %}
+    <ul class="student-report-review-links">
+      {% for q in review_questions[:5] %}
+      <li><a href="{{ url_for('student_wrong_question_detail', source_type='homework', record_id=q.id) }}">回顾第 {{ q.no }} 题 · {{ q.verdict }}</a></li>
+      {% endfor %}
+    </ul>
+    {% if review_questions|length > 5 %}
+    <p><a href="{{ url_for('student_wrong_questions', source='homework', course=course.id) }}">查看本课程更多作业错题</a></p>
+    {% endif %}
+    {% else %}
+    <p class="muted small">本次没有需要复盘的错题。你也可以按需查看自己的卡片或选择新题练习。</p>
+    {% endif %}
+    <div class="student-report-next-links">
+      <a href="{{ url_for('student_cards') }}">查看我的卡片</a>
+      <a href="{{ url_for('student_bank') }}">去题库选题</a>
+    </div>
+  </section>
   {% endif %}
 
   {% if is_teacher %}

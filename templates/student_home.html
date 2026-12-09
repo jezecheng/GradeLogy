@@ -5,6 +5,43 @@
 <h1>我的学习</h1>
 <p class="muted">{{ g.user.display_name }}（{{ g.user.username }}）</p>
 
+<section class="card student-next-action" aria-labelledby="student-next-action-title">
+  <div class="student-next-action-copy">
+    {% if next_action.kind == 'overdue' %}
+    <p class="student-next-action-label">优先处理 · 已逾期未交</p>
+    <h2 id="student-next-action-title">{{ next_action.task.title }}</h2>
+    <p class="muted small">{{ next_action.task.course_name }} · 截止 {{ next_action.task.deadline_display }}</p>
+    {% elif next_action.kind == 'upcoming' %}
+    <p class="student-next-action-label">优先处理 · 近期截止</p>
+    <h2 id="student-next-action-title">{{ next_action.task.title }}</h2>
+    <p class="muted small">{{ next_action.task.course_name }} · 截止 {{ next_action.task.deadline_display }}</p>
+    {% elif next_action.kind == 'review' %}
+    <p class="student-next-action-label">可选复习</p>
+    <h2 id="student-next-action-title">有 {{ next_action.count }} 道题可以复习</h2>
+    <p class="muted small">包含老师已发布的作业错题和你主动收录的题；主动收录不代表做错。</p>
+    {% elif next_action.kind == 'weak' %}
+    <p class="student-next-action-label">可选复习</p>
+    <h2 id="student-next-action-title">可以回顾 {{ next_action.count }} 个薄弱点</h2>
+    <p class="muted small">建议顺序依据当前记录与知识图谱关系，仅供参考。</p>
+    {% else %}
+    <p class="student-next-action-label">学习安排</p>
+    <h2 id="student-next-action-title">目前没有未交的近期作业</h2>
+    <p class="muted small">可以按自己的计划选题练习，或查看今天到期的卡片。</p>
+    {% endif %}
+  </div>
+  <div class="student-next-action-links">
+    {% if next_action.kind in ('overdue', 'upcoming') %}
+    <a class="student-next-primary" href="{{ url_for('student_lecture_page', hid=next_action.task.id) }}">去提交</a>
+    {% elif next_action.kind == 'review' %}
+    <a class="student-next-primary" href="{{ url_for('student_wrong_questions', review='open') }}">查看可复习题</a>
+    {% elif next_action.kind == 'weak' %}
+    <a class="student-next-primary" href="{{ url_for('student_weak_points') }}">查看薄弱点建议</a>
+    {% endif %}
+    <a class="student-next-secondary" href="{{ url_for('student_cards') }}">查看我的卡片</a>
+    <a class="student-next-secondary" href="{{ url_for('student_bank') }}">去题库选题</a>
+  </div>
+</section>
+
 <p><a href="{{ url_for('student_weak_points') }}">🔗 我的薄弱点图谱</a> <span class="muted small">（按知识点管理复习进度）</span></p>
 
 <section class="student-overview-cards">
@@ -21,12 +58,12 @@
   <a href="{{ url_for('student_wrong_questions') }}?review=open" class="student-overview-card">
     <span class="student-overview-icon">📝</span>
     <span class="student-overview-num">{{ overview.unreview }}</span>
-    <span class="student-overview-label">错题未复习</span>
+    <span class="student-overview-label">待复习题目</span>
   </a>
   <a href="{{ url_for('student_wrong_questions') }}" class="student-overview-card">
     <span class="student-overview-icon">🆕</span>
     <span class="student-overview-num">{{ overview.new_wrong }}</span>
-    <span class="student-overview-label">本周新增错题</span>
+    <span class="student-overview-label">近 7 日新增错题</span>
   </a>
 </section>
 
@@ -85,7 +122,9 @@
 <details class="course-frame" {% if loop.first %}open{% endif %}>
   <summary class="course-frame-head">
     <span class="course-frame-title">{{ subject_icon(group.course.subject) }} {{ group.course.name }}</span>
-    {% if group.pending %}
+    {% if not group.lectures %}
+    <span class="tag">暂无作业</span>
+    {% elif group.pending %}
     <span class="tag tag-未提交">{{ group.pending }} 份作业未提交</span>
     {% else %}
     <span class="tag tag-已提交">全部已提交</span>
