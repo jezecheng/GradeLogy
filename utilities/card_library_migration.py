@@ -58,7 +58,11 @@ def _card_snapshot(card):
     return {field: card[field] for field in fields}
 
 
-def _deck_snapshot(deck, cards):
+def card_snapshot_fingerprint(card):
+    return _fingerprint(_card_snapshot(card))
+
+
+def deck_snapshot_fingerprint(deck, cards):
     fields = (
         "title", "subject", "grade_term", "chapter_path", "kg_graph_id",
         "ai_provider", "ai_model", "is_published", "created_by",
@@ -131,7 +135,7 @@ def migrate_public_anki_to_flashcards(db, *, source_deck_ids=None):
                              filter_values)
         for source in source_decks:
             deck_id = source["id"]
-            snapshot_hash = _deck_snapshot(source, cards_by_deck.get(deck_id, []))
+            snapshot_hash = deck_snapshot_fingerprint(source, cards_by_deck.get(deck_id, []))
             target = _row(
                 db,
                 "SELECT id,version,source_anki_snapshot_hash FROM flashcard_decks "
@@ -185,7 +189,7 @@ def migrate_public_anki_to_flashcards(db, *, source_deck_ids=None):
                 (source_card_id,),
             )
             card_hash = content_hash(source["front_html"], source["back_html"])
-            card_snapshot_hash = _fingerprint(_card_snapshot(source))
+            card_snapshot_hash = card_snapshot_fingerprint(source)
             if target:
                 canonical_card_id = target["id"]
                 if target["source_anki_snapshot_hash"] != card_snapshot_hash:

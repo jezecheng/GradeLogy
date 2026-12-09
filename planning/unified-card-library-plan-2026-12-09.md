@@ -200,3 +200,10 @@
 - 切片 3 当前能力：原生规范卡编辑有乐观锁与跨卡重复确认；Anki 来源卡编辑继续走事务同步兼容页；原生规范卡组与来源卡组都可从统一管理页导出 TSV/APKG。
 - 合成验证：`.venv/bin/python scripts/run_tests.py tests/test_card_library_unified_tools.py tests/test_card_deck_import.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py tests/test_student_flashcards.py tests/test_student_card_suggestions.py tests/test_student_manual_questions.py tests/test_student_review_assistant.py -q`：**141 passed**。
 - 阶段 E 三切片首版已完成，旧 Anki 单卡/导入详情仍保留为兼容工具页；正式数据迁移/切换仍需隔离数据对账与批准。
+
+## 13. 阶段 F 安全准备：只读对账报告（合成验证）
+
+- 新增 `utilities/card_library_reconciliation.py` 的 `build_reconciliation_report(db)`：只执行 SELECT，返回聚合计数、来源 ID/快照映射、订阅与进度覆盖、无效引用/状态/时间、以及跨目录相同题面候选组；不返回学生 ID、用户名或卡片正文，也不自动合并任何重复卡。
+- 报告可区分迁移前 `preflight_ready` 与迁移后 `post_cutover_consistent`，并在快照/引用/进度映射异常时标记人工复核。该报告只是隔离副本的核对工具，不代表批准切换。
+- 合成测试验证只读性、计数、重复候选报告及迁移后快照篡改检测：`.venv/bin/python scripts/run_tests.py tests/test_card_library_reconciliation.py tests/test_card_library_migration.py -q`：**7 passed**。
+- 当前仍没有已批准的脱敏教学数据库副本；没有查询或打开任何实际教学数据库，也没有运行正式迁移。真实对账、备份/恢复演练和人工 cutover 批准仍是上线阻塞项。
