@@ -1037,11 +1037,15 @@
 <details class="card" open>
   <summary class="card-head" style="cursor:pointer">
     <h2 style="display:inline;margin:0">📊 班级逐题分析（{{ score_matrix.summary.present_students }}/{{ score_matrix.summary.students }} 人有逐题分 · {{ score_matrix.columns|length }} 题）</h2>
+    {% if score_matrix.summary.total_score_students %}
     <span class="muted small" style="margin-left:12px">
       班均值 {{ score_matrix.summary.total_mean }} · 中位数 {{ score_matrix.summary.total_median }} ·
       最高分 {{ score_matrix.summary.score_range[1] }} / 最低分 {{ score_matrix.summary.score_range[0] }} ·
       标准差 {{ score_matrix.summary.total_std }}
     </span>
+    {% else %}
+    <span class="muted small" style="margin-left:12px">尚无已录入总分，成绩统计将在录入后显示</span>
+    {% endif %}
   </summary>
   <div class="score-matrix-toolbar">
     <label class="small muted">排序：
@@ -1075,11 +1079,19 @@
       <tr class="matrix-header-detail">
         {% for col in score_matrix.columns %}
         <th class="matrix-q-score" data-sort-key="q{{ col.num }}">
+          {% if col.class_stats.attempted %}
           <div class="muted small">均值 {{ col.class_stats.mean }}</div>
+          {% else %}
+          <div class="muted small">暂无逐题分</div>
+          {% endif %}
           <div class="matrix-bar">
             <div class="matrix-bar-fill" style="width:{{ (col.class_stats.full_rate * 100)|round|int }}%;background:var(--color-pass, #2ea44f)"></div>
           </div>
+          {% if col.class_stats.attempted %}
           <div class="small muted">全对 {{ (col.class_stats.full_rate * 100)|round|int }}% · 得分率 {{ (col.class_stats.correct_rate * 100)|round|int }}% · {{ col.class_stats.attempted }} 人</div>
+          {% else %}
+          <div class="small muted">0 人录入</div>
+          {% endif %}
         </th>
         {% endfor %}
       </tr>

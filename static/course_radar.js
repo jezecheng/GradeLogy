@@ -12,14 +12,14 @@
 
   if (!container) return;
 
-  var courseId = container.dataset.courseId;
+  var dataUrl = container.dataset.url;
   var chart = null;
   var baseData = null;
 
   function fetchRadarData(studentId) {
-    var url = '/course/' + courseId + '/radar.json';
+    var url = dataUrl;
     if (studentId) {
-      url += '?student_id=' + studentId;
+      url += (url.indexOf('?') === -1 ? '?' : '&') + 'student_id=' + encodeURIComponent(studentId);
     }
     return fetch(url, {
       headers: { 'X-Requested-With': 'XMLHttpRequest' }

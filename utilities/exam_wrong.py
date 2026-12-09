@@ -148,10 +148,16 @@ def build_exam_score_matrix(
         }
 
     # 5) 总分汇总
+    present_question_students = sum(
+        1 for row in rows_out
+        if row["status"] != "absent"
+        and any(cell["score"] is not None for cell in row["cells"].values())
+    )
     summary = {
         "students": len(rows_out),
         "columns": len(columns),
-        "present_students": len(total_scores),
+        "present_students": present_question_students,
+        "total_score_students": len(total_scores),
         "total_mean": round(sum(total_scores) / len(total_scores), 2) if total_scores else 0.0,
         "total_median": round(statistics.median(total_scores), 2) if total_scores else 0.0,
         "total_std": round(statistics.pstdev(total_scores), 2) if len(total_scores) > 1 else 0.0,

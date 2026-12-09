@@ -101,6 +101,88 @@ class LoginHelpTest(unittest.TestCase):
         for disclosure in ("用户不存在", "账号不存在", "未注册", "missing-user", "known-user"):
             self.assertNotIn(disclosure, unknown.get_data(as_text=True))
 
+    def test_known_initial_passwords_force_password_change_even_for_legacy_accounts(self):
+        initial_passwords = ("admin123", "123456")
+        with self.app.app_context():
+            db = a.get_db()
+            for index, password in enumerate(initial_passwords):
+                db.execute(
+                    "INSERT INTO users(username,password_hash,display_name,role,active,must_change_password) "
+                    "VALUES(?,?,?,?,1,0)",
+                    (f"legacy-default-{index}", generate_password_hash(password), "测试账号", "teacher"),
+                )
+            db.commit()
+
+        for index, password in enumerate(initial_passwords):
+            with self.subTest(password_index=index):
+                client = self.app.test_client()
+                page = client.get("/login")
+                csrf = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+                response = client.post("/login", data={
+                    "_csrf": csrf,
+                    "username": f"legacy-default-{index}",
+                    "password": password,
+                })
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.headers["Location"], "/password")
+                with self.app.app_context():
+                    required = a.get_db().execute(
+                        "SELECT must_change_password FROM users WHERE username=?",
+                        (f"legacy-default-{index}",),
+                    ).fetchone()[0]
+                self.assertEqual(required, 1)
+
+                password_page = client.get("/password")
+                password_csrf = re.search(
+                    r'name="_csrf" value="([^"]+)"', password_page.get_data(as_text=True)
+                ).group(1)
+                other_default = initial_passwords[1 - index]
+                reused_default = client.post("/password", data={
+                    "_csrf": password_csrf,
+                    "old": password,
+                    "new": other_default,
+                }, follow_redirects=True)
+                self.assertIn("不能继续使用系统初始密码", reused_default.get_data(as_text=True))
+                with self.app.app_context():
+                    required = a.get_db().execute(
+                        "SELECT must_change_password FROM users WHERE username=?",
+                        (f"legacy-default-{index}",),
+                    ).fetchone()[0]
+                self.assertEqual(required, 1)
+
+                same_password = client.post("/password", data={
+                    "_csrf": password_csrf,
+                    "old": password,
+                    "new": password,
+                }, follow_redirects=True)
+                self.assertIn("不能继续使用系统初始密码", same_password.get_data(as_text=True))
+                with self.app.app_context():
+                    required = a.get_db().execute(
+                        "SELECT must_change_password FROM users WHERE username=?",
+                        (f"legacy-default-{index}",),
+                    ).fetchone()[0]
+                self.assertEqual(required, 1)
+
+    def test_password_change_rejects_reusing_a_custom_current_password(self):
+        client = self.app.test_client()
+        login_page = client.get("/login")
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', login_page.get_data(as_text=True)).group(1)
+        login = client.post("/login", data={
+            "_csrf": csrf, "username": "known-user", "password": "correct-password",
+        })
+        self.assertEqual(login.status_code, 302)
+
+        password_page = client.get("/password")
+        password_csrf = re.search(
+            r'name="_csrf" value="([^"]+)"', password_page.get_data(as_text=True)
+        ).group(1)
+        response = client.post("/password", data={
+            "_csrf": password_csrf,
+            "old": "correct-password",
+            "new": "correct-password",
+        }, follow_redirects=True)
+        self.assertIn("新密码不能与当前密码相同", response.get_data(as_text=True))
+
     def test_login_next_blocks_protocol_relative_and_backslash_targets(self):
         from urllib.parse import quote
 

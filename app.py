@@ -1064,8 +1064,11 @@ def login():
         if user and not user["active"]:
             flash("该账号已停用，请联系管理员")
         elif user and check_password_hash(user["password_hash"], password):
+            must_change_password = bool(user["must_change_password"] or password in DEFAULT_PASSWORDS)
             session.clear()
             db = get_db()
+            if must_change_password and not user["must_change_password"]:
+                db.execute("UPDATE users SET must_change_password=1 WHERE id=?", (user["id"],))
             sid, last_activity = create_auth_session(
                 db, user["id"],
                 idle_timeout=int(current_app.config["SESSION_IDLE_TIMEOUT_SECONDS"]))
@@ -1086,6 +1089,8 @@ def login():
                     ip=request.remote_addr or "",
                     user_agent=request.user_agent.string if request.user_agent else "",
                     referer=request.referrer or "")
+            if must_change_password:
+                return redirect(url_for("change_password"))
             nxt = _safe_next(request.args.get("next"))
             return redirect(nxt or url_for("index"))
         security_log.warning("登录失败 user=%s ip=%s", username or "-", request.remote_addr or "-")
@@ -1143,6 +1148,10 @@ def change_password():
             flash("原密码不正确")
         elif len(new) < 6:
             flash("新密码至少 6 位")
+        elif new in DEFAULT_PASSWORDS:
+            flash("不能继续使用系统初始密码")
+        elif check_password_hash(g.user["password_hash"], new):
+            flash("新密码不能与当前密码相同")
         else:
             db = get_db()
             db.execute("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?",

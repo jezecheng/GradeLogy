@@ -60,6 +60,38 @@ def test_student_number_match_takes_precedence_over_name(teaching_app):
     assert result["items"][0]["existing_course_enrolled"] is True
 
 
+def test_score_matrix_separates_question_scores_from_total_scores():
+    exam = {"full_score": 10, "source_no_map": {"1": {"key": "q0", "no": "1"}}}
+    candidates = [{"key": "q0", "no": "1", "full_score": 10, "stem": "合成题"}]
+    students = [
+        {"student_id": 1, "status": "pending", "score": None, "per_question_scores": {}},
+        {"student_id": 2, "status": "recorded", "score": 0, "per_question_scores": {"per": {"1": 0}}},
+        {"student_id": 3, "status": "pending", "score": None, "per_question_scores": {"1": 3}},
+        {"student_id": 4, "status": "absent", "score": 10, "per_question_scores": {"1": 10}},
+    ]
+
+    matrix = exam_wrong.build_exam_score_matrix(exam, students, candidates)
+
+    assert matrix["summary"]["students"] == 4
+    assert matrix["summary"]["present_students"] == 2
+    assert matrix["summary"]["total_score_students"] == 1
+    assert matrix["summary"]["total_mean"] == 0.0  # 零分是有效成绩
+    assert matrix["columns"][0]["class_stats"]["attempted"] == 2
+    assert matrix["columns"][0]["class_stats"]["mean"] == 1.5
+
+
+def test_exam_detail_labels_missing_scores_instead_of_zero(teaching_app, client_for):
+    response = client_for(2).get("/exam/50")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "0/2 人有逐题分" in html
+    assert "尚无已录入总分，成绩统计将在录入后显示" in html
+    assert "暂无逐题分" in html
+    assert "0 人录入" in html
+    assert "班均值 0.0" not in html
+
+
 def test_structure_check_matches_integer_source_numbers():
     mapping = {1: {"key": "q0"}, 2: {"key": "q1"}}
     result = exam_import.check_structure_match(mapping, [(3, 1), (4, 2)])

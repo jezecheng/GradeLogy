@@ -14,13 +14,43 @@ name: Deploy branch
 on:
   push:
     branches: [feat/multi-subject-phase1]
+  pull_request:
+    branches: [feat/multi-subject-phase1]
   workflow_dispatch:
 
 concurrency:
   group: deploy-branch
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Check dependencies and Python syntax
+        run: |
+          python -m pip check
+          python -m compileall -q app.py db.py utilities scripts tests
+      - name: Run isolated offline test suite
+        run: python scripts/run_tests.py --runxfail -q --tb=short
+
   check:
     runs-on: ubuntu-latest
     outputs:
@@ -39,7 +69,7 @@ jobs:
           fi
 
   deploy:
-    needs: check
+    needs: [check, test]
     if: needs.check.outputs.enabled == '1'
     runs-on: ubuntu-latest
     steps:

@@ -117,10 +117,10 @@ DATA_DIR="$TEST_DATA_DIR" AUTO_BACKUP=0 AUTO_MODEL_SYNC=0 AUTO_GRADE=0 \
 
 根目录 `test_exam_grading_vlm.py` 是历史手工探针，不属于自动套件。其数据库表/路径、白色覆盖预处理和 `/v1` URL 拼接已与当前实现不一致，不能直接作为现版本验收入口；需先修订，不能无意读取真实配置发起收费请求。
 
-## 7. CI 与发布流程现状
+## 7. CI 与发布流程
 
-当前 `.github/workflows/` 只有主分支和功能分支部署 workflow，**部署前没有测试 job，也没有自动测试门禁**。新增 `pytest.ini` 不会改变它们。
+主分支与功能分支部署 workflow 均先执行自动测试门禁：Python 3.12、Node 22、开发依赖检查及完整离线 `--runxfail` 套件；测试失败时不会进入部署 job。Pull request 也会运行测试，但仓库设置中是否将该检查设为必需项仍需管理员确认。
 
-建议单独增加测试 workflow：Python 3.12 + Node LTS，安装开发依赖，运行完整 `--runxfail` 套件、审计专项、`pip check` 和 `git diff --check`，保存失败日志/JUnit；把测试设为 PR 必需检查并让部署依赖它。本轮未修改部署 workflow、未推送或部署。
+完整测试约 4 分钟，CI job 超时设为 15 分钟。真实模型、真实教学数据和部署健康检查不属于离线 pytest 的覆盖范围；真实 VLM 验证仍须另行授权并使用脱敏样本。
 
 当前实测数量、环境和未执行项目集中记录在[审计记录](documentation-audit-2026-12-05.md)，不在各手册重复写固定测试数。当前尚未测量覆盖率；若要量化可单独安装 coverage，运行 `coverage run -m pytest tests/`、`coverage report -m`，并同样使用临时环境。覆盖率不能代替关键业务与权限断言。

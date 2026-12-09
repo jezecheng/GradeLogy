@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""系统题库 HTTP 边界；学生功能尚未开放，课程权限不影响系统共享题库。"""
+"""教师/管理员题库维护 HTTP 边界；学生检索与个人收录由独立路由提供。"""
 import json
 import logging
 import os
