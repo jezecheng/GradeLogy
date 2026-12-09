@@ -326,10 +326,10 @@ def _inject_app_meta():
     role = user["role"] if user else ""
     current_time = now_beijing()
     display_timezone = _display_timezone_name()
-    public_anki_cutover = bool(
-        user and get_db().execute(
+    public_anki_cutover = bool(user and (
+        cfg.get("UNIFIED_CARD_LIBRARY_ENTRY", True) or get_db().execute(
             "SELECT 1 FROM flashcard_migrations WHERE name=?",
-            (PUBLIC_ANKI_MIGRATION_NAME,)).fetchone())
+            (PUBLIC_ANKI_MIGRATION_NAME,)).fetchone()))
     return {
         "app_version": cfg.APP_VERSION,
         "app_commit": APP_GIT_COMMIT,

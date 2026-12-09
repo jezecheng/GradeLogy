@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from flask import (Blueprint, abort, flash, g, redirect, render_template, request,
                    send_file, session, url_for)
 
+import config as cfg
 from db import get_db
 from utilities import anki
 from utilities import flashcards as flashcard_utils
@@ -145,8 +146,9 @@ def create_blueprint(role_required):
     def index():
         db = get_db()
         student = g.user["role"] == "student"
-        if db.execute("SELECT 1 FROM flashcard_migrations WHERE name=?",
-                      (MIGRATION_NAME,)).fetchone():
+        if (cfg.get("UNIFIED_CARD_LIBRARY_ENTRY", True)
+                or db.execute("SELECT 1 FROM flashcard_migrations WHERE name=?",
+                              (MIGRATION_NAME,)).fetchone()):
             # Once cut over, the unified learner / system-card screens are the
             # canonical homes. Keep this legacy URL as a role-aware redirect.
             return redirect(url_for("student_cards", source="system")
@@ -230,6 +232,8 @@ def create_blueprint(role_required):
                     "anki.import_deck", target_deck_id=target_flashcard["source_anki_deck_id"]))
             from utilities.card_deck_import import canonical_anki_deck
             return render_import(target_flashcard=canonical_anki_deck(target_flashcard))
+        if not target_id and cfg.get("UNIFIED_CARD_LIBRARY_ENTRY", True):
+            return redirect(url_for("admin_flashcards"))
         return render_import(deck_or_404(target_id) if target_id else None)
 
     @bp.post("/anki/preview")
@@ -239,6 +243,8 @@ def create_blueprint(role_required):
         flashcard_target_id = request.form.get("target_flashcard_deck_id", type=int)
         if target_id and flashcard_target_id:
             abort(400, description="只能指定一个目标卡组")
+        if not target_id and not flashcard_target_id and cfg.get("UNIFIED_CARD_LIBRARY_ENTRY", True):
+            abort(410, description="公共 Anki 新建入口已并入系统卡组管理，请先在「系统卡片」中创建卡组")
         target_flashcard = None
         target = deck_or_404(target_id) if target_id else None
         if flashcard_target_id:

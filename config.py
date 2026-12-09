@@ -100,6 +100,10 @@ MODEL_SYNC_HOURS = float(_env("MODEL_SYNC_HOURS", "24"))
 # 自动批阅：每 6 小时扫描一次「已提交」且作业已上传教师版答案的作业
 AUTO_GRADE = _env("AUTO_GRADE", "1").lower() not in ("0", "false", "no", "off")
 AUTO_GRADE_HOURS = float(_env("AUTO_GRADE_HOURS", "6"))
+# Make the unified card catalog the default user entry; deployments that still
+# need the legacy public Anki index can temporarily opt out explicitly.
+UNIFIED_CARD_LIBRARY_ENTRY = _env("UNIFIED_CARD_LIBRARY_ENTRY", "1").lower() not in (
+    "0", "false", "no", "off")
 
 
 def get(name, default=None):

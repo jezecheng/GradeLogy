@@ -27,6 +27,7 @@ def isolated_app(tmp_path):
         "DATA_DIR": str(tmp_path), "ARCHIVE_DIR": str(tmp_path / "archives"),
         "SECRET_KEY": "independent-regression-secret", "TESTING": True,
         "AUTO_BACKUP": False, "AUTO_MODEL_SYNC": False, "AUTO_GRADE": False,
+        "UNIFIED_CARD_LIBRARY_ENTRY": False,
         "TEMPORARY_GLOBAL_TEACHER_ACCESS": False,
     })
     # Most route tests do not need 11 full seed graphs. Seed tests exercise the

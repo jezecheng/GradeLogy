@@ -405,6 +405,32 @@ def test_public_visibility_subscription_isolation_progress_and_unpublish(anki_ap
     assert client_for(5).get("/anki").status_code == 302
 
 
+def test_unified_card_entry_redirects_legacy_catalog_and_blocks_parallel_new_decks(
+        anki_app, client_for):
+    anki_app.config["UNIFIED_CARD_LIBRARY_ENTRY"] = True
+    anki_app.config["GRADELOGY_SETTINGS"]["UNIFIED_CARD_LIBRARY_ENTRY"] = True
+    teacher = client_for(2)
+    student = client_for(3)
+    old_teacher_index = teacher.get("/anki")
+    assert old_teacher_index.status_code == 302
+    assert old_teacher_index.headers["Location"].startswith("/admin/flashcards")
+    old_student_index = student.get("/anki")
+    assert old_student_index.status_code == 302
+    assert old_student_index.headers["Location"].startswith("/student/cards")
+    assert teacher.get("/anki/import").headers["Location"].startswith("/admin/flashcards")
+    assert teacher.post("/anki/preview", data={
+        **CSRF, "title": "不得新建的平行 Anki 组", "content": json.dumps(payload()),
+    }).status_code == 410
+    manager = teacher.get("/admin/flashcards").get_data(as_text=True)
+    assert "公共 Anki 卡片库" not in manager
+    assert not rows(anki_app, "anki_decks")
+    with anki_app.app_context():
+        assert not a.get_db().execute(
+            "SELECT 1 FROM flashcard_migrations WHERE name=?",
+            ("public_anki_to_flashcards_v1",),
+        ).fetchone()
+
+
 def test_tsv_and_apkg_keep_attribution_and_stable_guid(anki_app, client_for, route_url, tmp_path):
     teacher, student = client_for(2), client_for(5)
     import_deck(teacher)
