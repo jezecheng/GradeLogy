@@ -11988,7 +11988,7 @@ def admin_flashcards_deck_update(deck_id):
 
 
 @_routes.route("/admin/flashcards/decks", methods=["POST"])
-@role_required("admin")
+@role_required("admin", "teacher")
 def admin_flashcards_deck_create():
     """创建系统卡组，初始为草稿，导入内容后手动发布。"""
     name = _flashcard_form("name", flashcard_utils.MAX_DECK_NAME_CHARS)
@@ -12018,7 +12018,7 @@ def admin_flashcards_deck_create():
 
 
 @_routes.route("/admin/flashcards/decks/<int:deck_id>/import", methods=["POST"])
-@role_required("admin")
+@role_required("admin", "teacher")
 def admin_flashcards_deck_import(deck_id):
     """向系统卡组导入 TSV；同卡组内按内容哈希去重。"""
     db = get_db()
@@ -12057,7 +12057,7 @@ def admin_flashcards_deck_import(deck_id):
 
 
 @_routes.route("/admin/flashcards/decks/<int:deck_id>/publish", methods=["POST"])
-@role_required("admin")
+@role_required("admin", "teacher")
 def admin_flashcards_deck_publish(deck_id):
     """发布系统卡组：至少一张卡，版本号 +1，已订阅学生的进度不受影响。"""
     db = get_db()
@@ -12074,7 +12074,7 @@ def admin_flashcards_deck_publish(deck_id):
 
 
 @_routes.route("/admin/flashcards/decks/<int:deck_id>/archive", methods=["POST"])
-@role_required("admin")
+@role_required("admin", "teacher")
 def admin_flashcards_deck_archive(deck_id):
     """下架系统卡组：保留内容与学生进度，只是不再出现在学生端。"""
     db = get_db()

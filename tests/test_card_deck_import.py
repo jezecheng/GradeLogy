@@ -143,18 +143,16 @@ def test_native_import_cross_catalog_duplicate_can_overwrite_without_resetting_p
         assert db.execute("SELECT COUNT(*) FROM flashcards WHERE deck_id=?", (target_deck,)).fetchone()[0] == 0
 
 
-def test_native_rich_import_is_admin_only_and_stale_duplicates_require_repreview(
+def test_native_rich_import_allows_teacher_and_stale_duplicates_require_repreview(
         teaching_app, client_for):
     with teaching_app.app_context():
         db = a.get_db()
         deck_id = _deck(db)
         db.commit()
     teacher = client_for(2)
-    assert teacher.get(f"/anki/import?target_flashcard_deck_id={deck_id}").status_code == 403
-    assert teacher.post("/anki/preview", data={
-        **CSRF, "target_flashcard_deck_id": str(deck_id),
-        "content": json.dumps(_payload(), ensure_ascii=False),
-    }).status_code == 403
+    assert teacher.get(f"/anki/import?target_flashcard_deck_id={deck_id}").status_code == 200
+    token, _ = _preview(teacher, deck_id, _payload())
+    assert len(token) == 64
 
     admin = client_for(1)
     token, _ = _preview(admin, deck_id, _payload())
@@ -171,6 +169,35 @@ def test_native_rich_import_is_admin_only_and_stale_duplicates_require_repreview
         assert a.get_db().execute(
             "SELECT COUNT(*) FROM flashcards WHERE deck_id=?", (deck_id,)
         ).fetchone()[0] == 0
+
+
+def test_teacher_can_create_publish_and_archive_system_deck(teaching_app, client_for):
+    teacher = client_for(2)
+    response = teacher.post("/admin/flashcards/decks", data={
+        **CSRF, "name": "教师自建合成卡组", "subject": "道德与法治", "stage": "高中",
+    })
+    assert response.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE name=?", ("教师自建合成卡组",)).fetchone()
+        assert deck and deck["status"] == "draft"
+        deck_id = deck["id"]
+
+    token, _ = _preview(teacher, deck_id, _payload())
+    assert _commit(teacher, token, deck_id).status_code == 302
+    assert teacher.post(f"/admin/flashcards/decks/{deck_id}/publish", data=CSRF).status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute(
+            "SELECT status FROM flashcard_decks WHERE id=?", (deck_id,)).fetchone()[0] == "published"
+        assert db.execute(
+            "SELECT COUNT(*) FROM flashcards WHERE deck_id=?", (deck_id,)).fetchone()[0] == 1
+
+    assert teacher.post(f"/admin/flashcards/decks/{deck_id}/archive", data=CSRF).status_code == 302
+    with teaching_app.app_context():
+        assert a.get_db().execute(
+            "SELECT status FROM flashcard_decks WHERE id=?", (deck_id,)).fetchone()[0] == "archived"
 
 
 def test_native_import_can_overwrite_anki_match_and_sync_migrated_replica_progress(

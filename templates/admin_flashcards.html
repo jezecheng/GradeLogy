@@ -7,7 +7,6 @@
 <h1>系统卡片</h1>
 <p class="muted">教师和管理员可编辑系统卡组主数据。不绑定课程的卡组面向全体学生；绑定课程后，只有该课程学生会看到并自动加入。学生个人的复习进度不会因主数据更新而丢失。</p>
 
-{% if g.user.role == 'admin' %}
 <section class="card fc-form">
   <h2>新建系统卡组</h2>
   <form method="post" action="{{ url_for('admin_flashcards_deck_create') }}">
@@ -38,7 +37,6 @@
     <div class="fc-form-actions"><button type="submit">创建草稿卡组</button></div>
   </form>
 </section>
-{% endif %}
 
 <section class="card">
   <h2>系统卡组（{{ decks|length }}）</h2>
@@ -60,7 +58,6 @@
           <td>v{{ d.version }}</td>
           <td class="fc-actions">
             <a href="{{ url_for('admin_flashcards', deck=d.id) }}#deck-metadata" class="btn-link">编辑主数据</a>
-            {% if g.user.role == 'admin' %}
             {% if d.status != 'published' %}
             <form method="post" action="{{ url_for('admin_flashcards_deck_publish', deck_id=d.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -73,7 +70,6 @@
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <button type="submit" class="btn-link danger">下架</button>
             </form>
-            {% endif %}
             {% endif %}
           </td>
         </tr>
@@ -135,9 +131,7 @@
     <span class="muted small">导出 TSV / APKG，内容保留 Anki 扩展元数据</span>
   </div>
   <div class="fc-form-actions">
-    {% if g.user.role == 'admin' %}
     <a class="btn-link" href="{{ url_for('anki.import_deck', target_flashcard_deck_id=selected_deck_id) }}">JSON / TSV 丰富导入（查重与逐卡确认）</a>
-    {% endif %}
     <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='tsv') }}">导出 TSV</a>
     <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='apkg') }}">导出 APKG</a>
   </div>

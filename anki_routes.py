@@ -224,8 +224,6 @@ def create_blueprint(role_required):
         if target_id and flashcard_target_id:
             abort(400, description="只能指定一个目标卡组")
         if flashcard_target_id:
-            if g.user["role"] != "admin":
-                abort(403)
             target_flashcard = flashcard_deck_or_404(flashcard_target_id)
             if target_flashcard["source_anki_deck_id"]:
                 return redirect(url_for(
@@ -248,8 +246,6 @@ def create_blueprint(role_required):
         target_flashcard = None
         target = deck_or_404(target_id) if target_id else None
         if flashcard_target_id:
-            if g.user["role"] != "admin":
-                abort(403)
             target_flashcard = flashcard_deck_or_404(flashcard_target_id)
             if target_flashcard["status"] == "archived":
                 abort(404)
@@ -320,8 +316,6 @@ def create_blueprint(role_required):
                                   "target_card_ref": target_ref or None})
             with anki.consume_stage(token, g.user["id"], session["sid"]) as claimed:
                 if claimed.get("target_flashcard_deck_id"):
-                    if g.user["role"] != "admin":
-                        abort(403)
                     from utilities import card_deck_import
                     deck_id, counts = card_deck_import.commit_batch(
                         get_db(), claimed, decisions, g.user["id"])
@@ -349,8 +343,6 @@ def create_blueprint(role_required):
                 raise anki.AnkiError("确认表单不完整")
             flashcard_target = None
             if old.get("target_flashcard_deck_id"):
-                if g.user["role"] != "admin":
-                    abort(403)
                 flashcard_target = flashcard_deck_or_404(old["target_flashcard_deck_id"])
                 from utilities.card_deck_import import canonical_anki_deck
                 target = canonical_anki_deck(flashcard_target)
