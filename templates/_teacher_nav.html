@@ -1,9 +1,9 @@
 {% set endpoint = request.endpoint or '' %}
-{% set area = 'anki' if endpoint.startswith('anki.') else 'workspace' if endpoint.startswith('exam_workspace') or endpoint.startswith('paper_generator') or (endpoint == 'exam_detail' and workspace is defined and workspace) else 'bank' if endpoint.startswith('system_bank') else 'graphs' if endpoint.startswith('knowledge_graph') else 'prompts' if endpoint.startswith('prompt') else 'settings' if endpoint.startswith('settings') else 'ai_usage' if endpoint == 'teacher_ai_usage' else 'courses' %}
+{% set area = 'cards' if endpoint.startswith('admin_flashcards') else 'anki' if endpoint.startswith('anki.') else 'workspace' if endpoint.startswith('exam_workspace') or endpoint.startswith('paper_generator') or (endpoint == 'exam_detail' and workspace is defined and workspace) else 'bank' if endpoint.startswith('system_bank') else 'graphs' if endpoint.startswith('knowledge_graph') else 'prompts' if endpoint.startswith('prompt') else 'settings' if endpoint.startswith('settings') else 'ai_usage' if endpoint == 'teacher_ai_usage' else 'courses' %}
 <aside class="teacher-sidebar">
   <a class="teacher-brand" href="{{ url_for('courses') }}"><img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="">GradeLogy</a>
   <nav aria-label="教师导航">
-    {% for key, endpoint, label in [('courses','courses','我的课程'),('workspace','exam_workspace_page','考试包工作台'),('bank','system_bank','系统题库'),('anki','anki.index','公共 Anki 卡片库'),('graphs','knowledge_graphs','知识图谱'),('prompts','prompts_page','我的提示词'),('settings','settings_page','AI 设置'),('ai_usage','teacher_ai_usage','AI 用量')] %}
+    {% for key, endpoint, label in [('courses','courses','我的课程'),('workspace','exam_workspace_page','考试包工作台'),('bank','system_bank','系统题库'),('cards','admin_flashcards','系统卡片'),('anki','anki.index','公共 Anki 卡片库'),('graphs','knowledge_graphs','知识图谱'),('prompts','prompts_page','我的提示词'),('settings','settings_page','AI 设置'),('ai_usage','teacher_ai_usage','AI 用量')] %}
     <a href="{{ url_for(endpoint) }}" {% if area == key %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
@@ -43,12 +43,13 @@
   <a href="{{ url_for('knowledge_graphs') }}" {% if area == 'graphs' %}aria-current="page"{% endif %}>图谱</a>
   <a href="{{ url_for('teacher_ai_usage') }}" {% if area == 'ai_usage' %}aria-current="page"{% endif %}>AI 用量</a>
   <button type="button" data-open-tasks>任务</button>
-  <button type="button" data-ui-dialog="teacher-more" {% if area in ['bank','anki','prompts','settings'] %}aria-current="page"{% endif %}>更多</button>
+  <button type="button" data-ui-dialog="teacher-more" {% if area in ['bank','cards','anki','prompts','settings'] %}aria-current="page"{% endif %}>更多</button>
 </nav>
 <dialog id="teacher-more" class="modal">
   <h2>更多</h2><div class="teacher-more-links">
     <a href="{{ url_for('exam_workspace_page') }}">考试包工作台</a>
     <a href="{{ url_for('system_bank') }}">系统题库</a>
+    <a href="{{ url_for('admin_flashcards') }}">系统卡片</a>
     <a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>
     <a href="{{ url_for('system_bank_feedbacks') }}">题库问题留言</a>
     <a href="{{ url_for('prompts_page') }}">我的提示词</a>

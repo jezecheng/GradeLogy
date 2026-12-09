@@ -70,6 +70,7 @@ from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
 from utilities import exam_workspace
 from utilities import flashcards as flashcard_utils
+from utilities import card_decks
 from utilities import article_search
 from utilities import card_suggestions
 from utilities import paper_generator as paper_generator_utils
@@ -11744,9 +11745,9 @@ def _admin_flashcard_redirect(deck_id=None):
 
 
 @_routes.route("/admin/flashcards")
-@role_required("admin")
+@role_required("admin", "teacher")
 def admin_flashcards():
-    """系统卡片：管理员维护卡组、批量导入、发布与下架。"""
+    """系统卡片：教师/管理员编辑主数据，管理员导入、发布与下架。"""
     db = get_db()
     decks = db.execute(
         "SELECT d.*, co.name AS course_name, "
@@ -11754,6 +11755,9 @@ def admin_flashcards():
         "FROM flashcard_decks d LEFT JOIN courses co ON co.id=d.course_id "
         "WHERE d.scope='system' ORDER BY d.status, d.subject, d.name").fetchall()
     deck_id = _flashcard_int_arg("deck")
+    selected_deck = next((dict(d) for d in decks if d["id"] == deck_id), None)
+    if deck_id and not selected_deck:
+        abort(404)
     cards = []
     deck_summary = None
     if deck_id:
@@ -11790,8 +11794,39 @@ def admin_flashcards():
         }
     return render_template("admin_flashcards.html", decks=decks, courses=_course_options(db),
                            stage_choices=flashcard_utils.STAGES, selected_deck_id=deck_id,
+                           selected_deck=selected_deck, vendors=ai_marks.AI_VENDORS,
                            cards=cards, deck_summary=deck_summary,
                            sample_tsv=flashcard_utils.SAMPLE_TSV)
+
+
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/update", methods=["POST"])
+@role_required("admin", "teacher")
+def admin_flashcards_deck_update(deck_id):
+    """编辑系统卡组主数据；不重建卡片或重置学生进度。"""
+    if request.mimetype not in ("application/x-www-form-urlencoded", "multipart/form-data"):
+        abort(415, description="卡组编辑仅接受 Web 界面表单")
+    db = get_db()
+    if not db.execute("SELECT 1 FROM flashcard_decks WHERE id=? AND scope='system'", (deck_id,)).fetchone():
+        abort(404)
+    version = request.form.get("version", type=int)
+    if version is None:
+        abort(400, description="请从编辑表单提交卡组版本")
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        card_decks.update_system_deck_metadata(db, deck_id, request.form, version)
+        db.commit()
+    except card_decks.DeckMetadataConflict as exc:
+        db.rollback()
+        abort(409, description=str(exc))
+    except card_decks.DeckMetadataError as exc:
+        db.rollback()
+        abort(400, description=str(exc))
+    except BaseException:
+        db.rollback()
+        raise
+    flash("卡组主数据已保存，卡片与学生复习进度保留。")
+    return _admin_flashcard_redirect(deck_id)
 
 
 @_routes.route("/admin/flashcards/decks", methods=["POST"])

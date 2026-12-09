@@ -5,7 +5,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
 {% block content %}
 <section class="card">
-  <div class="card-head"><h1>公共 Anki 卡片库</h1>{% if not student %}<a class="btn-link" href="{{ url_for('anki.import_deck') }}">新建 / 导入牌组</a>{% endif %}</div>
+  <div class="card-head"><h1>公共 Anki 卡片库</h1>{% if not student %}<a class="btn-link" href="{{ url_for('anki.import_deck') }}">新建 / 导入牌组</a><a class="btn-link" href="{{ url_for('admin_flashcards') }}">系统卡组主数据管理</a>{% endif %}</div>
   <p class="muted">{% if student %}全体学生共享，自主订阅、在线翻转背诵。取消订阅不会清除学习记录。{% else %}仅教师和管理员可维护；新导入与批量更新必须经过查重和人工确认。{% endif %}</p>
   <form method="get" class="anki-toolbar">
     <label>学科<select name="subject"><option value="">全部学科</option>{% for value in subjects %}<option {% if filters.subject == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
@@ -48,7 +48,7 @@
   {% endif %}
   {% else %}
   <div class="anki-toolbar">
-    <a class="btn-link" href="{{ url_for('anki.detail', deck_id=deck.id) }}">查看 / 在线编辑单卡</a>
+    <a class="btn-link" href="{{ url_for('anki.detail', deck_id=deck.id) }}">查看 / 编辑牌组与单卡</a>
     <a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>
     <form method="post" action="{{ url_for('anki.publish', deck_id=deck.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

@@ -3,6 +3,7 @@
 不调用 AI，不注册外部 API/MCP；所有写入均由 Web 的查重确认表单触发。
 """
 import csv
+import hashlib
 import html
 import io
 import json
@@ -27,7 +28,8 @@ MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_CARDS = 500
 STAGE_TTL = 2 * 3600
 CARD_TYPES = {"concept_location": "概念定位", "dimension_list": "维度清单",
-              "misconception_diff": "易错辨析", "material_mapping": "材料映射"}
+              "misconception_diff": "易错辨析", "material_mapping": "材料映射",
+              "methodology_template": "方法论模板", "thematic_synthesis": "专题串联"}
 log = logging.getLogger("gradelogy.anki")
 
 
@@ -37,6 +39,11 @@ class AnkiError(ValueError):
 
 class AnkiConflict(AnkiError):
     pass
+
+
+def deck_version(deck):
+    """Metadata content signature for optimistic locking in the deck edit form."""
+    return hashlib.sha256(json.dumps(dict(deck), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def _text(value, name, limit, *, required=False):
@@ -70,7 +77,7 @@ def normalize_card(raw, defaults=None):
     defaults = defaults or {}
     card_type = raw.get("card_type") or "concept_location"
     if not isinstance(card_type, str) or card_type not in CARD_TYPES:
-        raise AnkiError("不支持的卡片类型")
+        raise AnkiError("不支持的卡片类型；card_type 须为：" + "、".join(CARD_TYPES))
     front = _text(raw.get("front_html", raw.get("front", "")), "正面", 4000, required=True)
     back = raw.get("back_html", raw.get("back"))
     if back is None:

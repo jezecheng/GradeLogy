@@ -10,6 +10,7 @@ from flask import (Blueprint, abort, flash, g, redirect, render_template, reques
 from db import get_db
 from utilities import anki
 from utilities import flashcards as flashcard_utils
+from utilities import card_decks
 from utilities.ai_marks import AI_VENDORS
 from utilities.anki_dedup import card_version, check_cards_duplicates
 from utilities.card_library_migration import (
@@ -35,6 +36,10 @@ def create_blueprint(role_required):
         row = get_db().execute("SELECT * FROM anki_decks WHERE id=?", (deck_id,)).fetchone()
         if not row or (g.user["role"] == "student" and not row["is_published"]):
             abort(404)
+        if g.user["role"] == "student":
+            canonical_id = canonical_deck_id(deck_id)
+            if canonical_id and not canonical_student_access(canonical_id):
+                abort(404)
         return dict(row)
 
     def canonical_deck_id(deck_id):
@@ -48,9 +53,16 @@ def create_blueprint(role_required):
         ).fetchone()
         return row["id"] if row else None
 
+    def canonical_student_access(deck_id):
+        row = get_db().execute("SELECT status,course_id FROM flashcard_decks WHERE id=?", (deck_id,)).fetchone()
+        return bool(row and row["status"] == "published" and (not row["course_id"] or get_db().execute(
+            "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+            (row["course_id"], g.user["id"])).fetchone()))
+
     def render_import(target=None, error="", status=200):
         return render_template("anki_import.html", target=target, error=error,
-                               vendors=AI_VENDORS, fields=request.form), status
+                               vendors=AI_VENDORS, fields=request.form,
+                               card_types=anki.CARD_TYPES), status
 
     def render_confirmation(batch, token, error="", status=200):
         if error and request.endpoint == "anki.commit":
@@ -101,6 +113,8 @@ def create_blueprint(role_required):
         for row in rows:
             deck = dict(row)
             canonical_id = canonical_deck_id(deck["id"])
+            if student and canonical_id and not canonical_student_access(canonical_id):
+                continue
             deck["canonical_deck_id"] = canonical_id
             if canonical_id is not None:
                 deck["card_count"] = db.execute(
@@ -130,8 +144,11 @@ def create_blueprint(role_required):
                         (canonical_id,),
                     ).fetchone()[0]
             decks.append(deck)
-        catalog = db.execute("SELECT DISTINCT subject,grade_term FROM anki_decks" +
-                             (" WHERE is_published=1" if student else "")).fetchall()
+        catalog = db.execute("SELECT id,subject,grade_term FROM anki_decks" +
+                              (" WHERE is_published=1" if student else "")).fetchall()
+        if student:
+            catalog = [r for r in catalog if not (canonical_id := canonical_deck_id(r["id"])) or
+                       canonical_student_access(canonical_id)]
         return render_template("anki.html", decks=decks, student=student, filters=filters,
                                subjects=sorted({r["subject"] for r in catalog}),
                                grade_terms=sorted({r["grade_term"] for r in catalog if r["grade_term"]}))
@@ -250,7 +267,44 @@ def create_blueprint(role_required):
         for card in cards:
             card["version"] = card_version(card)
             card["answer_html"] = anki.answer_html(card)
-        return render_template("anki_deck.html", deck=deck, cards=cards, vendors=AI_VENDORS)
+        return render_template("anki_deck.html", deck=deck, deck_version=anki.deck_version(deck),
+                               canonical_deck_id=canonical_deck_id(deck_id),
+                               cards=cards, vendors=AI_VENDORS)
+
+    @bp.post("/anki/deck/<oid:deck_id>/update")
+    @role_required("admin", "teacher")
+    def update_deck(deck_id):
+        db = get_db()
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            deck = deck_or_404(deck_id)
+            if not request.form.get("version"):
+                abort(400, description="请从编辑表单提交牌组版本")
+            if request.form["version"] != anki.deck_version(deck):
+                abort(409, description="牌组已被修改，请刷新后重新编辑")
+            values = card_decks.normalize_deck_metadata(db, request.form, deck, public=True)
+            canonical_id = canonical_deck_id(deck_id)
+            canonical = db.execute("SELECT status FROM flashcard_decks WHERE id=?", (canonical_id,)).fetchone() if canonical_id else None
+            if canonical:
+                # Metadata edits must not republish a deck archived through the
+                # system catalog, even if an old source row still says published.
+                values["is_published"] = int(canonical["status"] == "published")
+            if any(deck[key] != value for key, value in values.items()):
+                db.execute("UPDATE anki_decks SET " + ",".join(key + "=?" for key in values) +
+                           ",updated_at=? WHERE id=?", [*values.values(), beijing_now_text(), deck_id])
+                sync_public_anki_decks_to_flashcards(db, [deck_id])
+                if canonical:
+                    db.execute("UPDATE flashcard_decks SET status=? WHERE id=?", (canonical["status"], canonical_id))
+            db.commit()
+        except card_decks.DeckMetadataError as exc:
+            db.rollback()
+            abort(400, description=str(exc))
+        except BaseException:
+            db.rollback()
+            raise
+        flash("牌组主数据已保存，卡片与学生复习进度保留。")
+        return redirect(url_for("anki.detail", deck_id=deck_id))
 
     @bp.post("/anki/deck/<oid:deck_id>/publish")
     @role_required("admin", "teacher")

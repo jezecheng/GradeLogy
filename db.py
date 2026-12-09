@@ -232,7 +232,8 @@ CREATE TABLE IF NOT EXISTS anki_cards(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   deck_id INTEGER NOT NULL REFERENCES anki_decks(id) ON DELETE CASCADE,
   card_type TEXT NOT NULL DEFAULT 'concept_location'
-    CHECK(card_type IN ('concept_location','dimension_list','misconception_diff','material_mapping')),
+    CHECK(card_type IN ('concept_location','dimension_list','misconception_diff','material_mapping',
+                       'methodology_template','thematic_synthesis')),
   chapter_path TEXT NOT NULL DEFAULT '',
   front_html TEXT NOT NULL,
   back_html TEXT NOT NULL,
@@ -1151,6 +1152,55 @@ def _migrate_student_exam_review_status(con):
         raise
 
 
+def _migrate_anki_card_types(con):
+    """扩展旧卡型 CHECK；保留原字段、ID、复习记录、索引和触发器。"""
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='anki_cards'").fetchone()
+    if not row:
+        return
+    sql = row[0]
+    pattern = r"CHECK\s*\(\s*card_type\s+IN\s*\(([^)]*)\)\s*\)"
+    constraint = re.search(pattern, sql, re.I)
+    if not constraint:  # 无该 CHECK 的旧表已经允许新卡型。
+        return
+    expected = re.findall(r"'([^']+)'", re.search(pattern, SCHEMA, re.I).group(1))
+    existing = set(re.findall(r"'([^']+)'", constraint.group(1)))
+    missing = [name for name in expected if name not in existing]
+    if not missing:
+        return
+    # init_db 的专用连接默认关闭外键。不能在请求连接上 DROP 父表，
+    # 否则 ON DELETE CASCADE 会清掉 student_anki_progress。
+    if con.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise RuntimeError("Anki 卡型迁移须使用关闭外键的初始化连接，以保留复习记录")
+    sql = (sql[:constraint.end(1)] + "," + ",".join(f"'{name}'" for name in missing) +
+           sql[constraint.end(1):])
+    objects = con.execute("SELECT sql FROM sqlite_master WHERE tbl_name='anki_cards' "
+                          "AND type IN ('index','trigger') AND sql IS NOT NULL").fetchall()
+    sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name='anki_cards'").fetchone()
+    columns = ",".join('"' + r[1].replace('"', '""') + '"'
+                       for r in con.execute("PRAGMA table_info(anki_cards)"))
+    legacy_alter = con.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    con.execute("SAVEPOINT anki_card_types")
+    try:
+        # 外部触发器/视图在 DROP 与 RENAME 之间暂时引用原表名；保留这些
+        # 引用，不让 SQLite 改写为临时表名或因暂时缺表而拒绝 RENAME。
+        con.execute("PRAGMA legacy_alter_table=ON")
+        con.execute("CREATE TABLE anki_cards_type_migration" + sql[sql.index("("):])
+        con.execute(f"INSERT INTO anki_cards_type_migration({columns}) SELECT {columns} FROM anki_cards")
+        con.execute("DROP TABLE anki_cards")
+        con.execute("ALTER TABLE anki_cards_type_migration RENAME TO anki_cards")
+        for obj in objects:
+            con.execute(obj[0])
+        if sequence:
+            con.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='anki_cards'", (sequence[0],))
+        con.execute("RELEASE anki_card_types")
+    except BaseException:
+        con.execute("ROLLBACK TO anki_card_types")
+        con.execute("RELEASE anki_card_types")
+        raise
+    finally:
+        con.execute(f"PRAGMA legacy_alter_table={legacy_alter}")
+
+
 def _migrate_flashcard_schema(con):
     """旧版卡片只有 mastery；补齐 Anki 式状态字段并迁移既有进度。"""
     cols = {row[1] for row in con.execute("PRAGMA table_info(student_flashcards)")}
@@ -1307,6 +1357,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    _migrate_anki_card_types(con)
     _migrate_card_library_columns(con)
     migrate_student_reviews_schema(con)
     _migrate_student_exam_review_status(con)

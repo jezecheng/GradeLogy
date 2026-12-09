@@ -7,7 +7,21 @@
 <section class="card"><h1>{{ deck.title }}</h1>
   <p>{{ deck.subject }} · {{ deck.grade_term }} · {{ cards|length }} 张 · {{ '已发布' if deck.is_published else '已下架' }}</p>
   <p>{{ render_ai_badge(deck.ai_provider, deck.ai_model) }}</p>
-  <div class="anki-toolbar"><a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>{{ exports(deck) }}<a class="btn-link" href="{{ url_for('anki.index') }}">返回卡片库</a></div>
+  <div class="anki-toolbar"><a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>{% if canonical_deck_id %}<a class="btn-link" href="{{ url_for('admin_flashcards', deck=canonical_deck_id) }}#deck-metadata">系统卡组完整主数据</a>{% endif %}{{ exports(deck) }}<a class="btn-link" href="{{ url_for('anki.index') }}">返回卡片库</a></div>
+  <details id="deck-metadata"><summary>编辑牌组主数据</summary>
+    <form method="post" action="{{ url_for('anki.update_deck', deck_id=deck.id) }}" class="anki-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ deck_version }}">
+      <div class="anki-fields">
+        <label>牌组名称<input name="title" maxlength="200" required value="{{ deck.title }}"></label>
+        <label>学科<input name="subject" maxlength="40" required value="{{ deck.subject }}"></label>
+        <label>年级册次<input name="grade_term" maxlength="80" value="{{ deck.grade_term }}"></label>
+        <label>章节路径<input name="chapter_path" maxlength="500" value="{{ deck.chapter_path }}"></label>
+        {{ attribution_fields(deck.ai_provider, deck.ai_model, vendors) }}
+      </div>
+      <p class="muted small">只修改牌组主数据，不修改单卡内容或署名；已有订阅与学习记录保留。</p>
+      <button>保存牌组主数据</button>
+    </form>
+  </details>
 </section>
 {% for card in cards %}
 <article class="card" id="card-{{ card.id }}">

@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% from '_anki.html' import attribution_fields %}
 {% block title %}系统卡片{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
 <h1>系统卡片</h1>
-<p class="muted">不绑定课程的系统卡组面向全体学生；绑定课程后，只有该课程学生会看到并自动加入。内容按稳定 uid 增量维护，学生个人的复习进度不会因内容更新而丢失。</p>
+<p class="muted">教师和管理员可编辑系统卡组主数据。不绑定课程的卡组面向全体学生；绑定课程后，只有该课程学生会看到并自动加入。学生个人的复习进度不会因主数据更新而丢失。</p>
 
+{% if g.user.role == 'admin' %}
 <section class="card fc-form">
   <h2>新建系统卡组</h2>
   <form method="post" action="{{ url_for('admin_flashcards_deck_create') }}">
@@ -35,6 +37,7 @@
     <div class="fc-form-actions"><button type="submit">创建草稿卡组</button></div>
   </form>
 </section>
+{% endif %}
 
 <section class="card">
   <h2>系统卡组（{{ decks|length }}）</h2>
@@ -55,6 +58,8 @@
           <td><span class="fc-deck-status {{ 'is-published' if d.status == 'published' else ('is-draft' if d.status == 'draft' else 'is-archived') }}">{{ {'draft':'草稿','published':'已发布','archived':'已下架'}.get(d.status, d.status) }}</span></td>
           <td>v{{ d.version }}</td>
           <td class="fc-actions">
+            <a href="{{ url_for('admin_flashcards', deck=d.id) }}#deck-metadata" class="btn-link">编辑主数据</a>
+            {% if g.user.role == 'admin' %}
             {% if d.status != 'published' %}
             <form method="post" action="{{ url_for('admin_flashcards_deck_publish', deck_id=d.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -68,6 +73,7 @@
               <button type="submit" class="btn-link danger">下架</button>
             </form>
             {% endif %}
+            {% endif %}
           </td>
         </tr>
       {% endfor %}
@@ -80,6 +86,34 @@
 </section>
 
 {% if selected_deck_id %}
+<section class="card fc-form" id="deck-metadata">
+  <h2>编辑卡组主数据</h2>
+  <form method="post" action="{{ url_for('admin_flashcards_deck_update', deck_id=selected_deck_id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ selected_deck.version }}">
+    <div class="fc-form-grid">
+      <label>卡组名称<input name="name" maxlength="200" required value="{{ selected_deck.name }}"></label>
+      <label>说明<input name="description" maxlength="200" value="{{ selected_deck.description }}"></label>
+      <label>学科<input name="subject" maxlength="40" value="{{ selected_deck.subject }}"{% if selected_deck.source_anki_deck_id %} required{% endif %}></label>
+      <label>学段<select name="stage">
+        <option value="">未指定</option>
+        {% for s in stage_choices %}<option value="{{ s }}"{% if selected_deck.stage == s %} selected{% endif %}>{{ s }}</option>{% endfor %}
+        {% if selected_deck.stage and selected_deck.stage not in stage_choices %}<option selected>{{ selected_deck.stage }}</option>{% endif %}
+      </select></label>
+      <label>年级册次<input name="grade_term" maxlength="80" value="{{ selected_deck.grade_term }}"></label>
+      <label>章节路径<input name="chapter_path" maxlength="500" value="{{ selected_deck.chapter_path }}"></label>
+      <label>绑定课程<select name="course_id">
+        <option value="">不绑定课程（全体学生）</option>
+        {% for c in courses %}<option value="{{ c.id }}"{% if selected_deck.course_id == c.id %} selected{% endif %}>{{ c.name }}{% if c.subject %}（{{ c.subject }}）{% endif %}</option>{% endfor %}
+      </select></label>
+      {{ attribution_fields(selected_deck.ai_provider, selected_deck.ai_model, vendors) }}
+    </div>
+    <p class="muted small">只修改卡组属性，不修改卡片内容和单卡署名。保存后版本号更新，订阅、复习状态和日志保留。</p>
+    <div class="fc-form-actions"><button>保存卡组主数据</button></div>
+  </form>
+</section>
+
+{% if g.user.role == 'admin' %}
 <section class="card fc-form">
   <div class="fc-section-head">
     <h2>导入卡片</h2>
@@ -97,6 +131,7 @@
     <div class="fc-form-actions"><button type="submit">导入到当前卡组</button></div>
   </form>
 </section>
+{% endif %}
 
 <section class="card">
   <div class="fc-section-head">

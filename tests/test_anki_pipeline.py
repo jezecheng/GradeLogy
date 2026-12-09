@@ -115,6 +115,71 @@ def test_preview_no_resource_writes_commit_links_graph_and_cleans_token(anki_app
     assert teacher.get(result.location).status_code == 200
 
 
+@pytest.mark.parametrize("card_type", list(anki.CARD_TYPES))
+def test_supported_card_types_preview_commit_and_unified_sync(anki_app, client_for, card_type):
+    teacher = client_for(2)
+    with anki_app.app_context():
+        db = a.get_db()
+        migrate_public_anki_to_flashcards(db)
+        db.commit()
+    data = payload([{
+        "card_id": "SYNTHETIC-01", "card_tier": "golden", "batch_id": "synthetic_batch",
+        "card_type": card_type, "front": "合成历史题：如何分析文明交流？",
+        "answer_points": ["结合时代背景。", r"陆路 $\rightarrow$ 海路。"],
+        "chapter_path": "合成历史::文明交流", "keywords": ["时代背景", "文明交流"],
+        "easy_mistake_tip": "结合材料分析。", "tags": "历史::合成 卡型::测试",
+        "source_evidence": [{"exam": "合成试卷", "question_no": "1"}],
+    }], subject="历史", grade_term="六至九年级（五·四学制六册全覆盖）",
+       version_meta={"total_cards": 1})
+    token, response = preview(teacher, data)
+    assert anki.CARD_TYPES[card_type] in response.get_data(as_text=True)
+    assert not rows(anki_app, "anki_cards")
+    assert commit(teacher, token, ["insert"]).status_code == 302
+    source = rows(anki_app, "anki_cards")[0]
+    assert source["card_type"] == card_type
+    assert source["back_html"] == r"<ol><li>结合时代背景。</li><li>陆路 $\rightarrow$ 海路。</li></ol>"
+    assert source["ai_provider"] == "google" and source["ai_model"] == "Gemini"
+    assert source["tags"] == data["cards"][0]["tags"]
+    with anki_app.app_context():
+        canonical = a.get_db().execute(
+            "SELECT * FROM flashcards WHERE source_anki_card_id=?", (source["id"],)
+        ).fetchone()
+        assert canonical["card_type"] == card_type
+        assert canonical["back_html"] == source["back_html"]
+
+
+def test_merged_28_card_batch_accepts_history_card_types(anki_app, client_for):
+    baseline_types = [
+        "methodology_template", "concept_location", "dimension_list", "concept_location",
+        "dimension_list", "concept_location", "dimension_list", "dimension_list",
+        "dimension_list", "dimension_list", "misconception_diff", "dimension_list",
+        "dimension_list", "dimension_list", "concept_location", "concept_location",
+    ]
+    mock_types = [
+        "methodology_template", "methodology_template", "thematic_synthesis", "thematic_synthesis",
+        "thematic_synthesis", "thematic_synthesis", "thematic_synthesis", "thematic_synthesis",
+        "methodology_template", "thematic_synthesis", "thematic_synthesis", "thematic_synthesis",
+    ]
+    data = payload([
+        {"card_id": f"SYNTHETIC-{i:02d}", "card_type": card_type,
+         "front": f"合成历史问题{i}：如何解释材料？", "answer_points": [f"合成答案{i}。"]}
+        for i, card_type in enumerate(baseline_types + mock_types, 1)
+    ], subject="历史", version_meta={"total_cards": 28, "baseline_seed_cards": 16})
+    teacher = client_for(2)
+    token, _ = preview(teacher, data)
+    assert commit(teacher, token, ["insert"] * 28).status_code == 302
+    cards = rows(anki_app, "anki_cards")
+    assert len(cards) == 28
+    assert [c["card_type"] for c in cards] == baseline_types + mock_types
+
+
+def test_import_help_lists_supported_card_types(anki_app, client_for):
+    page = client_for(2).get("/anki/import").get_data(as_text=True)
+    for key, label in anki.CARD_TYPES.items():
+        assert key in page and label in page
+    assert r"\\rightarrow" in page
+
+
 def test_public_anki_writes_sync_to_unified_catalog_after_cutover(
         anki_app, client_for, route_url):
     teacher = client_for(2)
@@ -470,7 +535,8 @@ def test_single_unique_micro_edit_and_edited_insert_keep_latest_ai(anki_app, cli
 
 
 @pytest.mark.parametrize("invalid", [
-    {"card_type": ["concept_location"]}, {"front": 42}, {"back": {"invalid": True}},
+    {"card_type": ["concept_location"]}, {"card_type": "unknown_type"},
+    {"front": 42}, {"back": {"invalid": True}},
     {"keywords": [42]}, {"keywords": "[broken"}, {"answer_points": "not-an-array", "back": None},
     {"ai_provider": ["google"]}, {"front": "【第一单元】？"}, {"back": "<br>"},
 ])

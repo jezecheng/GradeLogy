@@ -37,6 +37,8 @@
     "easy_mistake_tip": "注意区分国家性质与根本制度。", "tags": "道法 宪法"
   }]
 }</pre></details>
+  <p class="muted small">card_type 支持：{% for key, label in card_types.items() %}<code>{{ key }}</code>（{{ label }}）{{ '、' if not loop.last else '。' }}{% endfor %}留空默认为概念定位。</p>
+  <p class="muted small">JSON 内的 LaTeX 反斜杠须转义，例如箭头写为 <code>\\rightarrow</code>；也可直接使用字符 →。</p>
   <p class="muted small">TSV 为正面⇥背面⇥标签；可带表头和扩展列 card_type、chapter_path、keywords、easy_mistake_tip、ai_provider、ai_model。支持带引号的多行单元格和轻量 HTML，脚本与属性会被移除。</p>
 </section>
 {% endblock %}
