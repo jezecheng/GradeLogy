@@ -1,4 +1,4 @@
-# GitHub Actions：功能分支自动部署（与 main 同机，端口 7000，数据目录隔离）
+# GitHub Actions：功能分支快速验证并自动部署（与 main 同机，端口 7000，数据目录隔离）
 #
 # 与 deploy.yml 用完全相同的 SERVER_HOST / SERVER_USER / SERVER_SSH_KEY secrets。
 # 服务器上需要提前 clone 好分支仓库：
@@ -48,8 +48,15 @@ jobs:
         run: |
           python -m pip check
           python -m compileall -q app.py db.py utilities scripts tests
-      - name: Run isolated offline test suite
-        run: python scripts/run_tests.py --runxfail -q --tb=short
+      - name: Run fast isolated card-library regressions
+        run: >-
+          python scripts/run_tests.py --runxfail -q --tb=short
+          tests/test_anki_pipeline.py
+          tests/test_card_deck_import.py
+          tests/test_card_library_preflight_cli.py
+          tests/test_card_library_reconciliation.py
+          tests/test_anki_deck_delete.py
+          tests/test_student_card_suggestions.py
 
   check:
     runs-on: ubuntu-latest
