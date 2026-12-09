@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}我的卡片{% endblock %}
+{% block body_class %}fc-page{% if queue %} fc-reviewing{% endif %}{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
 <h1>我的卡片</h1>
@@ -160,24 +161,26 @@
     </div>
   </div>
   {% endfor %}
-  <div class="fc-controls">
-    <button type="button" class="ghost" id="fc-prev">上一张</button>
-    <button type="button" id="fc-flip">翻转</button>
-    <button type="button" class="ghost" id="fc-next">下一张</button>
+  <div class="fc-study-actions">
+    <form method="post" class="fc-review-form" id="fc-review-form"
+          action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="source" value="{{ source }}">
+      <input type="hidden" name="stage" value="{{ stage }}">
+      <input type="hidden" name="subject" value="{{ subject }}">
+      <input type="hidden" name="course" value="{{ course_id or '' }}">
+      <input type="hidden" name="deck" value="{{ deck_id or '' }}">
+      <button type="submit" class="fc-rate-again" name="rating" value="again"><span class="fc-rate-label">忘记<kbd class="fc-key">1</kbd></span><small data-next-for="again"></small></button>
+      <button type="submit" class="fc-rate-hard" name="rating" value="hard"><span class="fc-rate-label">困难<kbd class="fc-key">2</kbd></span><small data-next-for="hard"></small></button>
+      <button type="submit" class="fc-rate-good" name="rating" value="good"><span class="fc-rate-label">良好<kbd class="fc-key">3</kbd></span><small data-next-for="good"></small></button>
+      <button type="submit" class="fc-rate-easy" name="rating" value="easy"><span class="fc-rate-label">简单<kbd class="fc-key">4</kbd></span><small data-next-for="easy"></small></button>
+    </form>
+    <div class="fc-controls">
+      <button type="button" class="ghost" id="fc-prev">上一张</button>
+      <button type="button" id="fc-flip">翻转</button>
+      <button type="button" class="ghost" id="fc-next">下一张</button>
+    </div>
   </div>
-  <form method="post" class="fc-review-form" id="fc-review-form"
-        action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <input type="hidden" name="source" value="{{ source }}">
-    <input type="hidden" name="stage" value="{{ stage }}">
-    <input type="hidden" name="subject" value="{{ subject }}">
-    <input type="hidden" name="course" value="{{ course_id or '' }}">
-    <input type="hidden" name="deck" value="{{ deck_id or '' }}">
-    <button type="submit" class="fc-rate-again" name="rating" value="again"><span class="fc-rate-label">忘记<kbd class="fc-key">1</kbd></span><small data-next-for="again"></small></button>
-    <button type="submit" class="fc-rate-hard" name="rating" value="hard"><span class="fc-rate-label">困难<kbd class="fc-key">2</kbd></span><small data-next-for="hard"></small></button>
-    <button type="submit" class="fc-rate-good" name="rating" value="good"><span class="fc-rate-label">良好<kbd class="fc-key">3</kbd></span><small data-next-for="good"></small></button>
-    <button type="submit" class="fc-rate-easy" name="rating" value="easy"><span class="fc-rate-label">简单<kbd class="fc-key">4</kbd></span><small data-next-for="easy"></small></button>
-  </form>
 </section>
 {% else %}
 <section class="card fc-done">

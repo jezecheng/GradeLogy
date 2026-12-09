@@ -57,21 +57,35 @@
 .fc-content table { border-collapse: collapse; }
 .fc-content th, .fc-content td { border: 1px solid #dfe6f2; padding: 4px 8px; }
 
-.fc-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
-.fc-review-form { display: flex; gap: 10px; margin-left: auto; }
-.fc-review-form button { min-width: 96px; display: inline-flex; flex-direction: column; align-items: center; gap: 3px;
-  border: 1px solid transparent; }
+/* 复习操作区：与卡片同宽居中，评分条紧贴卡片下方，导航退居其次 */
+.fc-study-actions { max-width: 860px; margin: 16px auto 0; }
+.fc-review-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.fc-review-form button { min-width: 0; min-height: 58px; padding: 7px 10px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; border: 1px solid transparent; border-radius: 10px;
+  font-size: 15px; font-weight: 600; cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease; }
+.fc-review-form button:hover:not(:disabled) { transform: translateY(-1px); }
+.fc-review-form button:focus-visible { outline: none; box-shadow: 0 0 0 3px #bcd0ff; }
 .fc-rate-label { display: inline-flex; align-items: center; gap: 6px; }
 .fc-key { font-family: inherit; font-size: 10px; line-height: 1.5; padding: 0 5px;
   border: 1px solid currentColor; border-radius: 4px; opacity: .55; font-weight: 400; }
 .fc-rate-again { background: #fdf1f0; color: #b3261e; border-color: #f0c9c5; }
-.fc-rate-again:hover { background: #fbe4e2; }
+.fc-rate-again:hover:not(:disabled) { background: #fbe4e2; }
 .fc-rate-hard { background: #fff8ec; color: #a86400; border-color: #f0d8b4; }
-.fc-rate-hard:hover { background: #ffefd6; }
+.fc-rate-hard:hover:not(:disabled) { background: #ffefd6; }
 .fc-rate-good { background: #1456f0; color: #fff; border-color: #1456f0; }
-.fc-rate-good:hover { background: #0e45c8; border-color: #0e45c8; }
+.fc-rate-good:hover:not(:disabled) { background: #0e45c8; border-color: #0e45c8; }
 .fc-rate-easy { background: #f0faf4; color: #1a7f45; border-color: #bfe4cd; }
-.fc-rate-easy:hover { background: #e2f5ea; }
+.fc-rate-easy:hover:not(:disabled) { background: #e2f5ea; }
+.fc-controls { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
+.fc-controls button { min-height: 40px; padding: 0 18px; }
+/* 触屏设备隐藏键位角标，减少干扰并保证按钮文字居中的视觉平衡 */
+@media (hover: none) and (pointer: coarse) { .fc-key { display: none; } }
+/* 复习页：助手气泡会压住右侧评分按钮，统一隐藏；移动端连悬浮按钮一起收起，保证四档评分可点 */
+.fc-page .assistant-callout { display: none !important; }
+@media (max-width: 767px) {
+  .fc-page.fc-reviewing .assistant { display: none; }
+}
 
 .fc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .fc-table th, .fc-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef1f6; vertical-align: top; }
@@ -89,7 +103,7 @@
 .fc-state.is-mastered { background: #e8f7ee; color: #1a7f45; }
 .fc-state.is-suspended { background: #eef0f3; color: #7b8494; }
 .fc-label .fc-state { margin-left: 8px; letter-spacing: 0; }
-.fc-review-form small { font-size: 11px; color: #8aa0c8; font-weight: 400; }
+.fc-review-form small { font-size: 11px; color: inherit; opacity: .72; font-weight: 400; min-height: 1em; }
 .fc-review-form button:disabled { opacity: .55; cursor: not-allowed; }
 .fc-done h2 { margin-bottom: 6px; }
 .fc-actions { white-space: nowrap; }
@@ -115,8 +129,7 @@
 @media (max-width: 700px) {
   .fc-label { padding: 12px 20px 0; }
   .fc-body { padding: 10px 20px 22px; }
-  .fc-card { height: 66vh; }
-  .fc-review-form { margin-left: 0; }
+  .fc-card { height: 58vh; }
   .fc-summary .fc-import-link { margin-left: 0; }
   .fc-cell-front { max-width: none; }
 }
@@ -126,11 +139,14 @@
 .fc-demo .fc-card { margin-left: auto; margin-right: auto; }
 .fc-content { overflow-wrap: anywhere; }
 
-/* 小屏：四档评分改为两列换行，避免按钮溢出 */
+/* 小屏：四档评分改为 2×2 大按钮，导航三键等分整行 */
 @media (max-width: 640px) {
-  .fc-review-form { margin-left: 0; width: 100%; flex-wrap: wrap; }
-  .fc-review-form button { flex: 1 1 44%; min-width: 0; }
-  .fc-controls button { flex: 1 1 auto; }
+  .fc-study-actions { margin-top: 12px; }
+  .fc-card { height: 54vh; }
+  .fc-review-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .fc-review-form button { min-height: 54px; }
+  .fc-controls { margin-top: 10px; }
+  .fc-controls button { flex: 1 1 0; min-width: 0; padding: 0 8px; min-height: 44px; }
 }
 
 /* 横屏矮视口：压缩卡片高度，内容区内部滚动 */
@@ -138,6 +154,12 @@
   .fc-stage .fc-card { height: 300px; max-width: 680px; }
   .fc-label { padding: 10px 24px 0; }
   .fc-body { padding: 8px 24px 20px; }
+  .fc-study-actions { max-width: 680px; margin-top: 10px; }
+  /* 横向空间充足，保持一行四档以节省纵向空间 */
+  .fc-review-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fc-review-form button { min-height: 46px; }
+  .fc-controls { margin-top: 8px; }
+  .fc-controls button { min-height: 38px; }
 }
 
 /* ---------- 卡组：两个一级入口 + 扁平卡组筛选 ---------- */
