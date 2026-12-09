@@ -50,7 +50,7 @@
         <h2>现有匹配卡片</h2>
         {% for match in card.matches %}
         <details {% if loop.first %}open{% endif %}>
-          <summary>{{ match.deck_title }} · {{ '卡 #' ~ match.card_id if match.card_id else '待导入第 ' ~ (match.incoming_index + 1) ~ ' 张' }} · 相似度 {{ '%.0f'|format(match.similarity * 100) }}%</summary>
+           <summary>{{ match.deck_title }} · {{ '卡 #' ~ match.card_id if match.card_id else '待导入第 ' ~ (match.incoming_index + 1) ~ ' 张' }} · 相似度 {{ '%.0f'|format(match.similarity * 100) }}%</summary>
           <div class="anki-card-content"><strong>正面</strong><div>{{ match.front_html|safe }}</div><hr><strong>背面</strong><div>{{ match.back_html|safe }}</div></div>
           <p>{{ render_ai_badge(match.ai_provider, match.ai_model) }}</p>
         </details>
@@ -61,19 +61,26 @@
     <div class="anki-fields">
       <label>处理策略<select name="{{ prefix }}action" data-anki-card-action>
         <option value="insert" {% if action == 'insert' %}selected{% endif %}>新增（使用左侧编辑后的内容）</option>
-        {% if card.matches|selectattr('card_id')|list %}<option value="overwrite" {% if action == 'overwrite' %}selected{% endif %}>覆盖现有卡片（保留 ID）</option>{% endif %}
+        {% set overwrite_available = namespace(value=false) %}
+        {% for match in card.matches %}
+          {% if match.can_overwrite|default(match.source_kind is not defined and match.card_id is not none) %}{% set overwrite_available.value = true %}{% endif %}
+        {% endfor %}
+        {% if overwrite_available.value %}<option value="overwrite" {% if action == 'overwrite' %}selected{% endif %}>覆盖现有卡片（保留 ID）</option>{% endif %}
         <option value="skip" {% if action == 'skip' %}selected{% endif %}>跳过</option>
       </select></label>
       <label>覆盖目标<select name="{{ prefix }}target_card_id" data-anki-target>
         <option value="">请选择已比对的目标（新增 / 跳过无需选择）</option>
-        {% for match in card.matches if match.card_id %}<option value="{{ match.card_id }}" {% if card.default_target|default(0) == match.card_id %}selected{% endif %}>{{ match.deck_title }} · 卡 #{{ match.card_id }}{% if match.deck_id != batch.target_deck_id %}（其他 / 已有牌组）{% endif %}</option>{% endfor %}
+         {% for match in card.matches if match.can_overwrite|default(match.source_kind is not defined and match.card_id is not none) %}
+         {% set match_target = match.target_ref if batch.target_flashcard_deck_id else match.card_id|string %}
+         <option value="{{ match_target }}" {% if card.default_target|default('')|string == match_target %}selected{% endif %}>{{ match.deck_title }} · 卡 #{{ match.card_id }}{% if match.deck_id != batch.target_deck_id or (batch.target_flashcard_deck_id and match.source_kind == 'anki') or (not batch.target_flashcard_deck_id and match.source_kind == 'flashcard') %}（其他 / 已有牌组）{% endif %}</option>
+         {% endfor %}
       </select></label>
     </div>
   </article>
   {% endfor %}
   <section class="card">
     <label><input type="checkbox" name="confirmed" value="1" required>我已逐卡核对内容、重复匹配和处置策略；未选中的卡片一律跳过。</label>
-    <div class="anki-toolbar"><button>人工确认并事务入库</button><button class="ghost" formaction="{{ url_for('anki.repreview') }}" formnovalidate>重新查重当前编辑</button><a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=batch.target_deck_id) if batch.target_deck_id else url_for('anki.import_deck') }}">重新导入</a></div>
+    <div class="anki-toolbar"><button>人工确认并事务入库</button><button class="ghost" formaction="{{ url_for('anki.repreview') }}" formnovalidate>重新查重当前编辑</button><a class="btn-link" href="{% if batch.target_flashcard_deck_id %}{{ url_for('anki.import_deck', target_flashcard_deck_id=batch.target_flashcard_deck_id) }}{% elif batch.target_deck_id %}{{ url_for('anki.import_deck', target_deck_id=batch.target_deck_id) }}{% else %}{{ url_for('anki.import_deck') }}{% endif %}">重新导入</a></div>
   </section>
 </form>
 <script src="{{ url_for('static', filename='anki.js') }}"></script>

@@ -42,6 +42,14 @@ def create_blueprint(role_required):
                 abort(404)
         return dict(row)
 
+    def flashcard_deck_or_404(deck_id):
+        row = get_db().execute(
+            "SELECT * FROM flashcard_decks WHERE id=? AND scope='system'", (deck_id,)
+        ).fetchone()
+        if not row:
+            abort(404)
+        return dict(row)
+
     def canonical_deck_id(deck_id):
         if not get_db().execute(
                 "SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)
@@ -59,8 +67,9 @@ def create_blueprint(role_required):
             "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
             (row["course_id"], g.user["id"])).fetchone()))
 
-    def render_import(target=None, error="", status=200):
-        return render_template("anki_import.html", target=target, error=error,
+    def render_import(target=None, target_flashcard=None, error="", status=200):
+        return render_template("anki_import.html", target=target,
+                               target_flashcard=target_flashcard, error=error,
                                vendors=AI_VENDORS, fields=request.form,
                                card_types=anki.CARD_TYPES), status
 
@@ -74,16 +83,24 @@ def create_blueprint(role_required):
                         card[key] = request.form[prefix + key]
                 card["keywords_text"] = request.form.get(prefix + "keywords", "，".join(anki.keywords_list(card["keywords_json"])))
                 card["default_action"] = request.form.get(prefix + "action", "skip")
-                card["default_target"] = request.form.get(prefix + "target_card_id", type=int)
+                card["default_target"] = request.form.get(prefix + "target_card_id", "")
                 card["selected"] = request.form.get("selection_present") != "1" or request.form.get(prefix + "selected") == "1"
         return render_template("anki_confirm.html", batch=batch, token=token,
                                error=error, card_types=anki.CARD_TYPES), status
 
-    def staged_batch(deck, cards, target=None):
+    def staged_batch(deck, cards, target=None, target_flashcard=None):
+        target_id = target["id"] if target else (target_flashcard["id"] if target_flashcard else None)
+        target_kind = "flashcard" if target_flashcard else "anki"
         checked = check_cards_duplicates(deck["subject"], deck["grade_term"], cards,
-                                         target["id"] if target else None)
-        return {"deck": deck, "cards": checked, "target_deck_id": target["id"] if target else None,
-                "target_deck_snapshot": target}
+                                         target_id, target_deck_kind=target_kind,
+                                         allow_flashcard_overwrite=bool(target_flashcard))
+        batch = {"deck": deck, "cards": checked, "target_deck_id": target_id,
+                 "target_deck_snapshot": target}
+        if target_flashcard:
+            from utilities.card_deck_import import deck_snapshot
+            batch["target_flashcard_deck_id"] = target_flashcard["id"]
+            batch["target_flashcard_snapshot"] = deck_snapshot(target_flashcard)
+        return batch
 
     @bp.get("/anki")
     @role_required("admin", "teacher", "student")
@@ -163,16 +180,47 @@ def create_blueprint(role_required):
     @role_required("admin", "teacher")
     def import_deck():
         target_id = request.args.get("target_deck_id", type=int)
+        flashcard_target_id = request.args.get("target_flashcard_deck_id", type=int)
+        if target_id and flashcard_target_id:
+            abort(400, description="只能指定一个目标卡组")
+        if flashcard_target_id:
+            if g.user["role"] != "admin":
+                abort(403)
+            target_flashcard = flashcard_deck_or_404(flashcard_target_id)
+            if target_flashcard["source_anki_deck_id"]:
+                return redirect(url_for(
+                    "anki.import_deck", target_deck_id=target_flashcard["source_anki_deck_id"]))
+            from utilities.card_deck_import import canonical_anki_deck
+            return render_import(target_flashcard=canonical_anki_deck(target_flashcard))
         return render_import(deck_or_404(target_id) if target_id else None)
 
     @bp.post("/anki/preview")
     @role_required("admin", "teacher")
     def preview():
         target_id = request.form.get("target_deck_id", type=int)
+        flashcard_target_id = request.form.get("target_flashcard_deck_id", type=int)
+        if target_id and flashcard_target_id:
+            abort(400, description="只能指定一个目标卡组")
+        target_flashcard = None
         target = deck_or_404(target_id) if target_id else None
+        if flashcard_target_id:
+            if g.user["role"] != "admin":
+                abort(403)
+            target_flashcard = flashcard_deck_or_404(flashcard_target_id)
+            if target_flashcard["status"] == "archived":
+                abort(404)
+            if target_flashcard["source_anki_deck_id"]:
+                target_id = target_flashcard["source_anki_deck_id"]
+                target = deck_or_404(target_id)
+                target_flashcard = None
+            else:
+                from utilities.card_deck_import import canonical_anki_deck
+                target = canonical_anki_deck(target_flashcard)
         try:
             if request.form.get("target_deck_id") and not target_id:
                 raise anki.AnkiError("目标牌组无效")
+            if request.form.get("target_flashcard_deck_id") and not flashcard_target_id:
+                raise anki.AnkiError("系统卡组目标无效")
             uploaded = request.files.get("file")
             text = request.form.get("content", "")
             if uploaded and uploaded.filename:
@@ -185,11 +233,15 @@ def create_blueprint(role_required):
                     raise anki.AnkiError("请上传 UTF-8 编码的 JSON/TSV 文件") from exc
             deck, cards = anki.parse_input(text, request.form, target)
             deck["kg_graph_id"] = anki.link_graph(get_db(), deck)
-            batch = staged_batch(deck, cards, target)
+            batch = staged_batch(deck, cards,
+                                 target if target_id else None,
+                                 target_flashcard=target_flashcard)
             token = anki.save_stage(batch, g.user["id"], session["sid"])
             return render_confirmation(batch, token)
         except anki.AnkiError as exc:
-            return render_import(target, str(exc), 400)
+            return render_import(target if target_id else None,
+                                 target_flashcard=(target if flashcard_target_id else None),
+                                 error=str(exc), status=400)
 
     @bp.post("/anki/commit")
     @role_required("admin", "teacher")
@@ -214,10 +266,23 @@ def create_blueprint(role_required):
                 action = request.form.get(prefix + "action")
                 if request.form.get("selection_present") == "1" and request.form.get(prefix + "selected") != "1":
                     action = "skip"
+                target_ref = request.form.get(prefix + "target_card_id", "")
+                try:
+                    target_id = int(target_ref) if target_ref.isdigit() else None
+                except (AttributeError, ValueError):
+                    target_id = None
                 decisions.append({"action": action, "card": card,
-                                  "target_card_id": request.form.get(prefix + "target_card_id", type=int)})
+                                  "target_card_id": target_id,
+                                  "target_card_ref": target_ref or None})
             with anki.consume_stage(token, g.user["id"], session["sid"]) as claimed:
-                deck_id, counts = anki.commit_batch(get_db(), claimed, decisions, g.user["id"])
+                if claimed.get("target_flashcard_deck_id"):
+                    if g.user["role"] != "admin":
+                        abort(403)
+                    from utilities import card_deck_import
+                    deck_id, counts = card_deck_import.commit_batch(
+                        get_db(), claimed, decisions, g.user["id"])
+                else:
+                    deck_id, counts = anki.commit_batch(get_db(), claimed, decisions, g.user["id"])
         except anki.AnkiConflict as exc:
             # 保留教师本次编辑供复制；冲突必须重新预览，不能用旧令牌强制覆盖。
             return render_confirmation(batch, token, str(exc), 409) if batch else (str(exc), 409)
@@ -227,6 +292,8 @@ def create_blueprint(role_required):
             log.exception("公共 Anki 提交失败 user=%s", g.user["id"])
             abort(500, description="卡片提交失败，本次事务未完成，请刷新后重试")
         flash(f"已新增 {counts['insert']} 张、覆盖 {counts['overwrite']} 张、跳过 {counts['skip']} 张；原卡复习记录保留")
+        if batch and batch.get("target_flashcard_deck_id"):
+            return redirect(url_for("admin_flashcards", deck=deck_id))
         return redirect(url_for("anki.detail", deck_id=deck_id) if deck_id else url_for("anki.index"))
 
     @bp.post("/anki/repreview")
@@ -236,7 +303,15 @@ def create_blueprint(role_required):
             old = anki.load_stage(request.form.get("token", ""), g.user["id"], session["sid"])
             if request.form.get("card_count", type=int) != len(old["cards"]):
                 raise anki.AnkiError("确认表单不完整")
-            target = deck_or_404(old["target_deck_id"]) if old["target_deck_id"] else None
+            flashcard_target = None
+            if old.get("target_flashcard_deck_id"):
+                if g.user["role"] != "admin":
+                    abort(403)
+                flashcard_target = flashcard_deck_or_404(old["target_flashcard_deck_id"])
+                from utilities.card_deck_import import canonical_anki_deck
+                target = canonical_anki_deck(flashcard_target)
+            else:
+                target = deck_or_404(old["target_deck_id"]) if old["target_deck_id"] else None
             deck = dict(target or old["deck"])
             cards = []
             for i, original in enumerate(old["cards"]):
@@ -246,13 +321,16 @@ def create_blueprint(role_required):
                     if prefix + key in request.form:
                         raw[key] = request.form[prefix + key]
                 cards.append(anki.normalize_card(raw, deck))
-            batch = staged_batch(deck, cards, target)
+            batch = staged_batch(deck, cards, target if old.get("target_deck_snapshot") else None,
+                                 target_flashcard=flashcard_target)
             for i, card in enumerate(batch["cards"]):
                 action = request.form.get(f"card_{i}_action", "skip")
-                cid = request.form.get(f"card_{i}_target_card_id", type=int)
+                target_ref = request.form.get(f"card_{i}_target_card_id", "")
                 card["selected"] = request.form.get("selection_present") != "1" or request.form.get(f"card_{i}_selected") == "1"
-                if action in ("insert", "skip") or (action == "overwrite" and any(m["card_id"] == cid for m in card["matches"])):
-                    card["default_action"], card["default_target"] = action, cid
+                if action in ("insert", "skip") or (action == "overwrite" and any(
+                        (m.get("target_ref") if flashcard_target else str(m.get("card_id") or "")) == target_ref
+                        and m.get("can_overwrite") for m in card["matches"])):
+                    card["default_action"], card["default_target"] = action, target_ref
             token = anki.save_stage(batch, g.user["id"], session["sid"])
             # 成功刷新后使旧预览失效；新页面仍必须重新人工确认。
             with anki.consume_stage(request.form["token"], g.user["id"], session["sid"]):

@@ -338,15 +338,17 @@ def commit_batch(db, batch, decisions, user_id):
         fresh = check_cards_duplicates(deck["subject"], deck["grade_term"],
                                        [v[0] for _, v in active], deck_id, db=db)
         for (index, (_, target)), checked in zip(active, fresh):
-            known = {m["card_id"]: m["version"] for m in batch["cards"][index]["matches"] if m["card_id"]}
+            known = {m.get("target_ref") or f"anki:{m['card_id']}": m["version"]
+                     for m in batch["cards"][index]["matches"] if m.get("card_id")}
             original_indices = {m["incoming_index"] for m in batch["cards"][index]["matches"] if m["card_id"] is None}
             for match in checked["matches"]:
-                cid = match["card_id"]
-                if target and cid == target["id"]:
+                ref = match.get("target_ref") or (
+                    f"anki:{match['card_id']}" if match.get("card_id") else "")
+                if target and ref == f"anki:{target['id']}":
                     continue
-                if cid and known.get(cid) != match["version"]:
+                if ref and known.get(ref) != match["version"]:
                     raise AnkiConflict("编辑后出现新的或已变化的重复卡片，请重新预览")
-                if cid is None and active[match["incoming_index"]][0] not in original_indices:
+                if not ref and active[match["incoming_index"]][0] not in original_indices:
                     raise AnkiConflict("编辑后出现新的批次内重复，请重新预览")
         now = beijing_now_text()
         if not deck_id and not counts["insert"]:

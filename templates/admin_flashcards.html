@@ -128,25 +128,19 @@
     <a class="btn-link" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='apkg') }}">导出 APKG</a>
   </div>
 </section>
-{% endif %}
-
-{% if g.user.role == 'admin' %}
+{% else %}
 <section class="card fc-form">
   <div class="fc-section-head">
-    <h2>导入卡片</h2>
-    <span class="muted small">TSV：正面 / 背面 / 标签；同卡组内自动去重</span>
+    <h2>统一卡片工具</h2>
+    <span class="muted small">导出 TSV / APKG，内容保留 Anki 扩展元数据</span>
   </div>
-  <form method="post" enctype="multipart/form-data"
-        action="{{ url_for('admin_flashcards_deck_import', deck_id=selected_deck_id) }}">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>上传 TSV 文件（UTF-8）
-      <input type="file" name="file" accept=".tsv,.txt,text/tab-separated-values,text/plain">
-    </label>
-    <label>或直接粘贴
-      <textarea name="content" rows="10" class="fc-textarea">{{ sample_tsv }}</textarea>
-    </label>
-    <div class="fc-form-actions"><button type="submit">导入到当前卡组</button></div>
-  </form>
+  <div class="fc-form-actions">
+    {% if g.user.role == 'admin' %}
+    <a class="btn-link" href="{{ url_for('anki.import_deck', target_flashcard_deck_id=selected_deck_id) }}">JSON / TSV 丰富导入（查重与逐卡确认）</a>
+    {% endif %}
+    <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='tsv') }}">导出 TSV</a>
+    <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='apkg') }}">导出 APKG</a>
+  </div>
 </section>
 {% endif %}
 
@@ -174,7 +168,7 @@
       <thead>
         <tr><th>正面</th><th>背面摘要</th><th>卡片类型</th><th>章节路径</th>
             <th>关键词 / 易错提示</th><th>AI 署名</th><th>标签</th><th>学习人数</th>
-            <th>状态（新/学/复习）</th><th>到期</th><th>暂停</th><th>累计失误</th><th>忘记率</th></tr>
+            <th>状态（新/学/复习）</th><th>到期</th><th>暂停</th><th>累计失误</th><th>忘记率</th><th>编辑</th></tr>
       </thead>
       <tbody>
       {% for c in cards %}
@@ -197,6 +191,13 @@
         <td>{{ c.suspended_count }}</td>
         <td>{{ c.lapse_total }}</td>
         <td>{% if c.review_total %}{{ (c.again_total * 100 / c.review_total)|round(1) }}%{% else %}—{% endif %}</td>
+        <td>
+          {% if c.source_anki_card_id and selected_deck.source_anki_deck_id %}
+          <a class="btn-link" href="{{ url_for('anki.detail', deck_id=selected_deck.source_anki_deck_id) }}#card-{{ c.source_anki_card_id }}">编辑来源卡</a>
+          {% else %}
+          <a class="btn-link" href="{{ url_for('admin_flashcards_card_edit', card_id=c.id) }}">编辑</a>
+          {% endif %}
+        </td>
       </tr>
       {% endfor %}
       </tbody>

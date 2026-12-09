@@ -55,6 +55,9 @@ def test_teacher_and_admin_can_edit_all_business_fields_without_resetting_learni
     assert 'id="deck-metadata"' in page.get_data(as_text=True)
     if user_id == 2:
         assert "创建草稿卡组" not in page.get_data(as_text=True)
+    if user_id == 1:
+        assert "JSON / TSV 丰富导入" in page.get_data(as_text=True)
+        assert f"/anki/import?target_flashcard_deck_id={system_deck}" in page.get_data(as_text=True)
     fields = {"name": "新名称" * 20, "description": "新说明", "subject": "历史", "stage": "高中",
               "grade_term": "六至九年级", "chapter_path": "中国历史::专题", "course_id": "10",
               "ai_provider": "google", "ai_model": "Gemini synthetic"}

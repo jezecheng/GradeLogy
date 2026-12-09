@@ -63,6 +63,7 @@ from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
 from utilities import ai_marks
 from utilities import anki as anki_utils
+from utilities import anki_dedup
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
 from utilities import activity_log
 from utilities import ai_task_queue
@@ -11770,8 +11771,9 @@ def admin_flashcards():
     if deck_id:
         now = int(time.time())
         cards = db.execute(
-            "SELECT c.id, c.front_html, c.back_html, c.content_hash, c.card_type, "
-            "c.chapter_path, c.keywords_json, c.easy_mistake_tip, c.ai_provider, c.ai_model, n.tags, "
+            "SELECT c.id, c.front_html, c.back_html, c.content_hash, c.uid, "
+            "c.source_anki_card_id, c.card_type, c.chapter_path, c.keywords_json, "
+            "c.easy_mistake_tip, c.ai_provider, c.ai_model, n.tags, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id) AS learner_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state='new') AS new_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state IN ('learning','relearning')) AS learning_count, "
@@ -11805,6 +11807,154 @@ def admin_flashcards():
                            selected_deck=selected_deck, vendors=ai_marks.AI_VENDORS,
                            cards=cards, card_types=anki_utils.CARD_TYPES, deck_summary=deck_summary,
                            sample_tsv=flashcard_utils.SAMPLE_TSV)
+
+
+def _system_flashcard_edit_row(db, card_id):
+    row = db.execute(
+        "SELECT c.*,n.tags AS tags,n.updated_at AS updated_at,c.position AS sort_order,"
+        "d.subject,d.grade_term,d.kg_graph_id,d.name AS deck_name,d.source_anki_deck_id "
+        "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
+        "JOIN flashcard_decks d ON d.id=c.deck_id "
+        "WHERE c.id=? AND d.scope='system'", (card_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _system_card_duplicate_snapshot(matches, card):
+    payload = {
+        "card": {key: card.get(key) for key in (
+            "card_type", "chapter_path", "front_html", "back_html", "keywords_json",
+            "easy_mistake_tip", "ai_provider", "ai_model", "tags")},
+        "matches": [{key: match.get(key) for key in (
+            "target_ref", "version", "duplicate_status", "similarity")}
+            for match in matches],
+    }
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+
+
+@_routes.route("/admin/flashcards/cards/<int:card_id>/edit", methods=["GET", "POST"])
+@role_required("admin", "teacher")
+def admin_flashcards_card_edit(card_id):
+    """Edit native canonical system cards; Anki-linked cards use their source editor."""
+    db = get_db()
+    original = _system_flashcard_edit_row(db, card_id)
+    if not original:
+        abort(404)
+    if original["source_anki_card_id"]:
+        source = db.execute(
+            "SELECT deck_id FROM anki_cards WHERE id=?", (original["source_anki_card_id"],)
+        ).fetchone()
+        if not source:
+            abort(409, description="Anki 来源卡片不存在，请先核对来源映射")
+        return redirect(url_for("anki.detail", deck_id=source["deck_id"]) +
+                        f"#card-{original['source_anki_card_id']}")
+
+    def render(card, error="", status=200, duplicates=None, duplicate_snapshot=""):
+        card = dict(card)
+        card["keywords_text"] = card.get("keywords_text") or "，".join(
+            anki_utils.keywords_list(card.get("keywords_json", [])))
+        return render_template(
+            "admin_flashcard_card_edit.html", card=card, error=error,
+            duplicates=duplicates or [], duplicate_snapshot=duplicate_snapshot,
+            card_types=anki_utils.CARD_TYPES, vendors=ai_marks.AI_VENDORS,
+        ), status
+
+    original_version = anki_utils.card_version(original)
+    original["version"] = original_version
+    if request.method == "GET":
+        return render(original, duplicate_snapshot="")
+    if request.mimetype not in ("application/x-www-form-urlencoded", "multipart/form-data"):
+        abort(415, description="卡片编辑仅接受 Web 表单")
+    if request.form.get("version") != original_version:
+        abort(409, description="卡片已被修改，请刷新后重新编辑")
+    raw = {
+        "card_type": request.form.get("card_type"),
+        "chapter_path": request.form.get("chapter_path", ""),
+        "front_html": request.form.get("front_html", ""),
+        "back_html": request.form.get("back_html", ""),
+        "keywords": request.form.get("keywords", ""),
+        "easy_mistake_tip": request.form.get("easy_mistake_tip", ""),
+        "ai_provider": request.form.get("ai_provider", ""),
+        "ai_model": request.form.get("ai_model", ""),
+        "tags": request.form.get("tags", ""),
+    }
+    requested_card_type = raw["card_type"]
+    keep_basic_type = requested_card_type == "basic"
+    if keep_basic_type:
+        raw["card_type"] = "concept_location"
+    try:
+        card = anki_utils.normalize_card(raw)
+    except anki_utils.AnkiError as exc:
+        raw["card_type"] = requested_card_type
+        return render({**original, **raw, "keywords_text": raw["keywords"]}, str(exc), 400)
+    if keep_basic_type:
+        card["card_type"] = "basic"
+
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    current = _system_flashcard_edit_row(db, card_id)
+    if not current or current["source_anki_card_id"] or anki_utils.card_version(current) != original_version:
+        db.rollback()
+        abort(409, description="卡片或来源状态已变化，请刷新后重试")
+    checked = anki_dedup.check_cards_duplicates(
+        current["subject"], current["grade_term"], [card], current["deck_id"], db=db,
+        target_deck_kind="flashcard", allow_flashcard_overwrite=True)[0]
+    duplicates = [match for match in checked["matches"]
+                  if match.get("target_ref") != f"flashcard:{card_id}"]
+    duplicate_snapshot = _system_card_duplicate_snapshot(duplicates, card)
+    if duplicates and (request.form.get("confirm_duplicates") != "1"
+                       or request.form.get("duplicate_snapshot") != duplicate_snapshot):
+        db.rollback()
+        edited = {**original, **card, "keywords_text": "，".join(
+            anki_utils.keywords_list(card["keywords_json"]))}
+        return render(edited, "编辑后与其他系统卡存在相似项；请核对并勾选确认后再保存。",
+                      409, duplicates, duplicate_snapshot)
+
+    now = beijing_wall_now().isoformat(sep=" ", timespec="seconds")
+    content_hash = flashcard_utils.content_hash(card["front_html"], card["back_html"])
+    kg_node_id = anki_utils.link_node(db, current["kg_graph_id"], card)
+    db.execute(
+        "UPDATE flashcard_notes SET front_html=?,back_html=?,tags=?,updated_at=? WHERE id=?",
+        (card["front_html"], card["back_html"], card["tags"], now, current["note_id"]))
+    db.execute(
+        "UPDATE flashcards SET front_html=?,back_html=?,content_hash=?,card_type=?,chapter_path=?,"
+        "keywords_json=?,easy_mistake_tip=?,kg_node_id=?,ai_provider=?,ai_model=?,"
+        "normalized_front_hash=?,normalized_front_text=? WHERE id=?",
+        (card["front_html"], card["back_html"], content_hash, card["card_type"],
+         card["chapter_path"], card["keywords_json"], card["easy_mistake_tip"], kg_node_id,
+         card["ai_provider"], card["ai_model"], card["normalized_front_hash"],
+         card["normalized_front_text"], card_id))
+    db.execute("UPDATE flashcard_decks SET version=version+1,updated_at=? WHERE id=?",
+               (now, current["deck_id"]))
+    db.commit()
+    flash("系统卡片已更新，UID 与学生复习进度保留。")
+    return _admin_flashcard_redirect(current["deck_id"])
+
+
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/export/<format>")
+@role_required("admin", "teacher")
+def admin_flashcards_deck_export(deck_id, format):
+    """Export a native canonical system deck using the public Anki formats."""
+    if format not in ("tsv", "apkg"):
+        abort(404)
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM flashcard_decks WHERE id=? AND scope='system'", (deck_id,)
+    ).fetchone()
+    if not row:
+        abort(404)
+    deck = dict(row, title=row["name"])
+    cards = [dict(card) for card in db.execute(
+        "SELECT c.*,n.tags FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
+        "WHERE c.deck_id=? ORDER BY c.position,c.id", (deck_id,))]
+    content = (anki_utils.export_tsv(deck, cards) if format == "tsv"
+               else anki_utils.export_apkg(deck, cards))
+    return send_file(
+        io.BytesIO(content), as_attachment=True,
+        download_name=f"system-cards-{deck_id}.{format}",
+        mimetype=("text/tab-separated-values; charset=utf-8" if format == "tsv"
+                  else "application/octet-stream"), max_age=0)
 
 
 @_routes.route("/admin/flashcards/decks/<int:deck_id>/update", methods=["POST"])

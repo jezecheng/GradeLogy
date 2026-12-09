@@ -186,6 +186,17 @@
 
 - 全量迁移标记出现后，教师/管理员访问 `/anki` 会回到「系统卡片」管理；学生访问则转到「我的卡片」。角色导航隐藏重复的「公共 Anki 卡片库」入口。标记未启用时，旧目录与链接保持原行为。
 - 已迁入统一目录的 Anki 来源卡组，在系统卡组详情内集中提供查重导入/覆盖、单卡管理、TSV 和 APKG 导出入口；底层继续复用已有逐卡确认与事务同步流程，旧具体 URL 暂作兼容工具路由。
+- Anki 来源卡组隐藏较弱的基础 TSV 导入表单，避免教师误走跳过式导入；普通系统卡组也接入统一 JSON/TSV 丰富导入。
 - 系统卡组管理页现会展示迁入卡的 Anki 类型、章节、关键词、易错提示和 AI 署名，避免合并后元数据只存在于来源表或旧详情页。
-- 合成验证：`.venv/bin/python scripts/run_tests.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py -q`：**75 passed**。
-- 阶段 E 尚未完成：独立 Anki 导入确认页和单卡编辑页还没有改造成统一 UI；非 Anki 来源系统卡仍使用原简化 TSV 导入，尚未获得 Anki 的跨卡组语义/相似查重、覆盖人工确认及 APKG 工作流。下一切片应将这些能力统一到系统卡组管理，同时保留旧链接兼容。
+- 合成验证：入口/迁移回归 `.venv/bin/python scripts/run_tests.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py -q`：**75 passed**。
+
+### 阶段 E 切片（共 3 个）
+
+1. **统一目录入口与来源卡组工具（已提交）**：按 cutover marker 合并导航；迁移来源卡组可从统一管理页进入原子级工具；展示 Anki 元数据。
+2. **丰富导入与跨库查重（首版已实现）**：JSON/TSV 导入统一写规范 `flashcard_*`；候选跨公共 Anki 与规范系统卡；管理员逐卡新增/覆盖/跳过。覆盖规范卡保留 UID、调度状态和复习日志；覆盖 Anki 来源卡同步来源表与规范目录。
+3. **单卡管理、导出与旧路由兼容（首版已实现）**：规范卡提供统一单卡编辑及 TSV/APKG 导出；Anki 来源卡由统一管理页链接到保留的来源编辑/导出兼容路由。
+
+- 切片 2 当前能力：Anki 来源卡组继续复用原事务查重覆盖并同步；普通规范系统卡组已接入 JSON/TSV rich importer，跨库候选可人工确认；覆盖规范卡保留卡片 UID、状态与复习日志，覆盖 Anki 来源卡则同步来源表与规范卡。
+- 切片 3 当前能力：原生规范卡编辑有乐观锁与跨卡重复确认；Anki 来源卡编辑继续走事务同步兼容页；原生规范卡组与来源卡组都可从统一管理页导出 TSV/APKG。
+- 合成验证：`.venv/bin/python scripts/run_tests.py tests/test_card_library_unified_tools.py tests/test_card_deck_import.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py tests/test_student_flashcards.py tests/test_student_card_suggestions.py tests/test_student_manual_questions.py tests/test_student_review_assistant.py -q`：**141 passed**。
+- 阶段 E 三切片首版已完成，旧 Anki 单卡/导入详情仍保留为兼容工具页；正式数据迁移/切换仍需隔离数据对账与批准。

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from '_anki.html' import attribution_fields %}
+{% from '_ai_marks.html' import render_ai_badge %}
+{% block title %}编辑系统卡片{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('admin_flashcards', deck=card.deck_id) }}">← 返回系统卡组</a>
+</nav>
+<section class="card fc-form">
+  <h1>编辑系统卡片 · #{{ card.id }}</h1>
+  <p class="muted">{{ card.deck_name }} · {{ card.subject }} · {{ card.uid }}</p>
+  {% if error %}<p role="alert" class="flash">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ url_for('admin_flashcards_card_edit', card_id=card.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ card.version }}">
+    <input type="hidden" name="duplicate_snapshot" value="{{ duplicate_snapshot }}">
+    <label>卡片类型
+      <select name="card_type">
+        {% if card.card_type == 'basic' %}<option value="basic" selected>基础卡</option>{% endif %}
+        {% for key, label in card_types.items() %}
+        <option value="{{ key }}" {% if card.card_type == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>正面 HTML<textarea name="front_html" rows="4" maxlength="4000" required>{{ card.front_html }}</textarea></label>
+    <label>背面 HTML<textarea name="back_html" rows="7" maxlength="20000" required>{{ card.back_html }}</textarea></label>
+    <div class="fc-form-grid">
+      <label>章节路径<input name="chapter_path" maxlength="500" value="{{ card.chapter_path }}"></label>
+      <label>标签<input name="tags" maxlength="300" value="{{ card.tags }}"></label>
+      {{ attribution_fields(card.ai_provider, card.ai_model, vendors) }}
+    </div>
+    <label>关键词（逗号或换行分隔）<textarea name="keywords" rows="2">{{ card.keywords_text }}</textarea></label>
+    <label>易错提示<textarea name="easy_mistake_tip" rows="3" maxlength="2000">{{ card.easy_mistake_tip }}</textarea></label>
+
+    {% if duplicates %}
+    <section class="card">
+      <h2>相似卡片确认</h2>
+      <p class="muted">检测到同学科已有相似内容。确认保存仍会保留两张卡，不会覆盖对方卡片或复习记录。</p>
+      {% for match in duplicates %}
+      <details {% if loop.first %}open{% endif %}>
+        <summary>{{ match.deck_title }} · 卡 #{{ match.card_id }} · 相似度 {{ '%.0f'|format(match.similarity * 100) }}%</summary>
+        <div class="anki-card-content"><strong>正面</strong><div>{{ match.front_html|safe }}</div><hr><strong>背面</strong><div>{{ match.back_html|safe }}</div></div>
+        <p>{{ render_ai_badge(match.ai_provider, match.ai_model) }}</p>
+      </details>
+      {% endfor %}
+      <label><input type="checkbox" name="confirm_duplicates" value="1" required>我已核对相似卡片，确认仍保存本次修改。</label>
+    </section>
+    {% endif %}
+    <div class="fc-form-actions">
+      <button>保存卡片</button>
+      <a class="btn-link" href="{{ url_for('admin_flashcards', deck=card.deck_id) }}">取消</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

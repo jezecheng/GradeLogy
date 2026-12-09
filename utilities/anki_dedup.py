@@ -66,18 +66,35 @@ def _compare(incoming, existing, incoming_keywords=None):
     return "unique", similarity
 
 
-def check_cards_duplicates(subject, grade_term, incoming_cards, target_deck_id=None, *, db=None):
-    """检索同学科全部公共卡片；匹配中包含原卡内容与版本供人工确认。
+def check_cards_duplicates(subject, grade_term, incoming_cards, target_deck_id=None, *,
+                           db=None, target_deck_kind="anki",
+                           allow_flashcard_overwrite=False):
+    """检索同学科全部公共卡片及统一系统卡；匹配中含来源与版本快照。
 
     批次内重复同样可见（incoming_index），但只能跳过/新增，不能覆盖未入库卡。
     db 可注入离线连接；默认使用当前请求的数据库。
     """
     db = db if db is not None else get_db()
-    existing = [dict(row) for row in db.execute(
+    existing = [dict(row, _source_kind="anki", _target_ref=f"anki:{row['id']}")
+                for row in db.execute(
         "SELECT c.*,d.title AS deck_title,d.grade_term FROM anki_cards c "
-        "JOIN anki_decks d ON d.id=c.deck_id WHERE d.subject=?", (subject,))]
-    by_id = {row["id"]: row for row in existing}
+        "JOIN anki_decks d ON d.id=c.deck_id WHERE d.subject=? ORDER BY c.id", (subject,))]
+    # 在统一系统卡目录中补入非 Anki 来源卡；迁移过来的 Anki 卡已经由上方
+    # source 表代表，排除它们以免同一张卡出现两次。规范卡仍能作为查重候选。
+    existing.extend(dict(row, _source_kind="flashcard",
+                         _target_ref=f"flashcard:{row['id']}")
+                    for row in db.execute(
+        "SELECT c.*,n.tags AS tags,c.position AS sort_order,n.updated_at,"
+        "d.name AS deck_title,d.grade_term "
+        "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
+        "JOIN flashcard_decks d ON d.id=c.deck_id "
+        "WHERE d.scope='system' AND d.subject=? AND c.source_anki_card_id IS NULL "
+        "ORDER BY c.id", (subject,)))
     for row in existing:
+        if not row.get("normalized_front_text") or not row.get("normalized_front_hash"):
+            text, fingerprint = front_fingerprint(row.get("front_html", ""))
+            row["normalized_front_text"] = text
+            row["normalized_front_hash"] = fingerprint
         row["_keywords"] = _keywords(row)
     result = []
     rank = {"unique": 0, "overlap": 1, "high": 2, "exact": 3}
@@ -86,14 +103,12 @@ def check_cards_duplicates(subject, grade_term, incoming_cards, target_deck_id=N
         card["normalized_front_text"], card["normalized_front_hash"] = front_fingerprint(
             card.get("front_html", card.get("front", "")))
         incoming_keywords = _keywords(card)
-        # 指纹查询使用 idx_anki_front_hash；相似度仍覆盖全部同学科资源。
-        exact_ids = {row[0] for row in db.execute(
-            "SELECT c.id FROM anki_cards c JOIN anki_decks d ON d.id=c.deck_id "
-            "WHERE c.normalized_front_hash=? AND d.subject=?",
-            (card["normalized_front_hash"], subject))}
-        candidates = [by_id[cid] for cid in exact_ids]
-        candidates.extend(row for row in existing if row["id"] not in exact_ids)
+        exact_refs = {row["_target_ref"] for row in existing
+                      if row["normalized_front_hash"] == card["normalized_front_hash"]}
+        candidates = [row for row in existing if row["_target_ref"] in exact_refs]
+        candidates.extend(row for row in existing if row["_target_ref"] not in exact_refs)
         candidates.extend(dict(row, id=None, incoming_index=i, deck_id=target_deck_id,
+                               _source_kind="incoming", _target_ref="",
                                grade_term=grade_term, deck_title="本次待确认批次")
                           for i, row in enumerate(result))
         matches = []
@@ -104,9 +119,15 @@ def check_cards_duplicates(subject, grade_term, incoming_cards, target_deck_id=N
             match = {key: other.get(key) for key in (
                 "deck_id", "deck_title", "front_html", "back_html", "ai_provider", "ai_model",
                 "keywords_json", "easy_mistake_tip", "updated_at", "incoming_index")}
-            match.update(card_id=other["id"], similarity=similarity, duplicate_status=status)
+            match.update(card_id=other["id"], source_kind=other["_source_kind"],
+                         target_ref=other["_target_ref"] or None,
+                         can_overwrite=(other["_source_kind"] == "anki" or
+                                         (allow_flashcard_overwrite and
+                                          other["_source_kind"] == "flashcard")),
+                         similarity=similarity, duplicate_status=status)
             match["version"] = card_version(other) if other["id"] is not None else ""
-            match["_priority"] = (other.get("deck_id") == target_deck_id and target_deck_id is not None,
+            match["_priority"] = (other.get("_source_kind") == target_deck_kind and
+                                   other.get("deck_id") == target_deck_id and target_deck_id is not None,
                                    other.get("grade_term") == grade_term)
             matches.append(match)
         matches.sort(key=lambda m: (rank[m["duplicate_status"]], *m["_priority"], m["similarity"]), reverse=True)
