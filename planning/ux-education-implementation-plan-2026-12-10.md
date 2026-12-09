@@ -77,7 +77,7 @@
 - 阶段 0：确认基线为 `feat/multi-subject-phase1` / `4dd738e`；记录了已有工作区差异并保持原样；仅使用本地合成数据和 mock 环境。
 - 阶段 1：已修复无作业课程徽标，首页统计改称“近 7 日新增”，薄弱点复习说明不再声称“最优”或确认失分根因；新增按当前登录角色跳转的 `/help` 根路径，并将“帮助”导航与“关于”弹窗分开。
 - 阶段 2–6：加入学生首页优先动作、错题本单一来源筛选、已发布报告复盘入口及考试页内导航；复用现有路由/状态，不加持久化行为追踪或新 AI 自动调用。
-- 回归：`.venv/bin/python -m pytest -q tests/test_student_deadlines.py tests/test_student_activity_logs.py tests/test_login_help.py tests/test_student_weak_points.py tests/test_tag_routes.py tests/test_student_notebook_v2.py tests/test_student_school_exams.py tests/test_student_access.py tests/test_review_regressions.py tests/test_exam_status.py tests/test_exam_scorecard.py tests/test_exam_workspace.py tests/test_exam_package_workbench.py` —— **270 passed, 64 subtests passed**（最终变更的全量套件仍在运行）。
+- 阶段定向回归：`.venv/bin/python -m pytest -q tests/test_student_deadlines.py tests/test_student_activity_logs.py tests/test_login_help.py tests/test_student_weak_points.py tests/test_tag_routes.py tests/test_student_notebook_v2.py tests/test_student_school_exams.py tests/test_student_access.py tests/test_review_regressions.py tests/test_exam_status.py tests/test_exam_scorecard.py tests/test_exam_workspace.py tests/test_exam_package_workbench.py` —— **270 passed, 64 subtests passed**；完整套件结果见下一项。
 - 全量回归：`.venv/bin/python scripts/run_tests.py -q -ra` —— **1470 passed, 162 subtests passed**。
 - 本地合成页面检查：视口 1086×838，学生首页与教师考试页 `document.scrollWidth` 均为 1086，无横向溢出；核验了优先动作卡、已发布报告复盘入口及考试页内导航。阶段 7 补测了 390×844 手机视口的学生首页、错题本、报告页和教师考试页，页面宽度均与视口一致；宽表仅在内部滚动。考试页通过 1 个 Tab 键确认焦点环可见，并确认页内“成绩录入”锚点可到达。
 - 追加发现并修正窄屏考试页操作拥挤：移动断点下试卷上传模式改为纵向选项，极窄屏将标题操作排成单列；请求的 195px emulated viewport 被浏览器钳制为 247px，当前只作为窄屏代理，不冒充真实 200% 浏览器缩放验收。
