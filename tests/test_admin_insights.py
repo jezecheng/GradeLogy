@@ -303,8 +303,13 @@ class AdminInsightsTest(unittest.TestCase):
         from ai_config import MAX_TOKENS_SETTINGS
         self.assertTrue(MAX_TOKENS_SETTINGS)
         self.assertEqual(MAX_TOKENS_SETTINGS["max_tokens_report"]["default"], 8192)
-        self.assertTrue(all(item["default"] == 32768 for key, item in MAX_TOKENS_SETTINGS.items()
-                            if key != "max_tokens_report"))
+        for key, item in MAX_TOKENS_SETTINGS.items():
+            if key == "max_tokens_report":
+                continue
+            # 英语智能出题的蓝图/生成/结构化需要更长输出，其余保持 32768。
+            expected = 65536 if key.startswith("max_tokens_paper_") else 32768
+            with self.subTest(key=key):
+                self.assertEqual(item["default"], expected)
 
     def test_ai_usage_times_distinguish_utc_events_from_legacy_operations(self):
         self.operation(1, 2, "grade", "model-a", "success", "2026-01-02 11:04:05")

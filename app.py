@@ -1044,8 +1044,13 @@ def internal_error(e):
 
 
 def _safe_next(target):
-    """只接受站内绝对路径，挡掉 //evil.com 这类协议相对跳转。"""
-    return target if target and target.startswith("/") and not target.startswith("//") else ""
+    """只接受站内绝对路径，挡掉 //evil.com 与 /\\evil.com 这类外跳。"""
+    target = (target or "").strip()
+    if not target.startswith("/") or target.startswith(("//", "/\\")):
+        return ""
+    if any(ch in target for ch in "\r\n\t"):
+        return ""
+    return target
 
 
 @_routes.route("/login", methods=["GET", "POST"])
@@ -11119,7 +11124,6 @@ def _load_student_cards(db, student_id, deck_ids):
 
 
 def _card_view(item, now):
-    item["front_text"] = flashcard_utils.plain_text(item["front_html"], 90)
     item["tag_list"] = item["tags"].split() if item["tags"] else []
     item["state_label"] = flashcard_utils.state_label(item)
     item["state_class"] = flashcard_utils.state_class(item)
@@ -11498,6 +11502,35 @@ def student_cards_deck_create():
                           subject=_flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS),
                           stage=_flashcard_form("stage", 20))
     flash(f"已创建卡组「{name}」。")
+    return _flashcard_redirect(source="personal")
+
+
+@_routes.route("/student/cards/decks/<int:deck_id>/delete", methods=["POST"])
+@role_required("student")
+def student_cards_deck_delete(deck_id):
+    """删除自己的个人卡组及其中的卡片；系统卡组只能暂停或退出。"""
+    db = get_db()
+    sid = g.user["id"]
+    deck = db.execute(
+        "SELECT d.id, d.name, "
+        "(SELECT COUNT(*) FROM flashcards c WHERE c.deck_id=d.id) AS card_count "
+        "FROM flashcard_decks d WHERE d.id=? AND d.scope='personal' AND d.owner_id=?",
+        (deck_id, sid)).fetchone()
+    if not deck:
+        flash("卡组不存在或不属于你。")
+        return _flashcard_redirect(source="personal")
+    card_ids = [row["id"] for row in db.execute(
+        "SELECT id FROM flashcards WHERE deck_id=?", (deck_id,))]
+    if card_ids:
+        marks = ",".join("?" * len(card_ids))
+        db.execute(f"DELETE FROM student_flashcard_reviews WHERE card_id IN ({marks})", card_ids)
+        db.execute(f"DELETE FROM student_flashcard_states WHERE card_id IN ({marks})", card_ids)
+        db.execute(f"DELETE FROM flashcards WHERE id IN ({marks})", card_ids)
+    db.execute("DELETE FROM flashcard_notes WHERE deck_id=?", (deck_id,))
+    db.execute("DELETE FROM flashcard_decks WHERE id=?", (deck_id,))
+    db.commit()
+    suffix = f"及其中的 {deck['card_count']} 张卡片" if deck["card_count"] else ""
+    flash(f"已删除卡组「{deck['name']}」{suffix}。")
     return _flashcard_redirect(source="personal")
 
 

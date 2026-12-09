@@ -102,6 +102,11 @@
         {% else %}
           <span class="fc-joined">{{ '已打开' if d.id == deck_id else '我的卡组' }}</span>
           <a class="btn-link" href="{{ url_for('student_cards_import', deck=d.id) }}">继续导入</a>
+          <form method="post" action="{{ url_for('student_cards_deck_delete', deck_id=d.id) }}"
+                onsubmit="return confirm('删除这个卡组及其中的卡片？此操作不可撤销。');">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="btn-link danger">删除卡组</button>
+          </form>
         {% endif %}
       </div>
     </article>
@@ -194,7 +199,7 @@
       <tbody>
       {% for c in cards %}
         <tr>
-          <td class="fc-cell-front">{{ c.front_text }}</td>
+          <td class="fc-cell-front"><div class="fc-content">{{ c.front_html|safe }}</div></td>
           <td>{{ c.deck_name }}{% if c.subject %}<span class="muted small"> · {{ c.subject }}</span>{% endif %}</td>
           <td><span class="fc-deck-badge {{ 'is-system' if c.deck_scope == 'system' else 'is-personal' }}">{{ c.source_label }}</span></td>
           <td>{% for t in c.tag_list %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>

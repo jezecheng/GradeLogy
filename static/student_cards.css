@@ -77,6 +77,8 @@
 .fc-table th, .fc-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef1f6; vertical-align: top; }
 .fc-table th { background: #f8fafd; color: #5a6473; font-weight: 600; white-space: nowrap; }
 .fc-cell-front { max-width: 420px; }
+.fc-cell-front .fc-content { margin: 0; max-width: none; font-size: 13px; line-height: 1.6; }
+.fc-cell-front .katex-display { margin: 3px 0; }
 .fc-tag { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border-radius: 10px;
   background: #eef4ff; color: #1456f0; font-size: 12px; }
 .fc-state { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #f1f3f7; color: #5a6473; }

@@ -564,3 +564,61 @@ def test_legacy_flashcards_migrate_once(teaching_app):
     assert state["state"] == "review"
     assert state["reps"] == 3
     assert count == 1
+
+
+def test_cards_list_renders_front_html_for_math(client_for, teaching_app):
+    client = client_for(3)
+    client.post("/student/cards/new", data={
+        "_csrf": "regression-token", "new_deck_name": "渲染测试卡组", "subject": "物理",
+        "front": "已知 $v=\\frac{s}{t}$，求路程 $s$", "back": "$$s=vt$$",
+    }, follow_redirects=True)
+
+    html = client.get("/student/cards?source=personal").get_data(as_text=True)
+    # 列表正面列与复习区共用 .fc-content，交由 base.html 的 KaTeX 自动渲染。
+    assert '<td class="fc-cell-front"><div class="fc-content">' in html
+    assert "已知 $v=\\frac{s}{t}$" in html
+    assert "$$s=vt$$" in html
+
+
+def test_personal_deck_delete_removes_cards_and_blocks_outsiders(client_for, teaching_app):
+    student = client_for(3)
+    student.post("/student/cards/decks", data={
+        "_csrf": "regression-token", "name": "待删除卡组"}, follow_redirects=True)
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck_id = db.execute(
+            "SELECT id FROM flashcard_decks WHERE scope='personal' AND owner_id=3 AND name=?",
+            ("待删除卡组",)).fetchone()["id"]
+    student.post("/student/cards/new", data={
+        "_csrf": "regression-token", "deck_id": deck_id,
+        "front": "关于反身代词，下列说法正确的是？", "back": "与主语人称和数一致。",
+    }, follow_redirects=True)
+    with teaching_app.app_context():
+        db = a.get_db()
+        card_id = db.execute("SELECT id FROM flashcards WHERE deck_id=?",
+                             (deck_id,)).fetchone()["id"]
+        db.execute("INSERT INTO student_flashcard_states(student_id,card_id) VALUES(3,?)",
+                   (card_id,))
+        db.commit()
+
+    # 非本人不能删除
+    client_for(5).post(f"/student/cards/decks/{deck_id}/delete",
+                       data={"_csrf": "regression-token"})
+    with teaching_app.app_context():
+        assert a.get_db().execute("SELECT 1 FROM flashcard_decks WHERE id=?",
+                                  (deck_id,)).fetchone()
+
+    response = student.post(f"/student/cards/decks/{deck_id}/delete",
+                            data={"_csrf": "regression-token"}, follow_redirects=True)
+    assert response.status_code == 200
+    assert "已删除卡组" in response.get_data(as_text=True)
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute("SELECT 1 FROM flashcard_decks WHERE id=?",
+                          (deck_id,)).fetchone() is None
+        assert db.execute("SELECT 1 FROM flashcards WHERE deck_id=?",
+                          (deck_id,)).fetchone() is None
+        assert db.execute("SELECT 1 FROM flashcard_notes WHERE deck_id=?",
+                          (deck_id,)).fetchone() is None
+        assert db.execute("SELECT 1 FROM student_flashcard_states WHERE card_id=?",
+                          (card_id,)).fetchone() is None

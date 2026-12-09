@@ -101,6 +101,34 @@ class LoginHelpTest(unittest.TestCase):
         for disclosure in ("用户不存在", "账号不存在", "未注册", "missing-user", "known-user"):
             self.assertNotIn(disclosure, unknown.get_data(as_text=True))
 
+    def test_login_next_blocks_protocol_relative_and_backslash_targets(self):
+        from urllib.parse import quote
+
+        for target in ("//evil.example", "/\\evil.example", "/\tevil.example",
+                       "https://evil.example"):
+            with self.subTest(target=target):
+                client = self.app.test_client()
+                page = client.get("/login")
+                csrf = re.search(r'name="_csrf" value="([^"]+)"',
+                                 page.get_data(as_text=True)).group(1)
+                response = client.post("/login?next=" + quote(target, safe=""),
+                                       data={"_csrf": csrf, "username": "known-user",
+                                             "password": "correct-password"})
+                self.assertEqual(response.status_code, 302)
+                location = response.headers["Location"]
+                self.assertTrue(location.startswith("/"))
+                self.assertNotIn("evil.example", location.replace("%2F", "/").lower())
+
+        client = self.app.test_client()
+        page = client.get("/login")
+        csrf = re.search(r'name="_csrf" value="([^"]+)"',
+                         page.get_data(as_text=True)).group(1)
+        response = client.post("/login?next=/student/cards",
+                               data={"_csrf": csrf, "username": "known-user",
+                                     "password": "correct-password"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/student/cards")
+
     def test_assistant_has_explicit_font_choices_and_two_resize_anchors(self):
         with self.client.session_transaction() as session:
             session["uid"] = 2

@@ -25,14 +25,16 @@
 
   function deckSelectNode() {
     deckSelect = el('select', 'suggest-deck-select');
+    // 新建卡组置顶：没有个人卡组时默认用它，避免误存进无关的旧卡组。
+    var fresh = el('option', '', '新建卡组「错题卡片」');
+    fresh.value = '0';
+    deckSelect.appendChild(fresh);
     deckOptions.forEach(function (deck) {
       var option = el('option', '', deck.name + '（' + deck.card_count + ' 张）');
       option.value = deck.id;
       deckSelect.appendChild(option);
     });
-    var fresh = el('option', '', '新建卡组「错题卡片」');
-    fresh.value = '0';
-    deckSelect.appendChild(fresh);
+    if (deckOptions.length) deckSelect.value = String(deckOptions[0].id);
     return deckSelect;
   }
 
