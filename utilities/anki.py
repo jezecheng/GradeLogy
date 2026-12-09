@@ -29,7 +29,8 @@ MAX_CARDS = 500
 STAGE_TTL = 2 * 3600
 CARD_TYPES = {"concept_location": "概念定位", "dimension_list": "维度清单",
               "misconception_diff": "易错辨析", "material_mapping": "材料映射",
-              "methodology_template": "方法论模板", "thematic_synthesis": "专题串联"}
+              "methodology_template": "方法论模板", "thematic_synthesis": "专题串联",
+              "cross_coupling": "跨学科耦合"}
 log = logging.getLogger("gradelogy.anki")
 
 

@@ -12,7 +12,8 @@ from utilities import anki
 def legacy_db():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    legacy_schema = re.sub(r",\s*'methodology_template','thematic_synthesis'", "", database.SCHEMA)
+    legacy_schema = re.sub(r",\s*'methodology_template','thematic_synthesis','cross_coupling'",
+                           "", database.SCHEMA)
     db.executescript(legacy_schema)
     db.executescript("""
         INSERT INTO users(id,username,password_hash,display_name,role) VALUES

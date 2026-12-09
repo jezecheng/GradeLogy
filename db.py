@@ -233,7 +233,7 @@ CREATE TABLE IF NOT EXISTS anki_cards(
   deck_id INTEGER NOT NULL REFERENCES anki_decks(id) ON DELETE CASCADE,
   card_type TEXT NOT NULL DEFAULT 'concept_location'
     CHECK(card_type IN ('concept_location','dimension_list','misconception_diff','material_mapping',
-                       'methodology_template','thematic_synthesis')),
+                       'methodology_template','thematic_synthesis','cross_coupling')),
   chapter_path TEXT NOT NULL DEFAULT '',
   front_html TEXT NOT NULL,
   back_html TEXT NOT NULL,
