@@ -62,6 +62,7 @@ from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            start_model_sync, tokenhub_suitable_model_ids, normalize_ai_attribution)
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
 from utilities import ai_marks
+from utilities import anki as anki_utils
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
 from utilities import activity_log
 from utilities import ai_task_queue
@@ -73,6 +74,7 @@ from utilities import flashcards as flashcard_utils
 from utilities import card_decks
 from utilities import article_search
 from utilities import card_suggestions
+from utilities.card_library_migration import MIGRATION_NAME as PUBLIC_ANKI_MIGRATION_NAME
 from utilities import paper_generator as paper_generator_utils
 from utilities import prompts_paper
 from utilities import kg_transfer
@@ -323,6 +325,10 @@ def _inject_app_meta():
     role = user["role"] if user else ""
     current_time = now_beijing()
     display_timezone = _display_timezone_name()
+    public_anki_cutover = bool(
+        user and get_db().execute(
+            "SELECT 1 FROM flashcard_migrations WHERE name=?",
+            (PUBLIC_ANKI_MIGRATION_NAME,)).fetchone())
     return {
         "app_version": cfg.APP_VERSION,
         "app_commit": APP_GIT_COMMIT,
@@ -337,6 +343,7 @@ def _inject_app_meta():
         "display_timezone_options": DISPLAY_TIMEZONE_OPTIONS,
         "help_docs": [{"slug": slug, "title": title}
                       for slug, (title, roles) in HELP_DOCS.items() if role in roles],
+        "public_anki_cutover": public_anki_cutover,
     }
 
 
@@ -11763,7 +11770,8 @@ def admin_flashcards():
     if deck_id:
         now = int(time.time())
         cards = db.execute(
-            "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags, "
+            "SELECT c.id, c.front_html, c.back_html, c.content_hash, c.card_type, "
+            "c.chapter_path, c.keywords_json, c.easy_mistake_tip, c.ai_provider, c.ai_model, n.tags, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id) AS learner_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state='new') AS new_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state IN ('learning','relearning')) AS learning_count, "
@@ -11795,7 +11803,7 @@ def admin_flashcards():
     return render_template("admin_flashcards.html", decks=decks, courses=_course_options(db),
                            stage_choices=flashcard_utils.STAGES, selected_deck_id=deck_id,
                            selected_deck=selected_deck, vendors=ai_marks.AI_VENDORS,
-                           cards=cards, deck_summary=deck_summary,
+                           cards=cards, card_types=anki_utils.CARD_TYPES, deck_summary=deck_summary,
                            sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 

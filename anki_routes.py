@@ -90,6 +90,12 @@ def create_blueprint(role_required):
     def index():
         db = get_db()
         student = g.user["role"] == "student"
+        if db.execute("SELECT 1 FROM flashcard_migrations WHERE name=?",
+                      (MIGRATION_NAME,)).fetchone():
+            # Once cut over, the unified learner / system-card screens are the
+            # canonical homes. Keep this legacy URL as a role-aware redirect.
+            return redirect(url_for("student_cards", source="system")
+                            if student else url_for("admin_flashcards"))
         filters = {k: request.args.get(k, "").strip() for k in ("subject", "grade_term")}
         if any(len(v) > 80 or "\x00" in v for v in filters.values()):
             abort(400, description="筛选条件无效")

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from '_anki.html' import attribution_fields %}
+{% from '_ai_marks.html' import render_ai_badge %}
 {% block title %}系统卡片{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
@@ -113,6 +114,22 @@
   </form>
 </section>
 
+{% if selected_deck.source_anki_deck_id %}
+<section class="card fc-form">
+  <div class="fc-section-head">
+    <h2>公共 Anki 功能（已并入此卡组）</h2>
+    <span class="muted small">导入、查重覆盖与导出写入/读取同一来源卡组，并同步到统一卡片目录</span>
+  </div>
+  <p class="muted small">批量导入会逐卡展示重复项并要求人工确认；支持卡片类型、章节、关键词、易错提示和 AI 署名。更新保留卡片 ID 与学生复习进度。</p>
+  <div class="fc-form-actions">
+    <a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=selected_deck.source_anki_deck_id) }}">批量导入 / 查重 / 覆盖</a>
+    <a class="btn-link" href="{{ url_for('anki.detail', deck_id=selected_deck.source_anki_deck_id) }}">单卡管理与内容查看</a>
+    <a class="btn-link" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='tsv') }}">导出 TSV</a>
+    <a class="btn-link" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='apkg') }}">导出 APKG</a>
+  </div>
+</section>
+{% endif %}
+
 {% if g.user.role == 'admin' %}
 <section class="card fc-form">
   <div class="fc-section-head">
@@ -155,7 +172,8 @@
   <div class="table-scroll">
     <table class="fc-table">
       <thead>
-        <tr><th>正面</th><th>背面摘要</th><th>标签</th><th>学习人数</th>
+        <tr><th>正面</th><th>背面摘要</th><th>卡片类型</th><th>章节路径</th>
+            <th>关键词 / 易错提示</th><th>AI 署名</th><th>标签</th><th>学习人数</th>
             <th>状态（新/学/复习）</th><th>到期</th><th>暂停</th><th>累计失误</th><th>忘记率</th></tr>
       </thead>
       <tbody>
@@ -163,6 +181,15 @@
       <tr>
         <td class="fc-cell-front">{{ c.front_html|safe }}</td>
         <td class="muted small">{{ c.back_html|striptags|truncate(80) }}</td>
+        <td>{{ card_types.get(c.card_type, c.card_type) }}</td>
+        <td class="muted small">{{ c.chapter_path or '—' }}</td>
+        <td class="muted small">
+          {% set keywords = (c.keywords_json|fromjson)|join('、') %}
+          {% if keywords %}<div>关键词：{{ keywords }}</div>{% endif %}
+          {% if c.easy_mistake_tip %}<div>易错提示：{{ c.easy_mistake_tip }}</div>{% endif %}
+          {% if not keywords and not c.easy_mistake_tip %}—{% endif %}
+        </td>
+        <td>{{ render_ai_badge(c.ai_provider, c.ai_model) }}</td>
         <td>{% for t in (c.tags or '').split() %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
         <td>{{ c.learner_count }}</td>
         <td class="muted small">{{ c.new_count }} / {{ c.learning_count }} / {{ c.review_count }}</td>

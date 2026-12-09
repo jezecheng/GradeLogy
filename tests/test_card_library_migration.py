@@ -275,8 +275,10 @@ def test_migrated_public_anki_subscription_enters_my_cards_and_keeps_progress(
         ).fetchone()["id"]
 
     student = client_for(5)
-    page = student.get("/anki").get_data(as_text=True)
-    assert "加入我的卡片" in page
+    legacy = student.get("/anki")
+    assert legacy.status_code == 302 and "/student/cards?source=system" in legacy.headers["Location"]
+    page = student.get(legacy.headers["Location"]).get_data(as_text=True)
+    assert "订阅入口卡组" in page and "加入" in page
     joined = student.post(
         route_url("anki.subscription", deck_id=deck_id),
         data={"_csrf": "regression-token", "action": "subscribe"},

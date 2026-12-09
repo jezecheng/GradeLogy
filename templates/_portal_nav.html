@@ -1,7 +1,11 @@
 {% set endpoint = request.endpoint or '' %}
 {% set role_label = {'admin': '管理员', 'teacher': '老师', 'student': '学生'}[g.user.role] %}
 {% if g.user.role == 'admin' %}
-  {% set primary = [('admin_users', '系统管理'), ('admin_flashcards', '系统卡片'), ('anki.index', '公共 Anki 卡片库'), ('admin_prompts', '提示词')] %}
+  {% if public_anki_cutover %}
+    {% set primary = [('admin_users', '系统管理'), ('admin_flashcards', '系统卡片'), ('admin_prompts', '提示词')] %}
+  {% else %}
+    {% set primary = [('admin_users', '系统管理'), ('admin_flashcards', '系统卡片'), ('anki.index', '公共 Anki 卡片库'), ('admin_prompts', '提示词')] %}
+  {% endif %}
 {% else %}
   {% set primary = [
     ('student_home', '我的学习'),
@@ -16,9 +20,9 @@
   </a>
   <nav aria-label="主导航">
     {% for ep, label in primary %}
-    <a href="{{ url_for(ep) }}" {% if endpoint == ep or (ep == 'anki.index' and endpoint.startswith('anki.')) %}aria-current="page"{% endif %}>{{ label }}</a>
+    <a href="{{ url_for(ep) }}" {% if endpoint == ep or (ep == 'anki.index' and endpoint.startswith('anki.')) or (public_anki_cutover and ep == 'admin_flashcards' and endpoint.startswith('anki.')) %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
-    {% if g.user.role == 'student' %}<a href="{{ url_for('anki.index') }}" {% if endpoint.startswith('anki.') %}aria-current="page"{% endif %}>公共 Anki 卡片库</a>{% endif %}
+    {% if g.user.role == 'student' and not public_anki_cutover %}<a href="{{ url_for('anki.index') }}" {% if endpoint.startswith('anki.') %}aria-current="page"{% endif %}>公共 Anki 卡片库</a>{% endif %}
   </nav>
   <div class="portal-sidebar-footer">
     <button type="button" class="ghost" data-about-open>帮助与使用文档</button>
@@ -44,14 +48,14 @@
   <a href="{{ url_for(ep) }}">{{ label }}</a>
   {% endfor %}
   {% if g.user.role != 'admin' %}<a href="{{ url_for('student_home') }}#student-homework">作业</a>{% endif %}
-  {% if g.user.role == 'student' %}<a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>{% endif %}
+  {% if g.user.role == 'student' and not public_anki_cutover %}<a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>{% endif %}
   <a href="{{ url_for('change_password') }}">账号</a>
   <a href="{{ url_for('logout') }}">退出</a>
 </nav>
 <dialog id="portal-more" class="modal">
   <h2>更多</h2>
   <div class="portal-more-links">
-    {% if g.user.role == 'student' %}<a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>{% endif %}
+    {% if g.user.role == 'student' and not public_anki_cutover %}<a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>{% endif %}
     {% for ep, label in primary %}
     <a href="{{ url_for(ep) }}">{{ label }}</a>
     {% endfor %}

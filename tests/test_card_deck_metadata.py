@@ -190,11 +190,50 @@ def test_system_edit_syncs_public_source_and_survives_later_import(teaching_app,
 
     # Legacy Anki URLs must not bypass the newly edited course visibility.
     outsider = client_for(5)
-    assert canonical["name"] not in outsider.get("/anki").get_data(as_text=True)
+    outsider_legacy = outsider.get("/anki")
+    assert outsider_legacy.status_code == 302
+    assert canonical["name"] not in outsider.get(outsider_legacy.headers["Location"]).get_data(as_text=True)
     assert outsider.get(route_url("anki.study", deck_id=source_id)).status_code == 404
     assert outsider.get(route_url("anki.export", deck_id=source_id, format="tsv")).status_code == 404
     assert outsider.post(route_url("anki.subscription", deck_id=source_id), data={**CSRF, "action": "subscribe"}).status_code == 404
-    assert canonical["name"] in client_for(3).get("/anki").get_data(as_text=True)
+    student_legacy = client_for(3).get("/anki")
+    assert student_legacy.status_code == 302
+    assert canonical["name"] in client_for(3).get(student_legacy.headers["Location"]).get_data(as_text=True)
+
+
+def test_cutover_uses_unified_card_catalog_with_anki_tools_as_compatibility_links(
+        teaching_app, client_for, route_url):
+    _, source_id, canonical_id = _public_source(teaching_app, client_for)
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute(
+            "UPDATE anki_cards SET card_type='dimension_list',chapter_path='专题::核心维度',"
+            "keywords_json='[\"三权分立\"]',easy_mistake_tip='区分制度与原则',"
+            "ai_provider='google',ai_model='Gemini' WHERE deck_id=?",
+            (source_id,))
+        migrate_public_anki_to_flashcards(db, source_deck_ids=[source_id])
+        db.commit()
+    teacher = client_for(2)
+    legacy = teacher.get("/anki")
+    assert legacy.status_code == 302 and legacy.headers["Location"].startswith("/admin/flashcards")
+    page = teacher.get(f"/admin/flashcards?deck={canonical_id}")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "公共 Anki 功能（已并入此卡组）" in html
+    assert f"/anki/import?target_deck_id={source_id}" in html
+    assert route_url("anki.detail", deck_id=source_id) in html
+    assert route_url("anki.export", deck_id=source_id, format="apkg") in html
+    assert "公共 Anki 卡片库" not in html
+    assert "维度清单" in html and "专题::核心维度" in html
+    assert "三权分立" in html and "区分制度与原则" in html
+    assert "Google" in html and "Gemini" in html
+
+    student = client_for(3)
+    student_page = student.get("/student/cards").get_data(as_text=True)
+    assert "公共 Anki 卡片库" not in student_page
+    old_student_index = student.get("/anki")
+    assert old_student_index.status_code == 302
+    assert old_student_index.headers["Location"].startswith("/student/cards")
 
 
 @pytest.mark.parametrize("entry", ["system", "public"])
