@@ -15,9 +15,21 @@
 @media (max-width: 767px) {
   .exam-section-nav { top: calc(64px + var(--safe-top, 0px)); flex-wrap: nowrap; overflow-x: auto; }
   .exam-section-nav a { flex: none; min-height: 40px; }
+  .exam-workspace .exam-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch; gap: 8px; }
+  .exam-workspace .exam-header h1 { grid-column: 1 / -1; min-width: 0; font-size: 21px;
+    line-height: 1.35; overflow-wrap: anywhere; }
+  .exam-workspace .exam-header > button, .exam-workspace .exam-header > a.btn {
+    display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+    width: 100%; min-width: 0; min-height: 44px; text-align: center; white-space: normal; }
   #exam-materials, #exam-questions, #scorecard-section, #exam-class-analysis, #exam-score-entry {
     scroll-margin-top: 120px;
   }
+  .exam-upload-details .upload-mode-tabs { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .exam-upload-details .upload-mode-tab { min-width: 0; }
+}
+@media (max-width: 380px) {
+  .exam-workspace .exam-header { grid-template-columns: minmax(0, 1fr); }
 }
 @media (orientation: landscape) and (max-height: 540px) {
   .exam-section-nav { top: 48px; }
