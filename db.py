@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import generate_password_hash
 
 import config as cfg
 
@@ -1211,7 +1211,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
 
     upload_migrator: 附件目录迁移由调用方注入，避免 db 层依赖上传目录布局。
     default_prompts: 系统内置提示词 (kind, name, content)，同样由调用方提供。
-    default_passwords: 旧版初始密码清单，用于标记「登录后必须改密」。
+    default_passwords: 兼容旧调用保留；系统初始密码不再自动标记为必须修改。
     """
     # 旧版（无账号体系）数据库与本版不兼容，备份后重建；旧库当时仅有测试数据
     path = database_path()
@@ -1434,13 +1434,10 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         else:
             con.execute("INSERT INTO prompts(teacher_id,kind,name,content,is_default) "
                         "VALUES(0,?,?,?,1)", (kind, name, content))
-    # 轻量迁移：仍在使用初始密码的账号，登录后强制先改密码
+    # 轻量迁移：保留临时密码强制修改标记；系统初始密码本身不触发该标记。
     ucols = {r[1] for r in con.execute("PRAGMA table_info(users)")}
     if "must_change_password" not in ucols:
         con.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0")
-        for r in con.execute("SELECT id, password_hash FROM users").fetchall():
-            if any(check_password_hash(r[1], p) for p in default_passwords):
-                con.execute("UPDATE users SET must_change_password=1 WHERE id=?", (r[0],))
     # 轻量迁移：学籍号（与登录用户名分离）与末次登录时间
     if "student_no" not in ucols:
         con.execute("ALTER TABLE users ADD COLUMN student_no TEXT DEFAULT ''")
@@ -1537,7 +1534,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 "ON ai_task_eta(operation_type, subject, model)")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         con.execute("INSERT INTO users(username,password_hash,display_name,role,must_change_password) "
-                    "VALUES(?,?,?,?,1)",
+                    "VALUES(?,?,?,?,0)",
                     ("admin", generate_password_hash("admin123"), "系统管理员", "admin"))
     # 附件目录结构：把旧版平铺文件迁入 course_<id>/lecture_<id>[/student_<id>]/
     if upload_migrator is not None:

@@ -11,7 +11,7 @@ except ImportError:
     from tests import _env_bootstrap  # noqa: F401
 
 import app as a
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 class LoginHelpTest(unittest.TestCase):
@@ -85,6 +85,46 @@ class LoginHelpTest(unittest.TestCase):
         self.assertEqual(by_name["_csrf"].get("type"), "hidden")
         self.assertTrue(by_name["_csrf"].get("value"))
 
+    def test_bootstrap_admin_and_created_default_accounts_can_keep_initial_password(self):
+        client = self.app.test_client()
+        page = client.get("/login")
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+        login = client.post("/login", data={
+            "_csrf": csrf, "username": "admin", "password": "admin123",
+        })
+        self.assertEqual(login.status_code, 302)
+        self.assertEqual(login.headers["Location"], "/")
+
+        with self.app.app_context():
+            admin = a.get_db().execute(
+                "SELECT id,must_change_password FROM users WHERE username='admin'"
+            ).fetchone()
+        self.assertEqual(admin["must_change_password"], 0)
+
+        page = client.get("/admin/users")
+        self.assertEqual(page.status_code, 200)
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+        created = client.post("/admin/users/create", data={
+            "_csrf": csrf, "username": "default-student", "display_name": "合成学生",
+            "role": "student", "password": "123456",
+        })
+        self.assertEqual(created.status_code, 302)
+        with self.app.app_context():
+            student = a.get_db().execute(
+                "SELECT id,must_change_password FROM users WHERE username='default-student'"
+            ).fetchone()
+        self.assertEqual(student["must_change_password"], 0)
+
+        reset = client.post(f"/admin/users/{student['id']}/reset", data={
+            "_csrf": csrf, "password": "123456",
+        })
+        self.assertEqual(reset.status_code, 302)
+        with self.app.app_context():
+            changed = a.get_db().execute(
+                "SELECT must_change_password FROM users WHERE id=?", (student["id"],)
+            ).fetchone()[0]
+        self.assertEqual(changed, 0)
+
     def test_failed_login_does_not_disclose_account_existence(self):
         page = self.client.get("/login")
         csrf = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True)).group(1)
@@ -101,14 +141,14 @@ class LoginHelpTest(unittest.TestCase):
         for disclosure in ("用户不存在", "账号不存在", "未注册", "missing-user", "known-user"):
             self.assertNotIn(disclosure, unknown.get_data(as_text=True))
 
-    def test_known_initial_passwords_force_password_change_even_for_legacy_accounts(self):
+    def test_system_initial_passwords_remain_usable_for_legacy_accounts(self):
         initial_passwords = ("admin123", "123456")
         with self.app.app_context():
             db = a.get_db()
             for index, password in enumerate(initial_passwords):
                 db.execute(
                     "INSERT INTO users(username,password_hash,display_name,role,active,must_change_password) "
-                    "VALUES(?,?,?,?,1,0)",
+                    "VALUES(?,?,?,?,1,1)",
                     (f"legacy-default-{index}", generate_password_hash(password), "测试账号", "teacher"),
                 )
             db.commit()
@@ -124,44 +164,73 @@ class LoginHelpTest(unittest.TestCase):
                     "password": password,
                 })
                 self.assertEqual(response.status_code, 302)
-                self.assertEqual(response.headers["Location"], "/password")
+                self.assertEqual(response.headers["Location"], "/")
                 with self.app.app_context():
                     required = a.get_db().execute(
                         "SELECT must_change_password FROM users WHERE username=?",
                         (f"legacy-default-{index}",),
                     ).fetchone()[0]
-                self.assertEqual(required, 1)
+                self.assertEqual(required, 0)
 
+    def test_random_temporary_password_still_requires_change(self):
+        with self.app.app_context():
+            a.get_db().execute(
+                "INSERT INTO users(username,password_hash,display_name,role,active,must_change_password) "
+                "VALUES(?,?,?, 'student',1,1)",
+                ("temporary-user", generate_password_hash("random-temp-987"), "临时账号"),
+            )
+            a.get_db().commit()
+        client = self.app.test_client()
+        page = client.get("/login")
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+        response = client.post("/login", data={
+            "_csrf": csrf, "username": "temporary-user", "password": "random-temp-987",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/password")
+        password_page = client.get("/password")
+        self.assertIn("一次性临时密码", password_page.get_data(as_text=True))
+
+    def test_password_change_accepts_system_initial_password(self):
+        client = self.app.test_client()
+        login_page = client.get("/login")
+        csrf = re.search(r'name="_csrf" value="([^"]+)"',
+                         login_page.get_data(as_text=True)).group(1)
+        login = client.post("/login", data={
+            "_csrf": csrf, "username": "known-user", "password": "correct-password",
+        })
+        self.assertEqual(login.status_code, 302)
+
+        for index, password in enumerate(("admin123", "123456")):
+            with self.subTest(password_index=index):
                 password_page = client.get("/password")
                 password_csrf = re.search(
                     r'name="_csrf" value="([^"]+)"', password_page.get_data(as_text=True)
                 ).group(1)
-                other_default = initial_passwords[1 - index]
-                reused_default = client.post("/password", data={
+                response = client.post("/password", data={
                     "_csrf": password_csrf,
-                    "old": password,
-                    "new": other_default,
-                }, follow_redirects=True)
-                self.assertIn("不能继续使用系统初始密码", reused_default.get_data(as_text=True))
-                with self.app.app_context():
-                    required = a.get_db().execute(
-                        "SELECT must_change_password FROM users WHERE username=?",
-                        (f"legacy-default-{index}",),
-                    ).fetchone()[0]
-                self.assertEqual(required, 1)
-
-                same_password = client.post("/password", data={
-                    "_csrf": password_csrf,
-                    "old": password,
+                    "old": "correct-password",
                     "new": password,
                 }, follow_redirects=True)
-                self.assertIn("不能继续使用系统初始密码", same_password.get_data(as_text=True))
+                self.assertIn("密码已更新", response.get_data(as_text=True))
                 with self.app.app_context():
-                    required = a.get_db().execute(
-                        "SELECT must_change_password FROM users WHERE username=?",
-                        (f"legacy-default-{index}",),
-                    ).fetchone()[0]
-                self.assertEqual(required, 1)
+                    row = a.get_db().execute(
+                        "SELECT password_hash,must_change_password FROM users WHERE username=?",
+                        ("known-user",),
+                    ).fetchone()
+                self.assertTrue(check_password_hash(row["password_hash"], password))
+                self.assertEqual(row["must_change_password"], 0)
+                # Restore a distinct current password before testing the other default.
+                if index == 0:
+                    password_page = client.get("/password")
+                    password_csrf = re.search(
+                        r'name="_csrf" value="([^"]+)"', password_page.get_data(as_text=True)
+                    ).group(1)
+                    client.post("/password", data={
+                        "_csrf": password_csrf,
+                        "old": password,
+                        "new": "correct-password",
+                    })
 
     def test_password_change_rejects_reusing_a_custom_current_password(self):
         client = self.app.test_client()

@@ -607,7 +607,7 @@ def init_db(recover_interrupted=False):
         upload_migrator=_migrate_upload_layout,
         default_prompts=tuple((entry["kind"], entry["name"], entry["content"])
                               for entry in SYSTEM_PROMPT_CATALOG),
-        default_passwords=DEFAULT_PASSWORDS, recover_interrupted=recover_interrupted)
+        recover_interrupted=recover_interrupted)
 
 
 
@@ -952,12 +952,12 @@ def csrf_protect():
 
 @_routes.before_request
 def require_password_change():
-    """仍在使用初始密码的账号，先改密码才能访问其他页面。"""
+    """只拦截被明确标记为必须更换的一次性临时密码。"""
     if not g.user or not g.user["must_change_password"]:
         return None
     if request.endpoint in {"change_password", "logout", "static", "login", "healthz"}:
         return None
-    flash("当前账号仍在使用初始密码，请先设置新密码。")
+    flash("当前账号使用一次性临时密码，请先设置新密码后再继续。")
     return redirect(url_for("change_password"))
 
 
@@ -1069,11 +1069,13 @@ def login():
         if user and not user["active"]:
             flash("该账号已停用，请联系管理员")
         elif user and check_password_hash(user["password_hash"], password):
-            must_change_password = bool(user["must_change_password"] or password in DEFAULT_PASSWORDS)
+            # 系统初始密码仍可使用；若旧账号曾被标记为强制改密，使用系统初始密码成功登录后解除旧标记。
+            using_system_default = password in DEFAULT_PASSWORDS
+            must_change_password = bool(user["must_change_password"] and not using_system_default)
             session.clear()
             db = get_db()
-            if must_change_password and not user["must_change_password"]:
-                db.execute("UPDATE users SET must_change_password=1 WHERE id=?", (user["id"],))
+            if using_system_default and user["must_change_password"]:
+                db.execute("UPDATE users SET must_change_password=0 WHERE id=?", (user["id"],))
             sid, last_activity = create_auth_session(
                 db, user["id"],
                 idle_timeout=int(current_app.config["SESSION_IDLE_TIMEOUT_SECONDS"]))
@@ -1153,8 +1155,6 @@ def change_password():
             flash("原密码不正确")
         elif len(new) < 6:
             flash("新密码至少 6 位")
-        elif new in DEFAULT_PASSWORDS:
-            flash("不能继续使用系统初始密码")
         elif check_password_hash(g.user["password_hash"], new):
             flash("新密码不能与当前密码相同")
         else:
@@ -1351,9 +1351,9 @@ def admin_user_create():
         try:
             db = get_db()
             db.execute("INSERT INTO users(username,password_hash,display_name,role,"
-                       "student_no,must_change_password) VALUES(?,?,?,?,?,?)",
+                       "student_no,must_change_password) VALUES(?,?,?,?,?,0)",
                        (username, generate_password_hash(password), name, role,
-                        student_no, 1 if password in DEFAULT_PASSWORDS else 0))
+                         student_no))
             db.commit()
             log.info("创建账号 operator=%s#%s user=%s role=%s",
                      g.user["username"], g.user["id"], username, role)
@@ -1424,7 +1424,7 @@ def admin_users_import():
             username = _unique_username(db, base, used)
         student_no = r.get("student_no") or ""
         db.execute("INSERT INTO users(username,password_hash,display_name,role,"
-                   "student_no,must_change_password) VALUES(?,?,?,?,?,1)",
+                   "student_no,must_change_password) VALUES(?,?,?,?,?,0)",
                    (username, generate_password_hash(password), name, role, student_no))
         used.add(username.lower())
         created.append({"name": name, "username": username, "student_no": student_no})
@@ -1441,8 +1441,8 @@ def admin_users_import():
 def admin_user_reset(uid):
     password = request.form.get("password", "").strip() or "123456"
     db = get_db()
-    db.execute("UPDATE users SET password_hash=?, must_change_password=? WHERE id=?",
-               (generate_password_hash(password), 1 if password in DEFAULT_PASSWORDS else 0, uid))
+    db.execute("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?",
+               (generate_password_hash(password), uid))
     db.commit()
     log.info("重置密码 operator=%s#%s uid=%s", g.user["username"], g.user["id"], uid)
     flash(f"密码已重置为 {password}")
