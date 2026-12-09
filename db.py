@@ -584,10 +584,17 @@ CREATE TABLE IF NOT EXISTS flashcard_decks(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   scope TEXT NOT NULL DEFAULT 'personal' CHECK(scope IN ('system','personal')),
   owner_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   subject TEXT NOT NULL DEFAULT '',
   stage TEXT NOT NULL DEFAULT '',
+  grade_term TEXT NOT NULL DEFAULT '',
+  chapter_path TEXT NOT NULL DEFAULT '',
+  kg_graph_id INTEGER REFERENCES knowledge_graphs(id) ON DELETE SET NULL,
+  ai_provider TEXT NOT NULL DEFAULT 'manual',
+  ai_model TEXT NOT NULL DEFAULT '',
+  source_anki_deck_id INTEGER DEFAULT NULL,
   course_id INTEGER DEFAULT NULL REFERENCES courses(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'published'
     CHECK(status IN ('draft','published','archived')),
@@ -622,6 +629,16 @@ CREATE TABLE IF NOT EXISTS flashcards(
   back_html TEXT NOT NULL,
   content_hash TEXT NOT NULL DEFAULT '',
   uid TEXT NOT NULL UNIQUE,
+  card_type TEXT NOT NULL DEFAULT 'basic',
+  chapter_path TEXT NOT NULL DEFAULT '',
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  easy_mistake_tip TEXT NOT NULL DEFAULT '',
+  kg_node_id INTEGER REFERENCES kg_nodes(id) ON DELETE SET NULL,
+  ai_provider TEXT NOT NULL DEFAULT 'manual',
+  ai_model TEXT NOT NULL DEFAULT '',
+  normalized_front_hash TEXT NOT NULL DEFAULT '',
+  normalized_front_text TEXT NOT NULL DEFAULT '',
+  source_anki_card_id INTEGER DEFAULT NULL,
   position INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_fc_deck ON flashcards(deck_id, position);
@@ -1206,6 +1223,45 @@ def _migrate_flashcards_to_decks(con):
     con.execute("INSERT INTO flashcard_migrations(name) VALUES('legacy_v1')")
 
 
+def _migrate_card_library_columns(con):
+    """Add the shared catalog metadata/source keys without changing existing cards."""
+    additions = {
+        "flashcard_decks": (
+            ("created_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+            ("grade_term", "TEXT NOT NULL DEFAULT ''"),
+            ("chapter_path", "TEXT NOT NULL DEFAULT ''"),
+            ("kg_graph_id", "INTEGER REFERENCES knowledge_graphs(id) ON DELETE SET NULL"),
+            ("ai_provider", "TEXT NOT NULL DEFAULT 'manual'"),
+            ("ai_model", "TEXT NOT NULL DEFAULT ''"),
+            ("source_anki_deck_id", "INTEGER DEFAULT NULL"),
+        ),
+        "flashcards": (
+            ("card_type", "TEXT NOT NULL DEFAULT 'basic'"),
+            ("chapter_path", "TEXT NOT NULL DEFAULT ''"),
+            ("keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("easy_mistake_tip", "TEXT NOT NULL DEFAULT ''"),
+            ("kg_node_id", "INTEGER REFERENCES kg_nodes(id) ON DELETE SET NULL"),
+            ("ai_provider", "TEXT NOT NULL DEFAULT 'manual'"),
+            ("ai_model", "TEXT NOT NULL DEFAULT ''"),
+            ("normalized_front_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("normalized_front_text", "TEXT NOT NULL DEFAULT ''"),
+            ("source_anki_card_id", "INTEGER DEFAULT NULL"),
+        ),
+    }
+    for table, columns in additions.items():
+        existing = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+        for name, ddl in columns:
+            if name not in existing:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                existing.add(name)
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcard_decks_anki_source "
+        "ON flashcard_decks(source_anki_deck_id) WHERE source_anki_deck_id IS NOT NULL")
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcards_anki_source "
+        "ON flashcards(source_anki_card_id) WHERE source_anki_card_id IS NOT NULL")
+
+
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
     """建表 + 轻量迁移。
 
@@ -1233,6 +1289,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
+    _migrate_card_library_columns(con)
     migrate_student_reviews_schema(con)
     _migrate_student_exam_review_status(con)
     _migrate_flashcard_schema(con)
