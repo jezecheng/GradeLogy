@@ -177,6 +177,36 @@
 .fc-filter select { min-width: 130px; padding: 6px 8px; border: 1px solid #d7e1f5; border-radius: 6px;
   background: #fff; font-size: 14px; color: #1b2438; }
 .fc-filter-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+
+/* ---------- 聚焦条：一次只学一个卡组，跨卡组需显式开启 ---------- */
+.fc-focus { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  margin: 0 0 18px; padding: 16px 18px; border: 1px solid #dbe6fb; border-radius: 12px;
+  background: linear-gradient(180deg, #f7faff, #fff); box-shadow: 0 6px 18px rgba(18, 42, 96, .05); }
+.fc-focus.is-mixed { border-color: #f0d8b4; background: linear-gradient(180deg, #fffaf2, #fff); }
+.fc-focus-main { flex: 1 1 260px; min-width: 0; }
+.fc-focus-eyebrow { display: inline-block; margin-bottom: 4px; font-size: 12px;
+  letter-spacing: .08em; color: #6b778c; }
+.fc-focus.is-mixed .fc-focus-eyebrow { color: #a86400; }
+.fc-focus h2 { margin: 0 0 6px; font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+.fc-focus-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  margin: 0; color: #5a6473; font-size: 13px; }
+.fc-focus-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-left: auto; }
+.fc-focus-actions .btn-link { display: inline-flex; align-items: center; min-height: 40px;
+  padding: 0 4px; font-size: 14px; }
+.fc-focus-note { flex: 1 1 100%; margin: 0; padding-top: 8px; border-top: 1px dashed #eadfc8;
+  color: #8a6a2f; font-size: 12px; }
+
+/* 折叠区：复习时收起卡组管理与卡片明细 */
+.fc-decks > summary, .fc-all-cards > summary { cursor: pointer; list-style: none;
+  margin-bottom: 0; min-height: 44px; align-items: center; }
+.fc-decks > summary::-webkit-details-marker,
+.fc-all-cards > summary::-webkit-details-marker { display: none; }
+.fc-decks > summary::after, .fc-all-cards > summary::after { content: '▾';
+  margin-left: auto; color: #8aa0c8; font-size: 12px; }
+.fc-decks[open] > summary, .fc-all-cards[open] > summary { margin-bottom: 10px; }
+.fc-decks[open] > summary::after, .fc-all-cards[open] > summary::after { content: '▴'; }
+.fc-all-cards { margin-bottom: 18px; }
+
 .fc-section-head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; justify-content: space-between;
   margin-bottom: 10px; }
 .fc-section-head h2 { margin: 0; }
@@ -222,4 +252,7 @@
   .fc-filter-actions { margin-left: 0; }
   .fc-entry { width: 100%; }
   .fc-import-link { margin-left: 0; }
+  .fc-focus { padding: 14px; }
+  .fc-focus-actions { margin-left: 0; width: 100%; gap: 4px 18px; }
+  .fc-focus-actions .btn-link { min-height: 44px; }
 }

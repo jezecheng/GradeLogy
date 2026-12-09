@@ -15,6 +15,33 @@
     }
   }
 
+  // 聚焦卡组：展开卡组区按钮 + 记住上次学习的卡组
+  var deckSection = document.getElementById('fc-decks');
+  var focusBar = document.querySelector('.fc-focus');
+  var uiUser = (document.body && document.body.dataset && document.body.dataset.uiUser) || '';
+  var storageKey = 'gradelogy.student.cards.lastDeck.' + uiUser;
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-open-decks]'), function (link) {
+    link.addEventListener('click', function () {
+      if (deckSection) deckSection.open = true;
+    });
+  });
+
+  var lastDeck = '';
+  try { lastDeck = localStorage.getItem(storageKey) || ''; } catch (e) {}
+
+  if (focusBar && focusBar.dataset.focusDeck) {
+    try { localStorage.setItem(storageKey, focusBar.dataset.focusDeck); } catch (e) {}
+  }
+
+  // 无任何筛选参数进入时，若上次卡组仍可学且不同于本次推荐，直接回到该卡组。
+  if (window.location.search.length <= 1 && lastDeck
+      && (!focusBar || lastDeck !== focusBar.dataset.focusDeck)) {
+    var lastTarget = document.querySelector(
+      '.fc-deck[data-deck-id="' + lastDeck + '"][data-deck-active="1"]');
+    if (lastTarget) window.location.replace('?deck=' + encodeURIComponent(lastDeck));
+  }
+
   var cards = Array.prototype.slice.call(document.querySelectorAll('.fc-stage .fc-card'));
   if (!cards.length) return;
 

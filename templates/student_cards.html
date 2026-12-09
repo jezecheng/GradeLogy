@@ -4,14 +4,14 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
 <h1>我的卡片</h1>
-<p class="muted">系统卡片由老师/管理员统一发布，按学段、学科、课程筛选后加入；自导入卡片归你自己所有，可自由编辑。复习时先回忆正面，翻面核对后再评分。</p>
+<p class="muted">默认聚焦一个卡组，学完再切换；需要跨卡组复习时可显式开启混合模式。复习时先回忆正面，翻面核对后再评分。</p>
 
 <div class="fc-summary">
-  <span class="fc-stat"><b>{{ stats.total }}</b> 张卡片</span>
+  <span class="fc-stat"><b>{{ stats.total }}</b> {{ '本卡组卡片' if focus_deck else ('混合卡片' if mode == 'mixed' else '张卡片') }}</span>
   <span class="fc-stat"><b>{{ stats.mastered }}</b> 已熟练</span>
   <span class="fc-stat"><b>{{ stats.due }}</b> 今日待复习</span>
   <span class="fc-stat"><b>{{ stats.reviewed_today }}</b> 今日已复习</span>
-  <span class="fc-stat"><b>{{ stats.new }}</b> 新卡（每日上限 {{ stats.new_limit }}）</span>
+  <span class="fc-stat"><b>{{ stats.new }}</b> 新卡（今日还可学 {{ stats.new_limit }}）</span>
   <span class="fc-stat"><b>{{ stats.accuracy if stats.accuracy is not none else '—' }}{% if stats.accuracy is not none %}%{% endif %}</b> 今日正确率</span>
   <a class="fc-import-link" href="{{ url_for('student_cards_new') }}">手动新建</a>
   <a class="fc-import-link is-secondary" href="{{ url_for('student_cards_import') }}">批量导入 TSV</a>
@@ -19,7 +19,7 @@
 
 <nav class="fc-entry" aria-label="卡片来源">
   <a class="fc-entry-tab{% if not source %} is-active{% endif %}"
-     href="{{ url_for('student_cards', stage=stage or None, subject=subject or None, course=course_id or None, deck=deck_id or None) }}">全部</a>
+     href="{{ url_for('student_cards', stage=stage or None, subject=subject or None, course=course_id or None) }}">全部来源</a>
   <a class="fc-entry-tab{% if source == 'system' %} is-active{% endif %}"
      href="{{ url_for('student_cards', source='system', stage=stage or None, subject=subject or None, course=course_id or None) }}">系统卡片</a>
   <a class="fc-entry-tab{% if source == 'personal' %} is-active{% endif %}"
@@ -28,6 +28,7 @@
 
 <form class="card fc-filter" method="get" action="{{ url_for('student_cards') }}">
   <input type="hidden" name="source" value="{{ source }}">
+  <input type="hidden" name="mode" value="{{ mode }}">
   <label>学段
     <select name="stage">
       <option value="">全部学段</option>
@@ -46,27 +47,125 @@
       {% for cid, cname in courses %}<option value="{{ cid }}"{% if cid == course_id %} selected{% endif %}>{{ cname }}</option>{% endfor %}
     </select>
   </label>
-  <label>卡组
-    <select name="deck">
-      <option value="">全部卡组</option>
-      {% for d in all_decks %}<option value="{{ d.id }}"{% if d.id == deck_id %} selected{% endif %}>{{ d.name }}</option>{% endfor %}
-    </select>
-  </label>
   <div class="fc-filter-actions">
     <button type="submit">筛选</button>
     <a class="btn-link" href="{{ url_for('student_cards', source=source or None) }}">清除</a>
   </div>
 </form>
 
-<section class="card fc-decks">
-  <div class="fc-section-head">
-    <h2>卡组（{{ decks|length }}）</h2>
-    <span class="muted small">系统卡组按发布范围自动/手动加入；个人卡组只属于你</span>
+{% if focus_deck or mode == 'mixed' %}
+<section class="fc-focus{% if mode == 'mixed' %} is-mixed{% endif %}"
+         data-focus-deck="{{ focus_deck_id or '' }}">
+  <div class="fc-focus-main">
+    <span class="fc-focus-eyebrow">{{ '混合复习' if mode == 'mixed' else '正在学习' }}</span>
+    {% if mode == 'mixed' %}
+    <h2>跨卡组混合</h2>
+    <p class="fc-focus-meta">
+      <span>{{ stats.decks }} 个卡组</span>
+      {% if subject %}<span>{{ subject }}</span>{% endif %}
+      {% if stage %}<span>{{ stage }}</span>{% endif %}
+      <span>待复习 {{ stats.due }} · 新卡 {{ stats.new }}</span>
+    </p>
+    {% else %}
+    <h2>{{ focus_deck.name }}</h2>
+    <p class="fc-focus-meta">
+      <span class="fc-deck-badge {{ 'is-system' if focus_deck.scope == 'system' else 'is-personal' }}">{{ '系统' if focus_deck.scope == 'system' else '自导入' }}</span>
+      {% if focus_deck.stage %}<span>{{ focus_deck.stage }}</span>{% endif %}
+      {% if focus_deck.subject %}<span>{{ focus_deck.subject }}</span>{% endif %}
+      {% if focus_deck.course_name %}<span>{{ focus_deck.course_name }}</span>{% endif %}
+      <span>待复习 {{ stats.due }} · 新卡 {{ stats.new }}</span>
+    </p>
+    {% endif %}
   </div>
-  {% if decks %}
+  <div class="fc-focus-actions">
+    {% if mode == 'mixed' %}
+    <a class="btn-link" href="{{ url_for('student_cards', source=source or None, stage=stage or None, subject=subject or None, course=course_id or None) }}">回到单卡组</a>
+    {% else %}
+    <a class="btn-link" href="#fc-decks" data-open-decks>换卡组</a>
+    <a class="btn-link" href="{{ url_for('student_cards', mode='mixed', source=source or None, stage=stage or None, subject=subject or None, course=course_id or None) }}">混合复习{{ '「' ~ subject ~ '」' if subject else '全部卡组' }}</a>
+    {% endif %}
+  </div>
+  {% if mode == 'mixed' %}
+  <p class="fc-focus-note">混合模式会把不同卡组的卡片排在一起，建议在复习阶段使用；初次学习请先回到单卡组。</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if queue %}
+<section class="fc-stage" aria-label="卡片复习">
+  <div class="fc-stage-head">
+    <span class="fc-progress">今日队列：第 <b id="fc-progress">1</b> / {{ queue|length }} 张</span>
+    <span class="muted small">点击卡片、按空格或回车翻转；← → 切换；按 1–4 选择评分</span>
+  </div>
+  {% for c in queue %}
+  <div class="fc-card{% if not loop.first %} is-hidden{% endif %}" data-id="{{ c.id }}"
+       data-review-url="{{ url_for('student_cards_review', card_id=c.id) }}"
+       data-preview-again="{{ c.previews.again }}" data-preview-hard="{{ c.previews.hard }}"
+       data-preview-good="{{ c.previews.good }}" data-preview-easy="{{ c.previews.easy }}">
+    <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
+      <div class="fc-face fc-front">
+        <span class="fc-label">{{ c.deck_name }}<span class="fc-state {{ c.state_class }}">{{ c.state_label }}</span></span>
+        <div class="fc-body"><div class="fc-content">{{ c.front_html|safe }}</div></div>
+      </div>
+      <div class="fc-face fc-back">
+        <span class="fc-label">背面 · 核对后按记忆程度评分</span>
+        <div class="fc-body"><div class="fc-content">{{ c.back_html|safe }}</div></div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  <div class="fc-study-actions">
+    <form method="post" class="fc-review-form" id="fc-review-form"
+          action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="source" value="{{ source }}">
+      <input type="hidden" name="stage" value="{{ stage }}">
+      <input type="hidden" name="subject" value="{{ subject }}">
+      <input type="hidden" name="course" value="{{ course_id or '' }}">
+      <input type="hidden" name="deck" value="{{ focus_deck_id or '' }}">
+      <input type="hidden" name="mode" value="{{ mode }}">
+      <button type="submit" class="fc-rate-again" name="rating" value="again"><span class="fc-rate-label">忘记<kbd class="fc-key">1</kbd></span><small data-next-for="again"></small></button>
+      <button type="submit" class="fc-rate-hard" name="rating" value="hard"><span class="fc-rate-label">困难<kbd class="fc-key">2</kbd></span><small data-next-for="hard"></small></button>
+      <button type="submit" class="fc-rate-good" name="rating" value="good"><span class="fc-rate-label">良好<kbd class="fc-key">3</kbd></span><small data-next-for="good"></small></button>
+      <button type="submit" class="fc-rate-easy" name="rating" value="easy"><span class="fc-rate-label">简单<kbd class="fc-key">4</kbd></span><small data-next-for="easy"></small></button>
+    </form>
+    <div class="fc-controls">
+      <button type="button" class="ghost" id="fc-prev">上一张</button>
+      <button type="button" id="fc-flip">翻转</button>
+      <button type="button" class="ghost" id="fc-next">下一张</button>
+    </div>
+  </div>
+</section>
+{% else %}
+<section class="card fc-done">
+  {% if focus_deck %}
+  <h2>本组今日复习完成</h2>
+  <p class="muted">「{{ focus_deck.name }}」当前没有到期卡片。可以换一个卡组，或在复习阶段使用混合复习。</p>
+  {% elif mode == 'mixed' %}
+  <h2>混合队列已完成</h2>
+  <p class="muted">当前筛选下到期的卡片都已复习。可以回到单卡组继续学习，或换一个卡组。</p>
+  {% else %}
+  <h2>今日复习已完成</h2>
+  <p class="muted">当前筛选下到期的卡片都已复习。可以换一个卡组、加入新的系统卡组，或者手动新建卡片。</p>
+  {% endif %}
+  <p class="fc-format-actions">
+    <a class="btn-link" href="#fc-decks" data-open-decks>换卡组 →</a>
+    <a class="btn-link" href="{{ url_for('student_cards_new') }}">手动新建卡片 →</a>
+    <a class="btn-link" href="{{ url_for('student_cards_import') }}">批量导入卡片 →</a>
+  </p>
+</section>
+{% endif %}
+
+{% if decks %}
+<details class="card fc-decks" id="fc-decks"{% if not queue %} open{% endif %}>
+  <summary class="fc-section-head">
+    <h2>卡组（{{ decks|length }}）</h2>
+    <span class="muted small">切换卡组；系统卡组按发布范围自动/手动加入，个人卡组只属于你</span>
+  </summary>
   <div class="fc-deck-grid">
     {% for d in decks %}
-    <article class="fc-deck{% if d.id == deck_id %} is-current{% endif %}">
+    <article class="fc-deck{% if d.id == focus_deck_id %} is-current{% endif %}"
+             data-deck-id="{{ d.id }}" data-deck-active="{{ 1 if d.scope == 'personal' or d.joined else 0 }}">
       <div class="fc-deck-head">
         <span class="fc-deck-badge {{ 'is-system' if d.scope == 'system' else 'is-personal' }}">{{ '系统' if d.scope == 'system' else '自导入' }}</span>
         {% if d.scope == 'system' %}
@@ -101,7 +200,7 @@
           </form>
           {% endif %}
         {% else %}
-          <span class="fc-joined">{{ '已打开' if d.id == deck_id else '我的卡组' }}</span>
+          <span class="fc-joined">{{ '已打开' if d.id == focus_deck_id else '我的卡组' }}</span>
           <a class="btn-link" href="{{ url_for('student_cards_import', deck=d.id) }}">继续导入</a>
           <form method="post" action="{{ url_for('student_cards_deck_delete', deck_id=d.id) }}"
                 onsubmit="return confirm('删除这个卡组及其中的卡片？此操作不可撤销。');">
@@ -113,89 +212,23 @@
     </article>
     {% endfor %}
   </div>
-  {% else %}
-  <p class="muted">当前筛选下没有卡组。可以切换到「全部」，或新建自己的卡组。</p>
-  {% endif %}
-</section>
-
-<details class="card scope-card fc-format">
-  <summary class="card-head">
-    <h2>导入格式说明</h2>
-    <span class="muted small">标准 TSV：正面 / 背面 / 标签</span>
-  </summary>
-  <ul class="fc-rules">
-    <li>一行一张卡片，用 <b>Tab 制表符</b>分成三列：<b>正面</b>（问题）、<b>背面</b>（答案与解析）、<b>标签</b>；首行表头可省略。</li>
-    <li>卡片内需要换行时写 <code>&lt;br&gt;</code>，不要用真实换行（真实换行会被拆成两张卡）。</li>
-    <li>支持轻量 HTML：<code>&lt;b&gt; &lt;i&gt; &lt;u&gt; &lt;sub&gt; &lt;sup&gt; &lt;br&gt; &lt;p&gt; &lt;ul&gt; &lt;li&gt;</code> 等；其余标签与全部属性（含 style、on* 事件）会被移除。</li>
-    <li>公式用 <code>$...$</code>（行内）或 <code>$$...$$</code>（独立成行），例如 <code>$n(\mathrm{Al}^{3+})=n(\mathrm{Zn}^{2+})$</code>。</li>
-    <li>标签用空格分隔，可留空；单次最多导入 500 张，文件需为 UTF-8 编码。同一卡组内相同内容会自动去重。</li>
-  </ul>
-  <pre class="fc-tsv">{{ sample_tsv }}</pre>
-  <p class="fc-format-actions">
-    <a class="btn-link" href="{{ url_for('student_cards_sample') }}">下载示例卡片（TSV）</a>
-    <a class="btn-link" href="{{ url_for('student_cards_template') }}">下载完整模板</a>
-  </p>
 </details>
-
-{% if cards %}
-{% if queue %}
-<section class="fc-stage" aria-label="卡片复习">
-  <div class="fc-stage-head">
-    <span class="fc-progress">今日队列：第 <b id="fc-progress">1</b> / {{ queue|length }} 张</span>
-    <span class="muted small">点击卡片、按空格或回车翻转；← → 切换；按 1–4 选择评分</span>
-  </div>
-  {% for c in queue %}
-  <div class="fc-card{% if not loop.first %} is-hidden{% endif %}" data-id="{{ c.id }}"
-       data-review-url="{{ url_for('student_cards_review', card_id=c.id) }}"
-       data-preview-again="{{ c.previews.again }}" data-preview-hard="{{ c.previews.hard }}"
-       data-preview-good="{{ c.previews.good }}" data-preview-easy="{{ c.previews.easy }}">
-    <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
-      <div class="fc-face fc-front">
-        <span class="fc-label">{{ c.deck_name }}<span class="fc-state {{ c.state_class }}">{{ c.state_label }}</span></span>
-        <div class="fc-body"><div class="fc-content">{{ c.front_html|safe }}</div></div>
-      </div>
-      <div class="fc-face fc-back">
-        <span class="fc-label">背面 · 核对后按记忆程度评分</span>
-        <div class="fc-body"><div class="fc-content">{{ c.back_html|safe }}</div></div>
-      </div>
-    </div>
-  </div>
-  {% endfor %}
-  <div class="fc-study-actions">
-    <form method="post" class="fc-review-form" id="fc-review-form"
-          action="{{ url_for('student_cards_review', card_id=queue[0].id) }}">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <input type="hidden" name="source" value="{{ source }}">
-      <input type="hidden" name="stage" value="{{ stage }}">
-      <input type="hidden" name="subject" value="{{ subject }}">
-      <input type="hidden" name="course" value="{{ course_id or '' }}">
-      <input type="hidden" name="deck" value="{{ deck_id or '' }}">
-      <button type="submit" class="fc-rate-again" name="rating" value="again"><span class="fc-rate-label">忘记<kbd class="fc-key">1</kbd></span><small data-next-for="again"></small></button>
-      <button type="submit" class="fc-rate-hard" name="rating" value="hard"><span class="fc-rate-label">困难<kbd class="fc-key">2</kbd></span><small data-next-for="hard"></small></button>
-      <button type="submit" class="fc-rate-good" name="rating" value="good"><span class="fc-rate-label">良好<kbd class="fc-key">3</kbd></span><small data-next-for="good"></small></button>
-      <button type="submit" class="fc-rate-easy" name="rating" value="easy"><span class="fc-rate-label">简单<kbd class="fc-key">4</kbd></span><small data-next-for="easy"></small></button>
-    </form>
-    <div class="fc-controls">
-      <button type="button" class="ghost" id="fc-prev">上一张</button>
-      <button type="button" id="fc-flip">翻转</button>
-      <button type="button" class="ghost" id="fc-next">下一张</button>
-    </div>
-  </div>
-</section>
 {% else %}
-<section class="card fc-done">
-  <h2>今日复习已完成</h2>
-  <p class="muted">当前筛选下到期的卡片都已复习。可以换个卡组、加入新的系统卡组，或者手动新建卡片。</p>
-  <p class="fc-format-actions">
-    <a class="btn-link" href="{{ url_for('student_cards_new') }}">手动新建卡片 →</a>
-    <a class="btn-link" href="{{ url_for('student_cards_import') }}">批量导入卡片 →</a>
-  </p>
+<section class="card fc-decks">
+  <div class="fc-section-head">
+    <h2>卡组（0）</h2>
+    <span class="muted small">当前筛选下没有卡组</span>
+  </div>
+  <p class="muted">可以切换到「全部来源」，或新建自己的卡组。</p>
 </section>
 {% endif %}
 
-<section class="card">
-  <h2>全部卡片（{{ cards|length }}）</h2>
-  <p class="muted small">系统卡片不能删除，可暂停或复制到个人卡组；个人卡片可编辑、删除。删除不可撤销。</p>
+{% if cards %}
+<details class="card fc-all-cards">
+  <summary class="fc-section-head">
+    <h2>{{ '本卡组卡片' if focus_deck else '全部卡片' }}（{{ cards|length }}）</h2>
+    <span class="muted small">系统卡片不能删除，可暂停或复制到个人卡组；个人卡片可编辑、删除</span>
+  </summary>
   <div class="table-scroll">
     <table class="fc-table">
       <thead><tr><th>正面</th><th>卡组</th><th>来源</th><th>标签</th><th>状态</th><th>复习</th><th></th></tr></thead>
@@ -218,7 +251,8 @@
             <form method="post" action="{{ url_for('student_cards_copy', card_id=c.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
               <input type="hidden" name="source" value="{{ source }}">
-              <input type="hidden" name="deck" value="{{ deck_id or '' }}">
+              <input type="hidden" name="deck" value="{{ focus_deck_id or '' }}">
+              <input type="hidden" name="mode" value="{{ mode }}">
               <button type="submit" class="btn-link">复制</button>
             </form>
             {% endif %}
@@ -228,7 +262,8 @@
               <input type="hidden" name="stage" value="{{ stage }}">
               <input type="hidden" name="subject" value="{{ subject }}">
               <input type="hidden" name="course" value="{{ course_id or '' }}">
-              <input type="hidden" name="deck" value="{{ deck_id or '' }}">
+              <input type="hidden" name="deck" value="{{ focus_deck_id or '' }}">
+              <input type="hidden" name="mode" value="{{ mode }}">
               <button type="submit" name="action" value="{{ 'resume' if c.suspended else 'suspend' }}"
                       class="btn-link">{{ '恢复' if c.suspended else '暂停' }}</button>
             </form>
@@ -240,7 +275,8 @@
               <input type="hidden" name="stage" value="{{ stage }}">
               <input type="hidden" name="subject" value="{{ subject }}">
               <input type="hidden" name="course" value="{{ course_id or '' }}">
-              <input type="hidden" name="deck" value="{{ deck_id or '' }}">
+              <input type="hidden" name="deck" value="{{ focus_deck_id or '' }}">
+              <input type="hidden" name="mode" value="{{ mode }}">
               <button type="submit" class="btn-link danger">删除</button>
             </form>
             {% endif %}
@@ -250,10 +286,10 @@
       </tbody>
     </table>
   </div>
-</section>
-{% else %}
+</details>
+{% elif not total_cards %}
 <section class="card fc-empty">
-  <h2>{{ '该筛选下还没有卡片' if source or deck_id or subject else '还没有记忆卡片' }}</h2>
+  <h2>{{ '该筛选下还没有卡片' if source or subject or stage or course_id else '还没有记忆卡片' }}</h2>
   <p class="muted">下面是一张示例卡片（不计入你的卡片）：点击即可翻面，体验复习时的翻转效果与公式渲染。下载后改成自己的问题与答案，再手动导入即可。</p>
   <div class="fc-demo">
     <div class="fc-card" data-demo-card>

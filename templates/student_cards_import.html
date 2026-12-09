@@ -62,11 +62,16 @@
 <section class="card fc-format">
   <h2>导入格式说明</h2>
   <ul class="fc-rules">
-    <li>一行一张卡片，用 <b>Tab 制表符</b>分成三列：<b>正面</b>、<b>背面</b>、<b>标签</b>；首行表头可省略。</li>
-    <li>卡片内需要换行时写 <code>&lt;br&gt;</code>；支持轻量 HTML 与 <code>$...$</code> LaTeX 公式。</li>
-    <li>标签用空格分隔，可留空；单次最多导入 500 张。</li>
-    <li>同一卡组内按内容哈希去重；不同卡组可以保留相同题目。</li>
+    <li>一行一张卡片，用 <b>Tab 制表符</b>分成三列：<b>正面</b>（问题）、<b>背面</b>（答案与解析）、<b>标签</b>；首行表头可省略。</li>
+    <li>卡片内需要换行时写 <code>&lt;br&gt;</code>，不要用真实换行（真实换行会被拆成两张卡）。</li>
+    <li>支持轻量 HTML：<code>&lt;b&gt; &lt;i&gt; &lt;u&gt; &lt;sub&gt; &lt;sup&gt; &lt;br&gt; &lt;p&gt; &lt;ul&gt; &lt;li&gt;</code> 等；其余标签与全部属性（含 style、on* 事件）会被移除。</li>
+    <li>公式用 <code>$...$</code>（行内）或 <code>$$...$$</code>（独立成行），例如 <code>$n(\mathrm{Al}^{3+})=n(\mathrm{Zn}^{2+})$</code>。</li>
+    <li>标签用空格分隔，可留空；单次最多导入 500 张，文件需为 UTF-8 编码。同一卡组内相同内容会自动去重，不同卡组可以保留相同题目。</li>
   </ul>
-  <pre class="fc-tsv">{{ template_text }}</pre>
+  <pre class="fc-tsv">{{ sample_tsv }}</pre>
+  <p class="fc-format-actions">
+    <a class="btn-link" href="{{ url_for('student_cards_sample') }}">下载示例卡片（TSV）</a>
+    <a class="btn-link" href="{{ url_for('student_cards_template') }}">下载完整模板</a>
+  </p>
 </section>
 {% endblock %}

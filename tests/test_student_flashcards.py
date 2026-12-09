@@ -148,7 +148,10 @@ def test_sample_card_shown_and_downloadable(client_for):
     html = page.data.decode("utf-8")
     assert "data-demo-card" in html
     assert "下载这张示例卡片" in html
-    assert "导入格式说明" in html
+
+    import_page = client.get("/student/cards/import").data.decode("utf-8")
+    assert "导入格式说明" in import_page
+    assert "下载示例卡片（TSV）" in import_page
 
     response = client.get("/student/cards/sample.tsv")
     assert response.status_code == 200
@@ -325,9 +328,9 @@ def test_suspend_and_resume_card(client_for, teaching_app):
     with teaching_app.app_context():
         assert _state_row(a.get_db(), 3, card_id)["suspended"] == 1
 
-    # 暂停的卡不进入今日队列
+    # 暂停的卡不进入今日队列（默认聚焦单卡组，所以显示「本组今日复习完成」）
     html = client.get("/student/cards").data.decode("utf-8")
-    assert "今日复习已完成" in html
+    assert "复习完成" in html
     assert "已暂停" in html
 
     client.post(f"/student/cards/{card_id}/suspend",
@@ -622,3 +625,89 @@ def test_personal_deck_delete_removes_cards_and_blocks_outsiders(client_for, tea
                           (deck_id,)).fetchone() is None
         assert db.execute("SELECT 1 FROM student_flashcard_states WHERE card_id=?",
                           (card_id,)).fetchone() is None
+
+
+def _import_deck(client, teaching_app, name, subject, rows):
+    content = "".join(f"{front}\t{back}\t\n" for front, back in rows)
+    client.post("/student/cards/import", data={
+        "_csrf": "regression-token",
+        "new_deck_name": name,
+        "subject": subject,
+        "content": content,
+    })
+    with teaching_app.app_context():
+        db = a.get_db()
+        return db.execute(
+            "SELECT id FROM flashcard_decks "
+            "WHERE scope='personal' AND owner_id=3 AND name=?",
+            (name,)).fetchone()["id"]
+
+
+def test_default_focuses_single_recommended_deck(client_for, teaching_app):
+    client = client_for(3)
+    deck_a = _import_deck(client, teaching_app, "A组", "物理",
+                          [("A卡一", "答案"), ("A卡二", "答案")])
+    deck_b = _import_deck(client, teaching_app, "B组", "化学", [("B卡一", "答案")])
+
+    html = client.get("/student/cards").data.decode("utf-8")
+    assert "正在学习" in html
+    assert "A组" in html
+    assert "A卡一" in html
+    assert "B卡一" not in html
+    assert html.count("data-review-url=") == 2
+
+    html_b = client.get(f"/student/cards?deck={deck_b}").data.decode("utf-8")
+    assert "正在学习" in html_b
+    assert "B卡一" in html_b
+    assert "A卡一" not in html_b
+    assert html_b.count("data-review-url=") == 1
+
+    html_mixed = client.get("/student/cards?mode=mixed").data.decode("utf-8")
+    assert "混合复习" in html_mixed
+    assert "跨卡组混合" in html_mixed
+    assert "回到单卡组" in html_mixed
+    assert "A卡一" in html_mixed and "B卡一" in html_mixed
+    assert html_mixed.count("data-review-url=") == 3
+
+
+def test_review_redirect_preserves_deck_and_mixed_mode(client_for, teaching_app):
+    client = client_for(3)
+    deck_id = _import_deck(client, teaching_app, "跳转组", "物理", [("跳转卡", "答案")])
+    with teaching_app.app_context():
+        card_id = a.get_db().execute(
+            "SELECT id FROM flashcards WHERE deck_id=? LIMIT 1", (deck_id,)).fetchone()["id"]
+
+    response = client.post(f"/student/cards/{card_id}/review", data={
+        "_csrf": "regression-token", "rating": "good",
+        "deck": deck_id, "mode": "mixed",
+    })
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    assert f"deck={deck_id}" in location
+    assert "mode=mixed" in location
+
+
+def test_new_card_limit_is_per_deck(client_for, teaching_app, monkeypatch):
+    monkeypatch.setattr(flashcards, "DAILY_NEW_LIMIT", 1)
+    client = client_for(3)
+    deck_a = _import_deck(client, teaching_app, "限额 A", "物理",
+                          [("限额A一", "答案"), ("限额A二", "答案")])
+    deck_b = _import_deck(client, teaching_app, "限额 B", "化学", [("限额B一", "答案")])
+
+    html_a = client.get(f"/student/cards?deck={deck_a}").data.decode("utf-8")
+    assert html_a.count("data-review-url=") == 1
+
+    with teaching_app.app_context():
+        card_id = a.get_db().execute(
+            "SELECT id FROM flashcards WHERE deck_id=? AND front_html=?",
+            (deck_a, "限额A一")).fetchone()["id"]
+    client.post(f"/student/cards/{card_id}/review", data={
+        "_csrf": "regression-token", "rating": "good", "deck": deck_a})
+
+    after_a = client.get(f"/student/cards?deck={deck_a}").data.decode("utf-8")
+    assert "本组今日复习完成" in after_a
+    assert 'id="fc-progress"' not in after_a
+
+    after_b = client.get(f"/student/cards?deck={deck_b}").data.decode("utf-8")
+    assert "限额B一" in after_b
+    assert after_b.count("data-review-url=") == 1

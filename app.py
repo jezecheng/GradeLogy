@@ -11262,49 +11262,100 @@ def student_cards():
     subject = _flashcard_arg("subject", flashcard_utils.MAX_SUBJECT_CHARS)
     course_id = _flashcard_int_arg("course")
     deck_id = _flashcard_int_arg("deck")
+    mode = _flashcard_arg("mode", 12)
+    if mode != "mixed":
+        mode = ""
 
     all_decks = _discover_decks(db, sid)
     decks = _filter_decks(all_decks, source, stage, subject, course_id, deck_id)
     # 未加入的系统卡组只展示卡组本身，不把卡片放进复习队列与全部卡片表。
     active_ids = [d["id"] for d in decks if d["scope"] == "personal" or d["joined"]]
-    cards = [_card_view(item, int(time.time()))
-             for item in _load_student_cards(db, sid, active_ids)]
     now = int(time.time())
+    cards = [_card_view(item, now)
+             for item in _load_student_cards(db, sid, active_ids)]
 
-    # 今日队列：到期学习卡 → 到期复习卡 → 新卡（受每日上限约束）
-    learning_due = [c for c in cards
+    # 聚焦卡组：显式 deck 优先；混合模式不聚焦；否则按到期、新卡、卡片总量推荐。
+    def _focus_rank(deck):
+        scoped = [c for c in cards if c["deck_id"] == deck["id"]]
+        due = sum(1 for c in scoped
+                  if c["state"] in ("learning", "relearning", "review")
+                  and not c["suspended"] and flashcard_utils.is_due(c, now))
+        new = sum(1 for c in scoped if c["state"] == "new" and not c["suspended"])
+        return (-due, -new, -len(scoped), deck["name"])
+
+    if deck_id:
+        focus_deck = next((d for d in decks if d["id"] == deck_id), None)
+    elif mode == "mixed":
+        focus_deck = None
+    else:
+        candidates = [d for d in decks if d["id"] in active_ids]
+        focus_deck = min(candidates, key=_focus_rank) if candidates else None
+
+    if mode == "mixed":
+        scope_cards = cards
+        scope_deck_id = None
+    elif focus_deck:
+        scope_cards = [c for c in cards if c["deck_id"] == focus_deck["id"]]
+        scope_deck_id = focus_deck["id"]
+    elif deck_id:
+        # 指定了不存在或未加入的卡组：保持空队列，不回退成全部卡组。
+        scope_cards = []
+        scope_deck_id = deck_id
+    else:
+        scope_cards = cards
+        scope_deck_id = None
+
+    # 今日队列：到期学习卡 → 到期复习卡 → 新卡（按当前范围计算每日上限）
+    learning_due = [c for c in scope_cards
                     if c["state"] in ("learning", "relearning") and flashcard_utils.is_due(c, now)]
-    review_due = [c for c in cards
+    review_due = [c for c in scope_cards
                   if c["state"] == "review" and flashcard_utils.is_due(c, now)]
     day_start = int(datetime.now().replace(hour=0, minute=0, second=0,
                                            microsecond=0).timestamp())
-    new_studied = db.execute(
-        "SELECT COUNT(*) FROM student_flashcard_reviews "
-        "WHERE student_id=? AND prev_state='new' AND reviewed_at>=?",
-        (sid, day_start)).fetchone()[0]
+    if scope_deck_id:
+        new_studied = db.execute(
+            "SELECT COUNT(*) FROM student_flashcard_reviews r "
+            "JOIN flashcards c ON c.id=r.card_id "
+            "WHERE r.student_id=? AND r.prev_state='new' AND r.reviewed_at>=? "
+            "AND c.deck_id=?",
+            (sid, day_start, scope_deck_id)).fetchone()[0]
+    else:
+        new_studied = db.execute(
+            "SELECT COUNT(*) FROM student_flashcard_reviews "
+            "WHERE student_id=? AND prev_state='new' AND reviewed_at>=?",
+            (sid, day_start)).fetchone()[0]
     new_limit = max(0, flashcard_utils.DAILY_NEW_LIMIT - new_studied)
-    new_cards = [c for c in cards
+    new_cards = [c for c in scope_cards
                  if c["state"] == "new" and not c["suspended"]][:new_limit]
     queue = learning_due + review_due + new_cards
     for item in queue:
         item["previews"] = flashcard_utils.preview_labels(item, now)
 
-    activity = db.execute(
-        "SELECT COUNT(*) AS total, "
-        "SUM(CASE WHEN rating='again' THEN 1 ELSE 0 END) AS again "
-        "FROM student_flashcard_reviews WHERE student_id=? AND reviewed_at>=?",
-        (sid, day_start)).fetchone()
+    if scope_deck_id:
+        activity = db.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN r.rating='again' THEN 1 ELSE 0 END) AS again "
+            "FROM student_flashcard_reviews r "
+            "JOIN flashcards c ON c.id=r.card_id "
+            "WHERE r.student_id=? AND r.reviewed_at>=? AND c.deck_id=?",
+            (sid, day_start, scope_deck_id)).fetchone()
+    else:
+        activity = db.execute(
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN rating='again' THEN 1 ELSE 0 END) AS again "
+            "FROM student_flashcard_reviews WHERE student_id=? AND reviewed_at>=?",
+            (sid, day_start)).fetchone()
     reviewed_today = int(activity["total"] or 0)
     accuracy = (round((reviewed_today - int(activity["again"] or 0)) * 100 / reviewed_today)
                 if reviewed_today else None)
-    mastered = sum(1 for c in cards
+    mastered = sum(1 for c in scope_cards
                    if c["state"] == "review" and not c["suspended"]
                    and c["interval_days"] >= flashcard_utils.MATURE_INTERVAL_DAYS)
-    stats = {"total": len(cards), "due": len(learning_due) + len(review_due),
+    stats = {"total": len(scope_cards), "due": len(learning_due) + len(review_due),
              "reviewed_today": reviewed_today, "accuracy": accuracy,
-             "new": len(new_cards), "new_limit": flashcard_utils.DAILY_NEW_LIMIT,
+             "new": len(new_cards), "new_limit": new_limit,
              "mastered": mastered,
-             "suspended": sum(1 for c in cards if c["suspended"]),
+             "suspended": sum(1 for c in scope_cards if c["suspended"]),
              "decks": len(decks), "joined": sum(1 for d in all_decks if d["joined"])}
 
     subjects = sorted({d["subject"] for d in all_decks if d["subject"]})
@@ -11314,9 +11365,12 @@ def student_cards():
         if deck["course_id"] and deck["course_name"]:
             courses[deck["course_id"]] = deck["course_name"]
     return render_template(
-        "student_cards.html", cards=cards, queue=queue, decks=decks, all_decks=all_decks,
+        "student_cards.html", cards=scope_cards, queue=queue, decks=decks, all_decks=all_decks,
         subjects=subjects, stages=stages, courses=sorted(courses.items(), key=lambda kv: kv[1]),
         source=source, stage=stage, subject=subject, course_id=course_id, deck_id=deck_id,
+        focus_deck=dict(focus_deck) if focus_deck else None,
+        focus_deck_id=focus_deck["id"] if focus_deck else deck_id,
+        mode=mode, total_cards=len(cards),
         stats=stats, sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 
@@ -11340,7 +11394,8 @@ def student_cards_import():
         deck_id = _flashcard_int_arg("deck")
         return render_template("student_cards_import.html", decks=decks,
                                selected_deck_id=deck_id,
-                               template_text=flashcard_utils.DEFAULT_TSV_TEMPLATE)
+                               template_text=flashcard_utils.DEFAULT_TSV_TEMPLATE,
+                               sample_tsv=flashcard_utils.SAMPLE_TSV)
     deck_id = request.form.get("deck_id", "").strip()
     new_deck_name = _flashcard_form("new_deck_name", flashcard_utils.MAX_DECK_NAME_CHARS)
     subject = _flashcard_form("subject", flashcard_utils.MAX_SUBJECT_CHARS)
@@ -11406,7 +11461,7 @@ def student_cards_template():
 
 def _flashcard_redirect(**extra):
     args = {}
-    for key in ("source", "stage", "subject", "course", "deck"):
+    for key in ("source", "stage", "subject", "course", "deck", "mode"):
         value = request.form.get(key)
         if value:
             args[key] = value
