@@ -59,10 +59,44 @@
     });
   });
 
+  var answerRegion = document.querySelector('[data-my-answer]');
+
+  function currentAnswerNote() {
+    try { return JSON.parse(page.dataset.answerNote || 'null'); }
+    catch (exception) { return null; }
+  }
+
+  function applyAnswerNote(note) {
+    page.dataset.hasAnswer = '1';
+    page.dataset.answerNote = JSON.stringify(note || {});
+    window.dispatchEvent(new CustomEvent('wrong-answer-updated', { detail: note || {} }));
+    if (!answerRegion) return;
+    var body = answerRegion.querySelector('.wq-my-answer-body');
+    if (body && window.WrongAnswerDialog) window.WrongAnswerDialog.render(body, note);
+    var openButton = answerRegion.querySelector('[data-answer-open]');
+    if (openButton) openButton.textContent = '编辑我的答案';
+    var geometry = answerRegion.querySelector('.wq-geometry-note');
+    if (geometry) geometry.hidden = !note || note.figure_complexity !== 'complex';
+  }
+
+  function openAnswerDialog() {
+    if (!window.WrongAnswerDialog) return Promise.resolve(null);
+    return window.WrongAnswerDialog.open({
+      sourceType: page.dataset.sourceType,
+      recordId: page.dataset.recordId,
+      note: currentAnswerNote()
+    }).then(function (note) {
+      if (note) applyAnswerNote(note);
+      return note;
+    });
+  }
+
+  var answerButton = document.querySelector('[data-answer-open]');
+  if (answerButton) answerButton.addEventListener('click', function () { openAnswerDialog(); });
+
   var mastery = document.querySelector('.wrong-detail-head .wq-mastery-btn');
-  if (mastery) mastery.addEventListener('click', function () {
-    var current = page.dataset.status || 'open';
-    var next = { open: 'reviewed', reviewed: 'mastered', mastered: 'open' }[current] || 'reviewed';
+
+  function updateMastery(next) {
     mastery.disabled = true;
     fetch('/student/wrong-questions/status', {
       method: 'POST', credentials: 'same-origin',
@@ -84,6 +118,16 @@
       error.hidden = false;
       error.textContent = exception.message;
     }).finally(function () { mastery.disabled = false; });
+  }
+
+  if (mastery) mastery.addEventListener('click', function () {
+    var current = page.dataset.status || 'open';
+    var next = { open: 'reviewed', reviewed: 'mastered', mastered: 'open' }[current] || 'reviewed';
+    if (next !== 'open' && page.dataset.hasAnswer !== '1') {
+      openAnswerDialog().then(function (note) { if (note) updateMastery(next); });
+      return;
+    }
+    updateMastery(next);
   });
 
   var dialog = document.getElementById('wq-lightbox');

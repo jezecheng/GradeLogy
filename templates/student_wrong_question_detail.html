@@ -3,7 +3,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation" aria-label="返回导航"><a class="back-button" href="{{ url_for('student_wrong_questions') }}">← 返回错题本</a></nav>
-<div class="wrong-detail-layout" data-question-id="{{ question.qid }}" data-record-id="{{ question.record_id }}" data-source-type="{{ question.source_type }}" data-status="{{ question.status }}" data-subject="{{ question.subject }}" data-tags='{{ question.tags|tojson }}'>
+<div class="wrong-detail-layout" data-question-id="{{ question.qid }}" data-record-id="{{ question.record_id }}" data-source-type="{{ question.source_type }}" data-status="{{ question.status }}" data-subject="{{ question.subject }}" data-tags='{{ question.tags|tojson }}' data-has-answer="{{ '1' if question.has_answer_note else '0' }}" data-answer-note='{{ question.answer_note|tojson }}'>
   <main class="wrong-detail-main">
     <article class="card wrong-detail-card">
       <header class="wrong-detail-head">
@@ -15,6 +15,25 @@
       {% if question.image_url %}<button type="button" class="wq-card-img-wrap wrong-detail-image" data-lightbox-src="{{ question.image_url }}"><img src="{{ question.image_url }}" alt="错题原始图片" loading="lazy"><span class="wq-img-zoom-hint">点击放大原题</span></button>{% endif %}
       <section class="wq-block"><span class="wq-label">题干</span><div class="question-stem wq-text wrong-detail-stem">{{ question.stem or '未识别到文字题干，请参考原始题图。' }}</div></section>
       {% if question.tags %}<div class="wq-card-tags">{% for tag in question.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=question.source_type,tags=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+      {% set note = question.answer_note %}
+      <section class="wq-block wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
+        <div class="wq-my-answer-head">
+          <span class="wq-label">我的答案（当时）</span>
+          <button type="button" class="btn-link wq-answer-open" data-answer-open>{{ '编辑我的答案' if note else '＋ 补录我的答案' }}</button>
+        </div>
+        <div class="wq-my-answer-body">
+          {% if note %}
+            {% if note.recall_status == 'blank' %}<p class="muted small">当时没有作答 / 空白。</p>{% elif note.recall_status == 'unsure' %}<p class="muted small">回忆不太准确，以下内容仅供参考。</p>{% endif %}
+            {% if note.student_answer %}<pre class="wq-text">{{ note.student_answer }}</pre>{% endif %}
+            {% if note.answer_image_url %}<img class="wq-my-answer-image" src="{{ note.answer_image_url }}" alt="我当时的答案照片" loading="lazy">{% endif %}
+            {% if note.error_reason %}<p class="muted small">错因：{{ note.error_reason }}</p>{% endif %}
+            {% if not note.student_answer and not note.answer_image_url %}<p class="muted small">（没有填写文字或照片）</p>{% endif %}
+          {% else %}
+            <p class="muted small">还没有补录当时的答案。补充后才能标记“学习中”或“已掌握”。</p>
+          {% endif %}
+        </div>
+        <p class="wq-geometry-note"{% if question.figure_complexity != 'complex' %} hidden{% endif %}>这道题图形较复杂，暂不支持自动生成复习卡片；答案会先保存。</p>
+      </section>
       {% if question.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ question.ocr_text }}</pre></section>{% endif %}
       {% if question.ai_comment %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ question.ai_comment }}</p></section>{% endif %}
       {% if question.answer %}<details class="wq-answer" open><summary>{{ 'AI 参考答案（未核验）' if question.answer_unverified else '参考答案' }}</summary><pre class="wq-text question-comment">{{ question.answer }}</pre></details>{% endif %}
@@ -26,6 +45,17 @@
     <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-csrf="{{ csrf_token() }}">
       <div class="variant-panel-head"><div><p class="paper-eyebrow">PRACTICE MORE</p><h2>举一反三 · 变式巩固</h2><p class="muted small">围绕当前题目的考点生成 3 道不同侧重点的练习题。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
       <div class="variant-error" role="status" hidden></div><div class="variant-results" aria-live="polite"></div>
+    </section>
+
+    <section class="card card-suggest-panel"
+             data-suggest-url="{{ url_for('student_wrong_question_card_suggestions',source_type=question.source_type,record_id=question.record_id) }}"
+             data-adopt-url="{{ url_for('student_wrong_question_card_suggestion_adopt',source_type=question.source_type,record_id=question.record_id) }}"
+             data-csrf="{{ csrf_token() }}">
+      <div class="variant-panel-head"><div><p class="paper-eyebrow">MAKE A CARD</p><h2>错题 → 复习卡片</h2><p class="muted small">先匹配系统已有卡片，再结合你的答案与错因生成候选卡；采用前可以修改。</p></div>
+        <button type="button" class="paper-generate-button" data-suggest-cards{% if not question.has_answer_note %} disabled{% endif %}>生成建卡建议</button>
+      </div>
+      <div class="suggest-status" role="status" hidden></div>
+      <div class="suggest-results" aria-live="polite"></div>
     </section>
   </main>
 
@@ -45,6 +75,7 @@
   </aside>
 </div>
 <dialog class="wq-lightbox" id="wq-lightbox" aria-label="原题图片预览"><button type="button" class="wq-lightbox-close" aria-label="关闭图片预览">×</button><img alt="错题大图"></dialog>
+{% include "_wrong_answer_dialog.html" %}
 {% include "_pdf_panel.html" %}
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_question_detail.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_answer.js') }}"></script><script defer src="{{ url_for('static',filename='student_wrong_question_detail.js') }}"></script><script defer src="{{ url_for('static',filename='student_card_suggestions.js') }}"></script>{% endblock %}

@@ -1,0 +1,42 @@
+<dialog class="wq-answer-dialog" id="wq-answer-dialog" aria-labelledby="wq-answer-title">
+  <form method="post" action="{{ url_for('student_wrong_question_answer') }}" enctype="multipart/form-data" novalidate>
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="source_type" value="">
+    <input type="hidden" name="record_id" value="">
+    <header class="wq-answer-head">
+      <h2 id="wq-answer-title">补录当时的答案</h2>
+      <button type="button" class="wq-answer-close" aria-label="关闭">×</button>
+    </header>
+    <p class="muted small wq-answer-hint">先回忆你当时写下的答案。补录后才能把题目标记为“学习中”或“已掌握”。</p>
+    <fieldset class="wq-recall-field">
+      <legend>当时的情况</legend>
+      <label><input type="radio" name="recall_status" value="remembered" checked> 我记得，能写出答案</label>
+      <label><input type="radio" name="recall_status" value="unsure"> 记得不太清楚</label>
+      <label><input type="radio" name="recall_status" value="blank"> 当时不会 / 空白</label>
+    </fieldset>
+    <label class="wq-answer-label">我的答案
+      <textarea name="student_answer" rows="4" maxlength="5000" placeholder="写出你当时在卷面上写的答案，例如公式、选项或关键步骤"></textarea>
+    </label>
+    <label class="wq-answer-label">拍照上传（可选）
+      <input type="file" name="answer_image" accept="image/jpeg,image/png,image/webp">
+    </label>
+    <div class="wq-answer-preview" hidden><img alt="答案照片预览"><button type="button" class="wq-answer-preview-remove" aria-label="移除照片">×</button></div>
+    <label class="wq-answer-label">错因（可选）
+      <textarea name="error_reason" rows="2" maxlength="1000" placeholder="例如：漏看条件、公式记错、计算失误"></textarea>
+    </label>
+    <label class="wq-answer-label">图形情况
+      <select name="figure_complexity">
+        <option value="unknown">不确定</option>
+        <option value="none">没有图形</option>
+        <option value="simple">图形简单，可文字描述</option>
+        <option value="complex">图形复杂（暂不支持自动卡片）</option>
+      </select>
+    </label>
+    <p class="wq-geometry-note" data-geometry-hint hidden>图形复杂的题目暂不支持自动生成复习卡片；答案仍会保存，供你复习。</p>
+    <p class="wq-answer-error" role="alert" hidden></p>
+    <footer class="wq-answer-foot">
+      <button type="button" class="btn-link wq-answer-cancel">取消</button>
+      <button type="submit" class="wq-submit-btn">保存我的答案</button>
+    </footer>
+  </form>
+</dialog>

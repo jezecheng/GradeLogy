@@ -80,7 +80,7 @@
   {% if source_counts.bank > 30 or source_counts.school > 30 %}<p class="wq-more-sources muted small">题库与校内真题卡片各显示最近 30 道：{% if source_counts.bank > 30 %}<a href="{{ url_for('student_bank_notebook') }}">查看完整题库收录</a>{% endif %}{% if source_counts.bank > 30 and source_counts.school > 30 %} · {% endif %}{% if source_counts.school > 30 %}<a href="{{ url_for('student_school_notebook') }}">查看完整校内真题收录</a>{% endif %}</p>{% endif %}
   <div class="wq-grid" id="wq-grid">
     {% for q in notebook_cards %}
-    <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}">
+    <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}" data-has-answer="{{ '1' if q.has_answer_note else '0' }}" data-answer-note='{{ q.answer_note|tojson }}'>
       <header class="wq-card-head">
         <label class="wq-checkbox-wrap" aria-label="选择{{ q.source_label }}第 {{ q.no }} 题">
           <input type="checkbox" class="wq-select-check" value="{{ q.record_id }}" data-source-type="{{ q.source_type }}">
@@ -105,6 +105,25 @@
         {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
           {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
         </div>{% endif %}
+        {% set note = q.answer_note %}
+        <div class="wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
+          <div class="wq-my-answer-head">
+            <span class="wq-label">我的答案（当时）</span>
+            <button type="button" class="btn-link wq-answer-open" data-answer-open>{{ '编辑我的答案' if note else '＋ 补录我的答案' }}</button>
+          </div>
+          <div class="wq-my-answer-body">
+            {% if note %}
+              {% if note.recall_status == 'blank' %}<p class="muted small">当时没有作答 / 空白。</p>{% elif note.recall_status == 'unsure' %}<p class="muted small">回忆不太准确，以下内容仅供参考。</p>{% endif %}
+              {% if note.student_answer %}<pre class="wq-text">{{ note.student_answer }}</pre>{% endif %}
+              {% if note.answer_image_url %}<img class="wq-my-answer-image" src="{{ note.answer_image_url }}" alt="我当时的答案照片" loading="lazy">{% endif %}
+              {% if note.error_reason %}<p class="muted small">错因：{{ note.error_reason }}</p>{% endif %}
+              {% if not note.student_answer and not note.answer_image_url %}<p class="muted small">（没有填写文字或照片）</p>{% endif %}
+            {% else %}
+              <p class="muted small">还没有补录当时的答案。补充后才能标记“学习中”或“已掌握”。</p>
+            {% endif %}
+          </div>
+          <p class="wq-geometry-note"{% if q.figure_complexity != 'complex' %} hidden{% endif %}>这道题图形较复杂，暂不支持自动生成复习卡片；答案会先保存。</p>
+        </div>
       </div>
       <details class="wq-detail">
         <summary>查看完整题干与原始页 · 答案与学习记录 <span>展开</span></summary>
@@ -153,6 +172,7 @@
 </div>
 <div class="wq-toast" id="wq-toast" role="status" aria-live="polite" hidden><span></span><button type="button" hidden>撤销</button></div>
 <dialog class="wq-lightbox" id="wq-lightbox" aria-label="原题图片预览"><button type="button" class="wq-lightbox-close" aria-label="关闭图片预览">×</button><img alt="原题大图"></dialog>
+{% include "_wrong_answer_dialog.html" %}
 {% else %}
 <div class="card">
   {% if filters or search or subject_filter or review_filter or verdict_filter or tag_filter or source_filter != 'all' %}
@@ -166,4 +186,4 @@
 {% include "_pdf_panel.html" %}
 {% include "_student_upload_modal.html" %}
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_upload.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_answer.js') }}"></script><script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_upload.js') }}"></script>{% endblock %}

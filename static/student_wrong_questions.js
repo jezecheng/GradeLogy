@@ -21,7 +21,11 @@
       body: JSON.stringify(data)
     }).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
-        if (!response.ok || !body.ok) throw new Error(body.error || '操作失败，请稍后重试');
+        if (!response.ok || !body.ok) {
+          var error = new Error(body.error || '操作失败，请稍后重试');
+          error.payload = body;
+          throw error;
+        }
         return body;
       });
     });
@@ -140,6 +144,31 @@
     }).finally(function () { button.disabled = false; });
   }
 
+  function applyAnswerNote(card, note) {
+    card.dataset.hasAnswer = '1';
+    card.dataset.answerNote = JSON.stringify(note || {});
+    var region = card.querySelector('[data-my-answer]');
+    if (!region) return;
+    var body = region.querySelector('.wq-my-answer-body');
+    if (body && window.WrongAnswerDialog) window.WrongAnswerDialog.render(body, note);
+    var openButton = region.querySelector('[data-answer-open]');
+    if (openButton) openButton.textContent = '编辑我的答案';
+    var geometry = region.querySelector('.wq-geometry-note');
+    if (geometry) geometry.hidden = !note || note.figure_complexity !== 'complex';
+  }
+
+  function openAnswerForCard(card) {
+    if (!window.WrongAnswerDialog) return Promise.resolve(null);
+    return window.WrongAnswerDialog.open({
+      sourceType: card.dataset.sourceType,
+      recordId: card.dataset.recordId,
+      note: window.WrongAnswerDialog.noteFrom(card)
+    }).then(function (note) {
+      if (note) applyAnswerNote(card, note);
+      return note;
+    });
+  }
+
   function toggleCorrectionForm(button) {
     var section = button.closest('.wq-correction-section');
     var form = section.querySelector('.wq-correction-form');
@@ -229,7 +258,19 @@
         event.preventDefault();
         var card = mastery.closest('.wq-card');
         var next = { open: 'reviewed', reviewed: 'mastered', mastered: 'open' }[card.dataset.status] || 'reviewed';
+        if (next !== 'open' && card.dataset.hasAnswer !== '1') {
+          openAnswerForCard(card).then(function (note) {
+            if (note) changeMastery(card, next);
+          });
+          return;
+        }
         changeMastery(card, next);
+        return;
+      }
+      var answerOpen = event.target.closest('[data-answer-open]');
+      if (answerOpen) {
+        event.preventDefault();
+        openAnswerForCard(answerOpen.closest('.wq-card'));
         return;
       }
       var preview = event.target.closest('[data-lightbox-src]');
@@ -285,7 +326,21 @@
       if (!items.length) return;
       postJson('/student/wrong-questions/batch-status', { items: items, status: 'mastered' }, csrfFor(cards[0]))
         .then(function () { cards.forEach(function (card) { setMastery(card, 'mastered'); }); showToast('已将 ' + items.length + ' 道错题标记为已掌握'); })
-        .catch(function (error) { showToast(error.message); });
+        .catch(function (error) {
+          var missing = error.payload && error.payload.need_answer && error.payload.missing;
+          if (missing && missing.length) {
+            showToast(error.message + '，请先补录');
+            var first = missing[0];
+            var card = document.querySelector(
+              '.wq-card[data-source-type="' + first.source_type + '"][data-record-id="' + first.record_id + '"]');
+            if (card) {
+              card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              openAnswerForCard(card);
+            }
+            return;
+          }
+          showToast(error.message);
+        });
     });
     document.querySelector('.wq-batch-dismiss').addEventListener('click', function () {
       var cards = selectedCards();

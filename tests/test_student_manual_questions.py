@@ -125,6 +125,11 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
                          "WHERE student_id=3 AND course_id=10 AND graph_id=90").fetchone()
         assert tuple(row) == ("weak", 901)
 
+    answered = client.post("/student/wrong-questions/answer", json={
+        "source_type": "manual", "record_id": question["id"],
+        "student_answer": "B", "recall_status": "remembered",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert answered.status_code == 200
     mastered = client.post("/student/wrong-questions/status", json={
         "source_type": "manual", "record_id": question["id"], "status": "mastered",
     }, headers={"X-CSRF-Token": "regression-token"})

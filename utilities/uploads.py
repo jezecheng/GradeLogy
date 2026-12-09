@@ -184,6 +184,9 @@ def _student_files(uid):
     for r in db.execute("SELECT image_path FROM question_corrections "
                          "WHERE student_id=? AND image_path != ''", (uid,)):
         paths.add(os.path.normpath(r["image_path"]).replace("\\", "/"))
+    for r in db.execute("SELECT answer_image_path FROM student_wrong_question_notes "
+                         "WHERE student_id=? AND answer_image_path != ''", (uid,)):
+        paths.add(os.path.normpath(r["answer_image_path"]).replace("\\", "/"))
     for r in db.execute("SELECT image_path FROM student_manual_wrong_questions "
                          "WHERE student_id=? AND image_path != ''", (uid,)):
         paths.add(os.path.normpath(r["image_path"]).replace("\\", "/"))

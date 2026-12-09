@@ -639,6 +639,33 @@ CREATE TABLE IF NOT EXISTS student_variant_requests(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_student_variant_requests_limit
   ON student_variant_requests(student_id,source_type,record_id,created_at);
+-- 学生错题答案补录：记录作答原文/照片、回忆状态与图形复杂度，供错因分析与后续卡片生成使用。
+CREATE TABLE IF NOT EXISTS student_wrong_question_notes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK(source_type IN ('homework','bank','school','manual')),
+  source_key TEXT NOT NULL,
+  student_answer TEXT NOT NULL DEFAULT '',
+  answer_image_path TEXT NOT NULL DEFAULT '',
+  recall_status TEXT NOT NULL DEFAULT 'remembered'
+    CHECK(recall_status IN ('remembered','unsure','blank')),
+  figure_complexity TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(figure_complexity IN ('unknown','none','simple','complex')),
+  error_reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(student_id,source_type,source_key));
+CREATE INDEX IF NOT EXISTS idx_student_wrong_notes_student
+  ON student_wrong_question_notes(student_id,source_type,source_key);
+-- 学生建卡建议请求：限制 AI 建卡建议频率；建议本身不落库，采用后才写入个人卡组。
+CREATE TABLE IF NOT EXISTS student_card_suggestion_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK(source_type IN ('homework','bank','school','manual')),
+  record_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_card_suggestion_limit
+  ON student_card_suggestion_requests(student_id,source_type,record_id,created_at);
 -- 错题订正记录：学生对错题的文字/图片订正，可多次提交
 CREATE TABLE IF NOT EXISTS question_corrections (
     id INTEGER PRIMARY KEY,

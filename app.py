@@ -70,6 +70,7 @@ from utilities import kg_text
 from utilities import exam_workspace
 from utilities import flashcards as flashcard_utils
 from utilities import article_search
+from utilities import card_suggestions
 from utilities import paper_generator as paper_generator_utils
 from utilities import prompts_paper
 from utilities import kg_transfer
@@ -13884,10 +13885,19 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
     if review_filter:
         cards = [card for card in cards if card["status"] == review_filter]
     cards.sort(key=lambda card: str(card.get("date") or ""), reverse=True)
+    note_db = get_db()
     for card in cards:
         card["detail_page_url"] = url_for(
             "student_wrong_question_detail", source_type=card["source_type"],
             record_id=card["record_id"])
+        qid = card.get("qid") or card["record_id"]
+        note = _get_wrong_question_note(note_db, student_id, card["source_type"], qid)
+        note_data = _wrong_question_note_payload(note)
+        card["has_answer_note"] = bool(note_data)
+        card["answer_note"] = note_data
+        card["figure_complexity"] = (
+            (note_data or {}).get("figure_complexity")
+            or _infer_figure_complexity(card.get("subject"), card.get("tags"), card.get("stem")))
     return cards, counts, source_counts
 
 
@@ -14150,6 +14160,66 @@ def _student_wrong_item_exists(db, student_id, item):
         (record_id, student_id)).fetchone()
 
 
+_WRONG_NOTE_GEOMETRY_WORDS = (
+    "几何", "图形", "证明", "作图", "辅助线", "立体几何", "解析几何",
+    "三角形", "四边形", "圆", "相似", "全等",
+)
+
+
+def _wrong_question_note_key(source_type, question_id):
+    return f"{source_type}:{question_id}"
+
+
+def _wrong_question_question_id(db, student_id, item):
+    """把错题记录解析为稳定的题目 ID；题库/校内真题用题目 ID 而不是复习记录 ID。"""
+    source, record_id = item["source_type"], item["id"]
+    if source == "bank":
+        row = db.execute(
+            "SELECT question_id FROM student_bank_question_reviews "
+            "WHERE id=? AND student_id=?", (record_id, student_id)).fetchone()
+        return row["question_id"] if row else None
+    if source == "school":
+        row = db.execute(
+            "SELECT publication_id,source_key FROM student_exam_question_reviews "
+            "WHERE id=? AND student_id=?", (record_id, student_id)).fetchone()
+        if not row:
+            return None
+        from utilities import student_school_exams as school_service
+        publication = school_service.get_publication(db, student_id, row["publication_id"])
+        question = school_service.question_view(publication, row["source_key"]) if publication else None
+        return question["id"] if question else None
+    return record_id
+
+
+def _get_wrong_question_note(db, student_id, source_type, question_id):
+    if not question_id:
+        return None
+    return db.execute(
+        "SELECT * FROM student_wrong_question_notes "
+        "WHERE student_id=? AND source_type=? AND source_key=?",
+        (student_id, source_type, _wrong_question_note_key(source_type, question_id))).fetchone()
+
+
+def _wrong_question_note_payload(row):
+    if not row:
+        return None
+    data = dict(row)
+    data["answer_image_url"] = (
+        url_for("uploaded_file", filename=data["answer_image_path"])
+        if data.get("answer_image_path") else "")
+    return data
+
+
+def _infer_figure_complexity(subject, tags, stem=""):
+    """阶段 1 保守判断：数学题含几何/图形标签时默认按复杂图形处理，学生可改。"""
+    subject = str(subject or "")
+    tag_text = " ".join(str(tag) for tag in (tags or []))
+    text = f"{subject} {tag_text} {stem or ''}"
+    if "数学" in subject and any(word in text for word in _WRONG_NOTE_GEOMETRY_WORDS):
+        return "complex"
+    return "unknown"
+
+
 def _sync_manual_weak_point_status(db, student_id, question_id):
     """自主录题掌握/移出后同步该题关联节点的薄弱点状态。"""
     question = db.execute("SELECT course_id FROM student_manual_wrong_questions WHERE id=? AND student_id=?",
@@ -14338,6 +14408,156 @@ def student_wrong_question_variants(source_type, record_id):
     return jsonify(ok=True, variants=variants, count=len(variants))
 
 
+def _card_suggestion_decks(db, student_id):
+    return [{"id": row["id"], "name": row["name"], "card_count": row["card_count"]}
+            for row in _personal_decks(db, student_id)]
+
+
+@_routes.route("/student/wrong-question/<source_type>/<int:record_id>/card-suggestions", methods=["POST"])
+@role_required("student")
+def student_wrong_question_card_suggestions(source_type, record_id):
+    """先匹配学生可见的系统卡片，再由 AI 生成系统卡之外的候选卡。"""
+    item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
+    db = get_db()
+    if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
+        return jsonify(ok=False, error="题目不存在或无权访问"), 404
+    questions, error = _selected_wrong_question_cards(g.user["id"], item)
+    if error or not questions:
+        return jsonify(ok=False, error=error or "题目当前不可见"), 404
+    question = questions[0]
+    decks = _card_suggestion_decks(db, g.user["id"])
+    default_deck_id = decks[0]["id"] if decks else 0
+    note = question.get("answer_note") or {}
+    if not question.get("has_answer_note"):
+        return jsonify(ok=False, error="请先补录当时的答案，再生成建卡建议", need_answer=True), 400
+    if question.get("figure_complexity") == "complex":
+        return jsonify(ok=True, matches=[], cards=[], decks=decks, default_deck_id=default_deck_id,
+                       notice="这道题图形较复杂，暂不支持自动建卡；答案已保存")
+
+    matches = card_suggestions.match_system_cards(
+        db, g.user["id"], question.get("subject"), question.get("tags") or [],
+        question.get("stem") or "", question.get("answer") or "")
+    teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
+    if config_error:
+        return jsonify(ok=True, matches=matches, cards=[], decks=decks,
+                       default_deck_id=default_deck_id,
+                       notice=f"{config_error}，暂时只能参考匹配到的系统卡片")
+
+    db.execute("BEGIN IMMEDIATE")
+    per_question = db.execute(
+        "SELECT COUNT(*) FROM student_card_suggestion_requests WHERE student_id=? "
+        "AND source_type=? AND record_id=? AND created_at>=datetime('now','-1 hour')",
+        (g.user["id"], source_type, record_id)).fetchone()[0]
+    per_day = db.execute(
+        "SELECT COUNT(*) FROM student_card_suggestion_requests WHERE student_id=? "
+        "AND created_at>=datetime('now','-1 day')", (g.user["id"],)).fetchone()[0]
+    if per_question >= 3 or per_day >= 10:
+        db.rollback()
+        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
+                       error="建卡建议生成次数已达上限，请稍后再试"), 429
+    db.execute("DELETE FROM student_card_suggestion_requests WHERE created_at<datetime('now','-30 days')")
+    db.execute("INSERT INTO student_card_suggestion_requests(student_id,source_type,record_id) "
+               "VALUES(?,?,?)", (g.user["id"], source_type, record_id))
+    db.commit()
+
+    api_url, api_key, model = endpoint
+    operation = _start_ai_operation(teacher_id, "student_card_suggestions", model,
+                                    course_id=question.get("course_id") or None,
+                                    resource_key=f"wrong-question:{source_type}:{record_id}")
+    try:
+        cards, generation_error = card_suggestions.generate_card_suggestions(
+            question, note, matches, api_url, api_key, model,
+            usage_hook=operation.get("usage_hook"))
+    except Exception as exc:
+        log.exception("学生错题建卡建议生成异常 student=%s source=%s id=%s",
+                      g.user["id"], source_type, record_id)
+        _finish_ai_operation(operation, "failed", str(exc))
+        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
+                       error="建卡建议生成暂时失败，请稍后重试"), 502
+    if generation_error:
+        _finish_ai_operation(operation, "failed", generation_error)
+        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
+                       error=generation_error), 502
+    _finish_ai_operation(operation, "success",
+                         result={"card_count": len(cards), "match_count": len(matches)})
+    return jsonify(ok=True, matches=matches, cards=cards, decks=decks,
+                   default_deck_id=default_deck_id)
+
+
+@_routes.route("/student/wrong-question/<source_type>/<int:record_id>/card-suggestions/adopt",
+               methods=["POST"])
+@role_required("student")
+def student_wrong_question_card_suggestion_adopt(source_type, record_id):
+    """把系统卡或 AI 候选卡写入本人卡组；同一卡组按内容哈希去重。"""
+    item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
+    db = get_db()
+    if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
+        return jsonify(ok=False, error="题目不存在或无权访问"), 404
+    questions, error = _selected_wrong_question_cards(g.user["id"], item)
+    if error or not questions:
+        return jsonify(ok=False, error=error or "题目当前不可见"), 404
+    question = questions[0]
+    payload = _wrong_question_payload()
+    try:
+        deck_id = int(payload.get("deck_id") or 0)
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="卡组参数无效"), 400
+    if deck_id:
+        deck = db.execute(
+            "SELECT * FROM flashcard_decks WHERE id=? AND scope='personal' AND owner_id=?",
+            (deck_id, g.user["id"])).fetchone()
+        if not deck:
+            return jsonify(ok=False, error="卡组不存在或无权访问"), 403
+    else:
+        deck = _ensure_personal_deck(db, g.user["id"], "错题卡片",
+                                     subject=question.get("subject") or "")
+        deck_id = deck["id"]
+
+    system_card_id = payload.get("system_card_id")
+    if system_card_id:
+        try:
+            system_card_id = int(system_card_id)
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="系统卡片参数无效"), 400
+        if not _student_can_access_card(db, g.user["id"], system_card_id):
+            return jsonify(ok=False, error="系统卡片不存在或无权访问"), 404
+        row = db.execute(
+            "SELECT c.front_html, c.back_html, COALESCE(n.tags,'') AS tags FROM flashcards c "
+            "LEFT JOIN flashcard_notes n ON n.id=c.note_id WHERE c.id=?", (system_card_id,)).fetchone()
+        if not row:
+            return jsonify(ok=False, error="系统卡片已不存在"), 404
+        front, back, tags, source = row["front_html"], row["back_html"], row["tags"], "system"
+    else:
+        front = str(payload.get("front") or "").strip()[:flashcard_utils.MAX_FRONT_CHARS]
+        back = str(payload.get("back") or "").strip()[:flashcard_utils.MAX_BACK_CHARS]
+        tags = card_suggestions.normalize_tags(payload.get("tags") or "")
+        source = "manual"
+
+    front_html = flashcard_utils.sanitize_html(front)
+    back_html = flashcard_utils.sanitize_html(back)
+    if not flashcard_utils.plain_text(front_html, 0) or not flashcard_utils.plain_text(back_html, 0):
+        return jsonify(ok=False, error="卡片正面和背面都不能为空"), 400
+    digest = flashcard_utils.content_hash(front_html, back_html)
+    existing = db.execute("SELECT id FROM flashcards WHERE deck_id=? AND content_hash=?",
+                          (deck_id, digest)).fetchone()
+    if existing:
+        return jsonify(ok=True, duplicate=True, card_id=existing["id"], deck_id=deck_id,
+                       deck_name=deck["name"], message="这张卡片已在当前卡组中")
+    note = db.execute(
+        "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) VALUES(?,?,?,?,?)",
+        (deck_id, front_html, back_html, tags, source))
+    position = db.execute("SELECT COALESCE(MAX(position),0)+1 FROM flashcards WHERE deck_id=?",
+                          (deck_id,)).fetchone()[0]
+    card = db.execute(
+        "INSERT INTO flashcards(note_id,deck_id,template,front_html,back_html,"
+        "content_hash,uid,position) VALUES(?,?,'basic',?,?,?,?,?)",
+        (note.lastrowid, deck_id, front_html, back_html, digest,
+         secrets.token_hex(12), position))
+    db.commit()
+    return jsonify(ok=True, duplicate=False, card_id=card.lastrowid, deck_id=deck_id,
+                   deck_name=deck["name"], message=f"已加入「{deck['name']}」")
+
+
 @_routes.route("/student/paper-compose", methods=["GET", "POST"])
 @role_required("student")
 def student_paper_compose():
@@ -14411,6 +14631,56 @@ def student_paper_compose_preview():
     return render_template("wrong_questions_print.html", **context)
 
 
+@_routes.route("/student/wrong-questions/answer", methods=["POST"])
+@role_required("student")
+def student_wrong_question_answer():
+    """补录错题当时的答案；支持文字、照片与“记不清”状态。"""
+    payload = _wrong_question_payload()
+    items = _wrong_question_items([{
+        "source_type": payload.get("source_type"),
+        "id": payload.get("record_id", payload.get("id")),
+    }])
+    if not items:
+        return jsonify(ok=False, error="错题参数无效"), 400
+    item = items[0]
+    db = get_db()
+    if not _student_wrong_item_exists(db, g.user["id"], item):
+        return jsonify(ok=False, error="找不到该题目或无权访问"), 404
+    qid = _wrong_question_question_id(db, g.user["id"], item)
+    if not qid:
+        return jsonify(ok=False, error="题目已失效，请刷新后重试"), 404
+    student_answer = str(payload.get("student_answer") or "").strip()[:5000]
+    error_reason = str(payload.get("error_reason") or "").strip()[:1000]
+    recall_status = payload.get("recall_status") or "remembered"
+    figure_complexity = payload.get("figure_complexity") or "unknown"
+    if recall_status not in ("remembered", "unsure", "blank"):
+        return jsonify(ok=False, error="回忆状态无效"), 400
+    if figure_complexity not in ("unknown", "none", "simple", "complex"):
+        return jsonify(ok=False, error="图形情况无效"), 400
+    existing = _get_wrong_question_note(db, g.user["id"], item["source_type"], qid)
+    image_path = existing["answer_image_path"] if existing else ""
+    file = request.files.get("answer_image")
+    if file and file.filename:
+        try:
+            image_path = save_correction_image(file, g.user["id"])
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+    if recall_status == "remembered" and not student_answer and not image_path:
+        return jsonify(ok=False, error="请填写当时的答案或上传照片；如果记不清，请选择“记得不太清楚”或“当时不会 / 空白”"), 400
+    db.execute(
+        "INSERT INTO student_wrong_question_notes(student_id,source_type,source_key,"
+        "student_answer,answer_image_path,recall_status,figure_complexity,error_reason) "
+        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(student_id,source_type,source_key) DO UPDATE SET "
+        "student_answer=excluded.student_answer,answer_image_path=excluded.answer_image_path,"
+        "recall_status=excluded.recall_status,figure_complexity=excluded.figure_complexity,"
+        "error_reason=excluded.error_reason,updated_at=CURRENT_TIMESTAMP",
+        (g.user["id"], item["source_type"], _wrong_question_note_key(item["source_type"], qid),
+         student_answer, image_path, recall_status, figure_complexity, error_reason))
+    db.commit()
+    note = _get_wrong_question_note(db, g.user["id"], item["source_type"], qid)
+    return jsonify(ok=True, note=_wrong_question_note_payload(note), message="已保存我的答案")
+
+
 @_routes.route("/student/wrong-questions/status", methods=["POST"])
 @role_required("student")
 def student_wrong_question_status():
@@ -14430,6 +14700,13 @@ def student_wrong_question_status():
         db.rollback()
         return _wrong_question_response(False, 404, error="找不到该题目或无权访问")
     source, record_id = item["source_type"], item["id"]
+    if status in ("reviewed", "mastered"):
+        qid = _wrong_question_question_id(db, g.user["id"], item)
+        if not _get_wrong_question_note(db, g.user["id"], source, qid):
+            db.rollback()
+            return _wrong_question_response(
+                False, 400, error="请先补录当时的答案，再标记学习状态",
+                need_answer=True, source_type=source, record_id=record_id, qid=qid)
     if source == "homework":
         db.execute(
             "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
@@ -14469,6 +14746,18 @@ def student_wrong_questions_batch_status():
     if any(not _student_wrong_item_exists(db, g.user["id"], item) for item in items):
         db.rollback()
         return _wrong_question_response(False, 404, error="部分错题不存在或无权访问")
+    if status in ("reviewed", "mastered"):
+        missing = []
+        for item in items:
+            qid = _wrong_question_question_id(db, g.user["id"], item)
+            if not _get_wrong_question_note(db, g.user["id"], item["source_type"], qid):
+                missing.append({"source_type": item["source_type"],
+                                "record_id": item["id"], "qid": qid})
+        if missing:
+            db.rollback()
+            return _wrong_question_response(
+                False, 400, error=f"还有 {len(missing)} 道题未补录当时答案",
+                need_answer=True, missing=missing)
     for item in items:
         source, record_id = item["source_type"], item["id"]
         if source == "homework":

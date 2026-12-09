@@ -1,4 +1,5 @@
 """学生错题状态、卡片流、组卷和迁移兼容测试。"""
+import io
 import json
 import sqlite3
 
@@ -91,8 +92,72 @@ def _status(client, source, record_id, status):
     }, headers={"X-CSRF-Token": "regression-token"})
 
 
+def _answer(client, source, record_id, text="当时写下的答案"):
+    return client.post("/student/wrong-questions/answer", json={
+        "source_type": source, "record_id": record_id,
+        "student_answer": text, "recall_status": "remembered",
+        "figure_complexity": "unknown",
+    }, headers={"X-CSRF-Token": "regression-token"})
+
+
+def test_wrong_answer_note_required_before_learning(client_for):
+    client = client_for(3)
+    blocked = _status(client, "homework", 40, "reviewed")
+    assert blocked.status_code == 400
+    assert blocked.json["need_answer"] is True
+    assert blocked.json["source_type"] == "homework" and blocked.json["record_id"] == 40
+    empty = client.post("/student/wrong-questions/answer", json={
+        "source_type": "homework", "record_id": 40,
+        "student_answer": "", "recall_status": "remembered",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert empty.status_code == 400 and "记不清" in empty.json["error"]
+    blank = client.post("/student/wrong-questions/answer", json={
+        "source_type": "homework", "record_id": 40,
+        "student_answer": "", "recall_status": "blank",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert blank.status_code == 200 and blank.json["ok"] is True
+    assert _status(client, "homework", 40, "mastered").status_code == 200
+
+
+def test_wrong_answer_note_photo_and_complex_geometry(client_for, teaching_app):
+    client = client_for(3)
+    image = (io.BytesIO(b"\x89PNG\r\n\x1a\nanswer-photo"), "answer.png")
+    response = client.post(
+        "/student/wrong-questions/answer",
+        data={
+            "_csrf": "regression-token", "source_type": "homework", "record_id": "40",
+            "recall_status": "remembered", "student_answer": "F=ma",
+            "error_reason": "漏看条件", "figure_complexity": "complex",
+            "answer_image": image,
+        },
+        headers={"X-CSRF-Token": "regression-token", "Accept": "application/json"},
+        content_type="multipart/form-data")
+    assert response.status_code == 200, response.get_data(as_text=True)
+    note = response.json["note"]
+    assert note["figure_complexity"] == "complex" and note["answer_image_url"]
+    page = client.get("/student/wrong-questions").get_data(as_text=True)
+    assert "暂不支持自动生成复习卡片" in page and "data-has-answer=\"1\"" in page
+    detail = client.get("/student/wrong-question/homework/40")
+    assert detail.status_code == 200
+    detail_html = detail.get_data(as_text=True)
+    assert 'id="wq-answer-dialog"' in detail_html and "student_wrong_answer.js" in detail_html
+    with teaching_app.app_context():
+        row = a.get_db().execute("SELECT student_answer,figure_complexity FROM student_wrong_question_notes "
+                                 "WHERE student_id=3 AND source_type='homework' AND source_key='homework:40'").fetchone()
+        assert tuple(row) == ("F=ma", "complex")
+
+
+def test_wrong_answer_note_owner_isolation(client_for):
+    response = client_for(4).post("/student/wrong-questions/answer", json={
+        "source_type": "homework", "record_id": 40,
+        "student_answer": "别人的答案", "recall_status": "remembered",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 404
+
+
 def test_student_toggle_mastered_status_and_back(client_for, teaching_app):
     client = client_for(3)
+    assert _answer(client, "homework", 40).status_code == 200
     response = _status(client, "homework", 40, "mastered")
     assert response.status_code == 200 and response.json["status"] == "mastered"
     with teaching_app.app_context():
@@ -142,6 +207,7 @@ def test_dismiss_bank_review_physically_removes_student_entry(student_paper, cli
         db = a.get_db()
         review_id = db.execute("SELECT id FROM student_bank_question_reviews WHERE student_id=3").fetchone()[0]
         question_id = student_paper["question"]["id"]
+    assert _answer(client, "bank", review_id).status_code == 200
     status_response = _status(client, "bank", review_id, "mastered")
     assert status_response.status_code == 200
     assert status_response.json["status"] == "mastered"
@@ -185,6 +251,8 @@ def test_batch_dismiss_and_mastered_and_cross_student_security(client_for, teach
                            "VALUES(43,30,'2','第二道合成作答','半对',1,0.9)")
         a.get_db().commit()
     client = client_for(3)
+    assert _answer(client, "homework", 40).status_code == 200
+    assert _answer(client, "homework", 43).status_code == 200
     response = client.post("/student/wrong-questions/batch-status", json={
         "items": [{"source_type": "homework", "id": 40}, {"source_type": "homework", "id": 43}],
         "status": "mastered",
@@ -221,6 +289,7 @@ def test_wrong_questions_page_renders_responsive_card_grid(client_for, teaching_
 
 def test_mastered_filter_uses_exact_three_state_status(client_for, teaching_app):
     client = client_for(3)
+    assert _answer(client, "homework", 40).status_code == 200
     assert _status(client, "homework", 40, "mastered").status_code == 200
     mastered = client.get("/student/wrong-questions?review=mastered").get_data(as_text=True)
     learning = client.get("/student/wrong-questions?review=reviewed").get_data(as_text=True)
