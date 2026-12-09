@@ -79,7 +79,7 @@
 - 阶段 2–6：加入学生首页优先动作、错题本单一来源筛选、已发布报告复盘入口及考试页内导航；复用现有路由/状态，不加持久化行为追踪或新 AI 自动调用。
 - 回归：`.venv/bin/python -m pytest -q tests/test_student_deadlines.py tests/test_student_activity_logs.py tests/test_login_help.py tests/test_student_weak_points.py tests/test_tag_routes.py tests/test_student_notebook_v2.py tests/test_student_school_exams.py tests/test_student_access.py tests/test_review_regressions.py tests/test_exam_status.py tests/test_exam_scorecard.py tests/test_exam_workspace.py tests/test_exam_package_workbench.py` —— **270 passed, 64 subtests passed**（最终变更的全量套件仍在运行）。
 - 全量回归：`.venv/bin/python scripts/run_tests.py -q -ra` —— **1470 passed, 162 subtests passed**。
-- 本地合成页面检查：视口 1086×838，学生首页与教师考试页 `document.scrollWidth` 均为 1086，无横向溢出；核验了优先动作卡、已发布报告复盘入口及考试页内导航。阶段 7 后续补测了 390×844 手机视口的学生首页、错题本、报告页和教师考试页，页面宽度均与视口一致；表格只在内部滚动。考试页通过 1 个 Tab 键确认焦点环可见，并确认页内“成绩录入”锚点可到达。
+- 本地合成页面检查：视口 1086×838，学生首页与教师考试页 `document.scrollWidth` 均为 1086，无横向溢出；核验了优先动作卡、已发布报告复盘入口及考试页内导航。阶段 7 补测了 390×844 手机视口的学生首页、错题本、报告页和教师考试页，页面宽度均与视口一致；宽表仅在内部滚动。考试页通过 1 个 Tab 键确认焦点环可见，并确认页内“成绩录入”锚点可到达。
 - 追加发现并修正窄屏考试页操作拥挤：移动断点下试卷上传模式改为纵向选项，极窄屏将标题操作排成单列；请求的 195px emulated viewport 被浏览器钳制为 247px，当前只作为窄屏代理，不冒充真实 200% 浏览器缩放验收。
 - 全量回归 **1470 passed, 162 subtests passed**；上述最后一项仅是 CSS 响应式修正，其后考试相关定向测试 **24 passed, 45 subtests passed**。
 - 未完成：真实 200% zoom、完整键盘遍历、读屏器验收；阶段 7 仍保持 `in progress`。
@@ -200,5 +200,5 @@
 | 4 错题本 | `completed (implementation)` | 统一来源筛选，保留完整收录页和权限边界 |
 | 5 学习闭环 | `completed (implementation)` | 只在本人已发布报告展示具体错题复盘链接；AI 显式触发 |
 | 6 教师考试页 | `completed (implementation)` | 锚点导航保留原表单/路由；对应考试回归通过 |
-| 7 响应式/回归 | `in progress` | 全量套件 1470 项与 162 子测试通过；学生/教师 390px 页及考试页锚点检查通过；CSS 后续修正定向测试 24 项与 45 子测试通过；真实 200% zoom、完整键盘遍历和读屏器待完成 |
+| 7 响应式/回归 | `in progress` | 全量套件 1470 项与 162 子测试通过；390px 学生/教师页面及考试锚点检查通过；请求 195px 的 emulation 被浏览器钳制为 247px，考试页无页面级溢出；CSS 修正定向测试 24 项与 45 子测试通过；真实 200% zoom、完整键盘遍历和读屏器待完成 |
 | 8 教研扩展评估 | `deferred` | 需阶段 7 的使用证据及独立隐私/数据设计 |
