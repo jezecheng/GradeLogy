@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% from '_ai_marks.html' import render_ai_badge %}
+{% from '_anki.html' import exports %}
+{% block title %}公共 Anki 卡片库{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head"><h1>公共 Anki 卡片库</h1>{% if not student %}<a class="btn-link" href="{{ url_for('anki.import_deck') }}">新建 / 导入牌组</a>{% endif %}</div>
+  <p class="muted">{% if student %}全体学生共享，自主订阅、在线翻转背诵。取消订阅不会清除学习记录。{% else %}仅教师和管理员可维护；新导入与批量更新必须经过查重和人工确认。{% endif %}</p>
+  <form method="get" class="anki-toolbar">
+    <label>学科<select name="subject"><option value="">全部学科</option>{% for value in subjects %}<option {% if filters.subject == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <label>年级册次<select name="grade_term"><option value="">全部年级册次</option>{% for value in grade_terms %}<option {% if filters.grade_term == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+    <button>筛选</button>
+  </form>
+</section>
+<div class="anki-deck-grid">
+{% for deck in decks %}
+<article class="card">
+  <h2>{{ deck.title }}</h2>
+  <p class="muted">{{ deck.subject }} · {{ deck.grade_term }} · {{ deck.card_count }} 张卡片{% if not student %} · {{ deck.subscriber_count }} 人订阅 · {{ '已发布' if deck.is_published else '已下架' }}{% endif %}</p>
+  <p>{{ render_ai_badge(deck.ai_provider, deck.ai_model) }}</p>
+  {% if student %}
+  <label class="anki-progress">已掌握 {{ deck.mastered_count }} / {{ deck.card_count }}<progress max="{{ deck.card_count or 1 }}" value="{{ deck.mastered_count }}"></progress></label>
+  <div class="anki-toolbar">
+    <a class="btn-link" href="{{ url_for('anki.study', deck_id=deck.id) }}">开始背诵</a>
+    <form method="post" action="{{ url_for('anki.subscription', deck_id=deck.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button name="action" value="{{ 'unsubscribe' if deck.subscribed else 'subscribe' }}" class="ghost">{{ '取消订阅' if deck.subscribed else '订阅牌组' }}</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="anki-toolbar">
+    <a class="btn-link" href="{{ url_for('anki.detail', deck_id=deck.id) }}">查看 / 在线编辑单卡</a>
+    <a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>
+    <form method="post" action="{{ url_for('anki.publish', deck_id=deck.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button class="ghost" name="is_published" value="{{ 0 if deck.is_published else 1 }}">{{ '下架' if deck.is_published else '发布' }}</button>
+    </form>
+  </div>
+  {% endif %}
+  <div class="anki-toolbar">{{ exports(deck) }}</div>
+</article>
+{% else %}<p class="muted">暂无符合条件的公共牌组。</p>{% endfor %}
+</div>
+{% endblock %}

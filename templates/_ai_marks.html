@@ -1,4 +1,12 @@
 {# AI 厂商/模型校验标记的展示与整卷手动附加下拉。 #}
+{% macro render_ai_badge(provider, model) -%}
+{% set badge = normalize_ai_attribution(provider, model) %}
+<span class="ai-mark-chip" data-ai-provider="{{ badge.provider }}" title="{{ badge.label }}">
+  <img class="ai-mark-logo" src="{{ url_for('static', filename='ai-logos/' ~ badge.logo) }}" alt="{{ badge.vendor_name }}" loading="lazy">
+  <span class="ai-mark-text">{{ badge.label }}</span>
+</span>
+{%- endmacro %}
+
 {% macro _source_text(mark) -%}
 {{ {'manual': '手动标记', 'review': '答案核对', 'grade': '作业批改', 'generate': '资料生成（非答案核验）', 'tagify': '知识点标签生成'}.get(mark.source, '标记') }}
 {%- endmacro %}

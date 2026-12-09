@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% from '_anki.html' import attribution_fields %}
+{% block title %}{{ '更新 / 追加卡片' if target else '新建 / 导入牌组' }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ '更新 / 追加：' ~ target.title if target else '新建 / 导入公共牌组' }}</h1>
+  <p class="muted">仅接受教师手动粘贴或上传。预览不写入资源表；查重范围覆盖同学科所有牌组，优先提示本牌组与同册次内容。</p>
+  {% if error %}<p role="alert" class="flash">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ url_for('anki.preview') }}" enctype="multipart/form-data" class="anki-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    {% if target %}<input type="hidden" name="target_deck_id" value="{{ target.id }}">{% else %}
+    <div class="anki-fields">
+      <label>牌组标题（也可由 JSON 读取）<input name="title" maxlength="200" value="{{ fields.get('title','') }}" placeholder="八下道法·第一单元 坚持宪法至上"></label>
+      <label>学科<input name="subject" maxlength="40" value="{{ fields.get('subject','') }}" placeholder="默认：道德与法治"></label>
+      <label>年级册次<input name="grade_term" maxlength="80" value="{{ fields.get('grade_term','') }}" placeholder="八年级下册"></label>
+      <label>章节路径<input name="chapter_path" maxlength="500" value="{{ fields.get('chapter_path','') }}" placeholder="第一单元::第一课::第1框_党的主张和人民意志的统一"></label>
+      <label>确认入库后的状态<select name="is_published"><option value="1" {% if fields.get('is_published') != '0' %}selected{% endif %}>发布给全体学生</option><option value="0" {% if fields.get('is_published') == '0' %}selected{% endif %}>暂不发布</option></select></label>
+    </div>
+    {% endif %}
+    <div class="anki-fields">{{ attribution_fields(fields.get('ai_provider',''), fields.get('ai_model',''), vendors) }}</div>
+    <p class="muted small">留空会自动解析 JSON 的批次 / 单卡署名；手动指定供应商或模型会覆盖本批次对应字段。Google / Gemini 使用四芒星图标。</p>
+    <label>上传 JSON / TSV（UTF-8，最多 4MB、500 张）<input type="file" name="file" accept=".json,.tsv,.txt,application/json,text/plain"></label>
+    <label>或粘贴 JSON / TSV<textarea name="content" rows="16" placeholder="正面&#9;背面&#9;标签">{{ fields.get('content','') }}</textarea></label>
+    <div class="anki-toolbar"><button>解析并查重 → 人工确认</button><a class="btn-link" href="{{ url_for('anki.index') }}">返回卡片库</a></div>
+  </form>
+  <details><summary>结构化 JSON 示例</summary><pre class="anki-example">{
+  "title": "八下道法·坚持宪法至上",
+  "subject": "道德与法治", "grade_term": "八年级下册",
+  "ai_provider": "google", "ai_model": "Gemini",
+  "cards": [{
+    "card_type": "concept_location",
+    "chapter_path": "第一单元::第一课::第1框_党的主张和人民意志的统一",
+    "front": "我国宪法的基本原则是什么？",
+    "answer_points": ["我国是人民民主专政的社会主义国家。", "国家的一切权力属于人民。"],
+    "keywords": ["人民民主专政", "一切权力属于人民"],
+    "easy_mistake_tip": "注意区分国家性质与根本制度。", "tags": "道法 宪法"
+  }]
+}</pre></details>
+  <p class="muted small">TSV 为正面⇥背面⇥标签；可带表头和扩展列 card_type、chapter_path、keywords、easy_mistake_tip、ai_provider、ai_model。支持带引号的多行单元格和轻量 HTML，脚本与属性会被移除。</p>
+</section>
+{% endblock %}

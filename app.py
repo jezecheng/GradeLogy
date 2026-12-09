@@ -43,6 +43,7 @@ from werkzeug.local import LocalProxy
 
 import ai_routes
 import system_bank_routes
+import anki_routes
 import student_bank_routes
 import student_school_routes
 import config as cfg
@@ -58,7 +59,7 @@ from grading_service import GradingQueue, latest_operation, tag_scope_signature
 from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            _now_text, build_model_rows, fetch_available_models,
                            fetch_tokenhub_prices, model_entry_for_url, parse_tokenhub_prices,
-                           start_model_sync, tokenhub_suitable_model_ids)
+                           start_model_sync, tokenhub_suitable_model_ids, normalize_ai_attribution)
 from model_catalog import sync_models_for_teacher as _sync_models_for_teacher
 from utilities import ai_marks
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
@@ -898,6 +899,10 @@ def limit_body_size():
         cap = cfg.get("KG_MAX_UPLOAD_MB")
     elif request.endpoint == "system_bank_import":
         cap = cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB")
+    elif (request.endpoint or "").startswith("anki."):
+        cap = 16
+        request.max_form_memory_size = cap * 1024 * 1024
+        request.max_form_parts = 8000
     else:
         cap = cfg.get("MAX_UPLOAD_MB")
     # 包括没有 Content-Length 的流式请求：限制要在解析 CSRF/表单前生效。
@@ -15733,6 +15738,7 @@ def create_app(config_overrides=None):
     student_bank_routes.register(routes, role_required)
     student_school_routes.register(routes, role_required)
     routes.apply(app)
+    app.register_blueprint(anki_routes.create_blueprint(role_required))
     _configure_queues(app)
 
     app.jinja_env.filters["fromjson"] = _json_or_none
@@ -15744,6 +15750,7 @@ def create_app(config_overrides=None):
     app.jinja_env.globals["subject_icon"] = _subject_icon
     app.jinja_env.globals["accuracy"] = accuracy_text
     app.jinja_env.globals["csrf_token"] = csrf_token
+    app.jinja_env.globals["normalize_ai_attribution"] = normalize_ai_attribution
     app.jinja_env.globals["ai_operation_label"] = AI_OPERATION_LABEL.get
     app.jinja_env.globals["ai_status_label"] = AI_STATUS_LABEL.get
     app.jinja_env.globals["ai_usage_text"] = _ai_usage_text

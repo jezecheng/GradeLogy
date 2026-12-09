@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% from '_ai_marks.html' import render_ai_badge %}
+{% from '_anki.html' import exports, attribution_fields %}
+{% block title %}{{ deck.title }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
+{% block content %}
+<section class="card"><h1>{{ deck.title }}</h1>
+  <p>{{ deck.subject }} · {{ deck.grade_term }} · {{ cards|length }} 张 · {{ '已发布' if deck.is_published else '已下架' }}</p>
+  <p>{{ render_ai_badge(deck.ai_provider, deck.ai_model) }}</p>
+  <div class="anki-toolbar"><a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>{{ exports(deck) }}<a class="btn-link" href="{{ url_for('anki.index') }}">返回卡片库</a></div>
+</section>
+{% for card in cards %}
+<article class="card" id="card-{{ card.id }}">
+  <p class="muted small">卡 #{{ card.id }} · {{ card.chapter_path }}</p>
+  <div class="anki-card-content">{{ card.front_html|safe }}<hr>{{ card.answer_html|safe }}</div>
+  {% if card.easy_mistake_tip %}<p>易错提示：{{ card.easy_mistake_tip }}</p>{% endif %}
+  <p>{{ render_ai_badge(card.ai_provider, card.ai_model) }}</p>
+  <details><summary>在线编辑单卡</summary>
+    <form method="post" action="{{ url_for('anki.update_card', card_id=card.id) }}" class="anki-form">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ card.version }}">
+      <label>正面 HTML<textarea name="front_html" rows="3" maxlength="4000" required>{{ card.front_html }}</textarea></label>
+      <label>背面 HTML<textarea name="back_html" rows="6" maxlength="20000" required>{{ card.back_html }}</textarea></label>
+      <label>关键词<textarea name="keywords" rows="2">{{ (card.keywords_json|fromjson)|join('，') }}</textarea></label>
+      <label>易错提示<textarea name="easy_mistake_tip" rows="2" maxlength="2000">{{ card.easy_mistake_tip }}</textarea></label>
+      <div class="anki-fields">{{ attribution_fields(card.ai_provider, card.ai_model, vendors) }}</div>
+      <button>保存微调（重复时先人工确认）</button>
+    </form>
+  </details>
+</article>
+{% else %}<p class="muted">牌组暂无卡片，可通过批量导入追加。</p>{% endfor %}
+{% endblock %}

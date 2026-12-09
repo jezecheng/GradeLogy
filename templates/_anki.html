@@ -1,0 +1,16 @@
+{% macro exports(deck) %}
+<a class="btn-link" href="{{ url_for('anki.export', deck_id=deck.id, format='tsv') }}">导出 TSV</a>
+<a class="btn-link" href="{{ url_for('anki.export', deck_id=deck.id, format='apkg') }}">导出 APKG</a>
+{% endmacro %}
+
+{% macro attribution_fields(provider, model, vendors, prefix='') %}
+<label>AI 供应商
+  <select name="{{ prefix }}ai_provider">
+    {% if not provider %}<option value="">自动解析 / 保留单卡署名</option>{% endif %}
+    <option value="manual" {% if provider == 'manual' %}selected{% endif %}>教师手工录入</option>
+    {% for vendor in vendors %}<option value="{{ vendor.id }}" {% if provider == vendor.id %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}
+    {% if provider and provider not in ['manual', 'openai', 'anthropic', 'google', 'deepseek', 'alibaba', 'moonshot', 'zhipu', 'bytedance', 'baidu', 'tencent', 'minimax', 'xai', 'meta', 'mistral'] %}<option value="{{ provider }}" selected>其他 AI</option>{% endif %}
+  </select>
+</label>
+<label>模型名称<input name="{{ prefix }}ai_model" value="{{ model }}" maxlength="160" placeholder="例如 Gemini / DeepSeek-V4.1"></label>
+{% endmacro %}

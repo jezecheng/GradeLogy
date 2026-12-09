@@ -213,6 +213,73 @@ CREATE TABLE IF NOT EXISTS student_bank_question_reviews(
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(student_id, question_id));
 CREATE INDEX IF NOT EXISTS idx_student_bank_review ON student_bank_question_reviews(student_id, status);
+-- 公共 Anki 资源不归属学生；仅订阅与学习状态按学生隔离。
+CREATE TABLE IF NOT EXISTS anki_decks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '道德与法治',
+  grade_term TEXT NOT NULL DEFAULT '',
+  chapter_path TEXT NOT NULL DEFAULT '',
+  kg_graph_id INTEGER REFERENCES knowledge_graphs(id) ON DELETE SET NULL,
+  ai_provider TEXT NOT NULL DEFAULT 'manual',
+  ai_model TEXT NOT NULL DEFAULT '',
+  is_published INTEGER NOT NULL DEFAULT 1 CHECK(is_published IN (0,1)),
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_anki_decks_catalog ON anki_decks(subject,grade_term,is_published);
+CREATE TABLE IF NOT EXISTS anki_cards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  deck_id INTEGER NOT NULL REFERENCES anki_decks(id) ON DELETE CASCADE,
+  card_type TEXT NOT NULL DEFAULT 'concept_location'
+    CHECK(card_type IN ('concept_location','dimension_list','misconception_diff','material_mapping')),
+  chapter_path TEXT NOT NULL DEFAULT '',
+  front_html TEXT NOT NULL,
+  back_html TEXT NOT NULL,
+  normalized_front_hash TEXT NOT NULL,
+  normalized_front_text TEXT NOT NULL,
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  easy_mistake_tip TEXT NOT NULL DEFAULT '',
+  kg_node_id INTEGER REFERENCES kg_nodes(id) ON DELETE SET NULL,
+  ai_provider TEXT NOT NULL DEFAULT 'manual',
+  ai_model TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_anki_front_hash ON anki_cards(normalized_front_hash);
+CREATE INDEX IF NOT EXISTS idx_anki_cards_deck ON anki_cards(deck_id,sort_order,id);
+CREATE TABLE IF NOT EXISTS student_anki_subscriptions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  deck_id INTEGER NOT NULL REFERENCES anki_decks(id) ON DELETE CASCADE,
+  subscribed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(student_id,deck_id));
+CREATE TABLE IF NOT EXISTS student_anki_progress(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id INTEGER NOT NULL REFERENCES anki_cards(id) ON DELETE CASCADE,
+  deck_id INTEGER NOT NULL REFERENCES anki_decks(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','learning','mastered')),
+  review_count INTEGER NOT NULL DEFAULT 0 CHECK(review_count >= 0),
+  last_reviewed_at TEXT,
+  next_review_at TEXT,
+  UNIQUE(student_id,card_id));
+CREATE INDEX IF NOT EXISTS idx_student_anki_deck ON student_anki_progress(student_id,deck_id,status);
+-- 兼容未启用 foreign_keys 的旧连接。
+CREATE TRIGGER IF NOT EXISTS anki_deck_deleted AFTER DELETE ON anki_decks
+BEGIN
+  DELETE FROM anki_cards WHERE deck_id=OLD.id;
+  DELETE FROM student_anki_subscriptions WHERE deck_id=OLD.id;
+  DELETE FROM student_anki_progress WHERE deck_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS anki_card_deleted AFTER DELETE ON anki_cards
+BEGIN DELETE FROM student_anki_progress WHERE card_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS anki_user_deleted AFTER DELETE ON users
+BEGIN
+  DELETE FROM student_anki_subscriptions WHERE student_id=OLD.id;
+  DELETE FROM student_anki_progress WHERE student_id=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS system_bank_feedback(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -914,6 +981,10 @@ CREATE TABLE IF NOT EXISTS model_prices(
   unit TEXT DEFAULT '元/百万 token',
   source TEXT DEFAULT '',
   updated_at TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS anki_node_deleted AFTER DELETE ON kg_nodes
+BEGIN UPDATE anki_cards SET kg_node_id=NULL WHERE kg_node_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS anki_graph_deleted AFTER DELETE ON knowledge_graphs
+BEGIN UPDATE anki_decks SET kg_graph_id=NULL WHERE kg_graph_id=OLD.id; END;
 """
 
 

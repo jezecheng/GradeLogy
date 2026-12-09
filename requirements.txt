@@ -10,3 +10,4 @@ olefile>=0.47
 numpy>=1.26
 openpyxl>=3.1
 xlrd>=2.0
+genanki>=0.13,<0.14

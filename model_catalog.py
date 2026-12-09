@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import config as cfg
 from db import DB_PATH, database_path
 from utilities import llm
+from utilities.ai_marks import VENDOR_BY_ID, vendor_id
 from utilities.time_utils import BEIJING_TZ, beijing_now_text
 
 try:
@@ -155,6 +156,32 @@ MODEL_CATALOG = [
 
 # 扁平清单供成本核算（_start_ai_operation）按模型名查价
 MODEL_PRESETS = [m for entry in MODEL_CATALOG for m in entry["models"]]
+
+
+def normalize_ai_attribution(provider="", model=""):
+    """公共资源署名共用题库厂商目录；保留模型全名，不发起模型调用。"""
+    provider = str(provider or "").strip()
+    model = str(model or "").strip()
+    # Gemini 模型可纠正外部 JSON 中的网关/代理商署名。
+    if provider.lower() in ("google", "gemini") or "gemini" in model.lower():
+        vid = "google"
+    elif provider.lower() in ("manual", "手工", "教师手工录入"):
+        vid = "manual"
+    else:
+        vid = vendor_id(provider)
+        if vid in ("", "other"):
+            vid = vendor_id(model) or ("other" if provider else "manual")
+    catalog = VENDOR_BY_ID.get(vid)
+    if "/" in model:
+        prefix, rest = model.split("/", 1)
+        if rest.strip() and vendor_id(prefix) == vid:
+            model = rest.strip()
+    if vid == "google" and not model:
+        model = "Gemini"
+    name = catalog["name"] if catalog else ("教师手工录入" if vid == "manual" else "其他 AI")
+    return {"provider": vid, "model": model, "vendor_name": name,
+            "logo": catalog["logo"] if catalog else "generic.svg",
+            "label": name + (" · " + model if model else "")}
 
 
 def model_entry_for_url(url):

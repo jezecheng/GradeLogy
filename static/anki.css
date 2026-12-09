@@ -1,0 +1,14 @@
+.anki-deck-grid,.anki-fields,.anki-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.anki-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:14px 0}
+.anki-toolbar form{margin:0}.anki-form label,.anki-fields label{display:block;margin:10px 0}
+.anki-form textarea,.anki-form input:not([type=checkbox]):not([type=hidden]),.anki-form select,.anki-toolbar select{width:100%;box-sizing:border-box}
+.anki-form textarea{font-family:inherit;resize:vertical}.anki-form input[type=checkbox],.anki-toolbar input[type=checkbox]{width:auto;margin-right:6px}
+.anki-comparison>section{min-width:0}.anki-match-list details{padding:12px;border:1px solid #dbe3ec;border-radius:8px;margin-bottom:12px}
+.anki-card-content{overflow-wrap:anywhere;line-height:1.8;padding:16px 0}.anki-card-content table{max-width:100%}
+.anki-status{font-size:.85rem;padding:4px 10px;border-radius:20px;background:#e2e8f0;color:#334155}
+.anki-status-exact{background:#fee2e2;color:#991b1b}.anki-status-high{background:#ffedd5;color:#9a3412}.anki-status-overlap{background:#fef3c7;color:#92400e}.anki-status-unique{background:#dcfce7;color:#166534}
+.anki-progress{display:block;margin:12px 0}.anki-progress progress{display:block;width:100%;height:14px;margin-top:8px;accent-color:#2563eb}
+.anki-keyword{background:#fef3c7;color:#92400e}.anki-location{font-size:.9rem;color:#475569}.anki-mistake{padding:12px;background:#fff7ed;border-left:3px solid #f59e0b}
+.anki-study-card{max-width:850px;margin:20px auto}.anki-front{font-size:1.25rem;min-height:100px}.anki-flip summary{padding:16px;background:#eff6ff;color:#1d4ed8;border-radius:8px;cursor:pointer}
+.anki-example{white-space:pre-wrap;overflow-wrap:anywhere}.anki-confirm-card[hidden]{display:none}
+@media(max-width:760px){.anki-deck-grid,.anki-fields,.anki-comparison{grid-template-columns:1fr}.anki-toolbar{gap:8px}.anki-match-list{border-top:1px solid #e2e8f0;padding-top:12px}}

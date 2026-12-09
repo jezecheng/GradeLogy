@@ -85,4 +85,5 @@ def delete_user(db, user_id, administrator_id):
     db.execute("DELETE FROM kg_members WHERE user_id=?", (user_id,))
     db.execute("UPDATE knowledge_graphs SET created_by=? WHERE created_by=?", (administrator_id, user_id))
     db.execute("UPDATE system_bank_papers SET imported_by=? WHERE imported_by=?", (administrator_id, user_id))
+    db.execute("UPDATE anki_decks SET created_by=? WHERE created_by=?", (administrator_id, user_id))
     db.execute("DELETE FROM users WHERE id=?", (user_id,))

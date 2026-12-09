@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% from '_ai_marks.html' import render_ai_badge %}
+{% from '_anki.html' import exports %}
+{% block title %}在线背诵 · {{ deck.title }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
+{% block content %}
+<section class="card"><h1>{{ deck.title }}</h1>
+  <label class="anki-progress">已掌握 {{ mastered }} / {{ cards|length }}<progress max="{{ cards|length or 1 }}" value="{{ mastered }}"></progress></label>
+  <div class="anki-toolbar">{{ exports(deck) }}<a class="btn-link" href="{{ url_for('anki.index') }}">返回公共牌组</a></div>
+</section>
+{% if cards %}
+{% set card = cards[current] %}{% set next = cards[(current + 1) % (cards|length)] %}
+<article class="card anki-study-card">
+  <p class="muted">第 {{ current + 1 }} / {{ cards|length }} 张 · {{ {'new':'未学','learning':'需巩固','mastered':'已掌握'}[card.status] }} · 已复习 {{ card.review_count }} 次</p>
+  <p class="anki-location">【{{ deck.grade_term }} · {{ card.chapter_path or deck.chapter_path }}】</p>
+  <div class="anki-card-content anki-front">{{ card.front_html|safe }}</div>
+  <details class="anki-flip" data-anki-flip>
+    <summary>点击翻转，查看答案</summary>
+    <div class="anki-card-content anki-back">{{ card.answer_html|safe }}</div>
+    {% if card.easy_mistake_tip %}<aside class="anki-mistake">易错提示：{{ card.easy_mistake_tip }}</aside>{% endif %}
+    <p>{{ render_ai_badge(card.ai_provider, card.ai_model) }}</p>
+    <form method="post" action="{{ url_for('anki.progress', card_id=card.id) }}" class="anki-toolbar">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="next_card_id" value="{{ next.id }}">
+      <button name="status" value="learning" class="ghost">需巩固（明天复习）</button><button name="status" value="mastered">已掌握（七天后复习）</button>
+    </form>
+  </details>
+  <nav class="anki-toolbar" aria-label="卡片切换">
+    <a class="btn-link" href="{{ url_for('anki.study', deck_id=deck.id, card_id=cards[(current - 1) % (cards|length)].id) }}">上一张</a>
+    <a class="btn-link" href="{{ url_for('anki.study', deck_id=deck.id, card_id=next.id) }}">下一张</a>
+  </nav>
+</article>
+{% else %}<p class="card muted">此牌组暂无卡片。</p>{% endif %}
+{% endblock %}
