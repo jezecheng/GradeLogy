@@ -37,6 +37,7 @@
 | `utilities/tags.py`、`report.py`、`teacher_views.py` | 标签统计、报告安全渲染、教师待办汇总 |
 | `utilities/assistant.py`、`mcp_server.py`、`app.py`（`/mcp`、`/api/exam-drafts/*`） | 按角色工具和正式手册检索；学生学习助手汇总作业 / 考试 / 错题本三类错题并按知识点标签聚类；stdio 与 HTTP `/mcp`（默认关闭，需 `MCP_HTTP_ENABLED=1`）共用工具层，固定教师/管理员身份；另有普通 HTTP 接口 `/api/exam-drafts/*` 供外部系统读写考试包草稿（支持 base64 图片出入、平台异步补全、`GRADELOGY_API_TOKEN` 鉴权）；草稿读写工具通过 `surface=chat` 对网页数字助手隔离，仅 MCP/HTTP 外部客户端可见 |
 | `utilities/ai_debug.py`、`logview.py` | 模型载荷安全副本、调试包、分类日志读取 |
+| `utilities/flashcards.py`、`card_suggestions.py`、`variant_service.py`、`student_manual_questions.py` | 卡组/卡片模型与 TSV 消毒、错题答案补录、AI 变式题与建卡建议（系统卡匹配、候选生成、限流与内容去重） |
 | `templates/`、`static/`、`tests/` | 页面、交互及隔离回归测试 |
 
 备份、恢复和初始化向导的主要实现仍在 `app.py`，不能误把只有大小格式化函数的 `utilities/storage.py` 当成完整备份服务。
@@ -75,7 +76,13 @@
 
 教师编辑/生成更新原有母题 ID、标签与难度，保留个人复习状态；首次生成前的结构编辑保留同 key 母题 ID，已有学生收录时拒绝结构性调整。`source_content_hash` 保留来源，`content_hash` 校验当前编辑版本。附件与数据库同次提交，原始 PDF/ZIP 不回写；当前资料 ZIP 只导出公开资料，原始私有 ZIP 仍仅管理员及导入者可读。
 
-学生检索与选题入口尚未开放。内部检索服务按标签/难度返回完整母题；`student_bank_question_reviews` 及首次收录为待复习的内部服务已预留，但当前学生错题本仍只显示已发布讲次错/半对题。格式、数据表与权限见[系统题库说明](system-question-bank.md)。
+学生检索、试卷浏览与选题已开放：题库与校内真题可按学科/标签检索，行首勾选后加入错题本；`source_type='bank'` 与讲次错题共用错题本、答案补录和复习状态。内部检索服务仍按标签/难度返回完整母题。格式、数据表与权限见[系统题库说明](system-question-bank.md)。
+
+### 错题复盘与建卡
+
+`错题 / 自主录题 → 补录当时答案 → 变式题 或 建卡建议（系统卡匹配 + AI 候选）→ 采用写入个人卡组`
+
+建卡建议要求先补录答案；先在学生可见的系统卡中按标签/题干打分（`match_system_cards`），再由模型补充候选（`generate_card_suggestions`）。采用时校验目标卡组属于本人：系统卡复制为新的个人卡且不带原卡进度，AI 候选经 HTML 消毒与 `content_hash` 去重。单题 3 次/小时、全局 10 次/天限流，复杂几何题跳过自动建卡。个人卡组与卡片仅本人可见，删除卡组会级联清理组内卡片、复习记录与调度状态。
 
 ### 学生操作日志与助手调用
 

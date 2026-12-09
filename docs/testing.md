@@ -44,6 +44,9 @@ python3.12 -m venv .venv
 # 图谱转换/种子与教学可视化
 .venv/bin/python scripts/run_tests.py tests/test_cn_taxonomy_import.py tests/test_kg_seed.py tests/test_learning_extensions.py -q -ra
 
+# 卡片、错题答案补录与建卡建议、登录跳转拦截
+.venv/bin/python scripts/run_tests.py tests/test_student_flashcards.py tests/test_student_card_suggestions.py tests/test_login_help.py -q
+
 # 文档本地链接、锚点及助手检索
 .venv/bin/python scripts/run_tests.py tests/test_documentation.py -q
 
@@ -82,7 +85,7 @@ python3.12 -m venv .venv
 | 试卷发布/资料包 | export/publications；`test_exam_package.py` 覆盖 AI 模型/Token 履历、旧包、私有载荷、限额/路径/哈希、同名与重复引用、失败回滚及不重复记账 | 补共同教师全链路、真实大包/断电恢复及浏览器下载/导入 E2E；发布权限仍须独立验收 |
 | 系统题库单试卷 | `test_system_bank_workflow.py` 覆盖 PDF 解构停留点、手动母题选择/确认、缺图、信心建议/采用、取消/重启、旧 CHECK 迁移与稳定索引 | 模型调用使用合成返回；真实 OCR 完整性、配图和答案质量另需脱敏样本验收 |
 | 图谱建图/治理/迁移 | knowledge_graph 大量单元与路由测试 | 新增 11 学科真实离线快照转换、节点/边计数、来源授权、种子幂等/失败降级 |
-| 学情/学生订正 | 原套件有薄弱点/错题/附件基础测试 | 新增趋势、热力图口径、前置推荐、私人订正、订正清理；雷达和近期新增时间边界仍需补充 |
+| 学情/学生订正 | 原套件有薄弱点/错题/附件基础测试 | 新增趋势、热力图口径、前置推荐、私人订正、订正清理；错题答案补录、AI 变式题与建卡建议的生成/采用/忽略/限流（`test_student_card_suggestions.py`）、个人卡组删除与列表公式渲染（`test_student_flashcards.py`）、登录 `next` 外跳拦截（`test_login_help.py`）；雷达和近期新增时间边界仍需补充 |
 | 文档/助手 | 原 suite 检索手动/自动批阅前置条件 | 新增本地链接/锚点、考试/小分表/种子检索、缺陷追踪标记一致性 |
 
 **已补齐的关键边界**——HTML/MD 共用授权，教师全局/学生按选课与本人过滤；拒绝伪造学生 ID、他人报告/附件/订正和教师写入口。小分表只匹配启用学生，候选由服务端重算，歧义须明确确认，批量复核限定请求目标。
