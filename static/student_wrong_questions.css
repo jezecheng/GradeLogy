@@ -245,6 +245,11 @@
 .suggest-item{display:grid;gap:8px;padding:12px 14px;border:1px solid #e2e8f0;border-radius:14px;background:#fff}
 .suggest-item.is-match{background:#f8fafc}
 .suggest-item.is-adopted{border-color:#bbf7d0;background:#f0fdf4}
+.suggest-no-match,.suggest-covered-note{margin:0;padding:10px 12px;border-radius:10px;background:#f8fafc;color:#475569;font-size:13px;line-height:1.55}
+.suggest-covered-note{border:1px solid #bbf7d0;background:#f0fdf4;color:#166534}
+.suggest-gap-list{padding:10px 12px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;color:#334155;font-size:13px}
+.suggest-gap-list ul{margin:6px 0 0;padding-left:20px}
+.suggest-generate-gap{justify-self:start}
 .suggest-item-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .suggest-badge{padding:2px 8px;border-radius:999px;background:#e0e7ff;color:#3730a3;font-size:11px;font-weight:750}
 .suggest-badge.is-ai{background:#dcfce7;color:#166534}

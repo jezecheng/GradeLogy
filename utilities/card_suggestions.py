@@ -1,23 +1,48 @@
 # -*- coding: utf-8 -*-
-"""错题 → 系统卡片匹配 + AI 建卡建议。
-
-匹配完全在本地完成，不消耗 AI：先按学科筛选学生可见的系统卡，
-再用标签交集与题干二元组相似度排序。AI 只负责生成系统卡之外的候选。
-"""
+"""错题 → 系统卡本地召回、AI 语义判重与缺口建卡建议。"""
+import hashlib
+import json
+import math
 import re
 
 from utilities import flashcards as flashcard_utils
 from utilities import llm
 
-MAX_MATCHES = 4
+MAX_MATCHES = 8
 MAX_SUGGESTIONS = 3
+AI_MATCH_CONFIDENCE = 0.8
 
-CARD_PROMPT = """你是中学{subject}老师的复习卡片设计助手。请根据下面这道错题，生成 2-3 张适合间隔重复的原子卡片。
+MATCH_PROMPT = """你是中学复习卡片的语义查重审核器。只比较给定候选系统卡与当前错题，不生成卡片、不编造候选 ID。
+
+判断标准：
+1. full：候选卡可以直接覆盖当前题的核心知识点及相关错因，不需要再生成同类卡。
+2. partial：只覆盖其中一部分；必须指出尚未覆盖的原子知识点或错因。
+3. related：学科/标签相近，但考查目标不同，不能据此跳过建卡。
+4. confidence 为 0 到 1；宁可标记 partial/related，也不要把“同学科/同标签”当作重复。
+5. 只返回确实相关的候选。full 覆盖所有核心点时 uncovered_points 必须为空；否则列出需要补充的点。
+
+只输出 JSON：
+{{"matches":[{{"card_id":123,"coverage":"full|partial|related","confidence":0.9,"reason":"简短依据"}}],
+  "uncovered_points":["尚未覆盖的知识点或错因"]}}
+
+当前错题：
+学科：{subject}
+题干：{stem}
+考点：{tags}
+学生作答：{student_answer}
+错误原因：{error_reason}
+参考答案：{reference}
+
+可比较的系统卡候选（card_id 必须原样返回）：
+{matches}
+"""
+
+CARD_PROMPT = """你是中学{subject}老师的复习卡片设计助手。请根据下面这道错题和查重结论，为未覆盖内容生成 1-3 张适合间隔重复的原子卡片。
 
 建卡原则：
 1. 一张卡只考一个知识点；正面提出具体问题，背面给简短、可自检的答案。
 2. 优先把错误原因转成“提醒卡”（例如：看到某条件时先检查什么），再提炼知识点卡。
-3. 不要重复“系统已有卡片”里已经覆盖的内容。
+3. 不要重复“系统已有卡片”里已经由 AI 判定为 full/partial 的覆盖内容；若提供了未覆盖点列表，只为这些点建卡。
 4. 不依赖图片；如果必须依赖图形，请在正面写清已知条件。
 5. 使用中文纯文本，不要 Markdown、不要 HTML。
 
@@ -34,8 +59,10 @@ CARD_PROMPT = """你是中学{subject}老师的复习卡片设计助手。请根
 
 系统已有卡片：
 {matches}
-"""
 
+本次允许补充的未覆盖点：
+{uncovered_points}
+"""
 
 def _normalize(text):
     return re.sub(r"[\W_]+", "", (text or "").lower())
@@ -77,27 +104,55 @@ def normalize_tags(tags, limit=flashcard_utils.MAX_TAGS_CHARS):
     return " ".join(cleaned)[:limit]
 
 
-def match_system_cards(db, student_id, subject, tags, stem, answer="", limit=MAX_MATCHES):
-    """在学生可见的已发布系统卡中找最相近的几张。"""
+def question_fingerprint(question, note):
+    """Stable check that the wrong question/answer did not change between AI steps."""
+    payload = {
+        "subject": question.get("subject") or "",
+        "stem": question.get("stem") or "",
+        "tags": question.get("tags") or [],
+        "answer": question.get("answer") or "",
+        "solution": question.get("solution") or "",
+        "student_answer": note.get("student_answer") or "",
+        "error_reason": note.get("error_reason") or "",
+        "figure_complexity": question.get("figure_complexity") or "",
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def match_system_cards(db, student_id, subject, tags, stem, answer="", limit=MAX_MATCHES,
+                       *, include_catalog_fingerprint=False):
+    """召回已发布的全局系统卡和学生已选课程中的候选。"""
     subject = (subject or "").strip()
-    params = [student_id, student_id]
+    params = [student_id]
     subject_clause = ""
     if subject and subject not in ("作业", "考试", "其他"):
         subject_clause = "AND (d.subject=? OR d.subject='') "
         params.append(subject)
     rows = db.execute(
-        "SELECT c.id, c.front_html, c.back_html, d.name AS deck_name, d.subject, n.tags "
+        "SELECT c.id, c.uid, c.content_hash, c.front_html, c.back_html, "
+        "d.id AS deck_id, d.course_id, d.version, d.name AS deck_name, d.subject, n.tags, "
+        "CASE WHEN d.course_id IS NOT NULL THEN 1 ELSE EXISTS("
+        "SELECT 1 FROM student_deck_subscriptions s "
+        "WHERE s.deck_id=d.id AND s.student_id=?) END AS joined "
         "FROM flashcards c "
         "JOIN flashcard_decks d ON d.id=c.deck_id "
         "JOIN flashcard_notes n ON n.id=c.note_id "
         "WHERE d.scope='system' AND d.status='published' "
-        "AND ((d.course_id IS NOT NULL AND EXISTS("
+        "AND (d.course_id IS NULL OR EXISTS("
         "  SELECT 1 FROM enrollments e WHERE e.course_id=d.course_id AND e.student_id=?)) "
-        "OR (d.course_id IS NULL AND EXISTS("
-        "  SELECT 1 FROM student_deck_subscriptions s WHERE s.deck_id=d.id AND s.student_id=?))) "
-        + subject_clause +
-        "LIMIT 600",
-        tuple(params)).fetchall()
+        + subject_clause + "ORDER BY c.id",
+        tuple([student_id, *params])).fetchall()
+
+    catalog_digest = hashlib.sha256()
+    for row in rows:
+        snapshot_row = [row[key] for key in (
+            "id", "uid", "content_hash", "front_html", "back_html", "deck_id",
+            "course_id", "version", "deck_name", "subject", "tags")]
+        catalog_digest.update(json.dumps(
+            snapshot_row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        catalog_digest.update(b"\n")
 
     wanted_tags = _tag_set(tags)
     scored = []
@@ -118,6 +173,9 @@ def match_system_cards(db, student_id, subject, tags, stem, answer="", limit=MAX
         reason = ("标签匹配：" + "、".join(sorted(overlap))) if overlap else "题干表述相近"
         scored.append({
             "card_id": row["id"],
+            "deck_id": row["deck_id"],
+            "course_id": row["course_id"],
+            "joined": bool(row["joined"]),
             "front": front[:600],
             "back": back[:1200],
             "tags": row["tags"] or "",
@@ -125,11 +183,96 @@ def match_system_cards(db, student_id, subject, tags, stem, answer="", limit=MAX
             "reason": reason,
             "score": round(score, 2),
         })
-    scored.sort(key=lambda item: item["score"], reverse=True)
-    return scored[:limit]
+    scored.sort(key=lambda item: (-item["score"], item["card_id"]))
+    result = scored[:limit]
+    if include_catalog_fingerprint:
+        return result, catalog_digest.hexdigest()
+    return result
 
 
-def generate_card_suggestions(question, note, matches, api_url, api_key, model, *, usage_hook=None):
+def judge_system_card_matches(question, note, candidates, api_url, api_key, model, *, usage_hook=None):
+    """AI-semantic classification of locally retrieved system-card candidates."""
+    by_id = {item["card_id"]: item for item in candidates}
+    reference = "；".join(
+        value for value in ((question.get("answer") or "").strip(),
+                            (question.get("solution") or "").strip()) if value
+    )[:4000]
+    candidate_text = "\n".join(
+        f"- card_id={card_id}; 卡组={item['deck_name']}; 正面={item['front'][:500]}; "
+        f"背面={item['back'][:800]}; 标签={item['tags']}"
+        for card_id, item in by_id.items()
+    ) or "当前本地召回范围内没有候选卡；请明确列出需要生成的核心知识点/错因。"
+    prompt = MATCH_PROMPT.format(
+        subject=(str(question.get("subject") or "学科").strip()[:40] or "学科"),
+        stem=(question.get("stem") or "").strip()[:8000],
+        tags="、".join(str(tag).strip() for tag in (question.get("tags") or [])
+                       if str(tag).strip())[:1000] or "未匹配到明确考点",
+        student_answer=(note.get("student_answer") or "未填写")[:2000],
+        error_reason=(note.get("error_reason") or "未填写")[:1000],
+        reference=reference or "未提供",
+        matches=candidate_text,
+    )
+    reply, finish, error = llm.chat(
+        api_url, api_key, model, [{"type": "text", "text": prompt}],
+        max_tokens=2048, timeout=90, retries=1, usage_hook=usage_hook,
+        stage="student_card_semantic_dedup",
+    )
+    if error:
+        return [], [], f"系统卡语义查重失败：{error}"
+    if finish == "length":
+        return [], [], "系统卡语义查重输出被截断，请重新查重"
+    data = llm.extract_json(reply)
+    raw_matches = data.get("matches") if isinstance(data, dict) else None
+    raw_uncovered = data.get("uncovered_points") if isinstance(data, dict) else None
+    if not isinstance(raw_matches, list) or not isinstance(raw_uncovered, list):
+        return [], [], "AI 未返回完整的系统卡查重结果"
+
+    classified, seen = [], set()
+    for item in raw_matches:
+        if not isinstance(item, dict):
+            return [], [], "AI 返回的系统卡匹配项格式无效"
+        card_id = item.get("card_id")
+        coverage = str(item.get("coverage") or "").strip().lower()
+        if (not isinstance(card_id, int) or isinstance(card_id, bool)
+                or card_id not in by_id or card_id in seen
+                or coverage not in ("full", "partial", "related")):
+            return [], [], "AI 返回了无效或重复的系统卡匹配项"
+        try:
+            raw_confidence = item.get("confidence")
+            if isinstance(raw_confidence, bool):
+                raise ValueError("boolean confidence")
+            raw_confidence = float(raw_confidence)
+            if not math.isfinite(raw_confidence):
+                raise ValueError("non-finite confidence")
+            confidence = round(min(1.0, max(0.0, raw_confidence)), 2)
+        except (TypeError, ValueError):
+            return [], [], "AI 返回的系统卡匹配置信度无效"
+        candidate = dict(by_id[card_id])
+        candidate.update(
+            ai_coverage=coverage,
+            ai_confidence=confidence,
+            ai_reason=str(item.get("reason") or "").strip()[:300],
+            ai_confirmed=(coverage == "full" and confidence >= AI_MATCH_CONFIDENCE),
+        )
+        classified.append(candidate)
+        seen.add(card_id)
+
+    if len(raw_uncovered) > 12:
+        return [], [], "AI 返回的未覆盖知识点过多，请重新查重"
+    uncovered = []
+    for value in raw_uncovered:
+        if not isinstance(value, str) or not value.strip():
+            return [], [], "AI 返回的未覆盖知识点格式无效"
+        uncovered.append(value.strip()[:160])
+    if not classified and not uncovered:
+        return [], [], "AI 未能确认系统卡覆盖范围，请重新查重"
+    if not uncovered and not any(item["ai_confirmed"] for item in classified):
+        return [], [], "AI 未明确确认完整覆盖或列出缺口，请重新查重"
+    return classified, uncovered, ""
+
+
+def generate_card_suggestions(question, note, matches, api_url, api_key, model, *,
+                              usage_hook=None, uncovered_points=None):
     """调用 AI 生成候选卡；返回 (cards, error)。"""
     stem = (question.get("stem") or "").strip()
     if not stem:
@@ -139,8 +282,10 @@ def generate_card_suggestions(question, note, matches, api_url, api_key, model, 
         value for value in ((question.get("answer") or "").strip(), (question.get("solution") or "").strip())
         if value)[:4000]
     match_text = "\n".join(
-        f"- 正面：{item['front'][:300]}\n  背面：{item['back'][:500]}"
+        f"- 查重判定={item.get('ai_coverage','candidate')}；正面：{item['front'][:300]}"
+        f"\n  背面：{item['back'][:500]}"
         for item in matches) or "无"
+    uncovered_text = "\n".join(f"- {point}" for point in (uncovered_points or [])) or "未提供明确缺口；仅生成系统卡未覆盖的提醒卡或知识点。"
     prompt = CARD_PROMPT.format(
         subject=(str(question.get("subject") or "学科").strip()[:40] or "学科"),
         stem=stem[:8000],
@@ -149,6 +294,7 @@ def generate_card_suggestions(question, note, matches, api_url, api_key, model, 
         error_reason=(note.get("error_reason") or "未填写")[:1000],
         reference=reference or "未提供",
         matches=match_text,
+        uncovered_points=uncovered_text,
     )
     reply, finish, error = llm.chat(
         api_url, api_key, model, [{"type": "text", "text": prompt}],

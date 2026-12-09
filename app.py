@@ -14463,7 +14463,7 @@ def _card_suggestion_decks(db, student_id):
 @_routes.route("/student/wrong-question/<source_type>/<int:record_id>/card-suggestions", methods=["POST"])
 @role_required("student")
 def student_wrong_question_card_suggestions(source_type, record_id):
-    """先匹配学生可见的系统卡片，再由 AI 生成系统卡之外的候选卡。"""
+    """第一步：仅由 AI 判重并建立短期、会话绑定的生成 stage。"""
     item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
     db = get_db()
     if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
@@ -14478,18 +14478,20 @@ def student_wrong_question_card_suggestions(source_type, record_id):
     if not question.get("has_answer_note"):
         return jsonify(ok=False, error="请先补录当时的答案，再生成建卡建议", need_answer=True), 400
     if question.get("figure_complexity") == "complex":
-        return jsonify(ok=True, matches=[], cards=[], decks=decks, default_deck_id=default_deck_id,
+        return jsonify(ok=True, matches=[], decks=decks, default_deck_id=default_deck_id,
                        notice="这道题图形较复杂，暂不支持自动建卡；答案已保存")
 
-    matches = card_suggestions.match_system_cards(
+    matches, catalog_fingerprint = card_suggestions.match_system_cards(
         db, g.user["id"], question.get("subject"), question.get("tags") or [],
-        question.get("stem") or "", question.get("answer") or "")
+        question.get("stem") or "", question.get("answer") or "",
+        include_catalog_fingerprint=True)
     teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
     if config_error:
-        return jsonify(ok=True, matches=matches, cards=[], decks=decks,
-                       default_deck_id=default_deck_id,
-                       notice=f"{config_error}，暂时只能参考匹配到的系统卡片")
+        return jsonify(ok=True, matches=matches, decks=decks,
+                       default_deck_id=default_deck_id, local_only=True,
+                       notice=f"{config_error}；以下仅为本地召回，未做 AI 语义判重，不能生成缺口卡")
 
+    # 一次“查重→可选生成”流程只计一次限额，避免第二步再次扣额度。
     db.execute("BEGIN IMMEDIATE")
     per_question = db.execute(
         "SELECT COUNT(*) FROM student_card_suggestion_requests WHERE student_id=? "
@@ -14508,27 +14510,167 @@ def student_wrong_question_card_suggestions(source_type, record_id):
     db.commit()
 
     api_url, api_key, model = endpoint
+    operation = _start_ai_operation(teacher_id, "student_card_semantic_dedup", model,
+                                    course_id=question.get("course_id") or None,
+                                    resource_key=f"wrong-question:{source_type}:{record_id}")
+    try:
+        classified, uncovered_points, match_error = card_suggestions.judge_system_card_matches(
+            question, note, matches, api_url, api_key, model,
+            usage_hook=operation.get("usage_hook"))
+    except Exception as exc:
+        log.exception("学生错题系统卡语义查重异常 student=%s source=%s id=%s",
+                      g.user["id"], source_type, record_id)
+        _finish_ai_operation(operation, "failed", str(exc))
+        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
+                       error="系统卡语义查重暂时失败，请稍后重试"), 502
+    if match_error:
+        _finish_ai_operation(operation, "failed", match_error)
+        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
+                       error=match_error), 502
+
+    # 即使模型漏写缺口，只要没有高置信度 full 命中，就按保守策略保留一个缺口，
+    # 避免错误地把“相关卡”当作已覆盖并静默跳过建卡。
+    fully_covered = bool(not uncovered_points and any(
+        match.get("ai_confirmed") for match in classified))
+    if not fully_covered and not uncovered_points:
+        uncovered_points = ["当前错题的核心知识点与对应错因提醒"]
+
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    sid = str(session.get("sid") or "")
+    if not sid:
+        _finish_ai_operation(operation, "failed", "会话标识缺失")
+        return jsonify(ok=False, error="登录会话已失效，请刷新页面后重试"), 401
+    now_ts = int(time.time())
+    decisions = {
+        "matches": [{key: match.get(key) for key in (
+            "card_id", "ai_coverage", "ai_confidence", "ai_confirmed")}
+            for match in classified],
+        "uncovered_points": uncovered_points,
+        "fully_covered": fully_covered,
+    }
+    db.execute("DELETE FROM student_card_suggestion_stages WHERE expires_at<=?", (now_ts,))
+    db.execute(
+        "INSERT INTO student_card_suggestion_stages(token_hash,student_id,session_id,source_type,"
+        "record_id,input_hash,candidate_hash,decisions_json,created_at,expires_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (token_hash, g.user["id"], sid, source_type, record_id,
+         card_suggestions.question_fingerprint(question, note),
+         catalog_fingerprint,
+         json.dumps(decisions, ensure_ascii=False), now_ts, now_ts + 900))
+    db.commit()
+    _finish_ai_operation(operation, "success",
+                         result={"match_count": len(classified),
+                                 "uncovered_count": len(uncovered_points),
+                                 "fully_covered": fully_covered})
+    return jsonify(ok=True, stage_token=token, matches=classified,
+                   uncovered_points=uncovered_points, fully_covered=fully_covered,
+                   decks=decks, default_deck_id=default_deck_id)
+
+
+@_routes.route("/student/wrong-question/<source_type>/<int:record_id>/card-suggestions/generate",
+               methods=["POST"])
+@role_required("student")
+def student_wrong_question_card_suggestion_generate(source_type, record_id):
+    """第二步：校验 stage 与候选快照后，只生成尚未覆盖的缺口卡。"""
+    item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
+    db = get_db()
+    if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
+        return jsonify(ok=False, error="题目不存在或无权访问"), 404
+    questions, error = _selected_wrong_question_cards(g.user["id"], item)
+    if error or not questions:
+        return jsonify(ok=False, error=error or "题目当前不可见"), 404
+    question = questions[0]
+    note = question.get("answer_note") or {}
+    if not question.get("has_answer_note"):
+        return jsonify(ok=False, error="请先补录当时的答案，再生成建卡建议", need_answer=True), 400
+    if question.get("figure_complexity") == "complex":
+        return jsonify(ok=False, error="这道题图形较复杂，暂不支持自动建卡"), 400
+    payload = _wrong_question_payload()
+    token = payload.get("stage_token")
+    if not isinstance(token, str) or not token or len(token) > 128:
+        return jsonify(ok=False, error="查重结果无效，请重新查重"), 400
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
+    if config_error:
+        return jsonify(ok=False, error=config_error), 503
+
+    # 锁住数据库核验并消费一次性 token；模型调用发生在事务提交之后。
+    db.execute("BEGIN IMMEDIATE")
+    stage = db.execute(
+        "SELECT * FROM student_card_suggestion_stages WHERE token_hash=?",
+        (token_hash,)).fetchone()
+    now_ts = int(time.time())
+    if (not stage or stage["student_id"] != g.user["id"]
+            or stage["session_id"] != str(session.get("sid") or "")
+            or stage["source_type"] != source_type or stage["record_id"] != record_id
+            or stage["expires_at"] <= now_ts):
+        db.rollback()
+        return jsonify(ok=False, error="查重结果已失效或不属于当前会话，请重新查重"), 409
+    if stage["input_hash"] != card_suggestions.question_fingerprint(question, note):
+        db.execute("DELETE FROM student_card_suggestion_stages WHERE token_hash=?", (token_hash,))
+        db.commit()
+        return jsonify(ok=False, error="错题或答案已变化，请重新查重后再生成"), 409
+    current_candidates, catalog_fingerprint = card_suggestions.match_system_cards(
+        db, g.user["id"], question.get("subject"), question.get("tags") or [],
+        question.get("stem") or "", question.get("answer") or "",
+        include_catalog_fingerprint=True)
+    if stage["candidate_hash"] != catalog_fingerprint:
+        db.execute("DELETE FROM student_card_suggestion_stages WHERE token_hash=?", (token_hash,))
+        db.commit()
+        return jsonify(ok=False, error="可用系统卡已更新，请重新查重，避免沿用过期覆盖结论"), 409
+    try:
+        decisions = json.loads(stage["decisions_json"])
+    except (TypeError, ValueError):
+        decisions = None
+    if not isinstance(decisions, dict) or not isinstance(decisions.get("matches"), list) \
+            or not isinstance(decisions.get("uncovered_points"), list):
+        db.execute("DELETE FROM student_card_suggestion_stages WHERE token_hash=?", (token_hash,))
+        db.commit()
+        return jsonify(ok=False, error="查重结果格式无效，请重新查重"), 409
+    if decisions.get("fully_covered") and not decisions["uncovered_points"]:
+        db.rollback()
+        return jsonify(ok=False, error="已有系统卡完整覆盖本题，无需生成重复卡片"), 409
+    by_id = {candidate["card_id"]: candidate for candidate in current_candidates}
+    classified = []
+    for decision in decisions["matches"]:
+        card_id = decision.get("card_id") if isinstance(decision, dict) else None
+        if (not isinstance(card_id, int) or isinstance(card_id, bool)
+                or card_id not in by_id):
+            db.rollback()
+            return jsonify(ok=False, error="查重候选已失效，请重新查重"), 409
+        match = dict(by_id[card_id])
+        match.update(
+            ai_coverage=decision.get("ai_coverage"),
+            ai_confidence=decision.get("ai_confidence"),
+            ai_reason=decision.get("ai_reason"),
+            ai_confirmed=bool(decision.get("ai_confirmed")),
+        )
+        classified.append(match)
+    uncovered_points = decisions["uncovered_points"]
+    db.execute("DELETE FROM student_card_suggestion_stages WHERE token_hash=?", (token_hash,))
+    db.commit()
+
+    api_url, api_key, model = endpoint
     operation = _start_ai_operation(teacher_id, "student_card_suggestions", model,
                                     course_id=question.get("course_id") or None,
                                     resource_key=f"wrong-question:{source_type}:{record_id}")
     try:
         cards, generation_error = card_suggestions.generate_card_suggestions(
-            question, note, matches, api_url, api_key, model,
-            usage_hook=operation.get("usage_hook"))
+            question, note, classified, api_url, api_key, model,
+            usage_hook=operation.get("usage_hook"), uncovered_points=uncovered_points)
     except Exception as exc:
-        log.exception("学生错题建卡建议生成异常 student=%s source=%s id=%s",
+        log.exception("学生错题缺口建卡生成异常 student=%s source=%s id=%s",
                       g.user["id"], source_type, record_id)
         _finish_ai_operation(operation, "failed", str(exc))
-        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
-                       error="建卡建议生成暂时失败，请稍后重试"), 502
+        return jsonify(ok=False, error="建卡建议生成暂时失败，请重新查重后重试"), 502
     if generation_error:
         _finish_ai_operation(operation, "failed", generation_error)
-        return jsonify(ok=False, matches=matches, decks=decks, default_deck_id=default_deck_id,
-                       error=generation_error), 502
+        return jsonify(ok=False, error=generation_error), 502
     _finish_ai_operation(operation, "success",
-                         result={"card_count": len(cards), "match_count": len(matches)})
-    return jsonify(ok=True, matches=matches, cards=cards, decks=decks,
-                   default_deck_id=default_deck_id)
+                         result={"card_count": len(cards), "match_count": len(classified),
+                                 "uncovered_count": len(uncovered_points)})
+    return jsonify(ok=True, cards=cards)
 
 
 @_routes.route("/student/wrong-question/<source_type>/<int:record_id>/card-suggestions/adopt",

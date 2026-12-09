@@ -752,6 +752,20 @@ CREATE TABLE IF NOT EXISTS student_card_suggestion_requests(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_student_card_suggestion_limit
   ON student_card_suggestion_requests(student_id,source_type,record_id,created_at);
+-- 两步 AI 查重的短期 stage：只存候选 ID/判定，不存学生原答案或题干。
+CREATE TABLE IF NOT EXISTS student_card_suggestion_stages(
+  token_hash TEXT PRIMARY KEY,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  source_type TEXT NOT NULL CHECK(source_type IN ('homework','bank','school','manual')),
+  record_id INTEGER NOT NULL,
+  input_hash TEXT NOT NULL,
+  candidate_hash TEXT NOT NULL,
+  decisions_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_card_suggestion_stage_expiry
+  ON student_card_suggestion_stages(expires_at);
 -- 错题订正记录：学生对错题的文字/图片订正，可多次提交
 CREATE TABLE IF NOT EXISTS question_corrections (
     id INTEGER PRIMARY KEY,

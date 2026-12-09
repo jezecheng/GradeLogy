@@ -49,10 +49,11 @@
 
     <section class="card card-suggest-panel"
              data-suggest-url="{{ url_for('student_wrong_question_card_suggestions',source_type=question.source_type,record_id=question.record_id) }}"
+             data-generate-url="{{ url_for('student_wrong_question_card_suggestion_generate',source_type=question.source_type,record_id=question.record_id) }}"
              data-adopt-url="{{ url_for('student_wrong_question_card_suggestion_adopt',source_type=question.source_type,record_id=question.record_id) }}"
              data-csrf="{{ csrf_token() }}">
-      <div class="variant-panel-head"><div><p class="paper-eyebrow">MAKE A CARD</p><h2>错题 → 复习卡片</h2><p class="muted small">先匹配系统已有卡片，再结合你的答案与错因生成候选卡；采用前可以修改。</p></div>
-        <button type="button" class="paper-generate-button" data-suggest-cards{% if not question.has_answer_note %} disabled{% endif %}>生成建卡建议</button>
+      <div class="variant-panel-head"><div><p class="paper-eyebrow">MAKE A CARD</p><h2>错题 → 复习卡片</h2><p class="muted small">先让 AI 对已发布的全局系统卡和你已选课程的系统卡做语义查重；确认未覆盖点后，再单独生成缺口卡。候选卡需你确认后才写入。</p></div>
+        <button type="button" class="paper-generate-button" data-suggest-cards{% if not question.has_answer_note %} disabled{% endif %}>查重系统卡</button>
       </div>
       <div class="suggest-status" role="status" hidden></div>
       <div class="suggest-results" aria-live="polite"></div>
