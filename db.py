@@ -281,6 +281,19 @@ BEGIN
   DELETE FROM student_anki_subscriptions WHERE student_id=OLD.id;
   DELETE FROM student_anki_progress WHERE student_id=OLD.id;
 END;
+-- Aggregate audit of an explicit administrator-requested public deck deletion.
+-- No student identifiers or card contents are retained in this audit row.
+CREATE TABLE IF NOT EXISTS anki_deck_deletion_audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_deck_id INTEGER NOT NULL,
+  deck_title TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  deleted_by INTEGER NOT NULL,
+  deleted_at TEXT NOT NULL,
+  card_count INTEGER NOT NULL DEFAULT 0,
+  subscriber_count INTEGER NOT NULL DEFAULT 0,
+  progress_count INTEGER NOT NULL DEFAULT 0,
+  snapshot_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS system_bank_feedback(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

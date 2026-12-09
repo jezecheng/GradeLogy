@@ -50,6 +50,7 @@
   <div class="anki-toolbar">
     <a class="btn-link" href="{{ url_for('anki.detail', deck_id=deck.id) }}">查看 / 编辑牌组与单卡</a>
     <a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=deck.id) }}">批量更新 / 追加卡片</a>
+    {% if g.user.role == 'admin' %}<a class="btn-link danger" href="{{ url_for('anki.delete_deck', deck_id=deck.id) }}">删除牌组…</a>{% endif %}
     <form method="post" action="{{ url_for('anki.publish', deck_id=deck.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button class="ghost" name="is_published" value="{{ 0 if deck.is_published else 1 }}">{{ '下架' if deck.is_published else '发布' }}</button>

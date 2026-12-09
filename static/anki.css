@@ -12,3 +12,5 @@
 .anki-study-card{max-width:850px;margin:20px auto}.anki-front{font-size:1.25rem;min-height:100px}.anki-flip summary{padding:16px;background:#eff6ff;color:#1d4ed8;border-radius:8px;cursor:pointer}
 .anki-example{white-space:pre-wrap;overflow-wrap:anywhere}.anki-confirm-card[hidden]{display:none}
 @media(max-width:760px){.anki-deck-grid,.anki-fields,.anki-comparison{grid-template-columns:1fr}.anki-toolbar{gap:8px}.anki-match-list{border-top:1px solid #e2e8f0;padding-top:12px}}
+.anki-delete-impact{padding:14px 16px;border:1px solid #fecaca;border-radius:12px;background:#fff7f7;color:#7f1d1d;margin:16px 0}
+.anki-delete-impact p{margin:6px 0}

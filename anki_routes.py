@@ -1,5 +1,7 @@
 """公共 Anki Web 边界：教师查重确认、学生订阅学习与导出。"""
 import io
+import hashlib
+import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta
@@ -87,6 +89,42 @@ def create_blueprint(role_required):
                 card["selected"] = request.form.get("selection_present") != "1" or request.form.get(prefix + "selected") == "1"
         return render_template("anki_confirm.html", batch=batch, token=token,
                                error=error, card_types=anki.CARD_TYPES), status
+
+    def deletion_snapshot(db, deck):
+        cards = [dict(row) for row in db.execute(
+            "SELECT * FROM anki_cards WHERE deck_id=? ORDER BY sort_order,id", (deck["id"],))]
+        subscribers = [tuple(row) for row in db.execute(
+            "SELECT student_id,subscribed_at FROM student_anki_subscriptions "
+            "WHERE deck_id=? ORDER BY student_id", (deck["id"],))]
+        progress_rows = [tuple(row) for row in db.execute(
+            "SELECT student_id,card_id,deck_id,status,review_count,last_reviewed_at,next_review_at "
+            "FROM student_anki_progress WHERE deck_id=? OR card_id IN "
+            "(SELECT id FROM anki_cards WHERE deck_id=?) ORDER BY student_id,card_id",
+            (deck["id"], deck["id"]))]
+        subscribers_hash = hashlib.sha256(json.dumps(
+            subscribers, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        progress_hash = hashlib.sha256(json.dumps(
+            progress_rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        payload = {
+            "deck_version": anki.deck_version(deck),
+            "card_versions": [(card["id"], card_version(card)) for card in cards],
+            "subscriber_hash": subscribers_hash,
+            "progress_hash": progress_hash,
+            "card_count": len(cards), "subscriber_count": len(subscribers),
+            "progress_count": len(progress_rows),
+        }
+        snapshot = hashlib.sha256(json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        return {"card_count": len(cards), "subscriber_count": len(subscribers),
+                "progress_count": len(progress_rows), "snapshot": snapshot}
+
+    def ensure_hard_delete_allowed(db, deck_id):
+        if db.execute("SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)).fetchone():
+            abort(409, description="统一卡片切换后保留来源表用于对账；请下架卡组，不允许物理删除")
+        if db.execute("SELECT 1 FROM flashcard_decks WHERE source_anki_deck_id=?",
+                      (deck_id,)).fetchone():
+            abort(409, description="该 Anki 卡组已有统一目录映射，不能物理删除")
 
     def staged_batch(deck, cards, target=None, target_flashcard=None):
         target_id = target["id"] if target else (target_flashcard["id"] if target_flashcard else None)
@@ -403,6 +441,74 @@ def create_blueprint(role_required):
         sync_public_anki_decks_to_flashcards(db, [deck_id])
         db.commit()
         flash("牌组已发布，全体启用中的学生可见" if value == "1" else "牌组已下架，学生不能学习或导出")
+        return redirect(url_for("anki.index"))
+
+    @bp.route("/anki/deck/<oid:deck_id>/delete", methods=["GET", "POST"])
+    @role_required("admin")
+    def delete_deck(deck_id):
+        """Explicit hard-delete flow: unsubscribe first, remove progress, then delete source rows."""
+        db = get_db()
+        deck = deck_or_404(deck_id)
+        ensure_hard_delete_allowed(db, deck_id)
+        counts = deletion_snapshot(db, deck)
+        if request.method == "GET":
+            return render_template("anki_delete_confirm.html", deck=deck, counts=counts,
+                                   error="", version=anki.deck_version(deck))
+        typed_title = request.form.get("confirm_title", "")
+        if (typed_title != deck["title"]
+                or request.form.get("confirm_progress_loss") != "1"
+                or request.form.get("confirm_unsubscribe") != "1"
+                or request.form.get("confirm_text") != "DELETE"):
+            return render_template(
+                "anki_delete_confirm.html", deck=deck, counts=counts,
+                error="请核对卡组名称，并确认取消全部订阅、删除全部 Anki 进度后再输入 DELETE。",
+                version=anki.deck_version(deck)), 400
+
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            current = db.execute("SELECT * FROM anki_decks WHERE id=?", (deck_id,)).fetchone()
+            if not current:
+                raise anki.AnkiConflict("牌组已不存在")
+            current = dict(current)
+            ensure_hard_delete_allowed(db, deck_id)
+            current_counts = deletion_snapshot(db, current)
+            if (request.form.get("version") != anki.deck_version(current)
+                    or request.form.get("snapshot") != current_counts["snapshot"]):
+                raise anki.AnkiConflict("牌组、订阅或进度在确认期间发生变化，请重新核对")
+            now = beijing_now_text()
+            db.execute(
+                "INSERT INTO anki_deck_deletion_audit(source_deck_id,deck_title,subject,deleted_by,"
+                "deleted_at,card_count,subscriber_count,progress_count,snapshot_sha256) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (deck_id, current["title"], current["subject"], g.user["id"], now,
+                 current_counts["card_count"], current_counts["subscriber_count"],
+                 current_counts["progress_count"], current_counts["snapshot"]),
+            )
+            db.execute("DELETE FROM student_anki_subscriptions WHERE deck_id=?", (deck_id,))
+            db.execute(
+                "DELETE FROM student_anki_progress WHERE deck_id=? OR card_id IN "
+                "(SELECT id FROM anki_cards WHERE deck_id=?)", (deck_id, deck_id))
+            db.execute("DELETE FROM anki_cards WHERE deck_id=?", (deck_id,))
+            db.execute("DELETE FROM anki_decks WHERE id=?", (deck_id,))
+            db.commit()
+        except anki.AnkiConflict as exc:
+            db.rollback()
+            fresh = db.execute("SELECT * FROM anki_decks WHERE id=?", (deck_id,)).fetchone()
+            if not fresh:
+                abort(409, description=str(exc))
+            fresh = dict(fresh)
+            ensure_hard_delete_allowed(db, deck_id)
+            return render_template(
+                "anki_delete_confirm.html", deck=fresh,
+                counts=deletion_snapshot(db, fresh), error=str(exc),
+                version=anki.deck_version(fresh)), 409
+        except BaseException:
+            db.rollback()
+            raise
+        flash(f"已删除公共牌组「{current['title']}」及 {current_counts['card_count']} 张卡，"
+              f"取消 {current_counts['subscriber_count']} 个订阅并清除 "
+              f"{current_counts['progress_count']} 条旧 Anki 进度。重新导入不会恢复原学习进度。")
         return redirect(url_for("anki.index"))
 
     @bp.post("/anki/card/<oid:card_id>/update")

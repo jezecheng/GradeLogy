@@ -187,6 +187,7 @@
 - 全量迁移标记出现后，教师/管理员访问 `/anki` 会回到「系统卡片」管理；学生访问则转到「我的卡片」。角色导航隐藏重复的「公共 Anki 卡片库」入口。标记未启用时，旧目录与链接保持原行为。
 - 已迁入统一目录的 Anki 来源卡组，在系统卡组详情内集中提供查重导入/覆盖、单卡管理、TSV 和 APKG 导出入口；底层继续复用已有逐卡确认与事务同步流程，旧具体 URL 暂作兼容工具路由。
 - Anki 来源卡组隐藏较弱的基础 TSV 导入表单，避免教师误走跳过式导入；普通系统卡组也接入统一 JSON/TSV 丰富导入。
+- 管理员对尚未迁移/映射的旧 Anki 卡组可发起带全名、订阅/进度损失确认和审计记录的硬删除；迁移后硬删除被禁止，使用下架以保留统一进度。
 - 系统卡组管理页现会展示迁入卡的 Anki 类型、章节、关键词、易错提示和 AI 署名，避免合并后元数据只存在于来源表或旧详情页。
 - 合成验证：入口/迁移回归 `.venv/bin/python scripts/run_tests.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py -q`：**75 passed**。
 
@@ -207,9 +208,10 @@
 |---|---|---|
 | F1. 只读对账 | 聚合计数、来源 ID/快照映射、订阅/进度覆盖、无效引用与潜在题面重复；报告不含学生身份或卡片正文 | 已实现；只用合成库验证 |
 | F2. 备份与回滚演练 | 在临时 SQLite 备份副本执行迁移，核对 post-cutover 报告；另用外层 savepoint 完成迁移后精确回滚 | 合成测试已覆盖；不写真实库 |
-| F3. 隔离副本验证与批准 | 对脱敏副本审阅真实 counts/hash、签署备份/恢复/发布清单，人工批准后再切换 | 阻塞：尚无批准的脱敏隔离副本 |
+| F3. 隔离副本验证与批准 | 对脱敏副本审阅真实 counts/hash、签署备份/恢复/发布清单，人工批准后再切换 | 工具/手册就绪；阻塞：尚无批准的脱敏隔离副本 |
 
 - `utilities/card_library_reconciliation.py` 的 `build_reconciliation_report(db)` 只执行 SELECT，可区分迁移前 `preflight_ready` 与迁移后 `post_cutover_consistent`；快照、引用或映射异常会要求人工复核，不会自动合并重复卡。
 - 合成测试验证只读性、SQLite backup 副本迁移、迁移后完整性检查、savepoint 精确回滚及快照篡改检测：`.venv/bin/python scripts/run_tests.py tests/test_card_library_reconciliation.py tests/test_card_library_migration.py -q`：**9 passed**。
 - 正式切换/回滚步骤、维护窗口、恢复写入后的回滚限制和签核栏见 [公共 Anki 切换/回滚手册](public-anki-cutover-runbook-2026-12-09.md)。
+- 新增 `scripts/card_library_preflight.py`：强制显式确认隔离副本，拒绝当前应用数据目录，以 SQLite 只读/query_only 模式运行并仅输出聚合报告；未在实际教学库运行。
 - 当前没有读取或打开任何实际教学数据库，也没有运行正式迁移。F3 仍须等待隔离副本与人工批准。

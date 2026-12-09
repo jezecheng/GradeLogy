@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block title %}删除公共 Anki 牌组{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='anki.css') }}">{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>永久删除公共牌组</h1>
+  {% if error %}<p role="alert" class="flash">{{ error }}</p>{% endif %}
+  <p><strong>{{ deck.title }}</strong> · {{ deck.subject }} · {{ deck.grade_term }}</p>
+  <div class="anki-delete-impact">
+    <p>将删除：<strong>{{ counts.card_count }}</strong> 张卡片、<strong>{{ counts.subscriber_count }}</strong> 个学生订阅，以及 <strong>{{ counts.progress_count }}</strong> 条 Anki 学习进度。</p>
+    <p class="danger">这是不可逆操作。删除后，重新导入会生成新的卡片身份，不会恢复旧学习进度。请先确保已完成独立备份。</p>
+    <p class="muted small">迁移标记启用或牌组已映射到「我的卡片」后，系统禁止物理删除；应使用统一卡片管理中的下架流程。</p>
+  </div>
+  <form method="post" action="{{ url_for('anki.delete_deck', deck_id=deck.id) }}" class="anki-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ version }}">
+    <input type="hidden" name="snapshot" value="{{ counts.snapshot }}">
+    <label>输入完整牌组名称以确认
+      <input name="confirm_title" maxlength="200" autocomplete="off" required>
+    </label>
+    <label><input type="checkbox" name="confirm_unsubscribe" value="1" required>
+      我确认先解除该牌组的所有学生订阅。</label>
+    <label><input type="checkbox" name="confirm_progress_loss" value="1" required>
+      我确认删除上述全部卡片及其 Anki 学习进度；这些进度之后无法恢复。</label>
+    <label>输入 <code>DELETE</code> 再执行<input name="confirm_text" maxlength="6" autocomplete="off" required></label>
+    <div class="anki-toolbar">
+      <button class="danger">解除订阅并永久删除</button>
+      <a class="btn-link" href="{{ url_for('anki.index') }}">取消</a>
+    </div>
+  </form>
+</section>
+{% endblock %}
