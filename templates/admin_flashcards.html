@@ -2,7 +2,11 @@
 {% from '_anki.html' import attribution_fields %}
 {% from '_ai_marks.html' import render_ai_badge %}
 {% block title %}系统卡片{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
+{% block body_class %}af-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='admin_flashcards.css') }}">
+{% endblock %}
 {% block content %}
 <h1>系统卡片</h1>
 <p class="muted">教师和管理员可编辑系统卡组主数据。不绑定课程的卡组面向全体学生；绑定课程后，只有该课程学生会看到并自动加入。学生个人的复习进度不会因主数据更新而丢失。</p>
@@ -57,7 +61,7 @@
           <td><span class="fc-deck-status {{ 'is-published' if d.status == 'published' else ('is-draft' if d.status == 'draft' else 'is-archived') }}">{{ {'draft':'草稿','published':'已发布','archived':'已下架'}.get(d.status, d.status) }}</span></td>
           <td>v{{ d.version }}</td>
           <td class="fc-actions">
-            <a href="{{ url_for('admin_flashcards', deck=d.id) }}#deck-metadata" class="btn-link">编辑主数据</a>
+            <a href="{{ url_for('admin_flashcards', deck=d.id) }}" class="btn-link">{{ '当前卡组' if d.id == selected_deck_id else '打开' }}</a>
             {% if d.status != 'published' %}
             <form method="post" action="{{ url_for('admin_flashcards_deck_publish', deck_id=d.id) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -83,9 +87,102 @@
 </section>
 
 {% if selected_deck_id %}
-<section class="card fc-form" id="deck-metadata">
-  <h2>编辑卡组主数据</h2>
-  <form method="post" action="{{ url_for('admin_flashcards_deck_update', deck_id=selected_deck_id) }}">
+<section class="card af-deck-panel">
+  <div class="fc-section-head">
+    <div>
+      <h2>{{ selected_deck.name }}</h2>
+      <p class="af-deck-tags">
+        <span class="fc-deck-status {{ 'is-published' if selected_deck.status == 'published' else ('is-draft' if selected_deck.status == 'draft' else 'is-archived') }}">{{ {'draft':'草稿','published':'已发布','archived':'已下架'}.get(selected_deck.status, selected_deck.status) }}</span>
+        {% if selected_deck.stage %}<span class="fc-tag">{{ selected_deck.stage }}</span>{% endif %}
+        {% if selected_deck.subject %}<span class="fc-tag">{{ selected_deck.subject }}</span>{% endif %}
+        {% if selected_deck.grade_term %}<span class="fc-tag">{{ selected_deck.grade_term }}</span>{% endif %}
+        <span class="muted small">v{{ selected_deck.version }} · {{ cards|length }} 张卡片</span>
+      </p>
+    </div>
+  </div>
+  <div class="af-toolbar">
+    <button type="button" class="af-btn" data-dialog-open="deck-metadata">编辑主数据</button>
+    <button type="button" class="af-btn" id="af-edit-card"{% if not cards %} disabled{% endif %}>编辑卡片</button>
+    <button type="button" class="af-btn is-secondary" data-dialog-open="af-tools-dialog">卡片工具</button>
+  </div>
+  {% if selected_deck.description %}<p class="muted small af-deck-desc">{{ selected_deck.description }}</p>{% endif %}
+</section>
+
+<section class="card">
+  <div class="fc-section-head">
+    <h2>多人学习记录</h2>
+    <span class="muted small">按学生逐一保存状态与复习日志；此处只做聚合，不显示学生身份</span>
+  </div>
+  <div class="fc-summary">
+    <span class="fc-stat"><b>{{ deck_summary.learners }}</b>参与学生</span>
+    <span class="fc-stat"><b>{{ deck_summary.state_rows }}</b>状态记录</span>
+    <span class="fc-stat"><b>{{ deck_summary.reviews }}</b>累计复习</span>
+    <span class="fc-stat"><b>{{ deck_summary.lapses }}</b>累计失误</span>
+    <span class="fc-stat">忘记率
+      <b>{% if deck_summary.again_rate is not none %}{{ deck_summary.again_rate }}%{% else %}—{% endif %}</b>
+    </span>
+  </div>
+</section>
+
+<section class="card af-cards">
+  <div class="fc-section-head">
+    <h2>当前卡组卡片（{{ cards|length }}）</h2>
+    <span class="muted small">与学生端一致：点击卡片翻面；左右滑动、方向键或下方按钮切换</span>
+  </div>
+  {% if cards %}
+  <div class="af-carousel" id="af-carousel">
+    {% for c in cards %}
+    <article class="af-slide{% if not loop.first %} is-hidden{% endif %}" data-index="{{ loop.index0 }}">
+      <div class="fc-card">
+        <div class="fc-inner" tabindex="0" role="button" aria-label="翻转卡片">
+          <div class="fc-face fc-front">
+            <span class="fc-label">{{ c.type_label }} · 正面{% if c.is_anki_source %}<span class="fc-state">Anki 来源</span>{% endif %}</span>
+            <div class="fc-body"><div class="fc-content">{{ c.front_html|safe }}</div></div>
+          </div>
+          <div class="fc-face fc-back">
+            <span class="fc-label">背面 · 点击返回正面</span>
+            <div class="fc-body"><div class="fc-content">{{ c.back_html|safe }}</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="af-card-meta">
+        <div class="af-meta-chips">
+          <span class="fc-tag">{{ c.type_label }}</span>
+          {% for t in c.tag_list %}<span class="fc-tag">{{ t }}</span>{% endfor %}
+          {% if c.chapter_path %}<span class="af-meta-text">{{ c.chapter_path }}</span>{% endif %}
+        </div>
+        <div class="af-meta-stats">
+          <span>{{ c.learner_count }} 人学习</span>
+          <span>新/学/复习 {{ c.new_count }} / {{ c.learning_count }} / {{ c.review_count }}</span>
+          <span>到期 {{ c.due_count }}</span>
+          <span>暂停 {{ c.suspended_count }}</span>
+          <span>累计失误 {{ c.lapse_total }}</span>
+          <span>忘记率 {% if c.review_total %}{{ (c.again_total * 100 / c.review_total)|round(1) }}%{% else %}—{% endif %}</span>
+        </div>
+        {% if c.keywords %}<p class="af-meta-line">关键词：{{ c.keywords|join('、') }}</p>{% endif %}
+        {% if c.easy_mistake_tip %}<p class="af-meta-line">易错提示：{{ c.easy_mistake_tip }}</p>{% endif %}
+        <div class="af-meta-ai">{{ render_ai_badge(c.ai_provider, c.ai_model) }}</div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <div class="af-controls">
+    <button type="button" class="ghost" id="af-prev">上一张</button>
+    <span class="af-counter">第 <b id="af-current">1</b> / {{ cards|length }} 张</span>
+    <button type="button" class="ghost" id="af-next">下一张</button>
+  </div>
+  <script type="application/json" id="af-cards-data">{{ cards|tojson }}</script>
+  {% else %}
+  <p class="muted">该卡组还没有卡片，先在「卡片工具」中导入后再发布。</p>
+  {% endif %}
+</section>
+
+<dialog class="modal af-dialog" id="deck-metadata" aria-labelledby="af-deck-dialog-title">
+  <div class="af-dialog-head">
+    <h2 id="af-deck-dialog-title">编辑卡组主数据</h2>
+    <button type="button" class="af-close" data-dialog-close aria-label="关闭">✕</button>
+  </div>
+  <form method="post" action="{{ url_for('admin_flashcards_deck_update', deck_id=selected_deck_id) }}" class="fc-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="version" value="{{ selected_deck.version }}">
     <div class="fc-form-grid">
@@ -106,100 +203,97 @@
       {{ attribution_fields(selected_deck.ai_provider, selected_deck.ai_model, vendors) }}
     </div>
     <p class="muted small">只修改卡组属性，不修改卡片内容和单卡署名。保存后版本号更新，订阅、复习状态和日志保留。</p>
-    <div class="fc-form-actions"><button>保存卡组主数据</button></div>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-dialog-close>取消</button>
+      <button type="submit">保存卡组主数据</button>
+    </div>
   </form>
-</section>
+</dialog>
 
-{% if selected_deck.source_anki_deck_id %}
-<section class="card fc-form">
-  <div class="fc-section-head">
-    <h2>公共 Anki 功能（已并入此卡组）</h2>
-    <span class="muted small">导入、查重覆盖与导出写入/读取同一来源卡组，并同步到统一卡片目录</span>
+<dialog class="modal af-dialog" id="af-tools-dialog" aria-labelledby="af-tools-title">
+  <div class="af-dialog-head">
+    <h2 id="af-tools-title">{{ '公共 Anki 功能（已并入此卡组）' if selected_deck.source_anki_deck_id else '统一卡片工具' }}</h2>
+    <button type="button" class="af-close" data-dialog-close aria-label="关闭">✕</button>
   </div>
-  <p class="muted small">批量导入会逐卡展示重复项并要求人工确认；支持卡片类型、章节、关键词、易错提示和 AI 署名。更新保留卡片 ID 与学生复习进度。</p>
-  <div class="fc-form-actions">
-    <a class="btn-link" href="{{ url_for('anki.import_deck', target_deck_id=selected_deck.source_anki_deck_id) }}">批量导入 / 查重 / 覆盖</a>
-    <a class="btn-link" href="{{ url_for('anki.detail', deck_id=selected_deck.source_anki_deck_id) }}">单卡管理与内容查看</a>
-    <a class="btn-link" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='tsv') }}">导出 TSV</a>
-    <a class="btn-link" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='apkg') }}">导出 APKG</a>
+  <p class="muted small">导入会逐卡展示重复项并要求人工确认；导出保留卡片类型、章节、关键词、易错提示与 AI 署名。</p>
+  <div class="af-tool-list">
+    {% if selected_deck.source_anki_deck_id %}
+    <a class="af-tool-item" href="{{ url_for('anki.import_deck', target_deck_id=selected_deck.source_anki_deck_id) }}">
+      <b>批量导入 / 查重 / 覆盖</b><span>写入同一来源卡组，并同步到统一卡片目录</span>
+    </a>
+    <a class="af-tool-item" href="{{ url_for('anki.detail', deck_id=selected_deck.source_anki_deck_id) }}">
+      <b>单卡管理与内容查看</b><span>查看来源卡片并进入 Anki 来源编辑器</span>
+    </a>
+    <a class="af-tool-item" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='tsv') }}">
+      <b>导出 TSV</b><span>下载制表符分隔的卡片文本</span>
+    </a>
+    <a class="af-tool-item" href="{{ url_for('anki.export', deck_id=selected_deck.source_anki_deck_id, format='apkg') }}">
+      <b>导出 APKG</b><span>下载可导入 Anki 的卡组包</span>
+    </a>
+    {% else %}
+    <a class="af-tool-item" href="{{ url_for('anki.import_deck', target_flashcard_deck_id=selected_deck_id) }}">
+      <b>JSON / TSV 丰富导入（查重与逐卡确认）</b><span>支持卡片类型、章节、关键词、易错提示和 AI 署名</span>
+    </a>
+    <a class="af-tool-item" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='tsv') }}">
+      <b>导出 TSV</b><span>下载制表符分隔的卡片文本</span>
+    </a>
+    <a class="af-tool-item" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='apkg') }}">
+      <b>导出 APKG</b><span>下载可导入 Anki 的卡组包</span>
+    </a>
+    {% endif %}
   </div>
-</section>
-{% else %}
-<section class="card fc-form">
-  <div class="fc-section-head">
-    <h2>统一卡片工具</h2>
-    <span class="muted small">导出 TSV / APKG，内容保留 Anki 扩展元数据</span>
+</dialog>
+
+<dialog class="modal af-dialog af-edit-dialog" id="af-edit-dialog" aria-labelledby="af-edit-title">
+  <div class="af-dialog-head">
+    <h2 id="af-edit-title">编辑卡片</h2>
+    <button type="button" class="af-close" data-dialog-close aria-label="关闭">✕</button>
   </div>
-  <div class="fc-form-actions">
-    <a class="btn-link" href="{{ url_for('anki.import_deck', target_flashcard_deck_id=selected_deck_id) }}">JSON / TSV 丰富导入（查重与逐卡确认）</a>
-    <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='tsv') }}">导出 TSV</a>
-    <a class="btn-link" href="{{ url_for('admin_flashcards_deck_export', deck_id=selected_deck_id, format='apkg') }}">导出 APKG</a>
+  <div class="af-edit-nav">
+    <button type="button" class="ghost" id="af-edit-prev">上一张</button>
+    <span class="af-counter">第 <b id="af-edit-current">1</b> / {{ cards|length }} 张</span>
+    <button type="button" class="ghost" id="af-edit-next">下一张</button>
   </div>
-</section>
+  <div class="af-edit-anki" id="af-edit-anki" hidden>
+    <p class="muted">这张卡片来自 Anki 来源卡组，需要到来源编辑器中修改，以保持来源映射一致。</p>
+    <a class="btn-link" id="af-edit-anki-link" href="#">打开来源编辑器</a>
+  </div>
+  <form method="post" id="af-edit-form" action="" class="fc-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="">
+    <input type="hidden" name="duplicate_snapshot" value="">
+    <label>卡片类型
+      <select name="card_type" id="af-card-type">
+        <option value="basic" hidden>基础卡</option>
+        {% for key, label in card_types.items() %}
+        <option value="{{ key }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>正面 HTML<textarea name="front_html" rows="4" maxlength="4000" required></textarea></label>
+    <label>背面 HTML<textarea name="back_html" rows="7" maxlength="20000" required></textarea></label>
+    <div class="fc-form-grid">
+      <label>章节路径<input name="chapter_path" maxlength="500"></label>
+      <label>标签<input name="tags" maxlength="300"></label>
+      <label>AI 供应商
+        <select name="ai_provider" id="af-ai-provider">
+          <option value="">自动解析 / 保留单卡署名</option>
+          <option value="manual">教师手工录入</option>
+          {% for vendor in vendors %}<option value="{{ vendor.id }}">{{ vendor.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>模型名称<input name="ai_model" id="af-ai-model" maxlength="160" placeholder="例如 Gemini / DeepSeek-V4.1"></label>
+    </div>
+    <label>关键词（逗号或换行分隔）<textarea name="keywords" rows="2"></textarea></label>
+    <label>易错提示<textarea name="easy_mistake_tip" rows="3" maxlength="2000"></textarea></label>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-dialog-close>取消</button>
+      <button type="submit">保存卡片</button>
+    </div>
+  </form>
+</dialog>
 {% endif %}
-
-<section class="card">
-  <div class="fc-section-head">
-    <h2>多人学习记录</h2>
-    <span class="muted small">按学生逐一保存状态与复习日志；此处只做聚合，不显示学生身份</span>
-  </div>
-  <div class="fc-summary">
-    <span class="fc-stat"><b>{{ deck_summary.learners }}</b>参与学生</span>
-    <span class="fc-stat"><b>{{ deck_summary.state_rows }}</b>状态记录</span>
-    <span class="fc-stat"><b>{{ deck_summary.reviews }}</b>累计复习</span>
-    <span class="fc-stat"><b>{{ deck_summary.lapses }}</b>累计失误</span>
-    <span class="fc-stat">忘记率
-      <b>{% if deck_summary.again_rate is not none %}{{ deck_summary.again_rate }}%{% else %}—{% endif %}</b>
-    </span>
-  </div>
-</section>
-
-<section class="card">
-  <h2>当前卡组卡片（{{ cards|length }}）</h2>
-  {% if cards %}
-  <div class="table-scroll">
-    <table class="fc-table">
-      <thead>
-        <tr><th>正面</th><th>背面摘要</th><th>卡片类型</th><th>章节路径</th>
-            <th>关键词 / 易错提示</th><th>AI 署名</th><th>标签</th><th>学习人数</th>
-            <th>状态（新/学/复习）</th><th>到期</th><th>暂停</th><th>累计失误</th><th>忘记率</th><th>编辑</th></tr>
-      </thead>
-      <tbody>
-      {% for c in cards %}
-      <tr>
-        <td class="fc-cell-front">{{ c.front_html|safe }}</td>
-        <td class="muted small">{{ c.back_html|striptags|truncate(80) }}</td>
-        <td>{{ card_types.get(c.card_type, c.card_type) }}</td>
-        <td class="muted small">{{ c.chapter_path or '—' }}</td>
-        <td class="muted small">
-          {% set keywords = (c.keywords_json|fromjson)|join('、') %}
-          {% if keywords %}<div>关键词：{{ keywords }}</div>{% endif %}
-          {% if c.easy_mistake_tip %}<div>易错提示：{{ c.easy_mistake_tip }}</div>{% endif %}
-          {% if not keywords and not c.easy_mistake_tip %}—{% endif %}
-        </td>
-        <td>{{ render_ai_badge(c.ai_provider, c.ai_model) }}</td>
-        <td>{% for t in (c.tags or '').split() %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
-        <td>{{ c.learner_count }}</td>
-        <td class="muted small">{{ c.new_count }} / {{ c.learning_count }} / {{ c.review_count }}</td>
-        <td>{{ c.due_count }}</td>
-        <td>{{ c.suspended_count }}</td>
-        <td>{{ c.lapse_total }}</td>
-        <td>{% if c.review_total %}{{ (c.again_total * 100 / c.review_total)|round(1) }}%{% else %}—{% endif %}</td>
-        <td>
-          {% if c.source_anki_card_id and selected_deck.source_anki_deck_id %}
-          <a class="btn-link" href="{{ url_for('anki.detail', deck_id=selected_deck.source_anki_deck_id) }}#card-{{ c.source_anki_card_id }}">编辑来源卡</a>
-          {% else %}
-          <a class="btn-link" href="{{ url_for('admin_flashcards_card_edit', card_id=c.id) }}">编辑</a>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <p class="muted">该卡组还没有卡片，导入后再发布。</p>
-  {% endif %}
-</section>
-{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='admin_flashcards.js') }}"></script>
 {% endblock %}

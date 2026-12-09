@@ -11770,10 +11770,11 @@ def admin_flashcards():
     deck_summary = None
     if deck_id:
         now = int(time.time())
-        cards = db.execute(
-            "SELECT c.id, c.front_html, c.back_html, c.content_hash, c.uid, "
+        card_rows = db.execute(
+            "SELECT c.id, c.deck_id, c.front_html, c.back_html, c.content_hash, c.uid, "
             "c.source_anki_card_id, c.card_type, c.chapter_path, c.keywords_json, "
-            "c.easy_mistake_tip, c.ai_provider, c.ai_model, n.tags, "
+            "c.easy_mistake_tip, c.ai_provider, c.ai_model, c.kg_node_id, "
+            "c.position AS sort_order, n.tags, n.updated_at AS updated_at, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id) AS learner_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state='new') AS new_count, "
             " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state IN ('learning','relearning')) AS learning_count, "
@@ -11786,6 +11787,22 @@ def admin_flashcards():
             " (SELECT COUNT(*) FROM student_flashcard_reviews r WHERE r.card_id=c.id AND r.rating='again') AS again_total "
             "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
             "WHERE c.deck_id=? ORDER BY c.position, c.id", (now, deck_id)).fetchall()
+        for row in card_rows:
+            card = dict(row)
+            card["version"] = anki_dedup.card_version(card)
+            card["type_label"] = anki_utils.CARD_TYPES.get(card["card_type"], card["card_type"])
+            try:
+                card["keywords"] = anki_utils.keywords_list(card.get("keywords_json") or "[]")
+            except anki_utils.AnkiError:
+                card["keywords"] = []
+            card["tag_list"] = (card.get("tags") or "").split()
+            card["is_anki_source"] = bool(card["source_anki_card_id"])
+            card["edit_url"] = url_for("admin_flashcards_card_edit", card_id=card["id"])
+            card["anki_url"] = (
+                url_for("anki.detail", deck_id=selected_deck["source_anki_deck_id"])
+                + f"#card-{card['source_anki_card_id']}"
+                if card["is_anki_source"] and selected_deck["source_anki_deck_id"] else "")
+            cards.append(card)
         state = db.execute(
             "SELECT COUNT(DISTINCT s.student_id) AS learners, COUNT(s.card_id) AS state_rows, "
             " COALESCE(SUM(s.reps),0) AS reps, COALESCE(SUM(s.lapses),0) AS lapses "

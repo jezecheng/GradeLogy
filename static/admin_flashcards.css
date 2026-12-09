@@ -1,0 +1,66 @@
+/* 系统卡片（教师端）：选中卡组后的工具按钮、卡片轮播与弹窗 */
+.af-page .assistant-callout { display: none !important; }
+.af-deck-panel .fc-section-head { margin-bottom: 12px; }
+.af-deck-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 0; }
+.af-deck-desc { margin: 10px 0 0; }
+.af-toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
+.af-btn { min-height: 44px; padding: 0 20px; border: 1px solid #1456f0; border-radius: 8px;
+  background: #1456f0; color: #fff; font: inherit; font-size: 14px; font-weight: 650;
+  cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.af-btn:hover:not(:disabled) { background: #0e45c8; border-color: #0e45c8; }
+.af-btn.is-secondary { background: #fff; color: #1456f0; }
+.af-btn.is-secondary:hover:not(:disabled) { background: #eef3ff; }
+.af-btn:focus-visible { outline: 3px solid #a9c3ff; outline-offset: 2px; }
+.af-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 卡片轮播：复用人人熟悉的翻转卡样式，只显示当前一张 */
+.af-carousel { max-width: 860px; margin: 0 auto; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.af-slide.is-hidden { display: none; }
+.af-carousel .fc-card { max-width: 860px; margin: 0 auto; }
+.af-card-meta { max-width: 860px; margin: 12px auto 0; padding: 12px 16px;
+  border: 1px solid #e6ecf7; border-radius: 10px; background: #fafcff; }
+.af-meta-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.af-meta-text { font-size: 12px; color: #6b778c; }
+.af-meta-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px;
+  font-size: 12px; color: #5a6473; }
+.af-meta-line { margin: 6px 0 0; font-size: 13px; color: #3d4b63; overflow-wrap: anywhere; }
+.af-meta-ai { margin-top: 8px; }
+.af-controls { display: flex; justify-content: center; align-items: center; gap: 14px; margin-top: 12px; }
+.af-controls button { min-height: 42px; padding: 0 18px; }
+.af-counter { font-size: 14px; color: #3d4b63; white-space: nowrap; }
+.af-counter b { color: #1456f0; }
+
+/* 弹窗：主数据、卡片工具、单卡编辑 */
+dialog.modal.af-dialog { width: min(640px, 94vw); margin: auto; }
+dialog.modal.af-edit-dialog { width: min(780px, 96vw); }
+.af-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.af-dialog-head h2 { margin: 0 0 6px; }
+.af-close { flex: 0 0 auto; width: 34px; height: 34px; margin: -4px -4px 0 0;
+  border: none; border-radius: 8px; background: transparent; color: #6b778c;
+  font-size: 17px; line-height: 1; cursor: pointer; }
+.af-close:hover { background: #f1f4f9; color: #1b2438; }
+.af-close:focus-visible { outline: 3px solid #a9c3ff; outline-offset: 1px; }
+.af-tool-list { display: grid; gap: 10px; margin-top: 10px; }
+.af-tool-item { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px;
+  border: 1px solid #e2e9f7; border-radius: 10px; background: #fff;
+  color: #1b2438; text-decoration: none; }
+.af-tool-item:hover, .af-tool-item:focus-visible { border-color: #1456f0; background: #f7faff; }
+.af-tool-item b { font-size: 15px; color: #1456f0; }
+.af-tool-item span { font-size: 13px; color: #6b778c; }
+.af-edit-nav { display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin: 4px 0 12px; }
+.af-edit-nav button { min-height: 38px; padding: 0 14px; }
+.af-edit-anki { padding: 12px 14px; border: 1px dashed #d7e1f5; border-radius: 10px;
+  background: #fafcff; margin-bottom: 12px; }
+.af-edit-anki p { margin: 0 0 8px; }
+
+@media (max-width: 640px) {
+  .af-toolbar { flex-direction: column; }
+  .af-toolbar .af-btn { width: 100%; }
+  .af-page .table-scroll .fc-table { min-width: 620px; }
+  .af-card-meta { padding: 10px 12px; }
+  .af-controls { gap: 8px; }
+  .af-controls button { flex: 1 1 0; min-width: 0; padding: 0 8px; }
+  .af-edit-nav { gap: 8px; }
+  .af-edit-nav button { flex: 1 1 0; min-width: 0; }
+}
