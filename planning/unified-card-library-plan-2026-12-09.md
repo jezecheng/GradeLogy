@@ -201,9 +201,15 @@
 - 合成验证：`.venv/bin/python scripts/run_tests.py tests/test_card_library_unified_tools.py tests/test_card_deck_import.py tests/test_card_deck_metadata.py tests/test_card_library_migration.py tests/test_anki_pipeline.py tests/test_student_flashcards.py tests/test_student_card_suggestions.py tests/test_student_manual_questions.py tests/test_student_review_assistant.py -q`：**141 passed**。
 - 阶段 E 三切片首版已完成，旧 Anki 单卡/导入详情仍保留为兼容工具页；正式数据迁移/切换仍需隔离数据对账与批准。
 
-## 13. 阶段 F 安全准备：只读对账报告（合成验证）
+## 13. 阶段 F 安全准备
 
-- 新增 `utilities/card_library_reconciliation.py` 的 `build_reconciliation_report(db)`：只执行 SELECT，返回聚合计数、来源 ID/快照映射、订阅与进度覆盖、无效引用/状态/时间、以及跨目录相同题面候选组；不返回学生 ID、用户名或卡片正文，也不自动合并任何重复卡。
-- 报告可区分迁移前 `preflight_ready` 与迁移后 `post_cutover_consistent`，并在快照/引用/进度映射异常时标记人工复核。该报告只是隔离副本的核对工具，不代表批准切换。
-- 合成测试验证只读性、计数、重复候选报告及迁移后快照篡改检测：`.venv/bin/python scripts/run_tests.py tests/test_card_library_reconciliation.py tests/test_card_library_migration.py -q`：**7 passed**。
-- 当前仍没有已批准的脱敏教学数据库副本；没有查询或打开任何实际教学数据库，也没有运行正式迁移。真实对账、备份/恢复演练和人工 cutover 批准仍是上线阻塞项。
+| 切片 | 内容 | 状态 |
+|---|---|---|
+| F1. 只读对账 | 聚合计数、来源 ID/快照映射、订阅/进度覆盖、无效引用与潜在题面重复；报告不含学生身份或卡片正文 | 已实现；只用合成库验证 |
+| F2. 备份与回滚演练 | 在临时 SQLite 备份副本执行迁移，核对 post-cutover 报告；另用外层 savepoint 完成迁移后精确回滚 | 合成测试已覆盖；不写真实库 |
+| F3. 隔离副本验证与批准 | 对脱敏副本审阅真实 counts/hash、签署备份/恢复/发布清单，人工批准后再切换 | 阻塞：尚无批准的脱敏隔离副本 |
+
+- `utilities/card_library_reconciliation.py` 的 `build_reconciliation_report(db)` 只执行 SELECT，可区分迁移前 `preflight_ready` 与迁移后 `post_cutover_consistent`；快照、引用或映射异常会要求人工复核，不会自动合并重复卡。
+- 合成测试验证只读性、SQLite backup 副本迁移、迁移后完整性检查、savepoint 精确回滚及快照篡改检测：`.venv/bin/python scripts/run_tests.py tests/test_card_library_reconciliation.py tests/test_card_library_migration.py -q`：**9 passed**。
+- 正式切换/回滚步骤、维护窗口、恢复写入后的回滚限制和签核栏见 [公共 Anki 切换/回滚手册](public-anki-cutover-runbook-2026-12-09.md)。
+- 当前没有读取或打开任何实际教学数据库，也没有运行正式迁移。F3 仍须等待隔离副本与人工批准。

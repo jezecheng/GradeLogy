@@ -10,6 +10,7 @@ from utilities.card_library_migration import (
     migrate_public_anki_to_flashcards,
     sync_public_anki_decks_to_flashcards,
 )
+from utilities.card_library_reconciliation import build_reconciliation_report
 
 
 def _public_deck(db, title="合成公共卡组"):
@@ -188,6 +189,97 @@ def test_migration_rolls_back_on_invalid_source_timestamp(teaching_app):
                           (MIGRATION_NAME,)).fetchone() is None
         assert db.execute("SELECT COUNT(*) FROM anki_cards WHERE deck_id=?",
                           (deck_id,)).fetchone()[0] == 1
+
+
+def test_successful_cutover_rehearsal_can_roll_back_to_exact_source_snapshot(teaching_app):
+    tables = (
+        "anki_decks", "anki_cards", "student_anki_subscriptions", "student_anki_progress",
+        "flashcard_decks", "flashcard_notes", "flashcards", "student_deck_subscriptions",
+        "student_flashcard_states", "student_flashcard_reviews", "flashcard_migrations",
+    )
+    with teaching_app.app_context():
+        db = a.get_db()
+        source_deck = _public_deck(db, "回滚演练来源组")
+        source_card = _public_card(db, source_deck, "回滚演练题干？", "回滚演练答案")
+        db.execute("INSERT INTO student_anki_subscriptions(student_id,deck_id) VALUES(3,?)",
+                   (source_deck,))
+        db.execute(
+            "INSERT INTO student_anki_progress(student_id,card_id,deck_id,status,review_count) "
+            "VALUES(3,?,?,'learning',2)", (source_card, source_deck))
+        native_deck = db.execute(
+            "INSERT INTO flashcard_decks(scope,name,subject,status) "
+            "VALUES('system','回滚演练既有组','物理','published')").lastrowid
+        a._store_import_cards(db, native_deck,
+                              [{"front": "既有原生题干", "back": "既有原生答案"}], source="system")
+        db.execute(
+            "INSERT INTO student_flashcard_states(student_id,card_id,state,reps,interval_days) "
+            "SELECT 4,id,'review',3,5 FROM flashcards WHERE deck_id=?", (native_deck,))
+        db.commit()
+
+        def snapshot():
+            return {table: [tuple(row) for row in db.execute(
+                f"SELECT * FROM {table} ORDER BY rowid")]
+                    for table in tables}
+
+        before = snapshot()
+        assert not db.execute(
+            "SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)
+        ).fetchone()
+        db.execute("SAVEPOINT isolated_cutover_rehearsal")
+        stats = migrate_public_anki_to_flashcards(db)
+        report = build_reconciliation_report(db)
+        assert stats["decks_created"] == 1 and stats["cards_created"] == 1
+        assert report["readiness"] == "post_cutover_consistent"
+        assert report["mapping"]["unmapped_source_decks"] == 0
+        assert report["progress"]["missing_canonical_state_rows"] == 0
+
+        db.execute("ROLLBACK TO SAVEPOINT isolated_cutover_rehearsal")
+        db.execute("RELEASE SAVEPOINT isolated_cutover_rehearsal")
+        assert snapshot() == before
+        assert not db.execute(
+            "SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)
+        ).fetchone()
+
+
+def test_synthetic_sqlite_backup_can_be_migrated_without_touching_source(
+        teaching_app, tmp_path):
+    with teaching_app.app_context():
+        db = a.get_db()
+        source_deck = _public_deck(db, "备份演练卡组")
+        source_card = _public_card(db, source_deck, "备份演练题干？", "备份演练答案")
+        db.execute("INSERT INTO student_anki_subscriptions(student_id,deck_id) VALUES(3,?)",
+                   (source_deck,))
+        db.execute(
+            "INSERT INTO student_anki_progress(student_id,card_id,deck_id,status,review_count) "
+            "VALUES(3,?,?,'mastered',4)", (source_card, source_deck))
+        db.commit()
+        source_path = teaching_app.config["DB_PATH"]
+        source_counts = {
+            table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("anki_decks", "anki_cards", "student_anki_subscriptions",
+                          "student_anki_progress", "flashcard_decks", "flashcards")
+        }
+
+    backup_path = tmp_path / "synthetic-isolated-copy.sqlite"
+    with sqlite3.connect(source_path) as source, sqlite3.connect(backup_path) as backup:
+        source.backup(backup)
+    with sqlite3.connect(backup_path) as backup:
+        backup.row_factory = sqlite3.Row
+        stats = migrate_public_anki_to_flashcards(backup)
+        backup.commit()
+        assert stats["decks_created"] == 1 and stats["cards_created"] == 1
+        assert build_reconciliation_report(backup)["readiness"] == "post_cutover_consistent"
+        assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    with sqlite3.connect(source_path) as source:
+        source.row_factory = sqlite3.Row
+        assert {
+            table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in source_counts
+        } == source_counts
+        assert source.execute(
+            "SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)
+        ).fetchone() is None
 
 
 def test_post_cutover_anki_updates_sync_in_place_and_keep_replica_progress(teaching_app):
