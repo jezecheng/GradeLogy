@@ -19,6 +19,7 @@ from pathlib import Path
 import config as cfg
 from model_catalog import normalize_ai_attribution
 from utilities.anki_dedup import card_version, check_cards_duplicates, front_fingerprint, normalize_front
+from utilities.card_library_migration import sync_public_anki_decks_to_flashcards
 from utilities.flashcards import sanitize_html, plain_text
 from utilities.time_utils import beijing_now_text
 
@@ -370,6 +371,9 @@ def commit_batch(db, batch, decisions, user_id):
                 order += 1
         for did in touched:
             db.execute("UPDATE anki_decks SET updated_at=? WHERE id=?", (now, did))
+        # Keep the unified My Cards catalog in the same transaction as the
+        # public Anki write. The old source tables remain available for rollback.
+        sync_public_anki_decks_to_flashcards(db, touched)
         db.commit()
     except BaseException:
         db.rollback()

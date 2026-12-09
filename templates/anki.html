@@ -20,6 +20,23 @@
   <p class="muted">{{ deck.subject }} · {{ deck.grade_term }} · {{ deck.card_count }} 张卡片{% if not student %} · {{ deck.subscriber_count }} 人订阅 · {{ '已发布' if deck.is_published else '已下架' }}{% endif %}</p>
   <p>{{ render_ai_badge(deck.ai_provider, deck.ai_model) }}</p>
   {% if student %}
+  {% if deck.canonical_deck_id %}
+  <label class="anki-progress">我的卡片：已复习 {{ deck.progress_count }} / {{ deck.card_count }}<progress max="{{ deck.card_count or 1 }}" value="{{ deck.progress_count }}"></progress></label>
+  <div class="anki-toolbar">
+    {% if deck.subscribed %}
+    <a class="btn-link" href="{{ url_for('student_cards', source='system', deck=deck.canonical_deck_id) }}">继续学习</a>
+    <form method="post" action="{{ url_for('anki.subscription', deck_id=deck.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button name="action" value="unsubscribe" class="ghost">从我的卡片移除</button>
+    </form>
+    {% else %}
+    <form method="post" action="{{ url_for('anki.subscription', deck_id=deck.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button name="action" value="subscribe">加入我的卡片</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
   <label class="anki-progress">已掌握 {{ deck.mastered_count }} / {{ deck.card_count }}<progress max="{{ deck.card_count or 1 }}" value="{{ deck.mastered_count }}"></progress></label>
   <div class="anki-toolbar">
     <a class="btn-link" href="{{ url_for('anki.study', deck_id=deck.id) }}">开始背诵</a>
@@ -28,6 +45,7 @@
       <button name="action" value="{{ 'unsubscribe' if deck.subscribed else 'subscribe' }}" class="ghost">{{ '取消订阅' if deck.subscribed else '订阅牌组' }}</button>
     </form>
   </div>
+  {% endif %}
   {% else %}
   <div class="anki-toolbar">
     <a class="btn-link" href="{{ url_for('anki.detail', deck_id=deck.id) }}">查看 / 在线编辑单卡</a>

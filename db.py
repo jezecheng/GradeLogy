@@ -595,6 +595,7 @@ CREATE TABLE IF NOT EXISTS flashcard_decks(
   ai_provider TEXT NOT NULL DEFAULT 'manual',
   ai_model TEXT NOT NULL DEFAULT '',
   source_anki_deck_id INTEGER DEFAULT NULL,
+  source_anki_snapshot_hash TEXT NOT NULL DEFAULT '',
   course_id INTEGER DEFAULT NULL REFERENCES courses(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'published'
     CHECK(status IN ('draft','published','archived')),
@@ -639,6 +640,7 @@ CREATE TABLE IF NOT EXISTS flashcards(
   normalized_front_hash TEXT NOT NULL DEFAULT '',
   normalized_front_text TEXT NOT NULL DEFAULT '',
   source_anki_card_id INTEGER DEFAULT NULL,
+  source_anki_snapshot_hash TEXT NOT NULL DEFAULT '',
   position INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_fc_deck ON flashcards(deck_id, position);
@@ -1234,6 +1236,7 @@ def _migrate_card_library_columns(con):
             ("ai_provider", "TEXT NOT NULL DEFAULT 'manual'"),
             ("ai_model", "TEXT NOT NULL DEFAULT ''"),
             ("source_anki_deck_id", "INTEGER DEFAULT NULL"),
+            ("source_anki_snapshot_hash", "TEXT NOT NULL DEFAULT ''"),
         ),
         "flashcards": (
             ("card_type", "TEXT NOT NULL DEFAULT 'basic'"),
@@ -1246,6 +1249,7 @@ def _migrate_card_library_columns(con):
             ("normalized_front_hash", "TEXT NOT NULL DEFAULT ''"),
             ("normalized_front_text", "TEXT NOT NULL DEFAULT ''"),
             ("source_anki_card_id", "INTEGER DEFAULT NULL"),
+            ("source_anki_snapshot_hash", "TEXT NOT NULL DEFAULT ''"),
         ),
     }
     for table, columns in additions.items():

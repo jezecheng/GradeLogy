@@ -9,8 +9,13 @@ from flask import (Blueprint, abort, flash, g, redirect, render_template, reques
 
 from db import get_db
 from utilities import anki
+from utilities import flashcards as flashcard_utils
 from utilities.ai_marks import AI_VENDORS
 from utilities.anki_dedup import card_version, check_cards_duplicates
+from utilities.card_library_migration import (
+    MIGRATION_NAME,
+    sync_public_anki_decks_to_flashcards,
+)
 from utilities.time_utils import BEIJING_TZ, beijing_now_text
 
 log = logging.getLogger("gradelogy.anki")
@@ -31,6 +36,17 @@ def create_blueprint(role_required):
         if not row or (g.user["role"] == "student" and not row["is_published"]):
             abort(404)
         return dict(row)
+
+    def canonical_deck_id(deck_id):
+        if not get_db().execute(
+                "SELECT 1 FROM flashcard_migrations WHERE name=?", (MIGRATION_NAME,)
+        ).fetchone():
+            return None
+        row = get_db().execute(
+            "SELECT id FROM flashcard_decks WHERE source_anki_deck_id=? AND scope='system'",
+            (deck_id,),
+        ).fetchone()
+        return row["id"] if row else None
 
     def render_import(target=None, error="", status=200):
         return render_template("anki_import.html", target=target, error=error,
@@ -78,8 +94,42 @@ def create_blueprint(role_required):
             (SELECT COUNT(*) FROM student_anki_progress p JOIN anki_cards c ON c.id=p.card_id
                 WHERE c.deck_id=d.id AND p.student_id=? AND p.status='mastered') AS mastered_count
             FROM anki_decks d"""
-        decks = db.execute(sql + (" WHERE " + " AND ".join(where) if where else "") +
-                           " ORDER BY d.subject,d.grade_term,d.id DESC", [g.user["id"], g.user["id"], *values]).fetchall()
+        rows = db.execute(sql + (" WHERE " + " AND ".join(where) if where else "") +
+                          " ORDER BY d.subject,d.grade_term,d.id DESC",
+                          [g.user["id"], g.user["id"], *values]).fetchall()
+        decks = []
+        for row in rows:
+            deck = dict(row)
+            canonical_id = canonical_deck_id(deck["id"])
+            deck["canonical_deck_id"] = canonical_id
+            if canonical_id is not None:
+                deck["card_count"] = db.execute(
+                    "SELECT COUNT(*) FROM flashcards WHERE deck_id=?", (canonical_id,)
+                ).fetchone()[0]
+                if student:
+                    deck["subscribed"] = bool(db.execute(
+                        "SELECT 1 FROM student_deck_subscriptions "
+                        "WHERE student_id=? AND deck_id=?", (g.user["id"], canonical_id)
+                    ).fetchone())
+                    deck["progress_count"] = db.execute(
+                        "SELECT COUNT(*) FROM student_flashcard_states s "
+                        "JOIN flashcards c ON c.id=s.card_id WHERE s.student_id=? "
+                        "AND c.deck_id=? AND s.state<>'new'",
+                        (g.user["id"], canonical_id),
+                    ).fetchone()[0]
+                    deck["mastered_count"] = db.execute(
+                        "SELECT COUNT(*) FROM student_flashcard_states s "
+                        "JOIN flashcards c ON c.id=s.card_id WHERE s.student_id=? "
+                        "AND c.deck_id=? AND s.state='review' AND s.interval_days>=?",
+                        (g.user["id"], canonical_id,
+                         flashcard_utils.MATURE_INTERVAL_DAYS),
+                    ).fetchone()[0]
+                else:
+                    deck["subscriber_count"] = db.execute(
+                        "SELECT COUNT(*) FROM student_deck_subscriptions WHERE deck_id=?",
+                        (canonical_id,),
+                    ).fetchone()[0]
+            decks.append(deck)
         catalog = db.execute("SELECT DISTINCT subject,grade_term FROM anki_decks" +
                              (" WHERE is_published=1" if student else "")).fetchall()
         return render_template("anki.html", decks=decks, student=student, filters=filters,
@@ -209,9 +259,11 @@ def create_blueprint(role_required):
         value = request.form.get("is_published")
         if value not in ("0", "1"):
             abort(400, description="发布状态无效")
-        get_db().execute("UPDATE anki_decks SET is_published=?,updated_at=? WHERE id=?",
-                         (int(value), beijing_now_text(), deck_id))
-        get_db().commit()
+        db = get_db()
+        db.execute("UPDATE anki_decks SET is_published=?,updated_at=? WHERE id=?",
+                   (int(value), beijing_now_text(), deck_id))
+        sync_public_anki_decks_to_flashcards(db, [deck_id])
+        db.commit()
         flash("牌组已发布，全体启用中的学生可见" if value == "1" else "牌组已下架，学生不能学习或导出")
         return redirect(url_for("anki.index"))
 
@@ -258,20 +310,51 @@ def create_blueprint(role_required):
     def subscription(deck_id):
         deck_or_404(deck_id)
         action = request.form.get("action")
+        db = get_db()
+        canonical_id = canonical_deck_id(deck_id)
+        if canonical_id is not None:
+            if action == "subscribe":
+                db.execute(
+                    "INSERT OR IGNORE INTO student_deck_subscriptions(student_id,deck_id,added_at) "
+                    "VALUES(?,?,?)", (g.user["id"], canonical_id, beijing_now_text()),
+                )
+                db.commit()
+                flash("已加入「我的卡片」，个人学习进度会单独保存。")
+                return redirect(url_for("student_cards", source="system", deck=canonical_id))
+            if action == "unsubscribe":
+                db.execute(
+                    "DELETE FROM student_deck_subscriptions WHERE student_id=? AND deck_id=?",
+                    (g.user["id"], canonical_id),
+                )
+                db.commit()
+                flash("已从「我的卡片」移除，学习进度会保留。")
+                return redirect(url_for("anki.index"))
+            abort(400, description="订阅操作无效")
         if action == "subscribe":
-            get_db().execute("INSERT OR IGNORE INTO student_anki_subscriptions(student_id,deck_id,subscribed_at) VALUES(?,?,?)",
-                             (g.user["id"], deck_id, beijing_now_text()))
+            db.execute("INSERT OR IGNORE INTO student_anki_subscriptions(student_id,deck_id,subscribed_at) VALUES(?,?,?)",
+                       (g.user["id"], deck_id, beijing_now_text()))
         elif action == "unsubscribe":
-            get_db().execute("DELETE FROM student_anki_subscriptions WHERE student_id=? AND deck_id=?", (g.user["id"], deck_id))
+            db.execute("DELETE FROM student_anki_subscriptions WHERE student_id=? AND deck_id=?",
+                       (g.user["id"], deck_id))
         else:
             abort(400, description="订阅操作无效")
-        get_db().commit()
+        db.commit()
         return redirect(url_for("anki.index"))
 
     @bp.get("/anki/study/<oid:deck_id>")
     @role_required("student")
     def study(deck_id):
         deck = deck_or_404(deck_id)
+        canonical_id = canonical_deck_id(deck_id)
+        if canonical_id is not None:
+            subscribed = get_db().execute(
+                "SELECT 1 FROM student_deck_subscriptions WHERE student_id=? AND deck_id=?",
+                (g.user["id"], canonical_id),
+            ).fetchone()
+            if not subscribed:
+                flash("先把牌组加入「我的卡片」，再从统一复习队列开始学习。")
+                return redirect(url_for("anki.index"))
+            return redirect(url_for("student_cards", source="system", deck=canonical_id))
         cards = [dict(r) for r in get_db().execute(
             "SELECT c.*,COALESCE(p.status,'new') AS status,COALESCE(p.review_count,0) AS review_count "
             "FROM anki_cards c LEFT JOIN student_anki_progress p ON p.card_id=c.id AND p.student_id=? "
@@ -286,23 +369,31 @@ def create_blueprint(role_required):
     @bp.post("/anki/card/<oid:card_id>/progress")
     @role_required("student")
     def progress(card_id):
-        row = get_db().execute("SELECT deck_id FROM anki_cards WHERE id=?", (card_id,)).fetchone()
+        db = get_db()
+        row = db.execute("SELECT deck_id FROM anki_cards WHERE id=?", (card_id,)).fetchone()
         if not row:
             abort(404)
         deck_id = row["deck_id"]
         deck_or_404(deck_id)
+        canonical_card = db.execute(
+            "SELECT c.id,c.deck_id FROM flashcards c "
+            "WHERE c.source_anki_card_id=?", (card_id,),
+        ).fetchone()
+        if canonical_card and canonical_deck_id(deck_id) is not None:
+            flash("该牌组已接入「我的卡片」；请在统一复习页评分，旧页面没有保存本次评分。")
+            return redirect(url_for("student_cards", source="system", deck=canonical_card["deck_id"]))
         status = request.form.get("status")
         if status not in ("learning", "mastered"):
             abort(400, description="学习状态无效")
         now = beijing_now_text()
         next_at = (datetime.now(BEIJING_TZ) + timedelta(days=1 if status == "learning" else 7)).isoformat(timespec="seconds")
-        get_db().execute(
+        db.execute(
             "INSERT INTO student_anki_progress(student_id,card_id,deck_id,status,review_count,last_reviewed_at,next_review_at) "
             "VALUES(?,?,?,?,1,?,?) ON CONFLICT(student_id,card_id) DO UPDATE SET "
             "status=excluded.status,review_count=student_anki_progress.review_count+1,"
             "last_reviewed_at=excluded.last_reviewed_at,next_review_at=excluded.next_review_at",
             (g.user["id"], card_id, deck_id, status, now, next_at))
-        get_db().commit()
+        db.commit()
         next_card = request.form.get("next_card_id", type=int)
         return redirect(url_for("anki.study", deck_id=deck_id, **({"card_id": next_card} if next_card else {})))
 

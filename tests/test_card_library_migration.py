@@ -8,6 +8,7 @@ from utilities.card_library_migration import (
     CardLibraryMigrationError,
     MIGRATION_NAME,
     migrate_public_anki_to_flashcards,
+    sync_public_anki_decks_to_flashcards,
 )
 
 
@@ -61,7 +62,8 @@ def test_additive_columns_keep_existing_flashcards_and_are_idempotent():
     assert "easy_mistake_tip" in {row[1] for row in db.execute("PRAGMA table_info(flashcards)")}
 
 
-def test_migration_maps_public_decks_subscriptions_and_progress_idempotently(teaching_app):
+def test_migration_maps_public_decks_subscriptions_and_progress_idempotently(
+        teaching_app, client_for):
     with teaching_app.app_context():
         db = a.get_db()
         deck_id = _public_deck(db)
@@ -91,7 +93,8 @@ def test_migration_maps_public_decks_subscriptions_and_progress_idempotently(tea
             "decks_updated": 0,
             "cards_created": 2,
             "cards_updated": 0,
-            "subscriptions_created": 1,
+            # Student 4 had studied before subscribing in public Anki; keep that deck in My Cards.
+            "subscriptions_created": 2,
             "progress_created": 2,
             "progress_preserved": 0,
         }
@@ -130,6 +133,27 @@ def test_migration_maps_public_decks_subscriptions_and_progress_idempotently(tea
             "SELECT 1 FROM student_deck_subscriptions WHERE student_id=3 AND deck_id=?",
             (target_deck["id"],),
         ).fetchone()
+        assert db.execute(
+            "SELECT 1 FROM student_deck_subscriptions WHERE student_id=4 AND deck_id=?",
+            (target_deck["id"],),
+        ).fetchone()
+
+        student_three_cards = client_for(3).get(
+            f"/student/cards?source=system&deck={target_deck['id']}"
+        ).get_data(as_text=True)
+        student_four_cards = client_for(4).get(
+            f"/student/cards?source=system&deck={target_deck['id']}"
+        ).get_data(as_text=True)
+        assert "系统问题一？" in student_three_cards
+        assert "系统问题二？" in student_four_cards
+        client_for(3).post(
+            f"/student/cards/{learned_id}/review",
+            data={"_csrf": "regression-token", "rating": "good"},
+        )
+        assert db.execute(
+            "SELECT reps FROM student_flashcard_states WHERE student_id=3 AND card_id=?",
+            (learned_id,),
+        ).fetchone()[0] == 3
 
         second = migrate_public_anki_to_flashcards(db)
         assert second == {"already_migrated": True}
@@ -164,3 +188,142 @@ def test_migration_rolls_back_on_invalid_source_timestamp(teaching_app):
                           (MIGRATION_NAME,)).fetchone() is None
         assert db.execute("SELECT COUNT(*) FROM anki_cards WHERE deck_id=?",
                           (deck_id,)).fetchone()[0] == 1
+
+
+def test_post_cutover_anki_updates_sync_in_place_and_keep_replica_progress(teaching_app):
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck_id = _public_deck(db, "增量同步卡组")
+        source_card_id = _public_card(db, deck_id, "旧系统正面？", "旧系统背面。")
+        db.commit()
+
+        # Before the explicit full cutover, normal Anki writes have no shadow side effect.
+        before_cutover = sync_public_anki_decks_to_flashcards(db, [deck_id])
+        assert before_cutover == {"cutover_active": False}
+        assert db.execute(
+            "SELECT 1 FROM flashcard_decks WHERE source_anki_deck_id=?", (deck_id,)
+        ).fetchone() is None
+
+        migrate_public_anki_to_flashcards(db)
+        db.commit()
+        target_deck = db.execute(
+            "SELECT id,version FROM flashcard_decks WHERE source_anki_deck_id=?", (deck_id,)
+        ).fetchone()
+        original = db.execute(
+            "SELECT id,uid FROM flashcards WHERE source_anki_card_id=?", (source_card_id,)
+        ).fetchone()
+        db.execute(
+            "INSERT INTO student_flashcard_states(student_id,card_id,state,interval_days,reps) "
+            "VALUES(3,?,'review',7,4)", (original["id"],),
+        )
+        db.commit()
+
+        db.execute(
+            "UPDATE anki_cards SET front_html=?,back_html=?,normalized_front_hash=?,"
+            "normalized_front_text=?,tags=? WHERE id=?",
+            ("新系统正面？", "新系统背面。", "updated-front-hash", "新系统正面？",
+             "更新 标签", source_card_id),
+        )
+        new_card_id = _public_card(db, deck_id, "新增系统正面？", "新增系统背面。")
+        db.commit()
+
+        synced = sync_public_anki_decks_to_flashcards(db, [deck_id])
+        db.commit()
+        assert synced["decks_updated"] == 1
+        assert synced["cards_updated"] == 1 and synced["cards_created"] == 1
+        updated = db.execute(
+            "SELECT id,uid,front_html,back_html FROM flashcards WHERE source_anki_card_id=?",
+            (source_card_id,),
+        ).fetchone()
+        assert updated["id"] == original["id"] and updated["uid"] == original["uid"]
+        assert updated["front_html"] == "新系统正面？"
+        assert db.execute(
+            "SELECT reps,interval_days FROM student_flashcard_states "
+            "WHERE student_id=3 AND card_id=?", (original["id"],)
+        ).fetchone()[:] == (4, 7)
+        assert db.execute(
+            "SELECT 1 FROM flashcards WHERE source_anki_card_id=?", (new_card_id,)
+        ).fetchone()
+        version = db.execute(
+            "SELECT version FROM flashcard_decks WHERE id=?", (target_deck["id"],)
+        ).fetchone()[0]
+        assert version == target_deck["version"] + 1
+
+        no_change = sync_public_anki_decks_to_flashcards(db, [deck_id])
+        db.commit()
+        assert no_change["decks_updated"] == 0 and no_change["cards_updated"] == 0
+        assert db.execute(
+            "SELECT version FROM flashcard_decks WHERE id=?", (target_deck["id"],)
+        ).fetchone()[0] == version
+
+
+def test_migrated_public_anki_subscription_enters_my_cards_and_keeps_progress(
+        teaching_app, client_for, route_url):
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck_id = _public_deck(db, "订阅入口卡组")
+        card_id = _public_card(db, deck_id, "订阅入口问题？", "订阅入口答案。")
+        db.commit()
+        migrated = migrate_public_anki_to_flashcards(db)
+        db.commit()
+        assert migrated["decks_created"] == 1
+        canonical_deck = db.execute(
+            "SELECT id FROM flashcard_decks WHERE source_anki_deck_id=?", (deck_id,)
+        ).fetchone()["id"]
+        canonical_card = db.execute(
+            "SELECT id FROM flashcards WHERE source_anki_card_id=?", (card_id,)
+        ).fetchone()["id"]
+
+    student = client_for(5)
+    page = student.get("/anki").get_data(as_text=True)
+    assert "加入我的卡片" in page
+    joined = student.post(
+        route_url("anki.subscription", deck_id=deck_id),
+        data={"_csrf": "regression-token", "action": "subscribe"},
+    )
+    assert joined.status_code == 302 and "/student/cards" in joined.headers["Location"]
+    assert "订阅入口问题？" in student.get(
+        f"/student/cards?source=system&deck={canonical_deck}"
+    ).get_data(as_text=True)
+    assert "/student/cards" in student.get(
+        route_url("anki.study", deck_id=deck_id)
+    ).headers["Location"]
+
+    student.post(
+        f"/student/cards/{canonical_card}/review",
+        data={"_csrf": "regression-token", "rating": "good"},
+    )
+    with teaching_app.app_context():
+        db = a.get_db()
+        state = db.execute(
+            "SELECT reps FROM student_flashcard_states WHERE student_id=5 AND card_id=?",
+            (canonical_card,),
+        ).fetchone()
+        assert state["reps"] == 1
+        assert db.execute(
+            "SELECT 1 FROM student_anki_subscriptions WHERE student_id=5 AND deck_id=?",
+            (deck_id,),
+        ).fetchone() is None
+
+    student.post(
+        route_url("anki.subscription", deck_id=deck_id),
+        data={"_csrf": "regression-token", "action": "unsubscribe"},
+    )
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute(
+            "SELECT 1 FROM student_flashcard_states WHERE student_id=5 AND card_id=?",
+            (canonical_card,),
+        ).fetchone()
+        assert db.execute(
+            "SELECT 1 FROM student_deck_subscriptions WHERE student_id=5 AND deck_id=?",
+            (canonical_deck,),
+        ).fetchone() is None
+
+    student.post(
+        route_url("anki.subscription", deck_id=deck_id),
+        data={"_csrf": "regression-token", "action": "subscribe"},
+    )
+    assert "订阅入口问题？" in student.get(
+        f"/student/cards?source=system&deck={canonical_deck}"
+    ).get_data(as_text=True)

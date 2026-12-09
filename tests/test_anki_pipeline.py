@@ -13,6 +13,7 @@ import app as a
 from model_catalog import normalize_ai_attribution
 from utilities import anki
 from utilities.anki_dedup import card_version, check_cards_duplicates, front_fingerprint
+from utilities.card_library_migration import migrate_public_anki_to_flashcards
 
 CSRF = {"_csrf": "regression-token"}
 
@@ -112,6 +113,76 @@ def test_preview_no_resource_writes_commit_links_graph_and_cleans_token(anki_app
     assert commit(teacher, token, ["insert"]).status_code == 409
     assert not rows(anki_app, "ai_operations")
     assert teacher.get(result.location).status_code == 200
+
+
+def test_public_anki_writes_sync_to_unified_catalog_after_cutover(
+        anki_app, client_for, route_url):
+    teacher = client_for(2)
+    import_deck(teacher)
+    source_deck, source_card = rows(anki_app, "anki_decks")[0], rows(anki_app, "anki_cards")[0]
+
+    with anki_app.app_context():
+        db = a.get_db()
+        # Pre-cutover imports stay in the source catalog; no hidden duplicate shadow rows.
+        assert db.execute(
+            "SELECT 1 FROM flashcard_decks WHERE source_anki_deck_id=?", (source_deck["id"],)
+        ).fetchone() is None
+        migrate_public_anki_to_flashcards(db)
+        db.commit()
+        target_deck = db.execute(
+            "SELECT id,version FROM flashcard_decks WHERE source_anki_deck_id=?",
+            (source_deck["id"],),
+        ).fetchone()
+        target_card = db.execute(
+            "SELECT id FROM flashcards WHERE source_anki_card_id=?", (source_card["id"],)
+        ).fetchone()
+        target_card_id = target_card["id"]
+        db.execute(
+            "INSERT INTO student_flashcard_states(student_id,card_id,state,interval_days,reps) "
+            "VALUES(3,?,'review',7,4)", (target_card_id,),
+        )
+        db.commit()
+
+    update = payload([{
+        "front": source_card["front_html"],
+        "back": "更新后的合成答案",
+        "keywords": ["人民权力"],
+        "easy_mistake_tip": "迁移同步测试",
+    }])
+    token, _ = preview(teacher, update, target_deck_id=str(source_deck["id"]))
+    assert commit(teacher, token, [("overwrite", source_card["id"])]).status_code == 302
+
+    with anki_app.app_context():
+        db = a.get_db()
+        synced = db.execute(
+            "SELECT id,back_html,easy_mistake_tip FROM flashcards WHERE source_anki_card_id=?",
+            (source_card["id"],),
+        ).fetchone()
+        state = db.execute(
+            "SELECT reps,interval_days FROM student_flashcard_states "
+            "WHERE student_id=3 AND card_id=?", (target_card_id,),
+        ).fetchone()
+        version = db.execute(
+            "SELECT version FROM flashcard_decks WHERE id=?", (target_deck["id"],)
+        ).fetchone()[0]
+    assert synced["id"] == target_card_id
+    assert synced["back_html"] == "更新后的合成答案"
+    assert synced["easy_mistake_tip"] == "迁移同步测试"
+    assert tuple(state) == (4, 7)
+    assert version == target_deck["version"] + 1
+
+    unpublished = teacher.post(route_url("anki.publish", deck_id=source_deck["id"]),
+                               data={**CSRF, "is_published": "0"})
+    assert unpublished.status_code == 302
+    with anki_app.app_context():
+        db = a.get_db()
+        assert db.execute(
+            "SELECT status FROM flashcard_decks WHERE id=?", (target_deck["id"],)
+        ).fetchone()[0] == "draft"
+        assert db.execute(
+            "SELECT reps FROM student_flashcard_states WHERE student_id=3 AND card_id=?",
+            (target_card_id,),
+        ).fetchone()[0] == 4
 
 
 def test_incremental_insert_overwrite_skip_preserves_progress(anki_app, client_for, route_url):
