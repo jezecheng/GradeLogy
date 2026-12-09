@@ -3,7 +3,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
 <h1>系统卡片</h1>
-<p class="muted">系统卡组默认面向全体学生；绑定课程后，选课学生会自动加入。内容按稳定 uid 增量维护，学生个人的复习进度不会因内容更新而丢失。</p>
+<p class="muted">不绑定课程的系统卡组面向全体学生；绑定课程后，只有该课程学生会看到并自动加入。内容按稳定 uid 增量维护，学生个人的复习进度不会因内容更新而丢失。</p>
 
 <section class="card fc-form">
   <h2>新建系统卡组</h2>
@@ -99,17 +99,42 @@
 </section>
 
 <section class="card">
+  <div class="fc-section-head">
+    <h2>多人学习记录</h2>
+    <span class="muted small">按学生逐一保存状态与复习日志；此处只做聚合，不显示学生身份</span>
+  </div>
+  <div class="fc-summary">
+    <span class="fc-stat"><b>{{ deck_summary.learners }}</b>参与学生</span>
+    <span class="fc-stat"><b>{{ deck_summary.state_rows }}</b>状态记录</span>
+    <span class="fc-stat"><b>{{ deck_summary.reviews }}</b>累计复习</span>
+    <span class="fc-stat"><b>{{ deck_summary.lapses }}</b>累计失误</span>
+    <span class="fc-stat">忘记率
+      <b>{% if deck_summary.again_rate is not none %}{{ deck_summary.again_rate }}%{% else %}—{% endif %}</b>
+    </span>
+  </div>
+</section>
+
+<section class="card">
   <h2>当前卡组卡片（{{ cards|length }}）</h2>
   {% if cards %}
   <div class="table-scroll">
     <table class="fc-table">
-      <thead><tr><th>正面</th><th>背面摘要</th><th>标签</th></tr></thead>
+      <thead>
+        <tr><th>正面</th><th>背面摘要</th><th>标签</th><th>学习人数</th>
+            <th>状态（新/学/复习）</th><th>到期</th><th>暂停</th><th>累计失误</th><th>忘记率</th></tr>
+      </thead>
       <tbody>
       {% for c in cards %}
       <tr>
         <td class="fc-cell-front">{{ c.front_html|safe }}</td>
         <td class="muted small">{{ c.back_html|striptags|truncate(80) }}</td>
         <td>{% for t in (c.tags or '').split() %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>
+        <td>{{ c.learner_count }}</td>
+        <td class="muted small">{{ c.new_count }} / {{ c.learning_count }} / {{ c.review_count }}</td>
+        <td>{{ c.due_count }}</td>
+        <td>{{ c.suspended_count }}</td>
+        <td>{{ c.lapse_total }}</td>
+        <td>{% if c.review_total %}{{ (c.again_total * 100 / c.review_total)|round(1) }}%{% else %}—{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>

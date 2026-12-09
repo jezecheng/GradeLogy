@@ -11069,9 +11069,12 @@ def _discover_decks(db, student_id):
         "LEFT JOIN users u ON u.id=d.owner_id "
         "LEFT JOIN courses co ON co.id=d.course_id "
         "WHERE (d.scope='personal' AND d.owner_id=?) "
-        "   OR (d.scope='system' AND d.status='published') "
+        "   OR (d.scope='system' AND d.status='published' AND ("
+        "        d.course_id IS NULL OR EXISTS("
+        "          SELECT 1 FROM enrollments e "
+        "          WHERE e.course_id=d.course_id AND e.student_id=?))) "
         "ORDER BY CASE d.scope WHEN 'system' THEN 0 ELSE 1 END, d.subject, d.name",
-        (student_id, student_id, student_id)).fetchall()
+        (student_id, student_id, student_id, student_id)).fetchall()
 
 
 def _filter_decks(decks, source, stage, subject, course_id, deck_id):
@@ -11137,11 +11140,11 @@ def _student_can_access_card(db, student_id, card_id):
     if row["status"] != "published":
         return None
     if row["course_id"]:
+        # 课程卡组只对已选该课程的学生开放，订阅不能绕过选课。
         enrolled = db.execute(
             "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
             (row["course_id"], student_id)).fetchone()
-        if enrolled:
-            return row
+        return row if enrolled else None
     joined = db.execute(
         "SELECT 1 FROM student_deck_subscriptions WHERE deck_id=? AND student_id=?",
         (row["deck_id"], student_id)).fetchone()
@@ -11509,6 +11512,16 @@ def student_cards_deck_join(deck_id):
     if not deck:
         flash("卡组不存在或未发布。")
         return _flashcard_redirect()
+    if deck["course_id"]:
+        enrolled = db.execute(
+            "SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+            (deck["course_id"], g.user["id"])).fetchone()
+        if not enrolled:
+            flash("该卡组属于你未选的课程，不能加入。")
+            return _flashcard_redirect()
+        if action == "leave":
+            flash("课程卡组随选课自动加入，不能手动退出。")
+            return _flashcard_redirect()
     if action == "leave":
         db.execute("DELETE FROM student_deck_subscriptions WHERE student_id=? AND deck_id=?",
                    (g.user["id"], deck_id))
@@ -11694,14 +11707,43 @@ def admin_flashcards():
         "WHERE d.scope='system' ORDER BY d.status, d.subject, d.name").fetchall()
     deck_id = _flashcard_int_arg("deck")
     cards = []
+    deck_summary = None
     if deck_id:
+        now = int(time.time())
         cards = db.execute(
-            "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags "
+            "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id) AS learner_count, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state='new') AS new_count, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state IN ('learning','relearning')) AS learning_count, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state='review') AS review_count, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.suspended=1) AS suspended_count, "
+            " (SELECT COUNT(*) FROM student_flashcard_states s WHERE s.card_id=c.id AND s.state<>'new' "
+            "   AND s.suspended=0 AND (s.due_at IS NULL OR s.due_at<=?)) AS due_count, "
+            " (SELECT COALESCE(SUM(s.lapses),0) FROM student_flashcard_states s WHERE s.card_id=c.id) AS lapse_total, "
+            " (SELECT COUNT(*) FROM student_flashcard_reviews r WHERE r.card_id=c.id) AS review_total, "
+            " (SELECT COUNT(*) FROM student_flashcard_reviews r WHERE r.card_id=c.id AND r.rating='again') AS again_total "
             "FROM flashcards c JOIN flashcard_notes n ON n.id=c.note_id "
-            "WHERE c.deck_id=? ORDER BY c.position, c.id", (deck_id,)).fetchall()
+            "WHERE c.deck_id=? ORDER BY c.position, c.id", (now, deck_id)).fetchall()
+        state = db.execute(
+            "SELECT COUNT(DISTINCT s.student_id) AS learners, COUNT(s.card_id) AS state_rows, "
+            " COALESCE(SUM(s.reps),0) AS reps, COALESCE(SUM(s.lapses),0) AS lapses "
+            "FROM student_flashcard_states s JOIN flashcards c ON c.id=s.card_id "
+            "WHERE c.deck_id=?", (deck_id,)).fetchone()
+        reviews = db.execute(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN r.rating='again' THEN 1 ELSE 0 END),0) AS again "
+            "FROM student_flashcard_reviews r JOIN flashcards c ON c.id=r.card_id "
+            "WHERE c.deck_id=?", (deck_id,)).fetchone()
+        deck_summary = {
+            "learners": state["learners"], "state_rows": state["state_rows"],
+            "reps": state["reps"], "lapses": state["lapses"],
+            "reviews": reviews["total"], "again": reviews["again"],
+            "again_rate": (round(reviews["again"] * 100.0 / reviews["total"], 1)
+                           if reviews["total"] else None),
+        }
     return render_template("admin_flashcards.html", decks=decks, courses=_course_options(db),
                            stage_choices=flashcard_utils.STAGES, selected_deck_id=deck_id,
-                           cards=cards, sample_tsv=flashcard_utils.SAMPLE_TSV)
+                           cards=cards, deck_summary=deck_summary,
+                           sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 
 @_routes.route("/admin/flashcards/decks", methods=["POST"])

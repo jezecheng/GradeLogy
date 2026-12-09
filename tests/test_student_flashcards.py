@@ -476,9 +476,68 @@ def test_course_deck_is_auto_subscribed(client_for, teaching_app):
 
     enrolled = client_for(3).get("/student/cards").data.decode("utf-8")
     assert "课程问题" in enrolled
-    not_enrolled = client_for(5).get("/student/cards").data.decode("utf-8")
-    assert "课程问题" not in not_enrolled
-    assert "加入卡组" in not_enrolled
+    assert "课程自动加入" in enrolled
+
+    outsider = client_for(5)
+    not_enrolled = outsider.get("/student/cards").data.decode("utf-8")
+    # 课程卡组只对已选课学生可见，未选课学生连卡组名都看不到
+    assert "课程绑定卡组" not in not_enrolled
+
+    # 直接 POST 也不能绕过选课校验
+    outsider.post(f"/student/cards/decks/{deck_id}/join",
+                  data={"_csrf": "regression-token", "action": "join"})
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert db.execute(
+            "SELECT 1 FROM student_deck_subscriptions WHERE student_id=5 AND deck_id=?",
+            (deck_id,)).fetchone() is None
+        card_id = db.execute("SELECT id FROM flashcards WHERE deck_id=?",
+                             (deck_id,)).fetchone()["id"]
+    outsider.post(f"/student/cards/{card_id}/review",
+                  data={"_csrf": "regression-token", "rating": "good"})
+    with teaching_app.app_context():
+        assert _state_row(a.get_db(), 5, card_id) is None
+
+
+def _create_published_course_deck(admin, teaching_app, name="统计卡组"):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE users SET must_change_password=0 WHERE id=1")
+        db.commit()
+    admin.post("/admin/flashcards/decks", data={
+        "_csrf": "regression-token", "name": name, "subject": "物理", "course_id": "10",
+    })
+    with teaching_app.app_context():
+        deck_id = a.get_db().execute(
+            "SELECT id FROM flashcard_decks WHERE name=?", (name,)).fetchone()["id"]
+    admin.post(f"/admin/flashcards/decks/{deck_id}/import", data={
+        "_csrf": "regression-token", "content": "统计问题\t统计答案\n",
+    })
+    admin.post(f"/admin/flashcards/decks/{deck_id}/publish",
+               data={"_csrf": "regression-token"})
+    with teaching_app.app_context():
+        card_id = a.get_db().execute(
+            "SELECT id FROM flashcards WHERE deck_id=?", (deck_id,)).fetchone()["id"]
+    return deck_id, card_id
+
+
+def test_admin_sees_multi_student_aggregate(client_for, teaching_app):
+    admin = client_for(1)
+    deck_id, card_id = _create_published_course_deck(admin, teaching_app)
+
+    for student_id in (3, 4):
+        student = client_for(student_id)
+        student.get("/student/cards")  # 触发课程卡组自动订阅
+        student.post(f"/student/cards/{card_id}/review",
+                     data={"_csrf": "regression-token", "rating": "good"})
+    client_for(3).post(f"/student/cards/{card_id}/review",
+                       data={"_csrf": "regression-token", "rating": "again"})
+
+    html = admin.get(f"/admin/flashcards?deck={deck_id}").data.decode("utf-8")
+    assert "多人学习记录" in html
+    assert "<b>2</b>参与学生" in html
+    assert "<b>3</b>累计复习" in html
+    assert "忘记率" in html
 
 
 def test_legacy_flashcards_migrate_once(teaching_app):
