@@ -97,7 +97,40 @@ def register(registry, role_required):
             if _json_request():
                 return jsonify(ok=False, error=str(exc)), status
             return render_question(question, selection_error=str(exc)), status
-        db.commit()
+
+        # 勾选成功时，把题目的知识点标签同步为薄弱点（让"主动勾选题库错题"也能驱动薄弱点图谱）
+        if review:
+            paper = bank.get_paper(db, question["paper_id"])
+            subject = (paper or {}).get("subject", "")
+            # 找到学生已选的同科目课程（第一个匹配）
+            course_row = db.execute(
+                "SELECT c.id FROM courses c JOIN enrollments e ON e.course_id=c.id "
+                "WHERE e.student_id=? AND c.subject=? LIMIT 1",
+                (g.user["id"], subject)).fetchone()
+            if course_row:
+                course_id = course_row["id"]
+                # 收集所有子题的 tags（母题 + 各级 subquestion）
+                all_tags = set()
+                for part in bank.walk_parts(question.get("data", {})):
+                    for tag in (part.get("tags") or []):
+                        name = tag["tag"] if isinstance(tag, dict) else str(tag)
+                        if name:
+                            all_tags.add(name)
+                for tag_name in all_tags:
+                    db.execute(
+                        "INSERT INTO student_weak_points(student_id,course_id,graph_id,node_id,tag,"
+                        "node_name,definition,source_submission_id,status,status_lecture_id,"
+                        "wrong_count,partial_count,right_count,total_count) "
+                        "VALUES(?, ?, 0, 0, ?, ?, ?, 'bank_selection', 'weak', 0, 0, 0, 0, 0) "
+                        "ON CONFLICT(student_id,course_id,tag) DO UPDATE SET "
+                        "node_name=excluded.node_name,updated_at=CURRENT_TIMESTAMP",
+                        (g.user["id"], course_id, tag_name, tag_name, ""))
+                db.commit()
+            else:
+                db.commit()
+        else:
+            db.commit()
+
         message = "已保存到错题本，母题已自动关联" if review else "已从个人错题本移除"
         if _json_request():
             return jsonify(ok=True, message=message, keys=review["keys"] if review else [],
