@@ -104,6 +104,8 @@ AUTO_GRADE_HOURS = float(_env("AUTO_GRADE_HOURS", "6"))
 # need the legacy public Anki index can temporarily opt out explicitly.
 UNIFIED_CARD_LIBRARY_ENTRY = _env("UNIFIED_CARD_LIBRARY_ENTRY", "1").lower() not in (
     "0", "false", "no", "off")
+# Debug DB 查询 API：只读 SQL 查询接口，需 admin 登录才能访问；生产默认关闭。
+DEBUG_DB_API = _env("DEBUG_DB_API", "0").lower() not in ("0", "false", "no", "off")
 
 
 def get(name, default=None):

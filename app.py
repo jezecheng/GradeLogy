@@ -10762,6 +10762,125 @@ def knowledge_graph_delete(gid):
     return redirect(url_for("knowledge_graphs"))
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# Debug DB 查询工具（仅开发期/排障用，需显式开启 + admin 登录）
+# ──────────────────────────────────────────────────────────────────────────
+
+def _debug_db_enabled() -> bool:
+    settings = current_app.config.get("GRADELOGY_SETTINGS", {}) if has_app_context() else {}
+    if "DEBUG_DB_API" in settings:
+        return bool(settings["DEBUG_DB_API"])
+    return bool(cfg.DEBUG_DB_API)
+
+
+# 只读白名单：禁止写操作和危险语句（explain/pragma 放行便于排查）
+_DEBUG_DB_ALLOWED_PREFIXES = (
+    "SELECT", "PRAGMA", "EXPLAIN", "WITH",   # 只读查询 / 诊断
+)
+_DEBUG_DB_DENY_PATTERNS = (
+    r"\b(DROP|ALTER|CREATE|INSERT|UPDATE|DELETE|REPLACE|ATTACH|DETACH|VACUUM|REINDEX)\b",
+    r";.*;",                  # 禁止多语句
+    r"[./].*;",               # 禁止命令执行
+)
+
+
+@_routes.route("/debug/db/query", methods=["POST"])
+@role_required("admin")
+def debug_db_query():
+    """执行只读 SQL 查询，返回 JSON 结果。
+
+    用法（curl / requests）：
+        POST /debug/db/query
+        body: {"sql": "SELECT ...", "limit": 1000}
+
+    安全限制：
+    - 必须在 GRADELOGY_SETTINGS.DEBUG_DB_API=true 时启用
+    - 仅允许 SELECT / PRAGMA / EXPLAIN / WITH 开头
+    - 禁止多语句 / 写操作 / schema 变更
+    - 默认最多返回 2000 行，可通过 limit 参数调小
+    """
+    if not _debug_db_enabled():
+        return jsonify(error="DEBUG_DB_API 未启用（需 GRADELOGY_SETTINGS.DEBUG_DB_API=true）"), 403
+
+    payload = request.get_json(silent=True) or {}
+    sql = (payload.get("sql") or "").strip()
+    limit = int(payload.get("limit") or 2000)
+    if not sql:
+        return jsonify(error="sql 不能为空"), 400
+    if limit <= 0 or limit > 100000:
+        limit = 2000
+
+    upper = sql.upper().lstrip()
+    if not upper.startswith(_DEBUG_DB_ALLOWED_PREFIXES):
+        return jsonify(error=f"仅允许 {_DEBUG_DB_ALLOWED_PREFIXES} 开头的语句"), 400
+    for pat in _DEBUG_DB_DENY_PATTERNS:
+        import re as _re
+        if _re.search(pat, upper):
+            return jsonify(error=f"禁止的 SQL 模式: {pat}"), 400
+
+    try:
+        db = get_db()
+        cur = db.execute(sql)
+        cols = [d[0] for d in cur.description]
+        all_rows = cur.fetchmany(limit)
+        data = [dict(zip(cols, row)) for row in all_rows]
+
+        # JSON 序列化安全：datetime / bytes
+        def _safe(v):
+            if isinstance(v, bytes):
+                try: return v.decode("utf-8", errors="replace")
+                except: return v.hex()
+            import datetime as _dt
+            if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
+                return v.isoformat()
+            return v
+
+        safe_data = [{k: _safe(v) for k, v in r.items()} for r in data]
+        return jsonify(columns=cols, rows=safe_data, count=len(safe_data),
+                       truncated=(len(safe_data) >= limit))
+    except Exception as e:
+        return jsonify(error=str(e)), 400
+
+
+@_routes.route("/debug/db/tables", methods=["GET"])
+@role_required("admin")
+def debug_db_tables():
+    """快速查看有哪些表 + 每张表行数。"""
+    if not _debug_db_enabled():
+        return jsonify(error="DEBUG_DB_API 未启用"), 403
+    db = get_db()
+    tables = db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
+    result = []
+    for (name,) in tables:
+        try:
+            c = db.execute(f"SELECT COUNT(*) FROM [{name}]").fetchone()[0]
+            result.append({"table": name, "rows": c})
+        except Exception as e:
+            result.append({"table": name, "rows": f"err: {e}"})
+    return jsonify(result)
+
+
+@_routes.route("/debug/db/schema/<table>", methods=["GET"])
+@role_required("admin")
+def debug_db_schema(table):
+    """看一张表的 schema。"""
+    if not _debug_db_enabled():
+        return jsonify(error="DEBUG_DB_API 未启用"), 403
+    db = get_db()
+    cols = db.execute(f"PRAGMA table_info([{table}])").fetchall()
+    return jsonify([dict(c) for c in cols])
+
+
+@_routes.route("/debug/db/status", methods=["GET"])
+@role_required("admin")
+def debug_db_status():
+    """检查 debug API 是否开启。"""
+    return jsonify(enabled=_debug_db_enabled(),
+                   note="在 GRADELOGY_SETTINGS 里设 DEBUG_DB_API=True 即可启用")
+
+
 @_routes.route("/knowledge-graphs/<oid:gid>/members", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_member_save(gid):
