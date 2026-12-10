@@ -42,10 +42,13 @@
       {% if correction_endpoint %}<details class="wrong-detail-correction-form"><summary>＋ 添加一条订正</summary><form method="post" action="{{ correction_endpoint }}" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><label class="wq-label">文字订正<textarea name="content" class="wq-textarea" rows="3"></textarea></label><label class="wq-label">图片订正（可选）<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label><button type="submit" class="wq-submit-btn">保存订正</button></form></details>{% endif %}
     </article>
 
-    <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-csrf="{{ csrf_token() }}">
-      <div class="variant-panel-head"><div><p class="paper-eyebrow">PRACTICE MORE</p><h2>举一反三 · 变式巩固</h2><p class="muted small">围绕当前题目的考点生成 3 道不同侧重点的练习题。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
+    {% if variants_enabled %}
+    <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-bank-url="{{ url_for('student_practice_questions') }}" data-csrf="{{ csrf_token() }}">
+      <div class="variant-panel-head"><div><p class="paper-eyebrow">PRACTICE MORE</p><h2>英语变式练习</h2><p class="muted small">一次生成 3 道不同侧重点的英语练习；可选保存到个人练习题库，并标记模型与生成时间。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
       <div class="variant-error" role="status" hidden></div><div class="variant-results" aria-live="polite"></div>
     </section>
+    <p class="muted small"><a href="{{ url_for('student_practice_questions') }}">查看我的练习题库</a></p>
+    {% endif %}
 
     <section class="card card-suggest-panel"
              data-suggest-url="{{ url_for('student_wrong_question_card_suggestions',source_type=question.source_type,record_id=question.record_id) }}"

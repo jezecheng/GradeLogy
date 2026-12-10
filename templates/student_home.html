@@ -167,28 +167,21 @@
 <p class="muted">你还没有加入任何课程。如果你确实在课程名单里，请联系老师。</p>
 {% endif %}
 
-<h2 id="exam-scores">考试成绩</h2>
+<h2 id="course-papers">课程试卷</h2>
 {% if exams %}
 <table class="card-table">
-  <tr><th>考试</th><th>课程</th><th>日期</th><th>满分</th><th>状态</th><th>我的得分</th><th>评语</th></tr>
+   <tr><th>关联试卷</th><th>课程</th><th>日期</th><th>自主复习</th></tr>
   {% for e in exams %}
   <tr>
     <td>{{ e.title }}</td>
     <td class="muted">{{ e.course_name }}</td>
     <td class="muted">{{ e.exam_date or '—' }}</td>
-    <td>{{ '%g'|format(e.full_score|float) }}</td>
-    <td>
-      {% if e.score_status == 'absent' %}<span class="tag tag-exam-absent">缺考</span>
-      {% elif e.score_status == 'recorded' %}<span class="tag tag-exam-recorded">{{ '已录入' if e.score else '已录入评语' }}</span>
-      {% else %}<span class="tag tag-exam-pending">待录入</span>{% endif %}
-    </td>
-    <td>{% if e.score_status == 'recorded' and e.score %}<span class="score">{{ e.score }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-    <td class="muted">{{ e.comment or '—' }}</td>
+    <td><a href="{{ url_for('student_school_exams', course=e.course_id, q=e.title) }}">浏览并勾选</a></td>
   </tr>
   {% endfor %}
 </table>
 {% else %}
-<p class="muted">暂无考试成绩。</p>
+<p class="muted">课程还没有关联试卷。</p>
 {% endif %}
 
 {% include "_pdf_panel.html" %}

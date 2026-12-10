@@ -46,6 +46,32 @@
         if (variant.solution) appendText(answer, 'p', '', '解题思路：' + variant.solution);
         disclosure.appendChild(answer);
         card.appendChild(disclosure);
+        appendText(card, 'p', 'muted small variant-provenance',
+          'AI 生成 · ' + (variant.model || '模型未知') + ' · ' + (variant.generated_at || '时间未知'));
+        var saveButton = document.createElement('button');
+        saveButton.type = 'button';
+        saveButton.className = 'ghost small';
+        saveButton.textContent = '存入我的练习题库';
+        saveButton.addEventListener('click', function () {
+          saveButton.disabled = true;
+          fetch(variantPanel.dataset.saveUrlTemplate.replace('/0/save', '/' + variant.id + '/save'), {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Accept': 'application/json', 'X-CSRF-Token': csrf}
+          }).then(function (response) {
+            return response.json().catch(function () { return {}; }).then(function (body) {
+              if (!response.ok || !body.ok) throw new Error(body.error || '保存失败');
+              return body;
+            });
+          }).then(function () {
+            saveButton.textContent = '✓ 已存入练习题库';
+            saveButton.disabled = true;
+          }).catch(function (exception) {
+            saveButton.disabled = false;
+            error.textContent = exception.message || '保存失败';
+            error.hidden = false;
+          });
+        });
+        card.appendChild(saveButton);
         results.appendChild(card);
         if (window.renderKatexIn) window.renderKatexIn(card.querySelector('.variant-card-stem'));
         if (window.renderKatexIn) window.renderKatexIn(answer);

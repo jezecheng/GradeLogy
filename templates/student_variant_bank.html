@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}我的练习题库{% endblock %}
+{% block content %}
+<nav class="back-navigation"><a href="{{ url_for('student_home') }}">← 返回我的学习</a></nav>
+<div class="page-heading"><h1>我的练习题库</h1></div>
+<p class="muted">这里仅保存你主动收录的英语 AI 变式题。每题标明生成模型与时间，不会自动计入错题判定或薄弱点。</p>
+{% for question in questions %}
+<article class="card variant-card">
+  <div class="paper-eyebrow">英语 · AI 生成</div>
+  <h2>{{ question.title or '英语变式题' }}</h2>
+  <div class="question-stem">{{ question.stem }}</div>
+  <details class="wq-answer" open><summary>参考答案与解析</summary>
+    <p><b>答案：</b>{{ question.answer }}</p>
+    <p><b>解析：</b>{{ question.solution }}</p>
+  </details>
+  <p class="muted small">生成模型：{{ question.model or '未知' }} · 生成时间：{{ question.generated_at }}</p>
+  <p class="muted small">来源错题编号：{{ question.source_type }} #{{ question.source_record_id }}</p>
+</article>
+{% else %}
+<p class="muted">练习题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的练习题库」。</p>
+{% endfor %}
+{% endblock %}
