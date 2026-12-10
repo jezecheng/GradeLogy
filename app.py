@@ -10882,38 +10882,6 @@ def debug_db_status():
                    note="在 GRADELOGY_SETTINGS 里设 DEBUG_DB_API=True 即可启用")
 
 
-_DEBUG_DB_WRITE_ALLOWED = (
-    "INSERT INTO settings",
-    "UPDATE settings",
-    "DELETE FROM settings",
-)
-
-
-@_routes.route("/debug/db/write", methods=["POST"])
-@role_required("admin")
-def debug_db_write():
-    """临时：仅允许对 settings 表做 INSERT/UPDATE/DELETE。
-    用完即 revert——这是为了快速给指定 teacher 补 AI 配置，
-    或临时关掉 ai_demo 让 AI analyze 跑起来。
-    """
-    if not _debug_db_enabled():
-        return jsonify(error="DEBUG_DB_API 未启用"), 403
-    payload = request.get_json(silent=True) or {}
-    sql = (payload.get("sql") or "").strip()
-    upper = sql.upper().lstrip()
-    if not upper.startswith(_DEBUG_DB_WRITE_ALLOWED):
-        return jsonify(error=f"仅允许 settings 表的 INSERT/UPDATE/DELETE，收到: {upper[:60]}"), 400
-    if any(p in upper for p in ["DROP", "ALTER", "CREATE", "TRUNCATE"]):
-        return jsonify(error="禁止 schema 变更"), 400
-    try:
-        db = get_db()
-        cur = db.execute(sql, payload.get("params") or [])
-        db.commit()
-        return jsonify(rows_affected=cur.rowcount)
-    except Exception as e:
-        return jsonify(error=str(e)), 400
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/members", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_member_save(gid):
