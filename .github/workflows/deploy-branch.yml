@@ -114,7 +114,7 @@ jobs:
             # 分支数据目录：bind mount 首次创建是 root，容器内 app(uid 1000) 写不了 → 提前 mkdir + chown
             mkdir -p "$APP_DIR/data-branch"
             chown -R 1000:1000 "$APP_DIR/data-branch" 2>/dev/null || true
-            docker compose -f docker-compose.branch.yml build
+            docker compose -f docker-compose.branch.yml build --no-cache
             docker compose -f docker-compose.branch.yml up -d --remove-orphans
 
             echo "=== health check port 7000 ==="
