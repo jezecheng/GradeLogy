@@ -6,6 +6,12 @@ active = true
 variables = []
 schema = "legacy"
 
+[prompts."exam.deconstruct.answer_docx"]
+file = "exam/deconstruct/answer_docx.md"
+active = true
+variables = []
+schema = "answer_extraction"
+
 [prompts."exam.deconstruct.docx"]
 file = "exam/deconstruct/docx.md"
 active = true
@@ -185,3 +191,294 @@ file = "system_bank/tag_only.md"
 active = true
 variables = []
 schema = "legacy"
+
+[prompts."legacy.assistant.admin_system_prompt"]
+file = "assistant/admin_system_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.assistant.student_system_prompt"]
+file = "assistant/student_system_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.assistant.system_prompt"]
+file = "assistant/system_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.card_suggestions.card_prompt"]
+file = "student/cards/card_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.card_suggestions.match_prompt"]
+file = "student/cards/match_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.batch_grade_prompt"]
+file = "archive/exam_grading/batch_grade_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.grade_question_prompt"]
+file = "archive/exam_grading/grade_question_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.identify_in_box_prompt"]
+file = "archive/exam_grading/identify_in_box_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.identify_regions_prompt"]
+file = "archive/exam_grading/identify_regions_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.locate_boxes_prompt"]
+file = "archive/exam_grading/locate_boxes_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_grading.remove_marks_prompt"]
+file = "archive/exam_grading/remove_marks_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_import.scorecard_image_prompt"]
+file = "archive/exam_import/scorecard_image_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.exam_parse.regenerate_metadata_prompt"]
+file = "exam/deconstruct/regenerate_metadata_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.kg_dedup.dedup_prompt"]
+file = "knowledge_graph/dedup_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.kg_relevance.relevance_prompt"]
+file = "knowledge_graph/relevance_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.knowledge_graph.audit_prompt"]
+file = "knowledge_graph/audit_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.knowledge_graph.category_prompt"]
+file = "knowledge_graph/category_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.knowledge_graph.cycle_prompt"]
+file = "knowledge_graph/cycle_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.knowledge_graph.kg_build_prompt"]
+file = "knowledge_graph/kg_build_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.default_tag_horizontal_prompt"]
+file = "homework/contracts/default_tag_horizontal_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.default_tag_vertical_prompt"]
+file = "homework/contracts/default_tag_vertical_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.grade_output_contract"]
+file = "homework/contracts/grade_output_contract.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.report_output_contract"]
+file = "homework/contracts/report_output_contract.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.tag_horizontal_output_contract"]
+file = "homework/contracts/tag_horizontal_output_contract.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.tag_prompt"]
+file = "homework/contracts/tag_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.tag_rules"]
+file = "homework/contracts/tag_rules.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.pdfgrade.tag_vertical_output_contract"]
+file = "homework/contracts/tag_vertical_output_contract.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."homework.tolerance_instruction"]
+file = "homework/tolerance_instruction.md"
+active = true
+variables = ["prefix", "tolerance_pct"]
+schema = "text"
+
+[prompts."homework.quick_note_tolerance"]
+file = "homework/quick_note_tolerance.md"
+active = true
+variables = ["prefix", "tolerance_pct"]
+schema = "text"
+
+[prompts."legacy.prompts_builder.quick_body_generic_template"]
+file = "homework/builder/quick_body_generic_template.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_builder.report_body_generic"]
+file = "homework/builder/report_body_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_builder.scope_body_template"]
+file = "homework/builder/scope_body_template.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_builder.summary_body_generic"]
+file = "homework/builder/summary_body_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_header"]
+file = "homework/generic/grade_header.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_1_generic"]
+file = "homework/generic/grade_rule_1_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_2_generic"]
+file = "homework/generic/grade_rule_2_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_4_generic"]
+file = "homework/generic/grade_rule_4_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_5_generic"]
+file = "homework/generic/grade_rule_5_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_6_generic"]
+file = "homework/generic/grade_rule_6_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_7_generic"]
+file = "homework/generic/grade_rule_7_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.grade_rule_8_generic"]
+file = "homework/generic/grade_rule_8_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_generic.latex_formatting_rule_generic"]
+file = "homework/generic/latex_formatting_rule_generic.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.prompts_paper.blueprint_prompt"]
+file = "paper_generator/blueprint_prompt.md"
+active = true
+variables = ["EXTRA", "REFERENCE"]
+schema = "legacy"
+
+[prompts."legacy.prompts_paper.generation_prompt"]
+file = "paper_generator/generation_prompt.md"
+active = true
+variables = ["ARTICLES", "BLUEPRINT", "EXTRA", "GRADE", "REFERENCE"]
+schema = "legacy"
+
+[prompts."legacy.prompts_paper.section_prompt"]
+file = "paper_generator/section_prompt.md"
+active = true
+variables = ["ARTICLES", "BLUEPRINT", "EXTRA", "GRADE", "OTHER_SECTIONS", "REFERENCE", "SECTION", "START_NO"]
+schema = "legacy"
+
+[prompts."legacy.prompts_paper.structure_prompt"]
+file = "paper_generator/structure_prompt.md"
+active = true
+variables = ["FULL_SCORE", "MARKDOWN"]
+schema = "legacy"
+
+[prompts."legacy.student_manual_questions.manual_question_prompt"]
+file = "student/manual_question_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."legacy.student_manual_questions.manual_solution_prompt"]
+file = "student/manual_solution_prompt.md"
+active = true
+variables = []
+schema = "legacy"
+
+[data_files]
+subject_variants = "subjects/variants.json"

@@ -1,3 +1,4 @@
+from .prompt_registry import get_prompt_text
 # -*- coding: utf-8 -*-
 """跨学科共享的通用提示词规则块与输出契约。
 
@@ -12,57 +13,27 @@
 # 批改提示词（grade）通用部分 —— 红线规则 1、2、4、5、6、7、8
 # ---------------------------------------------------------------------------
 
-GRADE_HEADER = (
-    "你是阅卷老师。附件依次是：① 学生作业（按页顺序给出的整页扫描图）；"
-    "② 教师版标准答案（同样按页顺序给出）。\n"
-    "请逐题对照批阅。\n"
-    "红线规则：\n"
-)
+GRADE_HEADER = get_prompt_text("legacy.prompts_generic.grade_header")
 
-GRADE_RULE_1_GENERIC = (
-    "1. 学生作业里的实际书写是唯一评分依据，严禁把标准答案当成学生的作答。\n"
-)
+GRADE_RULE_1_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_1_generic")
 
-GRADE_RULE_2_GENERIC = (
-    "2. 看不清就写〔不清〕；无法分辨时必须判「无法判定」，严禁猜测或编造学生写了什么。\n"
-)
+GRADE_RULE_2_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_2_generic")
 
-GRADE_RULE_4_GENERIC = (
-    "4. 题目范围中的编号是系统标准编号，必须原样用于输出 no，不能改回原卷题号；"
-    "一个母题含多个小问时，每个小问都独立输出一条（如 1.1、1.2），不得合并，"
-    "也不得为母题额外输出一个批改结果；无小问的独立大题使用整数编号（如 2）。"
-    "未作答的小问判「错」并注明未作答。\n"
-)
+GRADE_RULE_4_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_4_generic")
 
-GRADE_RULE_5_GENERIC = (
-    "5. 作业没有标注分值就不要编造分数：score 与 max_score 都输出 0，只给定性判定。\n"
-)
+GRADE_RULE_5_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_5_generic")
 
-GRADE_RULE_6_GENERIC = (
-    "6. comment 不超过 60 个汉字，standard_answer 不超过 60 个汉字。\n"
-)
+GRADE_RULE_6_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_6_generic")
 
-GRADE_RULE_7_GENERIC = (
-    "7. 学生作业中缺失或与标准答案对不上的题，不要凭空补题。\n"
-)
+GRADE_RULE_7_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_7_generic")
 
-GRADE_RULE_8_GENERIC = (
-    "8. 必须逐题核对题干与学生页：以本讲范围提供的参考题干为基准，"
-    "将学生 PDF 每一页上可见的题号、题干原文和关键条件逐一比对；"
-    "只有题号与题干文字一致或明确等价时才可确认学生页。不能仅凭答案数字、相似知识点或标准答案猜页码，"
-    "也不能把相邻题或标准答案页当成学生答卷页。题干无法比对、题号冲突、页面内容不足或找不到对应页时，"
-    "必须输出 student_page=0、page_match=\"uncertain\" 或 \"not_found\"，不得猜页码；"
-    "此时判为「无法判定」，并在 comment 说明需人工核对原卷。\n"
-)
+GRADE_RULE_8_GENERIC = get_prompt_text("legacy.prompts_generic.grade_rule_8_generic")
 
 # ---------------------------------------------------------------------------
 # LaTeX 格式规则的泛化版本（新学科可选用，也可被学科变体替换）
 # ---------------------------------------------------------------------------
 
-LATEX_FORMATTING_RULE_GENERIC = (
-    "公式、方程式、代数式请用轻量 LaTeX 写法，用一对 $ 包裹，"
-    "例如 $E=mc^2$、$F=ma$、$\\mathrm{CO_2}$；纯文字描述不要加 $。\n"
-)
+LATEX_FORMATTING_RULE_GENERIC = get_prompt_text("legacy.prompts_generic.latex_formatting_rule_generic")
 
 # ---------------------------------------------------------------------------
 # TAG 规则 —— 直接从 pdfgrade 导入（学科无关，含原始引号编码）

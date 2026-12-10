@@ -4,6 +4,7 @@
 存储使用 SQLite 邻接表（kg_nodes / kg_edges），不依赖外部图数据库；
 资料文件放在 uploads/kg/<graph_id>/，随现有备份包一起迁移。
 """
+from .prompt_registry import get_prompt_text
 import json
 import hashlib
 import logging
@@ -48,31 +49,7 @@ AUDIT_MAX_ITEMS = 40
 KG_MAX_TOKENS = 32768
 TRUNCATED_MARK = "模型输出被截断"
 
-KG_BUILD_PROMPT = """你是资深学科教研员与知识图谱构建专家。请从下面的学科资料中抽取概念及其关系，用于构建学科知识图谱。
-
-### 抽取要求
-1. 只抽取资料中明确出现的概念、定理、方法、公式或典型迷思概念，不要凭空补充资料之外的内容。
-2. 概念名称使用资料中的标准表述；常见同义写法放入 aliases。
-3. 关系方向必须明确：
-   - prerequisite：from 是学习 to 之前必须具备的前置知识；
-   - contains：from 在知识结构上包含 to（上位概念 -> 下位概念）；
-   - related：并列、互补或经常一起考查，但无先后依赖。
-4. relation 只能取 prerequisite / contains / related；evidence 引用资料中的原句或关键短语作为依据。
-5. 宁缺毋滥：资料信息不足时少给关系，不要编造。
-6. 控制篇幅：单批最多抽取 25 个概念，每个定义不超过 40 字；关系最多 40 条，只保留有把握的内容。
-
-### 输出格式（严格输出合法 JSON）
-{
-  "concepts": [
-    {"name": "概念名称", "category": "模块/主题分类", "definition": "一句话定义（可留空）",
-     "aliases": ["同义写法"], "confidence": 0.0}
-  ],
-  "relations": [
-    {"from": "前置或上位概念", "to": "后续或下位概念",
-     "relation": "prerequisite|contains|related", "evidence": "资料依据", "confidence": 0.0}
-  ]
-}
-confidence 取 0~1，表示你对这条抽取结果的把握。"""
+KG_BUILD_PROMPT = get_prompt_text("legacy.knowledge_graph.kg_build_prompt")
 
 
 def _clamp(value, default=0.6):
@@ -805,28 +782,7 @@ def concept_neighbors(db, graph_id, node_id):
             "dependents": dependents, "others": others}
 
 
-AUDIT_PROMPT = """你是学科知识图谱的审校专家。请检查下面的概念与关系，指出确实需要修正的问题。
-
-### 可提出的建议（action 只能取这四种）
-1. merge_nodes：把明显同义或重复的概念合并。给出 node_ids（至少两个节点 ID）与 keep_id（保留哪个节点）。
-2. reverse_edge：前置关系方向反了。给出 edge_id。
-3. delete_edge：关系错误、重复或资料中没有依据。给出 edge_id。
-4. drop_node：删除没有任何关系、也没有独立价值的孤立概念。给出 node_id。
-
-### 约束
-- 只在证据充分时提建议，宁缺毋滥；相邻但不同的概念不要合并。
-- 不要提出会让前置关系成环的反向建议；系统会逐条校验，不合规的建议会被丢弃。
-- 每条建议都要给出简短的中文理由（reason），不超过 60 字。
-- 最多给出 20 条建议；没有明显问题时返回空数组。
-
-### 输出格式（严格输出合法 JSON）
-{"suggestions": [
-  {"action": "merge_nodes", "node_ids": [1, 2], "keep_id": 1, "reason": "两者是同一概念的不同写法"},
-  {"action": "reverse_edge", "edge_id": 12, "reason": "定义说明 A 是学习 B 之前的基础"},
-  {"action": "delete_edge", "edge_id": 15, "reason": "资料中没有该关系依据"},
-  {"action": "drop_node", "node_id": 9, "reason": "孤立节点且无定义"}
-]}
-"""
+AUDIT_PROMPT = get_prompt_text("legacy.knowledge_graph.audit_prompt")
 
 
 def _audit_catalog(db, graph_id, node_limit=150, edge_limit=250):
@@ -890,26 +846,7 @@ def analyze_graph(db, graph_id, api_url, api_key, model, usage_hook=None,
     return validate_audit_suggestions(db, graph_id, data.get("suggestions"))
 
 
-CYCLE_PROMPT = """你是学科知识图谱的审校专家。系统检测到若干「前置关系」成环，导致依赖顺序无法成立。
-请针对每个环给出最小修复建议：通常反向或删除环上的一条前置关系即可打破环。
-
-### 可提出的建议（action 只能取这两种）
-1. reverse_edge：某条前置关系方向反了，应反向。给出 edge_id。
-2. delete_edge：某条前置关系确实是错误或多余，应删除。给出 edge_id。
-
-### 约束
-- 只针对下面列出的环上关系（E 开头的 edge_id）提建议，每个环至少给出一条能打破该环的建议。
-- 优先反向而不是删除；只有关系本身缺乏依据时才删除。
-- 反向须确保不会与其它前置关系制造新环；系统会逐条校验，不合规的建议会被丢弃。
-- 每条建议给出简短中文理由（reason，不超过 60 字）与置信度 confidence（0~1，表示你对这条修复建议的把握）。
-- 只输出合法 JSON。
-
-### 输出格式（严格输出合法 JSON）
-{"suggestions": [
-  {"action": "reverse_edge", "edge_id": 12, "reason": "定义说明 A 是学习 B 之前的基础", "confidence": 0.86},
-  {"action": "delete_edge", "edge_id": 15, "reason": "资料中没有该关系依据", "confidence": 0.72}
-]}
-"""
+CYCLE_PROMPT = get_prompt_text("legacy.knowledge_graph.cycle_prompt")
 
 
 def analyze_cycles(db, graph_id, api_url, api_key, model, usage_hook=None,
@@ -1372,29 +1309,7 @@ CATEGORY_MAX_ITEMS = 800
 CATEGORY_SAMPLE_NAMES = 3
 CATEGORY_MAX_TOKENS = 32768
 
-CATEGORY_PROMPT = """你是学科教研与知识图谱治理专家。下面是一张学科知识图谱里的全部分类标签，
-它们由建图时自由生成，层级扁平、粒度混乱，还混进了「方法」「公式」这类不是学科主题的标签。
-请把它们重新组织成 2~3 层的学科分类树。
-
-### 要求
-1. 每条映射给出 from（必须原样照抄下面的分类名）与 to（新分类路径）。
-2. to 用 / 分隔，2~3 层，例如：物质结构/原子结构/核外电子排布。
-   第一层用学科大模块（如 物质结构、化学反应、实验方法），第二层用主题，
-   第三层只在确有细分必要时使用。
-3. 每一段不超过 12 个字，不要带编号、括号注释或标点。
-4. 含义相同的旧分类合并到同一条新路径；不同主题不要硬塞进同一路径。
-5. 不要保留「方法」「公式」「迷思概念」「其他」这类没有学科含义的标签：
-   按概念实际所属的主题归入合适路径，确实无法归类时才放进「其他」。
-6. 下面列出的每一个分类都必须覆盖且只出现一次；标为（未分类）的条目 from 填空字符串。
-7. 只输出 JSON，不要解释。
-
-### 输出格式（严格输出合法 JSON）
-{"mappings": [
-  {"from": "旧分类", "to": "一级/二级", "reason": "不超过 20 字的归类理由"}
-]}
-
-### 待整理的分类（名称｜概念数｜示例概念）
-"""
+CATEGORY_PROMPT = get_prompt_text("legacy.knowledge_graph.category_prompt")
 
 
 def _category_groups(db, graph_id):

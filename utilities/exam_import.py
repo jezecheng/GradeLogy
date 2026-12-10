@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from .prompt_registry import get_prompt_text
 import csv
 import io
 import json
@@ -532,49 +533,7 @@ def _name_similarity(a: str, b: str) -> float:
 # 图片 OCR：小分表拍屏 / 纸质小分表扫描 → VLM 识别表格
 # ---------------------------------------------------------------------------
 
-SCORECARD_IMAGE_PROMPT = """你是阅卷助理。附件是一张小分表的照片或扫描图。
-
-请识别表格中的每一行学生成绩，输出严格的 JSON。
-
-⚠️ 关键区分：小分表常常把「原始答案列（写 A/B/C/D 或 AB、CD 等字母）」和「分数列（写 0/0.5/1/1.5/2/3 等数字）」排成两列甚至交替出现。
-- **分数列才放进 question_cols**，分数必须是数字（整数或小数）
-- **原始答案列（字母）一律跳过**，不要放进 question_cols，不要编造
-- 如何判断某一列是答案列还是分数列：看这一列所有非空单元格的内容——如果大多是 A/B/C/D/AB/CD 等字母组合，就是答案列，跳过；如果大多是 0-9 数字，才是分数列
-- 表头里题号 1,2,3... 连续出现两次（比如第 2 列和第 4 列表头都写 "1"）时，只有数字那一列算分数列，字母那一列跳过
-- 如果整张表每行题号列值全是 A/B/C/D（没有数字），说明这张表只含答案不含分数，notes 里提醒"未找到任何分数列，无法登分"，question_cols 留空
-
-```json
-{
-  "notes": ["识别出的情况说明，包括跳过了哪些答案列"],
-  "columns": {
-    "name_col": 0,       // 姓名所在列（0 起索引）
-    "student_no_col": 1, // 准考证/学号列（-1 表示无）
-    "total_col": 2,      // 总分列（-1 表示无）
-    "question_cols": [    // 只包含分数列，跳过答案列
-      {"col": 3, "num": 1},
-      {"col": 4, "num": 2}
-    ]
-  },
-  "rows": [
-    {
-      "name": "曹佳凌",
-      "student_no": "41230999",
-      "total_score": 134.0,
-      "is_absent": false,
-      "per_question": {"1": 1, "2": 1, "3": 0.5, "4": 2}
-    }
-  ]
-}
-```
-
-严格要求：
-1. **只认数字进 per_question**：分数是整数或小数（如 1, 0.5, 2, 1.5），字母一律不落进 per_question
-2. **缺考**：总分栏写"缺考"的行 → is_absent=true，per_question 可以留空
-3. **模糊/无法识别**：分数写 null，不要编造数字
-4. **空行跳过**：姓名列为空的行不要输出
-5. **逐题分数列**：表头是连续数字 1,2,3...N 的列；但如果该列实际值里大多是字母（A/B/C/D），即使表头是数字也判定为"答案列"并跳过
-6. 输出严格 JSON，不要 markdown，不要多余解释
-"""
+SCORECARD_IMAGE_PROMPT = get_prompt_text("legacy.exam_import.scorecard_image_prompt")
 
 
 def parse_scorecard_image(filepath: str, api_url: str = "", api_key: str = "",

@@ -1,7 +1,8 @@
-"""Load source-controlled, versioned prompts from the repository's prompts/ directory."""
+"""Load source-controlled prompts from the repository's prompts/ directory."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 import tomllib
@@ -19,13 +20,17 @@ class PromptRecord:
     schema: str
 
 
-def _manifest(root: Path = PROMPT_ROOT) -> dict:
+def _manifest_data(root: Path = PROMPT_ROOT) -> dict:
     path = root / "manifest.toml"
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise RuntimeError(f"Prompt manifest could not be loaded: {exc}") from exc
-    prompts = data.get("prompts")
+    return data
+
+
+def _manifest(root: Path = PROMPT_ROOT) -> dict:
+    prompts = _manifest_data(root).get("prompts")
     if not isinstance(prompts, dict):
         raise RuntimeError("prompts/manifest.toml must contain [prompts.<id>] entries")
     return prompts
@@ -79,6 +84,10 @@ def render_prompt(prompt_id: str, *, root: Path = PROMPT_ROOT, **values) -> Prom
     return PromptRecord(record.prompt_id, rendered, (), record.schema)
 
 
+def render_prompt_text(prompt_id: str, *, root: Path = PROMPT_ROOT, **values) -> str:
+    return render_prompt(prompt_id, root=root, **values).text
+
+
 def validate_registry(*, root: Path = PROMPT_ROOT) -> list[PromptRecord]:
     """Load and validate every active prompt; suitable for startup tests and CI."""
     records = []
@@ -88,3 +97,17 @@ def validate_registry(*, root: Path = PROMPT_ROOT) -> list[PromptRecord]:
         if entry.get("active"):
             records.append(get_prompt(prompt_id, root=root))
     return records
+
+
+def load_prompt_data(relative: str, *, root: Path = PROMPT_ROOT):
+    """Load structured, source-controlled prompt rules/subject variants."""
+    allowed = _manifest_data(root).get("data_files", {})
+    if relative not in allowed.values():
+        raise KeyError(f"Unregistered prompt data file: {relative}")
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise RuntimeError("Prompt data path escapes the prompts directory")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Prompt data file could not be loaded: {exc}") from exc

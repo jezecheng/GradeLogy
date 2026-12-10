@@ -11,6 +11,7 @@
   kg_utils.validate_audit_suggestions 校验（ID 归属 / 冲突 / 前置防环），
   应用时扁平化为 merge_nodes 走同一套 apply_audit + snapshot + restore。
 """
+from .prompt_registry import get_prompt_text
 import hashlib
 import json
 import logging
@@ -56,20 +57,7 @@ DEDUP_NEIGHBOR_JACCARD = 0.5    # 共享邻居结构召回的 Jaccard 阈值
 DEDUP_MAX_TOKENS = 16384
 DEDUP_ACTION_LABEL = {"merge_nodes": "合并概念"}
 
-DEDUP_PROMPT = """你是学科知识图谱治理专家。下面是一组被系统判定为「可能重复」的候选概念，
-附带每个概念的邻居结构（前置←、延伸→、包含、相关）。请判断其中哪些确实是同一概念的不同写法，
-输出需要合并的簇。
-
-### 要求
-1. 只在证据充分时合并：名称/别名高度一致，或定义、邻居结构指向同一概念；相邻但不同的概念不要合并。
-2. 每个合并簇给出 node_ids（至少两个节点 ID）与 keep_id（保留哪个节点，建议保留置信度最高或名称最规范者）。
-3. reason 用不超过 60 字的中文说明合并依据；confidence 取 0~1 表示把握。
-4. 没有明确重复时返回空数组，不要勉强合并。
-5. 严格输出合法 JSON，不要输出 JSON 之外的解释文字。
-
-### 输出格式（严格输出合法 JSON）
-{"groups":[{"node_ids":[1,2],"keep_id":1,"reason":"两者是同一概念的不同写法","confidence":0.92}]}
-"""
+DEDUP_PROMPT = get_prompt_text("legacy.kg_dedup.dedup_prompt")
 
 _TOKEN_SPLIT = re.compile(r"[\W_]+", re.UNICODE)
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")

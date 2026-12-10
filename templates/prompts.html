@@ -1,260 +1,85 @@
 {% extends "base.html" %}
-{% block title %}我的提示词{% endblock %}
+{% block title %}系统提示词{% endblock %}
 {% block body_class %}prompt-workspace{% endblock %}
 {% block content %}
-<style>
-.prompt-item { border-bottom: 1px solid #eef0f3; }
-.prompt-item > summary { list-style: none; cursor: pointer; padding: 12px 2px;
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.prompt-item > summary::-webkit-details-marker { display: none; }
-.prompt-item > summary::before { content: "▸"; color: #8a8f99; font-size: 12px;
-  transition: transform .15s; }
-.prompt-item[open] > summary::before { transform: rotate(90deg); }
-.prompt-item > summary:hover { background: #fafbfc; }
-.prompt-item[open] > summary { border-bottom: 1px dashed #eef0f3; }
-.prompt-item .prompt-name { font-weight: 600; font-size: 15px; }
-.prompt-body { padding: 12px 2px 16px; }
-.prompt-body textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px; line-height: 1.6; }
-.prompt-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
-.prompt-actions form { margin: 0; }
-.sys-badge { background: #eef2ff; color: #1456f0; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-.mine-badge { background: #e6f6ec; color: #18794e; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-.subject-badge { background: #fef3c7; color: #92400e; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-.subject-selector { margin-left: auto; }
-.category-group { margin: 12px 0; }
-.category-header { cursor: pointer; padding: 8px 0; }
-.category-header h3 { margin: 0; display: inline; }
-.category-items { padding-left: 8px; }
-</style>
-
-<h1>我的提示词</h1>
-<p class="muted">
-  这里统一展示系统当前用到的全部 Prompt：批改、报告、横向 / 纵向知识点分析可复制成自己的副本替换，
-  其余固定在流程中的 Prompt 可在页面底部浏览。系统为可替换的每类内置一条默认提示词，
-  全局可用、不可删除；建议复制成自己的副本后再修改，改到满意后到具体课程页选择本课程使用哪一条。
-</p>
-<p class="muted small">
-  提示词只写「角色、规则与要求」即可：JSON 输出格式由系统自动追加，保证结果能被程序解析。
-  知识点分析提示词的输入数据通过占位符注入，保留占位符即可按作业 / 学生自动填充。
-</p>
-
-<div data-tab-group="prompts"><div class="ui-tabs" role="tablist" aria-label="提示词用途">
-{% for kind in ['grade', 'report', 'tag_horizontal', 'tag_vertical'] %}<button type="button" data-tab="prompts-{{ kind }}">{{ kind_label[kind] }}</button>{% endfor %}</div>
-{% for kind in ['grade', 'report', 'tag_horizontal', 'tag_vertical'] %}
-<section id="prompts-{{ kind }}" data-tab-panel><div class="card">
-  <div class="card-head">
-    <h2>{{ kind_label[kind] }}提示词</h2>
-    <button type="button" class="small" data-dialog-open="prompt-dialog-{{ kind }}">＋ 新建</button>
-  </div>
-
-  <label class="ui-filter">搜索名称<input type="search" data-filter="#prompts-{{ kind }} .prompt-item" placeholder="输入名称关键词"></label>
-  <dialog id="prompt-dialog-{{ kind }}" class="modal">
-    <form method="post" action="{{ url_for('prompt_create') }}" class="stack-form">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <input type="hidden" name="kind" value="{{ kind }}">
-      <h2>新建{{ kind_label[kind] }}提示词</h2>
-      <label>名称
-        <input name="name" required placeholder="如：{% if kind == 'grade' %}严格按配平扣分{% elif kind == 'report' %}鼓励式评语{% elif kind == 'tag_horizontal' %}侧重计算类错题{% else %}先补前置再练综合{% endif %}">
-      </label>
-      <label>提示词内容
-        <textarea name="content" rows="12" required
-                  placeholder="{% if kind in ['grade', 'report'] %}写清批阅 / 评语的规则与要求；不需要写 JSON 输出格式。{% else %}写清角色、诊断口径与教学建议要求；可用下方占位符引用输入数据，不需要写 JSON 输出格式。{% endif %}"></textarea>
-      </label>
-      {% if placeholder_hints[kind] %}
-      <p class="muted small">{{ placeholder_hints[kind] }}</p>
-      {% endif %}
-      <p class="muted small">保存后可在「具体课程 → 课程设置 → 提示词配置」里选用；建议先在副本上测试效果。</p>
-      <div class="modal-actions">
-        <button type="button" class="ghost" data-dialog-close>取消</button>
-        <button type="submit">保存</button>
-      </div>
-    </form>
-  </dialog>
-
-  {% set kind_defaults = defaults|selectattr('kind', 'equalto', kind)|list %}
-  {% set kind_mine = mine|selectattr('kind', 'equalto', kind)|list %}
-  {% if not kind_defaults and not kind_mine %}
-  <p class="muted">还没有提示词，点右上角「＋ 新建」。</p>
-  {% endif %}
-
-  {% for p in kind_defaults %}
-  <details class="prompt-item">
-    <summary>
-      <span class="prompt-name">{{ p.name }}</span>
-      <span class="sys-badge">系统内置</span>
-      <span class="muted small">不可删除、不可修改</span>
-    </summary>
-    <div class="prompt-body">
-      {% if placeholder_hints[p.kind] %}
-      <p class="muted small">{{ placeholder_hints[p.kind] }}</p>
-      {% endif %}
-      <textarea rows="10" readonly>{{ p.content }}</textarea>
-      <div class="prompt-actions">
-        <form method="post" action="{{ url_for('prompt_copy', pid=p.id) }}">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="small">复制为我的提示词</button>
-        </form>
-        <span class="muted small">复制后可自由修改、测试。</span>
-      </div>
-    </div>
-  </details>
-  {% endfor %}
-
-  {% for p in kind_mine %}
-  <details class="prompt-item" id="prompt-{{ p.id }}">
-    <summary>
-      <span class="prompt-name">{{ p.name }}</span>
-      <span class="mine-badge">我的</span>
-      <span class="muted small">{{ p.updated_at|localtime }}</span>
-      <span class="muted small">可编辑、可删除</span>
-    </summary>
-    <div class="prompt-body">
-      <p class="muted small">明确选用此提示词的课程：{% for c in usage.get(p.id, []) %}<a href="{{ url_for('course_detail', cid=c.id) }}#course-settings">{{ c.name }}</a>{% if not loop.last %}、{% endif %}{% else %}你管理的课程中尚无明确引用{% endfor %}</p>
-      {% if placeholder_hints[p.kind] %}
-      <p class="muted small">{{ placeholder_hints[p.kind] }}</p>
-      {% endif %}
-      <form method="post" action="{{ url_for('prompt_save', pid=p.id) }}" class="stack-form" data-edit-guard>
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-        <label>名称
-          <input name="name" value="{{ p.name }}" required>
-        </label>
-        <label>提示词内容
-          <textarea name="content" rows="12" required>{{ p.content }}</textarea>
-        </label>
-        <div class="prompt-actions">
-          <button type="submit">保存修改</button><span data-dirty-hint class="ui-dirty-hint" role="status"></span>
-        </div>
-      </form>
-      <div class="prompt-actions">
-        <form method="post" action="{{ url_for('prompt_copy', pid=p.id) }}">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="small">复制一份</button>
-        </form>
-        <form method="post" action="{{ url_for('prompt_delete', pid=p.id) }}"
-              onsubmit="return confirm('删除提示词「{{ p.name }}」？引用了它的课程会回落到系统默认提示词。')">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <button class="danger small">删除</button>
-        </form>
-      </div>
-    </div>
-  </details>
-  {% endfor %}
-</div></section>
-{% endfor %}</div>
+<h1>系统提示词</h1>
+<p class="muted">系统 Prompt 由仓库 <code>prompts/</code> 文件统一管理，并随代码评审和部署更新。此页只读展示，不提供网页编辑、复制或独立版本管理。历史上保存在数据库中的个人 Prompt 不会自动删除，但已不作为运行时模板。</p>
 
 {% if browse_groups %}
 <div class="card">
   <div class="card-head">
-    <h2>系统全部 Prompt（实时同步）</h2>
+    <h2>当前 Prompt 目录</h2>
     {% if subjects %}
-    <div class="subject-selector">
-      <label class="small">学科：
-        <select id="prompt-subject-select">
-          {% for s in subjects %}<option value="{{ s }}" {% if s == default_subject %}selected{% endif %}>{{ s }}</option>{% endfor %}
-        </select>
-      </label>
-    </div>
+    <label class="small">学科：
+      <select id="prompt-subject-select">
+        {% for subject in subjects %}<option value="{{ subject }}" {% if subject == default_subject %}selected{% endif %}>{{ subject }}</option>{% endfor %}
+      </select>
+    </label>
     {% endif %}
   </div>
-  <p class="muted small">
-    以下是系统当前使用的全部 Prompt，按业务场景分类。部分提示词支持按学科生成不同版本，
-    选择学科后点击展开可查看对应内容。批改/报告/横向/纵向分析 4 类可复制替换，其余由固定流程调用。
-  </p>
+  <p class="muted small">按业务场景查看当前文件化 Prompt。学科规则由对应学科数据文件提供；题干、答案等运行时输入由服务端构造。</p>
   {% for group in browse_groups %}
   <details class="category-group" {% if loop.first %}open{% endif %}>
     <summary class="category-header"><h3>{{ group.category }} <span class="muted small">（{{ group['items']|length }} 个）</span></h3></summary>
     <div class="category-items">
-    {% for p in group['items'] %}
-    <details class="prompt-item" data-prompt-key="{{ p.key }}">
-      <summary>
-        <span class="prompt-name">{{ p.name }}</span>
-        {% if p.has_subject_variant %}<span class="subject-badge">按学科</span>{% endif %}
-        <span class="sys-badge">系统内置</span>
-      </summary>
-      <div class="prompt-body">
-        <p class="muted small">{{ p.description }}</p>
-        <textarea rows="12" readonly class="prompt-content-area" data-key="{{ p.key }}" data-has-subject="{{ 'true' if p.has_subject_variant else 'false' }}">（点击展开后加载内容...）</textarea>
-      </div>
-    </details>
-    {% endfor %}
+      {% for prompt in group['items'] %}
+      <details class="prompt-item" data-prompt-key="{{ prompt.key }}">
+        <summary>
+          <span class="prompt-name">{{ prompt.name }}</span>
+          {% if prompt.has_subject_variant %}<span class="subject-badge">按学科</span>{% endif %}
+          <span class="sys-badge">文件管理 · 只读</span>
+        </summary>
+        <div class="prompt-body">
+          <p class="muted small">{{ prompt.description }}</p>
+          <textarea rows="12" readonly class="prompt-content-area" data-key="{{ prompt.key }}" data-has-subject="{{ 'true' if prompt.has_subject_variant else 'false' }}">展开后加载 Prompt 内容…</textarea>
+        </div>
+      </details>
+      {% endfor %}
     </div>
   </details>
   {% endfor %}
 </div>
 {% endif %}
 
+<style>
+.prompt-item { border-bottom: 1px solid #eef0f3; }
+.prompt-item > summary { list-style: none; cursor: pointer; padding: 12px 2px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.prompt-item > summary::-webkit-details-marker { display: none; }
+.prompt-name { font-weight: 600; font-size: 15px; }
+.prompt-body { padding: 12px 2px 16px; }
+.prompt-body textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; }
+.sys-badge { background: #eef2ff; color: #1456f0; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+.subject-badge { background: #fef3c7; color: #92400e; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+.category-group { margin: 12px 0; }
+.category-header { cursor: pointer; padding: 8px 0; }
+.category-header h3 { margin: 0; display: inline; }
+.category-items { padding-left: 8px; }
+</style>
 <script>
 (function () {
-  document.querySelectorAll('[data-dialog-open]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var dlg = document.getElementById(btn.dataset.dialogOpen);
-      if (!dlg) return;
-      dlg.showModal();
-      var first = dlg.querySelector('input:not([type=hidden]), textarea');
-      if (first) first.focus();
-    });
-  });
-  document.querySelectorAll('dialog.modal').forEach(function (dlg) {
-    dlg.querySelectorAll('[data-dialog-close]').forEach(function (btn) {
-      btn.addEventListener('click', function () { dlg.close(); });
-    });
-    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
-  });
-  
-  // 动态加载提示词内容
   var subjectSelect = document.getElementById('prompt-subject-select');
-  var loadedPrompts = {};
-  
-  function loadPromptContent(textarea) {
+  var loaded = {};
+  function load(textarea) {
     var key = textarea.dataset.key;
-    var hasSubject = textarea.dataset.hasSubject === 'true';
-    var subject = hasSubject && subjectSelect ? subjectSelect.value : '';
+    var subject = textarea.dataset.hasSubject === 'true' && subjectSelect ? subjectSelect.value : '';
     var cacheKey = key + ':' + subject;
-    
-    if (loadedPrompts[cacheKey]) {
-      textarea.value = loadedPrompts[cacheKey];
-      return;
-    }
-    
-    textarea.value = '加载中...';
-    var url = '/prompts/catalog/' + encodeURIComponent(key);
-    if (subject) url += '?subject=' + encodeURIComponent(subject);
-    
+    if (Object.prototype.hasOwnProperty.call(loaded, cacheKey)) { textarea.value = loaded[cacheKey]; return; }
+    textarea.value = '加载中…';
+    var url = '/prompts/catalog/' + encodeURIComponent(key) + (subject ? '?subject=' + encodeURIComponent(subject) : '');
     fetch(url).then(function (r) { return r.json(); }).then(function (data) {
-      if (data.error) {
-        textarea.value = '加载失败: ' + data.error;
-      } else {
-        textarea.value = data.content || '（空）';
-        loadedPrompts[cacheKey] = data.content || '（空）';
-      }
-    }).catch(function (e) {
-      textarea.value = '加载失败: ' + e.message;
-    });
+      textarea.value = data.error || data.content || '（空）';
+      loaded[cacheKey] = textarea.value;
+    }).catch(function () { textarea.value = '加载失败'; });
   }
-  
-  // 展开时加载内容
   document.querySelectorAll('.prompt-item[data-prompt-key]').forEach(function (details) {
     details.addEventListener('toggle', function () {
-      if (details.open) {
-        var textarea = details.querySelector('.prompt-content-area');
-        if (textarea) loadPromptContent(textarea);
-      }
+      if (details.open) load(details.querySelector('.prompt-content-area'));
     });
   });
-  
-  // 切换学科时重新加载已展开的内容
-  if (subjectSelect) {
-    subjectSelect.addEventListener('change', function () {
-      loadedPrompts = {};  // 清空缓存
-      document.querySelectorAll('.prompt-item[data-prompt-key][open]').forEach(function (details) {
-        var textarea = details.querySelector('.prompt-content-area');
-        if (textarea && textarea.dataset.hasSubject === 'true') {
-          loadPromptContent(textarea);
-        }
-      });
-    });
-  }
+  if (subjectSelect) subjectSelect.addEventListener('change', function () {
+    document.querySelectorAll('.prompt-item[data-prompt-key][open] .prompt-content-area[data-has-subject="true"]')
+      .forEach(load);
+  });
 })();
 </script>
 {% endblock %}

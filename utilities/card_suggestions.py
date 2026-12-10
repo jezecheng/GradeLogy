@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """错题 → 系统卡本地召回、AI 语义判重与缺口建卡建议。"""
+from .prompt_registry import get_prompt_text
 import hashlib
 import json
 import math
@@ -12,57 +13,9 @@ MAX_MATCHES = 8
 MAX_SUGGESTIONS = 3
 AI_MATCH_CONFIDENCE = 0.8
 
-MATCH_PROMPT = """你是中学复习卡片的语义查重审核器。只比较给定候选系统卡与当前错题，不生成卡片、不编造候选 ID。
+MATCH_PROMPT = get_prompt_text("legacy.card_suggestions.match_prompt")
 
-判断标准：
-1. full：候选卡可以直接覆盖当前题的核心知识点及相关错因，不需要再生成同类卡。
-2. partial：只覆盖其中一部分；必须指出尚未覆盖的原子知识点或错因。
-3. related：学科/标签相近，但考查目标不同，不能据此跳过建卡。
-4. confidence 为 0 到 1；宁可标记 partial/related，也不要把“同学科/同标签”当作重复。
-5. 只返回确实相关的候选。full 覆盖所有核心点时 uncovered_points 必须为空；否则列出需要补充的点。
-
-只输出 JSON：
-{{"matches":[{{"card_id":123,"coverage":"full|partial|related","confidence":0.9,"reason":"简短依据"}}],
-  "uncovered_points":["尚未覆盖的知识点或错因"]}}
-
-当前错题：
-学科：{subject}
-题干：{stem}
-考点：{tags}
-学生作答：{student_answer}
-错误原因：{error_reason}
-参考答案：{reference}
-
-可比较的系统卡候选（card_id 必须原样返回）：
-{matches}
-"""
-
-CARD_PROMPT = """你是中学{subject}老师的复习卡片设计助手。请根据下面这道错题和查重结论，为未覆盖内容生成 1-3 张适合间隔重复的原子卡片。
-
-建卡原则：
-1. 一张卡只考一个知识点；正面提出具体问题，背面给简短、可自检的答案。
-2. 优先把错误原因转成“提醒卡”（例如：看到某条件时先检查什么），再提炼知识点卡。
-3. 不要重复“系统已有卡片”里已经由 AI 判定为 full/partial 的覆盖内容；若提供了未覆盖点列表，只为这些点建卡。
-4. 不依赖图片；如果必须依赖图形，请在正面写清已知条件。
-5. 使用中文纯文本，不要 Markdown、不要 HTML。
-
-只输出 JSON，格式：
-{{"cards":[{{"front":"正面问题","back":"背面答案","tags":"标签1 标签2","kind":"knowledge 或 error","reason":"为什么建这张卡","confidence":0.8}}]}}
-
-题目：
-{stem}
-
-知识点标签：{tags}
-我的答案：{student_answer}
-错误原因：{error_reason}
-参考答案：{reference}
-
-系统已有卡片：
-{matches}
-
-本次允许补充的未覆盖点：
-{uncovered_points}
-"""
+CARD_PROMPT = get_prompt_text("legacy.card_suggestions.card_prompt")
 
 def _normalize(text):
     return re.sub(r"[\W_]+", "", (text or "").lower())

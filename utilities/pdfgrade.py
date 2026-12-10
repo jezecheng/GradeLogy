@@ -16,6 +16,7 @@ import time
 
 import pypdfium2 as pdfium
 
+from .prompt_registry import get_prompt_text
 from . import llm
 from . import prompts_builder
 from .pdfium_runtime import PDFIUM_LOCK, close_pdfium_resource
@@ -26,33 +27,7 @@ log = logging.getLogger("gradelogy.pdfgrade")
 # 老师可自定义正文，但输出格式由系统追加，保证程序一定能解析出结构化结果。
 DEFAULT_GRADE_PROMPT = prompts_builder.build_grade_prompt("化学")
 
-GRADE_OUTPUT_CONTRACT = (
-    "输出格式（必须严格遵守）：只输出 JSON，不要输出解释或代码块标记：\n"
-    '{"questions":[{"no":"题号","ocr":"学生实际作答内容","standard_answer":"标准答案要点",'
-    '"verdict":"对|半对|错|无法判定","confidence":0.0,"score":0,"max_score":0,"comment":"给分/扣分说明",'
-    '"student_page":1,"page_match":"confirmed|uncertain|not_found","answer_page":1,'
-    '"student_box":[0,0,1,1],"answer_box":[0,0,1,1]}],'
-    '"weak_points":[{"no":"题号","type":"失分类型","detail":"具体说明"}],'
-    '"evaluation":"整份作业总评（不超过 100 字）","total_score":"如 12/20，没有分值就留空"}\n'
-    "题目编号说明：范围若列出母题与多个独立小问，只输出所选的小问编号（如 1.1、1.2），"
-    "每个编号必须独立给出 OCR、标准答案、判定和评语；不得把整道母题合并成一行。"
-    "题干对照时把母题公共条件与该小问题干合起来理解，但 no 始终使用范围提供的标准编号。\n"
-    "页码与裁剪框说明：\n"
-    "1. student_page：确认后填学生答卷中的全局页码（1 起；多份文件按发送顺序连续编号）；未确认必须填 0。"
-    "只有完成题干比对后 page_match 才能填 confirmed。\n"
-    "2. answer_page：该题标准答案出现在「标准答案」图片中的第几页（1 起，仅针对发送的页码），看不清填 1。\n"
-    "3. 页码确认规则：必须将学生页上题号及题干/关键条件与本讲范围给出的参考题干比对；"
-    "不能仅凭答案相似或题号推断。题干缺失、冲突或不能确认时，student_page=0，"
-    "page_match=uncertain 或 not_found，verdict=无法判定，并在 comment 提醒人工核对原卷。\n"
-    "4. student_box / answer_box：裁剪框 [x, y, w, h]，均为 0~1 的比例（左上角为原点），"
-    "大致圈住该题的学生答案/标准答案区域；不确定就用 [0,0,1,1] 表示整页。\n"
-    "5. confidence：你对本题批阅判定可靠性的自评，0~1 小数；依据学生作答是否清晰、题页是否确认、"
-    "与标准答案是否匹配及判定是否有充分依据综合估计。证据充分时接近 1，含糊或需猜测时接近 0；"
-    "page_match 未确认或 verdict=无法判定时应给低值（通常不高于 0.35）。这不是正确率，禁止一律填写高值。\n"
-    "公式格式：ocr、standard_answer、comment、weak_points.detail 里的化学式、公式和符号"
-    "必须用 LaTeX 并以 $...$ 包裹（如 $\\mathrm{Na_2CO_3}$、$\\Delta$、$\\uparrow$），"
-    "不要写成纯文本 SO2、Na2CO3 这种形式。"
-)
+GRADE_OUTPUT_CONTRACT = get_prompt_text("legacy.pdfgrade.grade_output_contract")
 
 PDF_GRADE_PROMPT = DEFAULT_GRADE_PROMPT + "\n" + GRADE_OUTPUT_CONTRACT
 
@@ -393,27 +368,9 @@ def analyze_answer_pdf(answer_path, api_url, api_key, model, max_tokens=32768,
     return out, ""
 
 
-TAG_PROMPT = (
-    "你是教研助理。附件是教师版标准答案的相关页；下面给出本次作业范围内的独立批改项。\n"
-    "请分别给每个独立批改项标注知识点标签，用于按小问统计学生的薄弱点。\n"
-    "题目清单：\n"
-)
+TAG_PROMPT = get_prompt_text("legacy.pdfgrade.tag_prompt")
 
-TAG_RULES = (
-    "\n请只输出 JSON，不要输出解释或代码块标记：\n"
-    '{"questions":[{"no":"题号","category":"主要考查类型",'
-    '"difficulty":3.5,"tags":["知识点1","知识点2"]}]}\n'
-    "规则：\n"
-    "1. tags 用教材/考纲里的通用知识点术语（如 氧化还原反应、离子方程式、化学平衡常数），"
-    "每题 1~6 个，按主要程度排序；只输出与本题直接相关、可区分的知识点。\n"
-    "2. difficulty 是题目本身的预估难度，不是学生作答表现：范围 1~5，步长 0.5；"
-    "1 星为直接回忆/单步基础题，3 星为常规多步应用，5 星为高阶综合/陌生迁移；"
-    "结合知识跨度、推理步骤和迁移要求判断，不因标准答案篇幅或学生答错而提高难度。\n"
-    "3. 不要把题号、分数、难度描述（如「基础题」「综合题」）当作知识点标签。\n"
-    "4. 只输出清单里的独立批改项编号，不要补题；子题 stem 已包含母题公共条件和本小问题干，"
-    "每个小问单独标注，不要把同一大题的各小问合并。\n"
-    "5. 标准答案看不清时，可结合题目本身与清单里的说明推断；仍无法判断就把 tags 留空、difficulty 留空。"
-)
+TAG_RULES = get_prompt_text("legacy.pdfgrade.tag_rules")
 
 MAX_TAGS_PER_QUESTION = 6
 
@@ -640,14 +597,7 @@ def grade_pdf_submission(student_path, answer_path, api_url, api_key, model,
 
 DEFAULT_REPORT_PROMPT = prompts_builder.build_report_prompt("化学")
 
-REPORT_OUTPUT_CONTRACT = (
-    "评语分析规则：difficulty 为题目本身难度星数（1~5 星、半星递增），不是学生表现；"
-    "结合难度评价学生作答，区分高难题挑战与基础题失分；没有难度时不得推断。\n"
-    "输出格式（必须严格遵守）：只输出 JSON，不要解释或代码块标记：\n"
-    '{"good":"做得好的地方（80~160 字，要具体点出哪几题做得好）",'
-    '"improve":["需要改的第 1 处","第 2 处","第 3 处"],'
-    '"next":"下一步建议（60~120 字）"}'
-)
+REPORT_OUTPUT_CONTRACT = get_prompt_text("legacy.pdfgrade.report_output_contract")
 
 REPORT_KG_QUESTION_CONTRACT = (
     "\n当提供了逐题知识图谱诊断时，还必须输出 question_comments 数组，逐题一条："
@@ -822,132 +772,15 @@ def ai_lecture_summary(qstats, api_url, api_key, model, max_tokens=32768,
 
 # ---------- 基于知识点标签的横向/纵向分析 ----------
 
-DEFAULT_TAG_HORIZONTAL_PROMPT = (
-    "你是资深学科教学教研员与数据分析专家。现在需要基于本作业全体学生的作业批改统计数据，"
-    "为授课教师生成一份客观、精准的《讲评课教学诊断报告》。\n\n"
-    "### 输入数据\n"
-    "- 学科与课程：{subject_and_course}\n"
-    "- 作业/作业名称：{lecture_name}\n"
-    "- 参与批改总人数：{total_students}\n"
-    "- 题目与知识点统计列表（含题号、AI/老师评定的难度星数、关联知识点、全班错误率、典型错误 comment 摘录）：\n"
-    "{aggregated_question_stats}\n"
-    "- 知识图谱前置依赖（来自本课程挂载的知识图谱，列出薄弱知识点的前置知识链）：\n"
-    "{kg_weakness_chains}\n\n"
-    "### 红线与要求\n"
-    "1. **严格基于数据**：所有错误率、人数比例、典型错误特征必须严格依据输入统计，"
-    "严禁编造未出现的错误类型或主观臆测原因。\n"
-    "2. **聚焦共性痛点**：重点剖析错误率较高的题目（如错误率 ≥ 40%），"
-    "从“核心概念/原理理解偏差”、“解题思路/逻辑断层”、“审题与作答规范性问题”三个维度"
-    "归纳全班共性盲区；结合题目难度区分高难挑战与基础题失分，不把难题错误率直接等同于基础薄弱。\n"
-    "3. **知识图谱归因**：若“知识图谱前置依赖”中给出了薄弱知识点的前置知识链，"
-    "必须指出高频错题共同指向的底层核心知识模块，并判断全班失分是源于前置基础不牢还是当前概念理解偏差；"
-    "若该数据提示未挂载图谱，则仅依据题目统计推断，不要编造依赖关系。\n"
-    "4. **可执行性**：教学建议必须具体、可落地，明确指出讲评课的时间分配重点与前置概念补充方向。\n"
-    "5. **化学式/数学式**：涉及化学式、离子式、数学式时用轻量 LaTeX，"
-    "用一对 $ 包裹，例如 $\\mathrm{CO_3^{2-}}$、$\\mathrm{SO_4^{2-}}$、$2e^-$；纯文字不要加 $。"
-)
+DEFAULT_TAG_HORIZONTAL_PROMPT = get_prompt_text("legacy.pdfgrade.default_tag_horizontal_prompt")
 
-TAG_HORIZONTAL_OUTPUT_CONTRACT = (
-    "分析时必须结合每题 difficulty（1~5 星、半星递增）校准全班错误率；"
-    "高难题失分与基础题失分的教学风险不同，缺少难度时不得推断。\n"
-    "### 输出格式（严格输出合法 JSON）\n"
-    "{\n"
-    '  "overall_summary": "一句话客观概括本作业全班整体掌握情况与核心问题（100字以内）",\n'
-    '  "high_risk_topics": [\n'
-    "    {\n"
-    '      "topic_name": "薄弱知识点或题号范围",\n'
-    '      "error_rate": "错误率百分比",\n'
-    '      "common_pitfall": "全班共性错误模式与典型失分点剖析（80字以内）",\n'
-    '      "difficulty_observation": "结合题目难度说明错误率代表的教学风险；数据不足可留空"\n'
-    "    }\n"
-    "  ],\n"
-    '  "teaching_suggestions": [\n'
-    '    "针对下一节讲评课的具体教学与重点拆解建议（最多3条，按优先级排序，每条不超过80字）"\n'
-    "  ]\n"
-    "}"
-)
+TAG_HORIZONTAL_OUTPUT_CONTRACT = get_prompt_text("legacy.pdfgrade.tag_horizontal_output_contract")
 
 TAG_HORIZONTAL_PROMPT = DEFAULT_TAG_HORIZONTAL_PROMPT + "\n\n" + TAG_HORIZONTAL_OUTPUT_CONTRACT
 
-DEFAULT_TAG_VERTICAL_PROMPT = (
-    "你是资深的个性化学习规划师与学情诊断专家。请基于某位学生在本课程 {lecture_count} 个已批阅作业中的"
-    "作业表现，为其生成一份有证据、可复核的《纵向学习特征与阶段诊断》。\n\n"
-    "### 输入数据\n"
-    "- 学科与课程：{subject_and_course}\n"
-    "- 学生姓名：{student_name}\n"
-    "- 涉及作业（各讲是独立作业样本，不代表时间或难度顺序）：{lecture_range}\n"
-    "- 各知识模块累计掌握度、逐作业表现、平均题目难度及错题摘录：{module_mastery_stats}\n"
-    "- 知识图谱诊断出的“跨作业关联薄弱链”（含实际错题作业证据、图谱前置/后续节点及节点间关系）："
-    "{kg_weakness_chains}\n"
-    "- 高频错误类型与作答习惯统计：{error_habit_stats}\n"
-    "- 各讲独立作业表现概览（含题目平均难度；按作业分组，不是时间趋势）：{trend_data}\n\n"
-    "### 红线与要求\n"
-    "1. **数据支撑，严禁空谈**：所有判断必须引用具体作业、错/半对次数或知识点；区分数据事实与推测，"
-    "数据不足就明确写‘暂不能判断’，不能编造学习心理、能力或因果。\n"
-    "2. **使用难度校准表现**：结合每题/每知识点的难度星数判断表现；高难题失分与低难度基础题反复失分的含义不同，"
-    "难度缺失时不要猜测。\n"
-    "3. **按知识点挖掘，不做时间趋势推断**：不同作业可能考查彼此独立、难度不同的知识点；"
-    "不要根据作业先后声称成绩下降、进步或题目越来越难。重点看同一/相关知识点是否反复失分、"
-    "不同知识点上的错误方式、知识迁移与难度校准后的掌握差异。\n"
-    "4. **真正使用知识图谱**：把图谱关系与对应知识点的错题证据逐项对齐，说明‘前置知识 → 后续知识点’"
-    "在课程结构上的关联、学生分别在哪些独立作业样本中答错及错误方式；图谱链只表示知识依赖，"
-    "不表示授课时间顺序，也不足以单独证明学生因果。若无可匹配节点或关系，明确说明，禁止虚构关联。\n"
-    "5. **区分知识漏洞与作答习惯**：分开分析原理/方法掌握、跨题迁移、审题、单位格式、计算、空白等，"
-    "习惯判断必须有多次评语或作业证据。\n"
-    "6. **建议可验证**：基于图谱先修关系安排补习顺序（这不等于推断原作业的先后难度），"
-    "并说明用什么题目表现判断补救有效。语气客观、鼓励。\n"
-    "7. **化学式/数学式**：涉及化学式、离子式、数学式时用轻量 LaTeX，"
-    "用一对 $ 包裹，例如 $\\mathrm{CO_3^{2-}}$、$\\mathrm{SO_4^{2-}}$、$2e^-$；纯文字不要加 $。"
-)
+DEFAULT_TAG_VERTICAL_PROMPT = get_prompt_text("legacy.pdfgrade.default_tag_vertical_prompt")
 
-TAG_VERTICAL_OUTPUT_CONTRACT = (
-    "### 必须执行的分析规则\n"
-    "- 各讲是相互独立的作业样本；不得按作业先后推断成绩上升/下降或题目越来越难。\n"
-    "- 必须识别具体的跨作业表现模式（相关知识点重复失分、错误方式差异、知识迁移、难度校准后的表现），"
-    "并提供作业/题目数据证据；"
-    "数据不足时明确写不足，不把单次错误定性为稳定特征。\n"
-    "- 必须结合 1~5 星半星档的题目难度解释表现：同样的失分率在高难题和基础题上代表的学习风险不同；"
-    "没有难度评估时不得猜测。\n"
-    "- 必须逐项核对知识图谱中的真实前置/后续关系与学生在对应知识点上的作业证据；"
-    "图谱依赖只能作为解释线索，不能直接断言因果；无匹配关系时不得编造。\n"
-    "- 结论中区分已观察事实、可能解释与待核查问题；建议应能用后续作业表现验证。\n"
-    "### 输出格式（严格输出合法 JSON）\n"
-    "{\n"
-    '  "learning_profile": "基于证据的总体学习画像（不超过100字；没有证据时明确说明）",\n'
-    '  "cross_lecture_patterns": [\n'
-    "    {\n"
-    '      "pattern": "可观察的跨作业学习特征",\n'
-    '      "evidence": "具体作业、知识点及错/半对/正确数据",\n'
-    '      "interpretation": "谨慎解释该模式可能反映什么；区分事实与推测",\n'
-    '      "follow_up": "值得继续核查的问题或下一次作业观察点"\n'
-    "    }\n"
-    "  ],\n"
-    '  "knowledge_graph_insights": [\n'
-    "    {\n"
-    '      "relation": "前置知识 -> 重复薄弱知识点（图谱关系）",\n'
-    '      "evidence": "两端知识点分别在哪些作业出现错/半对",\n'
-    '      "interpretation": "这条关系如何帮助解释重复失分；不能把图谱依赖直接写成因果"\n'
-    "    }\n"
-    "  ],\n"
-    '  "progress_highlights": [\n'
-    '    "指出多个独立作业样本中可证实的稳定优势或掌握较好的知识点（1-2条，每条不超过60字；不声称时间进步）"\n'
-    "  ],\n"
-    '  "root_cause_diagnosis": [\n'
-    "    {\n"
-    '      "weakness_chain": "前置知识点 -> 关联薄弱知识点",\n'
-    '      "analysis": "结合具体错题表现，剖析可能的知识断层（不超过100字）",\n'
-    '      "evidence": "具体作业与错题证据"\n'
-    "    }\n"
-    "  ],\n"
-    '  "habit_alerts": [\n'
-    '    "跨作业反复出现的非知识性失分习惯（如无明显习惯问题，输出空数组 []）"\n'
-    "  ],\n"
-    '  "action_plan": [\n'
-    '    "未来两周的具体复习与练习路径建议（严格遵循‘先补前置基础 -> 再练综合应用’的递进顺序，'
-    '最多3条，每条不超过80字）"\n'
-    "  ]\n"
-    "}"
-)
+TAG_VERTICAL_OUTPUT_CONTRACT = get_prompt_text("legacy.pdfgrade.tag_vertical_output_contract")
 
 TAG_VERTICAL_PROMPT = DEFAULT_TAG_VERTICAL_PROMPT + "\n\n" + TAG_VERTICAL_OUTPUT_CONTRACT
 

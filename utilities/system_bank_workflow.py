@@ -358,7 +358,7 @@ def _persist(db, paper, raw, assets, *, actor, reservation=None, operation=None,
         if terminal == "review":
             db.execute("UPDATE system_bank_papers SET source_content_hash=?,workflow_status='review',workflow_token='' WHERE id=?",
                        (content_hash, paper["id"]))
-        _reconcile_tag_index(db)
+        bank._reconcile_tag_index(db)
         directory = os.path.realpath(os.path.join(cfg.get("STORAGE_DIR"), "system_bank", paper["storage_key"]))
         for source, name in new_files:
             destination = os.path.join(directory, name)
@@ -620,7 +620,10 @@ def run_generate(db, operation, reservation, endpoint, finish, progress, complem
         error = "部分母题生成失败，已保存的其他母题保留，请手动选择失败项重试" if summary["failed"] else ""
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
                    ("generation_failed" if summary["failed"] else "ready", error, reservation["paper_id"], reservation["token"]))
-        _reconcile_tag_index(db)
+        if not summary["failed"]:
+            from utilities import tags as tag_index
+            tag_index.register_published_tag_aliases(db, raw, paper.get("subject") or "")
+        bank._reconcile_tag_index(db)
         finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
         db.commit()
     except Exception as exc:
@@ -739,7 +742,7 @@ def run_tagify(db, operation, reservation, endpoint, finish, progress):
             _owns(db, reservation, operation)
             db.execute("UPDATE system_bank_papers SET workflow_status='ready',workflow_token='' WHERE id=? AND workflow_token=?",
                        (reservation["paper_id"], reservation["token"]))
-            _reconcile_tag_index(db)
+            bank._reconcile_tag_index(db)
             db.commit()
             return
         progress(operation, f"共 {len(ids)} 道母题需要补标签")
@@ -773,7 +776,10 @@ def run_tagify(db, operation, reservation, endpoint, finish, progress):
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
                    ("tagify_failed" if summary["failed"] else "ready", error,
                     reservation["paper_id"], reservation["token"]))
-        _reconcile_tag_index(db)
+        if not summary["failed"]:
+            from utilities import tags as tag_index
+            tag_index.register_published_tag_aliases(db, raw, paper.get("subject") or "")
+        bank._reconcile_tag_index(db)
         finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
         db.commit()
     except Exception as exc:
@@ -872,7 +878,10 @@ def run_complement(db, operation, reservation, endpoint, finish, progress):
         db.execute("UPDATE system_bank_papers SET workflow_status=?,workflow_token='',workflow_error=? WHERE id=? AND workflow_token=?",
                    ("complement_failed" if summary["failed"] else "ready", error,
                     reservation["paper_id"], reservation["token"]))
-        _reconcile_tag_index(db)
+        if not summary["failed"]:
+            from utilities import tags as tag_index
+            tag_index.register_published_tag_aliases(db, raw, paper.get("subject") or "")
+        bank._reconcile_tag_index(db)
         finish(operation, "failed" if summary["failed"] else "success", error, result=summary)
         db.commit()
     except Exception as exc:

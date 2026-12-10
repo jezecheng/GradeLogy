@@ -10,6 +10,7 @@
 - 模型只输出建议摘除的概念，不自动改图；汇总后经 validate_audit_suggestions
   校验，应用时走 apply_audit + snapshot + restore，可回滚。
 """
+from .prompt_registry import get_prompt_text
 import json
 import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -35,24 +36,7 @@ RELEVANCE_RESUMABLE = (RELEVANCE_FAILED, RELEVANCE_INTERRUPTED)
 RELEVANCE_BATCH = 40            # 单批送模型的概念数
 RELEVANCE_MAX_TOKENS = 16384
 
-RELEVANCE_PROMPT = """你是学科知识图谱治理专家。这张图谱的学科是「{subject}」，
-它应该只包含该学科的概念、规律、方法与必要的跨学科前置知识。
-下面是一批概念及其分类、定义。请判断哪些概念与该学科的知识或方法无关，需要摘除。
-
-### 需要摘除的典型情况
-1. 培训机构、班型、课程体系、集训队、竞赛/高考辅导课程等组织或产品名称；
-2. 招生、报名、考试政策、学校院系、人物、企业、地名等非知识性条目；
-3. 资料名、书名、章节标题、试卷名称等文献元信息；
-4. 明显属于其他学科且对本学科没有支撑作用的内容。
-
-### 不要摘除
-- 跨学科但有支撑作用的前置知识（如数学工具、物理量、单位、实验方法）；
-- 只是名称宽泛或分类不规范的概念（那属于分类重构或去重的范畴）。
-
-### 输出格式（严格输出合法 JSON，不要解释）
-{{"drops":[{{"node_id":1,"reason":"这是培训机构班型，不是学科知识","confidence":0.9}}]}}
-没有需要摘除的概念时返回 {{"drops":[]}}。
-"""
+RELEVANCE_PROMPT = get_prompt_text("legacy.kg_relevance.relevance_prompt")
 
 
 def _load_nodes(db, graph_id):
