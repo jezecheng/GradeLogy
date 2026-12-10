@@ -561,13 +561,14 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
             db = a.get_db()
             db.executemany("INSERT INTO users(id,username,password_hash,display_name,role,active,must_change_password) "
                            "VALUES(?,?,'x',?,?,1,0)", [(2, "teacher", "老师", "teacher"), (3, "student", "学生", "student")])
-            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'物理课程',2)")
+            db.execute("INSERT INTO courses(id,name,teacher_id,workspace_owner_id,subject) VALUES(10,'物理工作台',2,2,'物理')")
             db.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,2)")
-            db.execute("INSERT INTO exams(id,course_id,title,exam_pdf,answer_pdf,scope_candidates,parse_status) "
-                       "VALUES(20,10,'考试','paper.pdf','answers.pdf',?,'done')", (json.dumps([self.question]),))
+            db.execute("INSERT INTO exams(id,course_id,title,exam_pdf,answer_pdf,scope_candidates,parse_status,"
+                       "workspace_stage,workspace_mode) VALUES(20,10,'考试','paper.pdf','answers.pdf',?,'structure_review',"
+                       "'structure_review','split')", (json.dumps([self.question]),))
             db.execute("INSERT INTO exam_scores(exam_id,student_id,score,comment,status) VALUES(20,3,'88','保留成绩','recorded')")
-            db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) "
-                       "VALUES(2,'https://api.test/v1','test-key','model-test',1)")
+            db.executemany("INSERT INTO system_ai_settings(key,value,updated_by) VALUES(?,?,1)",
+                           [('ai_api_url', 'https://api.test/v1'), ('ai_api_key', 'test-key'), ('ai_model', 'model-test')])
             db.commit()
         self.client = self.app.test_client()
         with self.client.session_transaction() as sess:
@@ -587,7 +588,7 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
         return self.client.post("/exam/20/scope/edit", json={"question_key": "q0", "field": field, "value": value},
                                 headers={"X-CSRF-Token": "analysis-token"})
 
-    def test_pipeline_runs_analysis_only_after_both_image_stages(self):
+    def test_deconstruction_waits_for_teacher_before_answer_images_or_analysis(self):
         order = []
         initial = {"key": "q0", "no": "1", "stem": "如图求电流", "stem_confidence": 96, "needs_image": True}
         def scope(*args, **kwargs):
@@ -611,10 +612,10 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
             self.assertEqual((q["stem_image"], q["answer_image"]), ("stem.png", "answer.png"))
             return result(), ""
         with self.app.app_context(), mock.patch.object(exam_parse, "exam_scope_parse", side_effect=scope), \
-                mock.patch.object(exam_parse, "exam_answer_extract", side_effect=answers), \
-                mock.patch.object(exam_images, "locate_question_images", side_effect=locate), \
+                mock.patch.object(exam_parse, "exam_answer_extract", side_effect=answers) as answer_call, \
+                mock.patch.object(exam_images, "locate_question_images", side_effect=locate) as image_call, \
                 mock.patch.object(exam_images, "_save_crop", side_effect=["stem.png", "answer.png"]), \
-                mock.patch.object(analysis, "analyze_question", side_effect=analyze), \
+                mock.patch.object(analysis, "analyze_question", side_effect=analyze) as analyze_call, \
                 mock.patch("utilities.pdfgrade.pdf_page_count", return_value=1):
             db = a.get_db()
             op = a._start_ai_operation(2, "exam_scope", "model-test", resource_key="exam:20")
@@ -622,10 +623,15 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM ai_operations WHERE id=?", (op["id"],)).fetchone()[0], "success")
             self.assertEqual(tuple(db.execute("SELECT score,comment,status FROM exam_scores WHERE exam_id=20").fetchone()),
                              ("88", "保留成绩", "recorded"))
-        self.assertEqual(order, ["scope", "answers", "stem_images", "answer_images", "analysis"])
+            stage = db.execute("SELECT parse_status,workspace_stage FROM exams WHERE id=20").fetchone()
+            self.assertEqual(tuple(stage), ("structure_review", "structure_review"))
+        answer_call.assert_not_called()
+        image_call.assert_not_called()
+        analyze_call.assert_not_called()
+        self.assertEqual(order, ["scope"])
         q = self.saved()[0]
-        self.assertEqual((q["analysis_status"], q["difficulty"]), ("done", 4))
-        self.assertEqual(q["method_tags"], ["等效变换", "守恒建模"])
+        self.assertNotIn("answer", q)
+        self.assertNotIn("analysis_status", q)
 
     def test_incomplete_question_does_not_call_model(self):
         self.question["stem_confidence"] = None
@@ -640,26 +646,36 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
         self.assertEqual(summary["waiting"], 1)
         self.assertEqual(self.saved()[0]["analysis_status"], "waiting")
 
-    def test_manual_confirmation_auto_queues_and_does_not_repeat_or_confirm_generated_output(self):
-        from tests import patch_sync_queue
-        patch_sync_queue(self)
+    def test_per_question_confirmation_only_records_review_before_explicit_structure_gate(self):
+        with self.app.app_context():
+            self.assertEqual(a.get_db().execute("SELECT workspace_stage FROM exams WHERE id=20").fetchone()[0],
+                             "structure_review")
         self.question.update(stem_confidence=None, answer_confidence=None)
         self.save([self.question])
         with mock.patch.object(analysis, "analyze_question", return_value=(result(), "")) as model:
             response = self.edit("confirmed", True)
             self.assertEqual(response.status_code, 200)
-            self.assertTrue(response.json["analysis_queued"])
-            self.assertEqual(model.call_count, 1)
+            self.assertFalse(response.json["analysis_queued"])
+            model.assert_not_called()
             q = self.saved()[0]
             self.assertTrue(q["inputs_confirmed"])
-            self.assertFalse(q["confirmed"])
-            self.assertEqual(q["analysis_status"], "done")
+            self.assertTrue(q["confirmed"])
+            self.assertNotEqual(q.get("analysis_status"), "done")
             self.edit("confirmed", True)
-            self.assertEqual(model.call_count, 1)
+            model.assert_not_called()
 
-    def test_batch_confirm_unlocks_low_confidence_questions(self):
-        from tests import patch_sync_queue
-        patch_sync_queue(self)
+        with mock.patch.object(a, "_ai_endpoint", return_value=("https://offline.example/v1", "synthetic", "model-test", "")), \
+                mock.patch.object(self.app.extensions["ai_task_queue"], "submit",
+                                  return_value=({"id": 8123, "status": "queued"}, "")) as submit:
+            response = self.client.post("/exam-workspace/20/confirm-structure",
+                                        headers={"X-CSRF-Token": "analysis-token"})
+        self.assertEqual(response.status_code, 302)
+        submit.assert_called_once()
+        with self.app.app_context():
+            stage = a.get_db().execute("SELECT workspace_stage,parse_status FROM exams WHERE id=20").fetchone()
+            self.assertEqual(tuple(stage), ("generating", "queued"))
+
+    def test_batch_question_confirm_only_records_inputs(self):
         second = dict(self.question, key="q1", no="2")
         for item in (self.question, second):
             item.update(stem_confidence=96, answer_confidence=55,
@@ -670,9 +686,141 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
                                         json={"question_keys": ["q0", "q1"]},
                                         headers={"X-CSRF-Token": "analysis-token"})
             self.assertEqual(response.status_code, 200)
-            self.assertTrue(response.json["analysis_queued"])
-            self.assertEqual(model.call_count, 2)
+            self.assertFalse(response.json["analysis_queued"])
+            model.assert_not_called()
         self.assertTrue(all(q["inputs_confirmed"] for q in self.saved()))
+
+    def bounded_source_check(self):
+        """Turn a repeated-input loop into a deterministic regression failure."""
+        original = a._exam_source_current
+        calls = 0
+
+        def check(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 30:
+                raise AssertionError("Analysis repeatedly revisited the same failed inputs")
+            return original(*args, **kwargs)
+
+        return check
+
+    def test_parallel_groups_keep_app_storage_usage_and_main_thread_progress(self):
+        import threading
+        from flask import current_app
+        from utilities.exam_eta import ExamStageTracker, STAGES
+
+        self.app.config["GRADELOGY_SETTINGS"]["EXAM_ANALYSIS_AUTO_CONFIDENCE"] = 73
+        self.question["stem_image"] = "stem.png"
+        second = dict(self.question, key="q1", no="2")
+        self.save([self.question, second])
+        owner_thread = threading.get_ident()
+        together = threading.Barrier(2)
+        connections = []
+        progress_threads = []
+
+        def progress(operation, message, metadata):
+            progress_threads.append(threading.get_ident())
+            self.assertEqual(threading.get_ident(), owner_thread)
+            a._log_ai_progress(operation, message, metadata)
+
+        def chat(api_url, api_key, model, content, **kwargs):
+            self.assertIs(current_app._get_current_object(), self.app)
+            self.assertEqual(analysis.threshold(), 73)
+            self.assertEqual(a._upload_dir(), str(self.root / "uploads"))
+            self.assertEqual(sum(part["type"] == "image_url" for part in content), 1)
+            key = json.loads(content[1]["text"])["key"]
+            worker_db = a.get_db()
+            connections.append(worker_db)
+            self.assertEqual(Path(worker_db.execute("PRAGMA database_list").fetchone()[2]).resolve(),
+                             Path(self.app.config["DB_PATH"]).resolve())
+            event = {"call_key": key, "model": model, "attempt": 1,
+                     "stage": kwargs["stage"], "request_kind": "chat_completion"}
+            event_id = kwargs["usage_hook"]({**event, "status": "running"})
+            # A bounded rendezvous proves two groups still execute concurrently.
+            together.wait(timeout=3)
+            kwargs["usage_hook"]({**event, "status": "success", "usage_event_id": event_id,
+                                   "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12})
+            return json.dumps({"key": key, **result(), "confidence": 75}), "stop", ""
+
+        with self.app.app_context(), mock.patch.object(analysis.llm, "chat", side_effect=chat) as model:
+            db = a.get_db()
+            operation = a._start_ai_operation(2, "exam_analysis", "model-test", resource_key="exam:20")
+            tracker = ExamStageTracker(operation, [{"key": "analysis", "label": STAGES["analysis"][0],
+                                                    "history_type": STAGES["analysis"][1],
+                                                    "pages": 2, "status": "pending"}],
+                                       "物理", "model-test", progress, a._record_eta_history)
+            summary = a._exam_analyze_ready(db, operation, 20, "paper.pdf", "answers.pdf",
+                                            ("url", "test-key", "model-test"), "物理", tracker, max_parallel=2)
+            self.assertEqual((summary["done"], summary["failed"], summary["attempted"]), (2, 0, 2))
+            self.assertEqual(model.call_count, 2)
+            self.assertEqual(len({id(connection) for connection in connections}), 2)
+            self.assertTrue(all(connection is not db for connection in connections))
+            events = db.execute("SELECT status,call_index FROM ai_usage_events WHERE operation_id=?",
+                                (operation["id"],)).fetchall()
+            self.assertEqual(len(events), 2)
+            self.assertTrue(all(event["status"] == "success" for event in events))
+            self.assertEqual({event["call_index"] for event in events}, {1, 2})
+            log = db.execute("SELECT progress_log FROM ai_operations WHERE id=?", (operation["id"],)).fetchone()[0]
+            self.assertIn("正在分析题目 1", log)
+            self.assertIn("正在分析题目 2", log)
+            self.assertTrue(progress_threads and all(thread == owner_thread for thread in progress_threads))
+
+    def test_unexpected_future_failure_preserves_metadata_and_does_not_retry_forced_input(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+
+        self.question["solution"] = "原有解题步骤"
+        self.save([self.question, dict(ready_question(), key="q1", no="2")])
+        submitted = []
+
+        class FailingPool(ThreadPoolExecutor):
+            def submit(pool, fn, parent_key, subgroup):
+                submitted.append(parent_key)
+                if parent_key == "q0":
+                    future = Future()
+                    future.set_exception(RuntimeError("synthetic worker failure"))
+                    return future
+                return super().submit(fn, parent_key, subgroup)
+
+        with self.app.app_context(), mock.patch("concurrent.futures.ThreadPoolExecutor", FailingPool), \
+                mock.patch.object(a, "_exam_source_current", side_effect=self.bounded_source_check()), \
+                mock.patch.object(analysis, "analyze_question", return_value=(result(), "")) as model:
+            db = a.get_db()
+            operation = a._start_ai_operation(2, "exam_analysis", "model-test", resource_key="exam:20")
+            summary = a._exam_analyze_ready(db, operation, 20, "paper.pdf", "answers.pdf",
+                                            ("url", "test-key", "model-test"), force_keys=("q0", "q1"))
+        self.assertCountEqual(submitted, ["q0", "q1"])
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual((summary["done"], summary["failed"], summary["attempted"]), (1, 1, 2))
+        first, second = self.saved()
+        self.assertEqual(first["analysis_status"], "failed")
+        self.assertEqual(first["solution"], "原有解题步骤")
+        self.assertIn("分析异常", first["analysis_reason"])
+        self.assertEqual(second["analysis_status"], "done")
+
+    def test_question_confirms_cannot_bypass_the_workbench_gate(self):
+        self.save([self.question, dict(self.question, key="q1", no="2")])
+        with mock.patch.object(a, "_ai_task_queue") as queue, \
+                mock.patch.object(analysis, "analyze_question") as model:
+            response = self.client.post("/exam/20/scope/confirm", json={"question_keys": ["q0", "q1"]},
+                                        headers={"X-CSRF-Token": "analysis-token"})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json["analysis_queued"])
+        queue.submit.assert_not_called()
+        model.assert_not_called()
+
+    def test_malformed_batch_result_marks_each_child_failed_once(self):
+        mother = {"key": "p", "no": "1", "stem": "公共条件", "stem_confidence": 96,
+                  "subquestions": [dict(self.question, key="p.1"), dict(self.question, key="p.2", no="2")]}
+        self.save([mother])
+        with self.app.app_context(), mock.patch.object(analysis, "analyze_question_batch", return_value=None) as model, \
+                mock.patch.object(a, "_exam_source_current", side_effect=self.bounded_source_check()):
+            db = a.get_db()
+            operation = a._start_ai_operation(2, "exam_analysis", "model-test", resource_key="exam:20")
+            summary = a._exam_analyze_ready(db, operation, 20, "paper.pdf", "answers.pdf",
+                                            ("url", "test-key", "model-test"), force_keys=("p.1", "p.2"))
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual((summary["failed"], summary["attempted"]), (2, 2))
+        self.assertTrue(all(question["analysis_status"] == "failed" for question in self.saved()[0]["subquestions"]))
 
     def test_text_edits_invalidate_confidence_and_manual_metadata_is_protected(self):
         self.question.update(confirmed=True, inputs_confirmed=True, analysis_status="done")
@@ -691,7 +839,11 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
 
     def test_regeneration_cannot_bypass_missing_confidence(self):
         self.question.pop("answer_confidence")
-        self.save([self.question])
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("UPDATE exams SET scope_candidates=?,workspace_stage='content_review' WHERE id=20",
+                       (json.dumps([self.question]),))
+            db.commit()
         with mock.patch.object(a, "_ai_task_queue") as queue:
             response = self.client.post("/exam/20/scope/regenerate", json={"question_key": "q0"},
                                         headers={"X-CSRF-Token": "analysis-token"})
@@ -705,7 +857,11 @@ class ExamAnalysisWorkflowTest(unittest.TestCase):
         mother = {"key": "q1", "no": "2", "stem": "阅读材料", "stem_confidence": 96,
                   "subquestions": [dict(self.question, key="q1.1", no="(1)"),
                                    dict(self.question, key="q1.2", no="(2)")]}
-        self.save([mother])
+        with self.app.app_context():
+            db = a.get_db()
+            db.execute("UPDATE exams SET scope_candidates=?,workspace_stage='content_review' WHERE id=20",
+                       (json.dumps([mother]),))
+            db.commit()
         results = {"q1.1": (result(), ""), "q1.2": (result(), "")}
         with mock.patch.object(analysis, "analyze_question_batch", return_value=results) as batch:
             response = self.client.post("/exam/20/scope/regenerate", json={"question_keys": ["q1"]},
