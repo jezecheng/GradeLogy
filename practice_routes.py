@@ -18,11 +18,14 @@ from utilities import practice_service as ps
 
 
 def _get_ai_endpoint(db, course_id):
-    """复用现有 AI endpoint 查找逻辑。"""
-    row = db.execute("""
-        SELECT model_name, api_url, api_key FROM ai_model_configs
-        WHERE id=(SELECT ai_config_id FROM courses WHERE id=?)
-    """, (course_id,)).fetchone()
+    """复用现有 AI endpoint 查找逻辑。courses.ai_config_id 可能尚未建列。"""
+    try:
+        row = db.execute("""
+            SELECT model_name, api_url, api_key FROM ai_model_configs
+            WHERE id=(SELECT ai_config_id FROM courses WHERE id=?)
+        """, (course_id,)).fetchone()
+    except Exception:
+        return None
     if row and row["api_url"] and row["api_key"]:
         return (row["api_url"], row["api_key"], row["model_name"])
     return None
