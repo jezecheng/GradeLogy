@@ -1621,6 +1621,78 @@
       makeEditable(el);
     });
   });
+
+  // ========== Tag 编辑 ==========
+  function saveTagChange(examId, questionKey, field, newTags, container) {
+    return fetch('/exam/' + examId + '/scope/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+      body: JSON.stringify({question_key: questionKey, field: field, value: newTags})
+    }).then(function (r) {
+      if (!r.ok) throw new Error('保存失败');
+      return r.json();
+    }).then(function (data) {
+      if (data.error) throw new Error(data.error);
+      return data;
+    });
+  }
+
+  document.querySelectorAll('.exam-tags').forEach(function (container) {
+    if (isProcessingLocked) return;
+    var examId = container.dataset.examId;
+    var questionKey = container.dataset.questionKey;
+    var field = container.dataset.field;  // 'tags' 或 'method_tags'
+
+    // 删除按钮 ×
+    container.addEventListener('click', function (e) {
+      var removeBtn = e.target.closest('.tag-remove');
+      if (!removeBtn) return;
+      e.stopPropagation();
+      var tagSpan = removeBtn.parentElement;
+      var tagText = tagSpan.dataset.tag;
+      var remaining = Array.from(container.querySelectorAll('.tag-editable'))
+        .map(function (s) { return s.dataset.tag; })
+        .filter(function (t) { return t !== tagText; });
+      container.dataset.saving = '1';
+      saveTagChange(examId, questionKey, field, remaining, container).then(function () {
+        tagSpan.remove();
+      }).catch(function (err) {
+        alert('删除标签失败：' + err.message);
+      }).finally(function () { delete container.dataset.saving; });
+    });
+
+    // 添加按钮 +
+    var addBtn = container.querySelector('.tag-add');
+    if (addBtn) {
+      addBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var label = field === 'tags' ? '考察知识点（2-4字中文短语，无空格）' : '核心方法论';
+        var input = prompt('输入新的' + label + '：');
+        if (!input) return;
+        input = input.trim();
+        if (!input) return;
+        var current = Array.from(container.querySelectorAll('.tag-editable'))
+          .map(function (s) { return s.dataset.tag; });
+        if (current.indexOf(input) >= 0) { alert('该标签已存在'); return; }
+        var updated = current.concat([input]);
+        container.dataset.saving = '1';
+        saveTagChange(examId, questionKey, field, updated, container).then(function () {
+          // 重新渲染整个 tag 容器（用 exam_analysis.render 里的模板）
+          // 直接 append 一个新 span
+          var tag = document.createElement('span');
+          tag.className = 'tag ' + (field === 'method_tags' ? 'tag-method' : 'tag-knowledge') + ' tag-editable';
+          tag.dataset.tag = input;
+          tag.textContent = input;
+          var rm = document.createElement('span');
+          rm.className = 'tag-remove'; rm.title = '删除'; rm.textContent = '×';
+          tag.appendChild(rm);
+          container.insertBefore(tag, addBtn);
+        }).catch(function (err) {
+          alert('添加标签失败：' + err.message);
+        }).finally(function () { delete container.dataset.saving; });
+      });
+    }
+  });
   document.addEventListener('click', function (event) {
     if (isProcessingLocked) return;
     var el = event.target.closest('.exam-solution-editable, .exam-method-editable');

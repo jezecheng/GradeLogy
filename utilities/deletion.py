@@ -30,7 +30,12 @@ def delete_manual_questions(db, where, params):
 
 def delete_lecture(db, lecture_id):
     delete_submissions(db, "lecture_id=?", (lecture_id,))
-    db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
+    # 走 ref_count-- 链路（永不物理删 tags 主表）
+    try:
+        from utilities import tags as _tags
+        _tags.delete_source_tags(db, lecture_id=lecture_id)
+    except Exception:
+        db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM question_assessments WHERE lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM tag_analyses WHERE lecture_id=?", (lecture_id,))
     db.execute("DELETE FROM lectures WHERE id=?", (lecture_id,))
