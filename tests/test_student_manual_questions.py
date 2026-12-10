@@ -38,7 +38,7 @@ def test_variant_service_mock_generation_returns_three_validated_questions(monke
         for i in range(1, 4)]}
     monkeypatch.setattr(manual.llm, "chat", lambda *args, **kwargs: (json.dumps(response), "stop", ""))
     variants, error = variant_service.generate_variant_questions(
-        "家庭电路中开关应接在哪一侧？", ["家庭电路"], "物理",
+        "She has lived here since 2020. Choose the correct tense.", ["现在完成时"], "英语",
         "https://offline.example/v1", "not-a-real-key", "test-model")
     assert not error and len(variants) == 3
     assert variants[0]["stem"] == "题干1" and variants[2]["solution"] == "解析3"
@@ -49,7 +49,7 @@ def test_variant_endpoint_rate_limit_blocks_extra_generation(teaching_app, clien
         db = a.get_db()
         cursor = db.execute(
             "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,stem) "
-            "VALUES(3,10,'物理','已知家庭电路电压为 220V')")
+            "VALUES(3,10,'英语','She has lived here since 2020.')")
         question_id = cursor.lastrowid
         db.executemany("INSERT INTO student_variant_requests(student_id,source_type,record_id,created_at) "
                        "VALUES(3,'manual',?,CURRENT_TIMESTAMP)", [(question_id,)] * 3)
@@ -105,14 +105,14 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
     assert reference["question_id"] == question["id"]
     assert reference["tags"] == ["家庭电路与安全用电"]
 
-    variants = [{"title": f"变式{i}", "stem": f"变式题干{i}", "answer": "答案", "solution": "解析"}
-                for i in range(1, 4)]
-    with mock.patch.object(a, "_student_manual_ai_teacher",
-                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
-            mock.patch.object(variant_service, "generate_variant_questions", return_value=(variants, "")):
+    # Variant generation is intentionally unavailable on non-English subjects.
+    with mock.patch.object(a, "_student_manual_ai_teacher") as config, \
+            mock.patch.object(variant_service, "generate_variant_questions") as generate:
         result = client.post(f"/student/wrong-question/manual/{question['id']}/variants", json={},
                              headers={"X-CSRF-Token": "regression-token"})
-    assert result.status_code == 200 and len(result.json["variants"]) == 3
+    assert result.status_code == 403
+    config.assert_not_called()
+    generate.assert_not_called()
 
     with teaching_app.app_context():
         db = a.get_db()
@@ -141,6 +141,33 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
     galaxy = client.get("/student/weak-points/galaxy.json").json
     node = next(node for course in galaxy["courses"] for node in course["nodes"] if node["id"] == 901)
     assert node["weak"] is False and node["status"] == "mastered"
+
+
+def test_english_variant_generation_can_be_saved_to_personal_practice_bank(teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        question_id = db.execute(
+            "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,stem,answer,solution) "
+            "VALUES(3,10,'英语','She has lived here since 2020.','present perfect','since 表示持续至今')").lastrowid
+        db.commit()
+    client = client_for(3)
+    variants = [{"title": f"英语变式{i}", "stem": f"English question {i}", "answer": "has worked", "solution": "since 表示持续到现在。"}
+                for i in range(1, 4)]
+    with mock.patch.object(a, "_student_manual_ai_teacher",
+                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
+            mock.patch.object(variant_service, "generate_variant_questions", return_value=(variants, "")):
+        result = client.post(f"/student/wrong-question/manual/{question_id}/variants", json={},
+                             headers={"X-CSRF-Token": "regression-token"})
+    assert result.status_code == 200 and len(result.json["variants"]) == 3
+    saved_variant = result.json["variants"][0]
+    assert saved_variant["model"] == "vision-model" and saved_variant["generated_at"]
+    saved = client.post(f"/student/practice-questions/{saved_variant['id']}/save", json={},
+                        headers={"X-CSRF-Token": "regression-token"})
+    assert saved.status_code == 200 and saved.json["ok"]
+    page = client.get("/student/practice-questions")
+    assert page.status_code == 200 and "English question 1" in page.text
+    assert "vision-model" in page.text and "present perfect" not in page.text
+
 
 
 def test_student_upload_rejects_non_enrolled_course_before_ai_call(client_for):

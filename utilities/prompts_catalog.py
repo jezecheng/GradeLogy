@@ -112,75 +112,19 @@ def _get_grading_prompt(name):
 
 
 def _get_exam_prompt_with_subject(name, subject=None):
-    """获取考试提示词，附加学科特定规则；语文使用专用提示词。"""
+    """展示与当前分析运行时完全相同的 subject/mode Prompt。"""
     try:
-        from .prompts_subjects import get_subject_variant, DEFAULT_SUBJECT
-        actual_subject = subject or DEFAULT_SUBJECT
-
-        # 语文的解析/答案生成使用独立提示词，不再在通用提示词上拼接规则
-        if "语文" in actual_subject:
-            from . import prompts_chinese
-            chinese_prompts = {
-                "ANALYSIS_PROMPT": prompts_chinese.CHINESE_ANALYSIS_PROMPT,
-                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_chinese.CHINESE_ANALYSIS_PROMPT_AUTO_ANSWER,
-                "BATCH_ANALYSIS_PROMPT": prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT,
-                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_chinese.CHINESE_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
-            }
-            if name in chinese_prompts:
-                return chinese_prompts[name]
-
-        # 道法（道德与法治）的解析/答案生成使用独立提示词，依据沪教版六至九年级教材
-        if "道法" in actual_subject or "道德与法治" in actual_subject:
-            from . import prompts_daofa
-            daofa_prompts = {
-                "ANALYSIS_PROMPT": prompts_daofa.DAOFA_ANALYSIS_PROMPT,
-                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_daofa.DAOFA_ANALYSIS_PROMPT_AUTO_ANSWER,
-                "BATCH_ANALYSIS_PROMPT": prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT,
-                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_daofa.DAOFA_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
-            }
-            if name in daofa_prompts:
-                return daofa_prompts[name]
-
-        # 跨学科案例分析的解析/答案生成使用独立提示词
-        if "跨学科" in actual_subject:
-            from . import prompts_cross
-            cross_prompts = {
-                "ANALYSIS_PROMPT": prompts_cross.CROSS_ANALYSIS_PROMPT,
-                "ANALYSIS_PROMPT_AUTO_ANSWER": prompts_cross.CROSS_ANALYSIS_PROMPT_AUTO_ANSWER,
-                "BATCH_ANALYSIS_PROMPT": prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT,
-                "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": prompts_cross.CROSS_BATCH_ANALYSIS_PROMPT_AUTO_ANSWER,
-            }
-            if name in cross_prompts:
-                return cross_prompts[name]
-
-        # 通用学科的批量答案生成复用单题答案生成提示词
-        if name == "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER":
-            name = "ANALYSIS_PROMPT_AUTO_ANSWER"
-
-        # 获取基础提示词
-        base_prompt = _get_exam_prompt(name)
-        if base_prompt.startswith("["):
-            return base_prompt  # 加载失败
-
-        # 获取学科特定规则
-        variant = get_subject_variant(actual_subject)
-
-        # 附加学科规则（如果有）
-        exam_rules = variant.get("exam_analysis_rules", "")
-        if exam_rules and name in ("ANALYSIS_PROMPT", "BATCH_ANALYSIS_PROMPT"):
-            # 在规则 8 之前插入学科规则
-            if "8. 数学式" in base_prompt:
-                base_prompt = base_prompt.replace(
-                    "8. 数学式",
-                    f"{exam_rules}\n\n8. 数学式"
-                )
-            elif "数学式、化学式使用" in base_prompt:
-                base_prompt = base_prompt.replace(
-                    "数学式、化学式使用",
-                    f"{exam_rules}\n\n数学式、化学式使用"
-                )
-        
-        return base_prompt
+        from . import exam_analysis
+        mapping = {
+            "ANALYSIS_PROMPT": (False, False),
+            "ANALYSIS_PROMPT_AUTO_ANSWER": (False, True),
+            "BATCH_ANALYSIS_PROMPT": (True, False),
+            "BATCH_ANALYSIS_PROMPT_AUTO_ANSWER": (True, True),
+        }
+        if name not in mapping:
+            return _get_exam_prompt(name)
+        batch, auto_answer = mapping[name]
+        return exam_analysis._analysis_prompt(subject or "", batch=batch, auto_answer=auto_answer)
     except Exception as e:
         return f"[提示词加载失败: {e}]"
 

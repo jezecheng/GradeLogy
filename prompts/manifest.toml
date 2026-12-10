@@ -1,0 +1,187 @@
+# Source-controlled prompt registry.
+
+[prompts."exam.deconstruct.answer_pdf"]
+file = "exam/deconstruct/answer_pdf.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.deconstruct.docx"]
+file = "exam/deconstruct/docx.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.deconstruct.pdf_combined"]
+file = "exam/deconstruct/pdf_combined.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.deconstruct.pdf_split"]
+file = "exam/deconstruct/pdf_split.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.generation.analysis"]
+file = "exam/generation/analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.generation.analysis_without_reference"]
+file = "exam/generation/analysis_without_reference.md"
+active = false
+variables = []
+schema = "legacy"
+
+[prompts."exam.generation.analysis_reference_v2"]
+file = "exam/generation/analysis_reference_v2.md"
+active = true
+variables = []
+schema = "exam_analysis_v2"
+
+[prompts."exam.generation.answer_reference_policy"]
+file = "exam/generation/answer_reference_policy.md"
+active = true
+variables = []
+schema = "answer_review_policy"
+
+[prompts."exam.generation.analysis_without_reference_v2"]
+file = "exam/generation/analysis_without_reference_v2.md"
+active = true
+variables = []
+schema = "exam_analysis_v2"
+
+[prompts."exam.generation.knowledge_tag_guidance"]
+file = "exam/generation/knowledge_tag_guidance.md"
+active = true
+variables = []
+schema = "tag_guidance_v1"
+
+[prompts."exam.generation.knowledge_tag_match"]
+file = "exam/generation/knowledge_tag_match.md"
+active = true
+variables = []
+schema = "tag_match_v1"
+
+[prompts."exam.generation.batch_analysis"]
+file = "exam/generation/batch_analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.generation.batch_analysis_without_reference"]
+file = "exam/generation/batch_analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.images.candidate_match"]
+file = "exam/images/candidate_match.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."exam.images.scan_page_match"]
+file = "exam/images/scan_page_match.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."student.variants.legacy"]
+file = "student/variants/legacy.md"
+active = false
+variables = []
+schema = "legacy"
+
+[prompts."student.variants.english"]
+file = "student/variants/english.md"
+active = true
+variables = []
+schema = "variant_questions_v1"
+
+[prompts."subjects.chinese.analysis"]
+file = "subjects/chinese/analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.chinese.analysis_without_reference"]
+file = "subjects/chinese/analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.chinese.batch_analysis"]
+file = "subjects/chinese/batch_analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.chinese.batch_analysis_without_reference"]
+file = "subjects/chinese/batch_analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.cross.analysis"]
+file = "subjects/cross/analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.cross.analysis_without_reference"]
+file = "subjects/cross/analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.cross.batch_analysis"]
+file = "subjects/cross/batch_analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.cross.batch_analysis_without_reference"]
+file = "subjects/cross/batch_analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.daofa.analysis"]
+file = "subjects/daofa/analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.daofa.analysis_without_reference"]
+file = "subjects/daofa/analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.daofa.batch_analysis"]
+file = "subjects/daofa/batch_analysis.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."subjects.daofa.batch_analysis_without_reference"]
+file = "subjects/daofa/batch_analysis_without_reference.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."system_bank.generation"]
+file = "system_bank/generation.md"
+active = true
+variables = []
+schema = "legacy"
+
+[prompts."system_bank.tag_only"]
+file = "system_bank/tag_only.md"
+active = true
+variables = []
+schema = "legacy"
