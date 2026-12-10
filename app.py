@@ -4178,8 +4178,10 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         
         # 按母题分组并处理，每组处理完立即写入数据库
         groups = group_by_parent(unvisited)
-        log.info("开始处理 %d 个题目组（%d 个小题）", len(groups), len(unvisited))
+        log.info("开始处理 %d 个题目组（%d 个小题），%d 并发", len(groups), len(unvisited), max_parallel)
         
+        # 把所有要并发执行的任务展开成扁平列表
+        tasks = []
         for parent_key, group_data in groups.items():
             subgroups = [group_data]
             if auto_answer:
@@ -4192,9 +4194,21 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 if lacks_answer:
                     subgroups.append({**group_data, "children": lacks_answer, "auto": True})
             for subgroup in subgroups:
-                group_results = process_group(parent_key, subgroup)
-            
-                # 每组处理完立即写入数据库，前端可以实时看到进度
+                tasks.append((parent_key, subgroup))
+        
+        # ThreadPoolExecutor 并发跑 API 调用（写回 DB 在主线程）
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+            future_map = {pool.submit(process_group, pk, sg): (pk, sg) for pk, sg in tasks}
+            for future in as_completed(future_map):
+                parent_key, subgroup = future_map[future]
+                try:
+                    group_results = future.result()
+                except Exception:
+                    log.exception("process_group 异常 parent=%s", parent_key)
+                    group_results = []
+                
+                # 主线程写回 DB（安全）
                 for key, signature, result, error, reference in group_results:
                     visited.add((key, signature))
                     summary["attempted"] += 1

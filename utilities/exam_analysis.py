@@ -21,6 +21,151 @@ from .pdfgrade import MAX_FILE_MB, _image_part
 ANALYSIS_FIELDS = ("difficulty", "difficulty_reason", "solution", "tags", "method", "method_tags")
 GRADING_FIELDS = ("full_score", "scoring_points", "grading_rules")
 
+
+# ---------------------------------------------------------------------------
+# Tag 参考库（ground truth 风格，从 system_bank_questions 汇总）
+# 同时用于 prompt 注入 + AI 输出归一化
+# ---------------------------------------------------------------------------
+REFERENCE_TAG_LIBRARY = {
+    # 技能/场景类
+    "skills": [
+        "听力理解", "阅读理解", "完形填空", "选词填空", "首字母填空", "任务型阅读",
+        "写作意图", "写作能力", "口头表达", "听说技能", "阅读技能", "写作技能",
+    ],
+    # 词性类
+    "pos": [
+        "冠词", "零冠词", "冠词辨析", "代词", "物主代词", "名词性物主代词",
+        "名词", "可数名词", "不可数名词", "名词所有格",
+        "形容词", "形容词比较级", "形容词最高级",
+        "副词", "副词比较级", "副词最高级",
+        "介词", "介词辨析", "连词", "情态动词",
+    ],
+    # 语法点类
+    "grammar": [
+        "时态", "一般现在时", "一般过去时", "一般将来时", "现在进行时",
+        "现在完成时", "过去完成时", "过去进行时", "过去将来时",
+        "被动语态", "语态",
+        "非谓语动词", "动词不定式", "动名词", "分词",
+        "名词性从句", "定语从句", "状语从句",
+        "宾语从句", "主语从句", "表语从句", "同位语从句",
+        "疑问句", "特殊疑问句", "一般疑问句", "选择疑问句", "反意疑问句",
+        "感叹句", "祈使句", "省略句", "倒装句", "强调句",
+        "主谓一致", "虚拟语气", "直接引语", "间接引语",
+    ],
+    # 句式/用法类
+    "usage": [
+        "句型转换", "疑问词组", "固定搭配", "固定短语", "习惯用法",
+        "词性转换", "名词转动词", "动词转名词", "形容词转副词", "副词转形容词",
+        "信息提取", "主旨大意", "细节理解", "推理判断", "词义猜测",
+        "语法分析", "语篇分析", "逻辑推理",
+    ],
+    # method_tags 参考
+    "method": [
+        "信息提取", "语法分析", "逻辑推理", "语篇分析", "语境推断",
+        "词义猜测", "主旨概括", "细节查找",
+    ],
+}
+
+
+def _flatten_reference_tags():
+    """把参考库展平成一个集合 + method_tags 单独集合。"""
+    all_tags = set()
+    for v in REFERENCE_TAG_LIBRARY.values():
+        all_tags.update(v)
+    method_tags = set(REFERENCE_TAG_LIBRARY.get("method", []))
+    return all_tags, method_tags
+
+
+def _char_overlap(a, b):
+    """字符级 Jaccard 相似度。"""
+    sa, sb = set(a), set(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def normalize_tags_against_reference(ai_tags, ai_method_tags, log_prefix=""):
+    """把 AI 返回的 tags/method_tags 和参考库对齐。
+    
+    规则：
+    1. 精确匹配 → 用参考库版本
+    2. 包含匹配（AI 含参考 / 参考含 AI，长度差≤3）→ 用参考库版本
+    3. 字符集重叠≥0.6 → 用参考库版本
+    4. 完全新的 → 保留（不丢弃，可能是合理的新 tag）
+    
+    Returns:
+        (normalized_tags, normalized_method_tags, replacements_log)
+        replacements_log: [(ai_tag, ref_tag, match_type), ...]
+    """
+    all_ref, method_ref = _flatten_reference_tags()
+    replacements = []
+    
+    def _norm_one(ai_tag, ref_set, is_method=False):
+        """对单个 tag 做归一化，返回 (归一化后的tag, 是否替换了)。"""
+        if not ai_tag:
+            return ai_tag, False
+        t = str(ai_tag).strip()
+        
+        # 精确匹配
+        if t in ref_set:
+            return t, False  # 已经是对的，不算替换
+        
+        # 包含匹配：短的那个被包含在长的里
+        for ref in sorted(ref_set, key=len):
+            if t in ref or ref in t:
+                if abs(len(ref) - len(t)) <= 3:
+                    replacements.append((ai_tag, ref, "contains"))
+                    return ref, True
+        
+        # 字符集重叠匹配
+        best_match, best_score = None, 0.0
+        for ref in ref_set:
+            score = _char_overlap(t, ref)
+            if score > best_score:
+                best_score, best_match = score, ref
+        if best_match and best_score >= 0.6 and abs(len(best_match) - len(t)) <= 2:
+            replacements.append((ai_tag, best_match, f"overlap={best_score:.1f}"))
+            return best_match, True
+        
+        # 完全新的，保留
+        return t, False
+    
+    normalized_tags = []
+    seen = set()
+    for raw in (ai_tags or []):
+        # 兼容 [{'category': '', 'tag': 'xxx'}] 和 ['xxx'] 两种格式
+        if isinstance(raw, dict):
+            tag_text = raw.get("tag") or raw.get("text") or ""
+            normalized, _ = _norm_one(tag_text, all_ref)
+            entry = {**raw, "tag": normalized}
+            key = entry.get("category", "") + "|" + normalized
+            if key not in seen:
+                seen.add(key)
+                normalized_tags.append(entry)
+        else:
+            normalized, _ = _norm_one(str(raw), all_ref)
+            if normalized not in seen:
+                seen.add(normalized)
+                normalized_tags.append(normalized)
+    
+    normalized_method = []
+    seen_m = set()
+    for raw in (ai_method_tags or []):
+        normalized, _ = _norm_one(str(raw), method_ref, is_method=True)
+        if normalized not in seen_m:
+            seen_m.add(normalized)
+            normalized_method.append(normalized)
+    
+    if replacements and log_prefix:
+        import logging as _log
+        _log.getLogger(__name__).info("%s tag 归一化替换 %d 处: %s",
+                                      log_prefix, len(replacements),
+                                      [(a, b, m) for a, b, m in replacements[:10]])
+        if len(replacements) > 10:
+            _log.getLogger(__name__).info("%s ...另有 %d 处替换", log_prefix, len(replacements) - 10)
+    
+    return normalized_tags, normalized_method, replacements
+
 # 单题分析 prompt
 ANALYSIS_PROMPT = """你是考试讲评资料助理。请依据本次提供的完整题干、母题公共条件、
 题干附图、教师标准答案及答案附图，评估一道独立题目/小问并生成可公开的教学讲解。
@@ -754,6 +899,12 @@ def apply_analysis(questions, key, reference, signature, result, error, storage_
         question.update(analysis_status="failed", analysis_reason=str(error)[:300])
         return "failed"
     question["analysis_confidence"] = result["confidence"]
+    # Tag 归一化：AI 输出 → 参考库对齐
+    norm_tags, norm_method, norm_log = normalize_tags_against_reference(
+        result.get("tags"), result.get("method_tags"),
+        log_prefix=f"apply_analysis key={key}")
+    result["tags"] = norm_tags
+    result["method_tags"] = norm_method
     # 保存答案审视结果
     if result.get("answer_review"):
         question["answer_review"] = result["answer_review"]
