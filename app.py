@@ -5660,6 +5660,19 @@ def exam_scope_edit(eid):
 
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
+    # 手动编辑 tag/method_tags → 同步到 tags 主表 + question_tags + cooccurrence
+    if field in ("tags", "method_tags"):
+        try:
+            from utilities import tags as _tags
+            no = str(parent_obj.get("no") or parent_obj.get("key") or "") if parent_obj else question_key
+            _tags.sync_single_question_tags(
+                db, exam_id=eid,
+                question_key=question_key, question_no=no,
+                tags=parent_obj.get("tags") if parent_obj else None,
+                method_tags=parent_obj.get("method_tags") if parent_obj else None,
+                source_label="manual")
+        except Exception:
+            log.exception("手动编辑 tag 同步失败 exam=%s key=%s", eid, question_key)
     db.commit()
     # 触发重新分析：编辑题干/答案，或手动确认 inputs_confirmed/confirmed（让 readiness 通过）
     queued = _queue_exam_analysis(eid) if field in ("stem", "answer", "inputs_confirmed", "confirmed") else {}
@@ -6419,6 +6432,9 @@ def exam_delete(eid):
     db.execute(
         "DELETE FROM ai_operations WHERE exam_id=? OR resource_key=? OR resource_key LIKE ?",
         (eid, f"exam:{eid}", f"exam_grading:{eid}:%"))
+    # 清理 tag 中间表 + ref_count--（tags 主表永不物理删）
+    from utilities import tags as _tags
+    _tags.delete_source_tags(db, exam_id=eid)
     db.execute("DELETE FROM exams WHERE id=?", (eid,))
     db.commit()
     course = db.execute("SELECT workspace_owner_id FROM courses WHERE id=?", (exam["course_id"],)).fetchone()

@@ -838,6 +838,49 @@ def _save_import(db, root, staging, exam, questions, assets, pdfs,
                  item["difficulty"], item["difficulty_source"], item["search_text"], q_marks))
             db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
                            [(cursor.lastrowid, *tag) for tag in item["tag_rows"]])
+        # 同步到 tags 主表（ref_count++）+ question_tags + tag_cooccurrence
+        try:
+            from utilities import tags as _tags
+            # 1. 批量 UPSERT 主表 + ref_count++
+            for item in items:
+                for _, _, t, c in item.get("tag_rows", []):
+                    _tags.get_or_create_tag(db, t, category=c or "")
+            all_new_ids = [r["id"] for r in db.execute(
+                "SELECT id FROM tags WHERE ref_count=0").fetchall()]
+            db.executemany(
+                "UPDATE tags SET ref_count=ref_count+1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                [(tid,) for tid in all_new_ids])
+            # 2. 回填 system_bank_question_tags.tag_id
+            rows = db.execute(
+                "SELECT id, tag FROM tags WHERE tag IN (SELECT DISTINCT tag FROM system_bank_question_tags)").fetchall()
+            tag_to_id = {r["tag"]: r["id"] for r in rows}
+            for t, tid in tag_to_id.items():
+                db.execute("UPDATE system_bank_question_tags SET tag_id=? WHERE tag=?", (tid, t))
+            # 3. 更新 tag_cooccurrence（从 question_json 里抽共现对）
+            for item in items:
+                q = json.loads(item["question_json"]) if isinstance(item.get("question_json"), str) else item.get("question_json", {})
+                pairs = []
+                def collect(nodes):
+                    for n in (nodes or []):
+                        if isinstance(n, dict):
+                            ts = sorted(set(tag_names(n.get("tags")) + tag_names(n.get("method_tags"))))
+                            for i in range(len(ts)):
+                                for j in range(i+1, len(ts)):
+                                    pairs.append((ts[i], ts[j]))
+                            collect(n.get("subquestions") or n.get("children") or [])
+                collect([q])
+                if pairs:
+                    db.executemany(
+                        "INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,source_count,updated_at)"
+                        " VALUES(?,?,1,1,CURRENT_TIMESTAMP)"
+                        " ON CONFLICT(tag_a,tag_b) DO UPDATE SET"
+                        " co_count=co_count+excluded.co_count,"
+                        " source_count=source_count+excluded.source_count,"
+                        " updated_at=CURRENT_TIMESTAMP",
+                        pairs)
+        except Exception:
+            import logging as _log
+            _log.getLogger(__name__).exception("题库导入后同步 tags 主表失败（不影响导入本身）")
         if os.path.exists(destination):
             raise FileExistsError("系统题库附件目录冲突")
         os.rename(staging, destination)
