@@ -5,7 +5,6 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='student_practice.css') }}">
-<script defer src="{{ url_for('static', filename='vendor/katex/auto-render.min.js') }}"></script>
 {% endblock %}
 
 {% block content %}
@@ -288,7 +287,7 @@
 
 {% endblock %}
 
-{% block body_end %}
+{% block scripts %}
 {% if mode == 'session' %}
 <script defer src="{{ url_for('static', filename='student_practice.js') }}"></script>
 {% elif mode == 'summary' %}

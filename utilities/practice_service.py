@@ -118,33 +118,6 @@ def _snapshot_variant(variant, idx, tag_list):
     }
 
 
-def _snapshot_school_question(row):
-    """校内真题的快照。从 exam 发布的 question 数据中提取。"""
-    # 校内真题的 question_json 格式和系统题库可能不同，做容错处理
-    data = json.loads(row["question_json"]) if row["question_json"] else {}
-    # 尽量找到 stem/answer/solution
-    stem = (data.get("stem") or "")[:6000]
-    answer = (data.get("answer") or "")[:4000]
-    solution = (data.get("solution") or "")[:8000]
-    # 也尝试从 subquestions 里取
-    if not stem and isinstance(data.get("subquestions"), list):
-        stems = []
-        for sq in data["subquestions"]:
-            if sq.get("stem"):
-                stems.append(str(sq["stem"]))
-        stem = "\n\n".join(stems)[:6000]
-    return {
-        "stem": stem,
-        "answer": answer,
-        "solution": solution,
-        "tags": row["tags"] or [],
-        "source_label": "校内真题",
-        "source_meta": f"{row.get('exam_title','')} · {row.get('exam_type','')}",
-        "source_paper": row.get("exam_title", ""),
-        "exam_title": row.get("exam_title", ""),
-    }
-
-
 # ----- 题库抽题 -----
 
 def _fetch_bank_items(db, tag_list, limit):
@@ -195,60 +168,80 @@ def _fetch_variant_items(*, seed_stem, tag_list, subject, api_url, api_key, mode
 # ----- 校内真题抽题 -----
 
 def _fetch_school_items(db, student_id, course_id, tag_list, limit):
-    """从校内真题按标签抽题。先尝试 JOIN exam_questions，失败则降级为空列表。
+    """从学生可见的校内发布快照中按标签抽母题。
 
-    校内真题数据结构可能随考试类型不同而变化，这里做了容错：
-    找不到可见性相关表时，直接返回空列表，不影响题库+AI变式的正常组装。
+    校内题目存放在 exam_publications.questions_json（按发布快照保存），
+    只读取 students/self 可见性且学生已选课的发布，避免把教师草稿做成练习题。
     """
-    if not tag_list:
+    if not tag_list or limit <= 0:
+        return []
+    wanted = {str(tag).strip() for tag in tag_list if str(tag).strip()}
+    if not wanted:
         return []
     try:
-        placeholders = ",".join("?" * len(tag_list))
-        like_patterns = [f"%{t}%" for t in tag_list]
-        sql = f"""
-            SELECT eq.id as source_id, eq.question_json,
-                   eq.tags, e.title as exam_title, e.exam_type
-            FROM exam_questions eq
-            JOIN exams e ON e.id = eq.exam_id
-            WHERE eq.course_id = ?
-              AND (
-                (eq.tags IS NOT NULL AND (eq.tags LIKE ? OR EXISTS(
-                  SELECT 1 FROM json_each(eq.tags) WHERE value IN ({placeholders}))))
-                OR EXISTS(SELECT 1 FROM json_each(eq.tags) WHERE value IN ({placeholders}))
-              )
-            ORDER BY RANDOM() LIMIT ?
-        """
-        params = [course_id, f"%{tag_list[0]}%"] + list(tag_list) + [limit]
-        rows = db.execute(sql, *params).fetchall()
+        rows = db.execute("""
+            SELECT p.id AS publication_id, p.questions_json,
+                   e.id AS exam_id, e.title AS exam_title
+            FROM exam_publications p
+            JOIN exams e ON e.id = p.exam_id
+            JOIN enrollments n ON n.course_id = e.course_id AND n.student_id = ?
+            WHERE e.course_id = ?
+              AND p.visibility IN ('students', 'self')
+            ORDER BY p.id DESC LIMIT 20
+        """, (student_id, course_id)).fetchall()
     except Exception:
-        # 表不存在或查询失败 → 降级为空列表，不影响其他来源
+        # 表结构异常时降级为空列表，不影响题库与 AI 变式组装
         return []
+
     items = []
-    for row in rows[:limit]:
-        row_dict = dict(row) if hasattr(row, "keys") else {"source_id": row[0], "question_json": row[1], "tags": row[2], "exam_title": row[3], "exam_type": row[4]}
+    seen = set()
+    for row in rows:
         try:
-            qj = json.loads(row_dict.get("question_json") or "")
-        except Exception:
-            qj = {}
-        tags_from_col = row_dict.get("tags") or []
-        if isinstance(tags_from_col, str):
-            try:
-                tags_from_col = json.loads(tags_from_col)
-            except Exception:
-                tags_from_col = []
-        items.append({
-            "source": SOURCE_SCHOOL,
-            "source_id": row_dict.get("source_id"),
-            "snapshot": {
-                "stem": (qj.get("stem") or "")[:6000],
-                "answer": (qj.get("answer") or "")[:4000],
-                "solution": (qj.get("solution") or "")[:8000],
-                "tags": tags_from_col[:30],
-                "source_label": "校内真题",
-                "source_meta": row_dict.get("exam_title", ""),
-                "source_paper": row_dict.get("exam_title", ""),
-            },
-        })
+            questions = json.loads(row["questions_json"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(questions, list):
+            continue
+        for question in questions:
+            if not isinstance(question, dict):
+                continue
+            parts = list(bank.walk_parts(question))
+            tags = list(dict.fromkeys(
+                tag for part in parts for tag in bank.tag_names(part.get("tags"))))
+            if not wanted.intersection(tags):
+                continue
+            source_key = str(question.get("key") or "")
+            dedupe_key = (row["exam_id"], source_key)
+            if not source_key or dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            stems, answers, solutions = [], [], []
+            for part in parts:
+                if part.get("stem"):
+                    stems.append(str(part["stem"])[:6000])
+                if part.get("answer"):
+                    answers.append(str(part["answer"])[:4000])
+                if part.get("solution"):
+                    solutions.append(str(part["solution"])[:8000])
+            items.append({
+                "source": SOURCE_SCHOOL,
+                "source_id": row["publication_id"],
+                "snapshot": {
+                    "stem": "\n\n".join(stems)[:10000],
+                    "answer": "\n\n".join(answers)[:6000],
+                    "solution": "\n\n".join(solutions)[:10000],
+                    "tags": tags[:30],
+                    "source_label": "校内真题",
+                    "source_meta": f"{row['exam_title'] or ''} · 校内考试",
+                    "source_paper": row["exam_title"] or "",
+                    "exam_title": row["exam_title"] or "",
+                    "exam_id": row["exam_id"],
+                    "publication_id": row["publication_id"],
+                    "source_key": source_key,
+                },
+            })
+            if len(items) >= limit:
+                return items
     return items
 
 
@@ -484,12 +477,19 @@ def finish_session(db, session_id, *, student_id):
                     (student_id, question_id, status, selected_parts)
                     VALUES (?, ?, 'open', '[]')
                 """, (student_id, item["source_id"]))
-            elif item["source"] == SOURCE_SCHOOL and item["source_id"]:
-                db.execute("""
-                    INSERT OR IGNORE INTO student_bank_question_reviews
-                    (student_id, question_id, status, selected_parts)
-                    VALUES (?, ?, 'open', '[]')
-                """, (student_id, item["source_id"]))
+            elif item["source"] == SOURCE_SCHOOL:
+                snapshot = json.loads(item["source_json"] or "{}")
+                exam_id = snapshot.get("exam_id")
+                publication_id = snapshot.get("publication_id")
+                source_key = snapshot.get("source_key")
+                if exam_id and publication_id and source_key:
+                    db.execute("""
+                        INSERT INTO student_exam_question_reviews
+                        (student_id, exam_id, publication_id, source_key,
+                         selected_parts, status)
+                        VALUES (?, ?, ?, ?, '[]', 'open')
+                        ON CONFLICT(student_id, exam_id, source_key) DO NOTHING
+                    """, (student_id, exam_id, publication_id, source_key))
 
         db.commit()
     except Exception:
@@ -596,7 +596,7 @@ def get_session(db, session_id, *, student_id, preferred_item_index=None):
 
 def get_summary(db, session_id, *, student_id):
     """完成练习后的汇总数据。"""
-    detail = get_session(db, session_id, student_id)
+    detail = get_session(db, session_id, student_id=student_id)
     if not detail:
         return None
     session = detail["session"]
