@@ -490,9 +490,10 @@ def csrf_token():
     return token
 
 
-# 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP 与草稿 HTTP 接口
+# 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP 与草稿 HTTP 接口、debug DB API（admin-only 已保证权限）
 CSRF_EXEMPT = {"healthz", "static", "mcp_http",
-               "api_exam_draft_updates", "api_exam_draft_enrich"}
+               "api_exam_draft_updates", "api_exam_draft_enrich",
+               "debug_db_query", "debug_db_tables", "debug_db_schema", "debug_db_status"}
 
 
 def _ajax_request():
