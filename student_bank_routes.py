@@ -121,10 +121,10 @@ def register(registry, role_required):
                         "INSERT INTO student_weak_points(student_id,course_id,graph_id,node_id,tag,"
                         "node_name,definition,source_submission_id,status,status_lecture_id,"
                         "wrong_count,partial_count,right_count,total_count) "
-                        "VALUES(?, ?, 0, 0, ?, ?, ?, 'bank_selection', 'weak', 0, 0, 0, 0, 0) "
+                        "VALUES(?, ?, 0, 0, ?, ?, '', 0, 'weak', 0, 0, 0, 0, 0) "
                         "ON CONFLICT(student_id,course_id,tag) DO UPDATE SET "
                         "node_name=excluded.node_name,updated_at=CURRENT_TIMESTAMP",
-                        (g.user["id"], course_id, tag_name, tag_name, ""))
+                        (g.user["id"], course_id, tag_name, tag_name))
                 db.commit()
             else:
                 db.commit()
