@@ -651,20 +651,76 @@ def replace_question_tags(db, lecture_id, question_key, question_no, raw_tags):
 
 
 # ---------------------------------------------------------------------------
-# 统一 tag 同步链路
+# 统一 tag 同步链路 v2 — 主表 tags + 中间表 question_tags 双表机制
 # ---------------------------------------------------------------------------
-# 任何时候 JSON 里的 tags/method_tags 变化了，都调这里同步到 tag 专用表
-# 规则：先 DELETE 旧的 → 再 INSERT 新的 → 最后增量更新共现表
+#
+# tags（主表）：所有唯一标签文本 + ref_count（被多少个题目标过）
+#   id INTEGER PRIMARY KEY
+#   tag TEXT UNIQUE            -- "时态"
+#   category TEXT              -- skills/pos/grammar/usage/method
+#   ref_count INTEGER          -- 当前被多少行 question_tags / system_bank_question_tags 引用
+#   graph_node_id INTEGER      -- 未来知识图谱关联节点（预留）
+#
+# question_tags（中间表）：exam/lecture → tag 的多对多映射
+#   id, exam_id, lecture_id, question_key, question_no, tag_id (FK→tags.id), tag, source
+#
+# system_bank_question_tags（题库中间表）：question_id → tag
+#   question_id, part_key, tag_id (FK→tags.id), tag, category
+#
+# 规则：
+#   - 同步前先 "upsert tags 主表 + ref_count++"
+#   - 同步前先 "DELETE 中间表旧行 + ref_count--"（平衡引用计数）
+#   - 删除题目/卷子时：DELETE 中间表行 + ref_count--，**永不物理删 tags 主表**
+#     （ref_count=0 保留行 → 方便未来统计"曾经用过但现在没题"的孤立 tag）
+#
+
+
+def get_or_create_tag(db, tag_text, category=""):
+    """UPSERT tags 主表，返回 tag_id。ref_count 由调用方管理。
+    
+    Returns: (tag_id, was_created)
+    """
+    t = str(tag_text or "").strip()
+    if not t:
+        return 0, False
+    db.execute(
+        "INSERT OR IGNORE INTO tags(tag, category) VALUES(?,?)",
+        (t, category))
+    row = db.execute(
+        "SELECT id FROM tags WHERE tag=?", (t,)).fetchone()
+    return (row[0], True) if row else (0, False)
+
+
+def _increment_refcount(db, tag_ids):
+    """给 tags 主表的 ref_count +1。"""
+    if not tag_ids:
+        return
+    db.executemany(
+        "UPDATE tags SET ref_count=ref_count+?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        [(1, tid) for tid in tag_ids if tid])
+
+
+def _decrement_refcount(db, tag_ids):
+    """给 tags 主表的 ref_count -1（不低于 0）。"""
+    if not tag_ids:
+        return
+    db.executemany(
+        "UPDATE tags SET ref_count=MAX(0, ref_count-?), updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        [(1, tid) for tid in tag_ids if tid])
+
+
+def _resolve_tag_ids(db, tag_texts):
+    """把一组 tag 文本批量 UPSERT 到 tags 主表，返回 {text: id} 映射。"""
+    mapping = {}
+    for t in tag_texts:
+        tid, _ = get_or_create_tag(db, t)
+        if tid:
+            mapping[t] = tid
+    return mapping
 
 
 def _extract_tag_list(tag_field):
-    """从 AI/题库的 tag 字段里抽出纯文本 tag 列表。
-    
-    兼容格式：
-      [{'category': '', 'tag': '冠词'}, ...]  → 题库/AI 输出格式
-      ['冠词', '时态']                         → 简单字符串列表
-      None / []                               → 返回 []
-    """
+    """从 AI/题库的 tag 字段里抽出纯文本 tag 列表。"""
     out = []
     for item in (tag_field or []):
         if isinstance(item, dict):
@@ -677,12 +733,9 @@ def _extract_tag_list(tag_field):
 
 
 def walk_questions_extract_tags(nodes):
-    """递归遍历 scope_candidates / question_json，抽出所有子题的 tag 数据。
+    """递归遍历 scope_candidates，抽出所有子题的 tag 数据。
     
-    Returns:
-        [(parent_key_or_empty, key, no, tags_list, method_tags_list), ...]
-        对母题：key=no=母题 key
-        对子题：parent_key=母题 key, key=子题 key
+    Returns: [(parent_key, key, no, tags_list, method_tags_list), ...]
     """
     results = []
     
@@ -694,102 +747,128 @@ def walk_questions_extract_tags(nodes):
             no = str(node.get("no") or node.get("key") or "")
             tags = _extract_tag_list(node.get("tags"))
             method_tags = _extract_tag_list(node.get("method_tags"))
-            
-            # 有 tags 才记录
             if tags or method_tags:
                 results.append((parent_key, key or no, no or key, tags, method_tags))
-            
-            # 递归子题
-            subqs = node.get("subquestions") or node.get("children") or []
-            if subqs:
-                # 母题自身有 tags 也要记录
-                if tags or method_tags:
-                    pass  # 上面已记录
-                walk(subqs, parent_key=key or parent_key)
+            for sub in (node.get("subquestions") or node.get("children") or []):
+                walk([sub] if isinstance(sub, dict) else sub, parent_key=key or parent_key)
     
     walk(nodes)
     return results
 
 
-def sync_question_tags(db, *, source, lecture_id=0, exam_id=0,
-                      question_key="", question_no="",
-                      tags=None, method_tags=None, source_label="ai"):
-    """同步单个题目的 tags 到 question_tags 表 + 增量更新 tag_cooccurrence。
-    
-    source: 'lecture' | 'exam' | 'bank_paper' | 'single'
-    用途：
-      - apply_analysis() 里一道子题写完后调 → source='exam', exam_id=...
-      - system_bank.py 批量导入时调 → 批量走 sync_scope_candidates
-      - 手动编辑 replace_question_tags() 里调（已经有了，不用改这里）
-    """
+# --- 单题同步（手动编辑 / 单道子题 analyze 完） ---
+
+def sync_single_question_tags(db, *, exam_id=0, lecture_id=0,
+                              question_key="", question_no="",
+                              tags=None, method_tags=None, source_label="ai"):
+    """同步单道题的 tags。先 ref_count-- 旧 tag → UPSERT 主表 ref_count++ → 写中间表。"""
     all_tags = list(dict.fromkeys(
-        _extract_tag_list(tags) + _extract_tag_list(method_tags)))  # 去重保序
+        _extract_tag_list(tags) + _extract_tag_list(method_tags)))
     
-    if source == "exam":
-        # 课程考试 → question_tags 带 exam_id
+    # 1. 取出旧中间表行的 tag_ids → ref_count--
+    old_tag_ids = []
+    if exam_id:
+        rows = db.execute(
+            "SELECT tag_id FROM question_tags WHERE exam_id=? AND question_key=? AND question_no=?",
+            (exam_id, question_key, question_no)).fetchall()
         db.execute(
             "DELETE FROM question_tags WHERE exam_id=? AND question_key=? AND question_no=?",
             (exam_id, question_key, question_no))
-        if all_tags:
-            db.executemany(
-                "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag,source)"
-                " VALUES(0,?,?,?,?,?)",
-                [(exam_id, question_key, question_no, t, source_label) for t in all_tags])
-    elif source == "lecture":
+    elif lecture_id:
+        rows = db.execute(
+            "SELECT tag_id FROM question_tags WHERE lecture_id=? AND question_key=? AND question_no=?",
+            (lecture_id, question_key, question_no)).fetchall()
         db.execute(
             "DELETE FROM question_tags WHERE lecture_id=? AND question_key=? AND question_no=?",
             (lecture_id, question_key, question_no))
-        if all_tags:
-            db.executemany(
-                "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag,source)"
-                " VALUES(?,0,?,?,?,?)",
-                [(lecture_id, question_key, question_no, t, source_label) for t in all_tags])
+    else:
+        rows = []
     
-    # 增量更新共现表
-    _update_cooccurrence(db, all_tags)
+    old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
+    _decrement_refcount(db, old_tag_ids)
+    
+    # 2. UPSERT 新 tag 到主表 → ref_count++
+    tag_texts = all_tags
+    tag_id_map = _resolve_tag_ids(db, tag_texts)
+    new_tag_ids = [tag_id_map[t] for t in tag_texts if tag_id_map.get(t)]
+    _increment_refcount(db, new_tag_ids)
+    
+    # 3. 写中间表（带 tag_id 外键）
+    if exam_id and all_tags:
+        db.executemany(
+            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
+            " VALUES(0,?,?,?,?,?,?)",
+            [(exam_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label)
+             for t in all_tags])
+    elif lecture_id and all_tags:
+        db.executemany(
+            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
+            " VALUES(?,0,?,?,?,?,?)",
+            [(lecture_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label)
+             for t in all_tags])
+    
+    # 4. 更新共现
+    if len(tag_texts) >= 2:
+        _update_cooccurrence(db, tag_texts)
+    elif tag_texts:
+        _recompute_tag_frequencies(db)
 
+
+# --- 批量同步（整张卷子 analyze 完 / system_bank 导入完） ---
 
 def sync_scope_candidates(db, *, scope_candidates, exam_id=0, lecture_id=0, source_label="ai"):
-    """把 scope_candidates 里所有带 tags 的子题批量同步到 question_tags + cooccurrence。
+    """把 scope_candidates 里所有子题批量同步。
     
-    先 DELETE 这个 exam/lecture 下的所有旧 tags，再批量 INSERT，最后更新共现。
-    用于：考试 analyze 跑完一整轮后、题库导入完成后。
+    策略：
+    1. 整批取旧 tag_ids → 批量 ref_count--
+    2. 全量 UPSERT 新 tag 到主表 → 批量 ref_count++
+    3. 批量写中间表（带 tag_id）
+    4. 批量更新 tag_cooccurrence
     """
-    # 1. 删旧
+    # 1. 取旧 → ref_count--
+    old_tag_ids = []
     if exam_id:
+        rows = db.execute("SELECT tag_id FROM question_tags WHERE exam_id=?", (exam_id,)).fetchall()
+        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
         db.execute("DELETE FROM question_tags WHERE exam_id=?", (exam_id,))
-    if lecture_id:
+    elif lecture_id:
+        rows = db.execute("SELECT tag_id FROM question_tags WHERE lecture_id=?", (lecture_id,)).fetchall()
+        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
         db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
+    _decrement_refcount(db, old_tag_ids)
     
-    # 2. 抽取 + 批量插
-    rows = walk_questions_extract_tags(scope_candidates)
-    tag_set_per_source = set()  # 本批次出现过哪些 tag（用于共现）
+    # 2. 抽取所有 tag + UPSERT 主表
+    extracted = walk_questions_extract_tags(scope_candidates)
+    all_tag_texts = set()
+    for _, _, _, tags, methods in extracted:
+        all_tag_texts.update(tags + methods)
+    tag_id_map = _resolve_tag_ids(db, all_tag_texts)
+    _increment_refcount(db, tag_id_map.values())
+    
+    # 3. 批量写中间表
     co_pairs = []
-    
-    for parent_key, key, no, tags, methods in rows:
+    for parent_key, key, no, tags, methods in extracted:
         all_t = list(dict.fromkeys(tags + methods))
         if not all_t:
             continue
-        tag_set_per_source.update(all_t)
-        
         if exam_id:
             db.executemany(
-                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag,source)"
-                " VALUES(0,?,?,?,?,?)",
-                [(exam_id, key, no, t, source_label) for t in all_t])
+                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
+                " VALUES(0,?,?,?,?,?,?)",
+                [(exam_id, key, no, tag_id_map.get(t, 0), t, source_label) for t in all_t])
         elif lecture_id:
             db.executemany(
-                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag,source)"
-                " VALUES(?,0,?,?,?,?)",
-                [(lecture_id, key, no, t, source_label) for t in all_t])
+                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
+                " VALUES(?,0,?,?,?,?,?)",
+                [(lecture_id, key, no, tag_id_map.get(t, 0), t, source_label) for t in all_t])
         
-        # 记录这道题的 tag 共现对
-        sorted_tags = sorted(all_t)
+        # 共现对
+        sorted_tags = sorted(set(all_t))
         for i in range(len(sorted_tags)):
             for j in range(i + 1, len(sorted_tags)):
                 co_pairs.append((sorted_tags[i], sorted_tags[j]))
     
-    # 3. 更新共现（整表重算 vs 增量；这里做增量 co_count 更新）
+    # 4. 更新共现
     if co_pairs:
         db.executemany(
             "INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,source_count,updated_at)"
@@ -799,23 +878,48 @@ def sync_scope_candidates(db, *, scope_candidates, exam_id=0, lecture_id=0, sour
             " source_count=source_count+excluded.source_count,"
             " updated_at=CURRENT_TIMESTAMP",
             co_pairs)
-    # 4. 更新 tag 边际频率（tag_a_freq / tag_b_freq）
     _recompute_tag_frequencies(db)
 
 
+# --- 删除链路：删 exam / lecture 时调这里，ref_count-- 但永不删 tags 主表 ---
+
+def delete_source_tags(db, *, exam_id=0, lecture_id=0):
+    """删除某个来源的所有中间表行 + ref_count--。tags 主表行永远保留。"""
+    old_tag_ids = []
+    if exam_id:
+        rows = db.execute("SELECT tag_id FROM question_tags WHERE exam_id=?", (exam_id,)).fetchall()
+        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
+        db.execute("DELETE FROM question_tags WHERE exam_id=?", (exam_id,))
+    elif lecture_id:
+        rows = db.execute("SELECT tag_id FROM question_tags WHERE lecture_id=?", (lecture_id,)).fetchall()
+        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
+        db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
+    _decrement_refcount(db, old_tag_ids)
+    _recompute_tag_frequencies(db)
+
+
+# --- 旧版兼容（保留函数名，内部走 v2 主表机制） ---
+
+def sync_question_tags(db, *, source, lecture_id=0, exam_id=0,
+                      question_key="", question_no="",
+                      tags=None, method_tags=None, source_label="ai"):
+    """旧 API 兼容层。"""
+    return sync_single_question_tags(
+        db, exam_id=exam_id, lecture_id=lecture_id,
+        question_key=question_key, question_no=question_no,
+        tags=tags, method_tags=method_tags, source_label=source_label)
+
+
+# --- 内部工具 ---
+
 def _update_cooccurrence(db, tags):
-    """增量更新单道题的 tag 共现。"""
     sorted_tags = sorted(set(tags))
     if len(sorted_tags) < 2:
-        # 只有 1 个 tag，也更新边际频率
         _recompute_tag_frequencies(db)
         return
-    
-    pairs = []
-    for i in range(len(sorted_tags)):
-        for j in range(i + 1, len(sorted_tags)):
-            pairs.append((sorted_tags[i], sorted_tags[j]))
-    
+    pairs = [(sorted_tags[i], sorted_tags[j])
+             for i in range(len(sorted_tags))
+             for j in range(i + 1, len(sorted_tags))]
     db.executemany(
         "INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,source_count,updated_at)"
         " VALUES(?,?,1,1,CURRENT_TIMESTAMP)"
@@ -828,11 +932,6 @@ def _update_cooccurrence(db, tags):
 
 
 def _recompute_tag_frequencies(db):
-    """全量重算 tag 边际频率（tag_a_freq / tag_b_freq）。
-    
-    频率 = 该 tag 出现在多少个不同的 question_tags 行
-    简单起见每次同步完 tag 批量更新一次；题库级别的全量更新可单独调。
-    """
     db.execute("""UPDATE tag_cooccurrence SET
                   tag_a_freq = (SELECT COUNT(*) FROM question_tags qt
                                 WHERE qt.tag = tag_cooccurrence.tag_a),

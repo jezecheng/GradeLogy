@@ -1812,6 +1812,17 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 (julianday(CURRENT_TIMESTAMP)-julianday(created_at))*86400000) AS INTEGER))
             WHERE status='running'""")
     # --- tag 同步链路 ---
+    # tags 主表：所有唯一标签文本，ref_count 记录被多少个题目引用
+    con.execute("""CREATE TABLE IF NOT EXISTS tags(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tag TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL DEFAULT '',
+      ref_count INTEGER NOT NULL DEFAULT 0,
+      graph_node_id INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_tags_refcount
+                  ON tags(ref_count DESC)""")
     # tag_cooccurrence：所有来源（题库+课程考试）的标签共现对，用于 Lift/PMI 效应与出题推荐
     con.execute("""CREATE TABLE IF NOT EXISTS tag_cooccurrence(
       tag_a TEXT NOT NULL,
@@ -1826,11 +1837,22 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                   ON tag_cooccurrence(tag_a, co_count DESC)""")
     con.execute("""CREATE INDEX IF NOT EXISTS idx_tag_cooccurrence_b
                   ON tag_cooccurrence(tag_b, co_count DESC)""")
-    # question_tags 扩展：支持 exam_id 来源（之前只有 lecture_id）
+    # question_tags 扩展：支持 exam_id 来源 + tag_id 外键
     qt_cols = {r[1] for r in con.execute("PRAGMA table_info(question_tags)")}
     if "exam_id" not in qt_cols:
         con.execute("ALTER TABLE question_tags ADD COLUMN exam_id INTEGER DEFAULT 0")
         con.execute("CREATE INDEX IF NOT EXISTS idx_question_tags_exam ON question_tags(exam_id) WHERE exam_id<>0")
+    if "tag_id" not in qt_cols:
+        con.execute("ALTER TABLE question_tags ADD COLUMN tag_id INTEGER DEFAULT 0")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_question_tags_tag_id ON question_tags(tag_id) WHERE tag_id>0")
+    # system_bank_question_tags 扩展：加 tag_id
+    try:
+        sbt_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_question_tags)")}
+        if "tag_id" not in sbt_cols:
+            con.execute("ALTER TABLE system_bank_question_tags ADD COLUMN tag_id INTEGER DEFAULT 0")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_system_bank_tags_tag_id ON system_bank_question_tags(tag_id) WHERE tag_id>0")
+    except sqlite3.OperationalError:
+        pass  # 老库可能没这张表，忽略
     con.commit()
     con.close()
     try:
