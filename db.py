@@ -1811,6 +1811,26 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
               latency_ms=MAX(0, CAST(ROUND(
                 (julianday(CURRENT_TIMESTAMP)-julianday(created_at))*86400000) AS INTEGER))
             WHERE status='running'""")
+    # --- tag 同步链路 ---
+    # tag_cooccurrence：所有来源（题库+课程考试）的标签共现对，用于 Lift/PMI 效应与出题推荐
+    con.execute("""CREATE TABLE IF NOT EXISTS tag_cooccurrence(
+      tag_a TEXT NOT NULL,
+      tag_b TEXT NOT NULL,
+      co_count INTEGER NOT NULL DEFAULT 0,
+      tag_a_freq INTEGER NOT NULL DEFAULT 0,
+      tag_b_freq INTEGER NOT NULL DEFAULT 0,
+      source_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(tag_a, tag_b))""")
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_tag_cooccurrence_a
+                  ON tag_cooccurrence(tag_a, co_count DESC)""")
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_tag_cooccurrence_b
+                  ON tag_cooccurrence(tag_b, co_count DESC)""")
+    # question_tags 扩展：支持 exam_id 来源（之前只有 lecture_id）
+    qt_cols = {r[1] for r in con.execute("PRAGMA table_info(question_tags)")}
+    if "exam_id" not in qt_cols:
+        con.execute("ALTER TABLE question_tags ADD COLUMN exam_id INTEGER DEFAULT 0")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_question_tags_exam ON question_tags(exam_id) WHERE exam_id<>0")
     con.commit()
     con.close()
     try:

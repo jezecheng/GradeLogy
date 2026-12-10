@@ -4238,6 +4238,17 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         tracker.finish("analysis", "done" if summary["attempted"] else "skipped", record=bool(summary["attempted"]))
         tracker.progress(f"题目分析：完成 {summary['done']} 题，待复核 {summary['needs_review']} 题，"
                          f"待补齐条件 {summary['waiting']} 题，失败 {summary['failed']} 题")
+    # --- 同步 tag 到专用表 ---
+    if summary["attempted"]:
+        try:
+            from utilities import tags as _tags
+            row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
+            if row and row["scope_candidates"]:
+                scope = json.loads(row["scope_candidates"])
+                _tags.sync_scope_candidates(database, scope_candidates=scope,
+                                            exam_id=eid, source_label="ai")
+        except Exception:
+            log.exception("同步 exam=%s 的 tags 到 question_tags/tag_cooccurrence 失败", eid)
     return summary
 
 
