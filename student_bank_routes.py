@@ -123,7 +123,7 @@ def register(registry, role_required):
                         "wrong_count,partial_count,right_count,total_count) "
                         "VALUES(?, ?, 0, 0, ?, ?, '', 0, 'weak', 0, 0, 0, 0, 0) "
                         "ON CONFLICT(student_id,course_id,tag) DO UPDATE SET "
-                        "node_name=excluded.node_name,updated_at=CURRENT_TIMESTAMP",
+                        "source_submission_id=0,node_name=excluded.node_name,updated_at=CURRENT_TIMESTAMP",
                         (g.user["id"], course_id, tag_name, tag_name))
                 db.commit()
             else:
