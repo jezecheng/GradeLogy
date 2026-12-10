@@ -46,6 +46,7 @@ import system_bank_routes
 import anki_routes
 import student_bank_routes
 import student_school_routes
+import practice_routes
 import config as cfg
 import db as database
 from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
@@ -13683,6 +13684,17 @@ def student_weak_points():
     """学生查看薄弱点：按 KG 节点聚合去重，统计各讲最近一次判定。"""
     db = get_db()
     groups = _weak_point_groups(db, g.user["id"])
+
+    # 为每个 group 附加练习统计
+    try:
+        from utilities import practice_service as _ps
+        for item in groups.values():
+            item["practice_stats"] = _ps.weak_point_practice_stats(
+                db, g.user["id"], item["course_id"], item["key"])
+        practice_history = _ps.recent_practice_history(db, g.user["id"], limit=10)
+    except Exception:
+        practice_history = []
+
     by_course = {}
     counts = {"all": 0, "weak": 0, "reviewed": 0, "mastered": 0}
     for item in groups.values():
@@ -13736,7 +13748,8 @@ def student_weak_points():
 
     return render_template("student_weak_points.html", by_course=by_course,
                            counts=counts, review_order=review_order,
-                           has_graph=has_graph)
+                           has_graph=has_graph,
+                           practice_history=practice_history)
 
 
 @_routes.route("/student/weak-points/galaxy.json")
@@ -16168,6 +16181,7 @@ def create_app(config_overrides=None):
     system_bank_routes.register(routes, _bank_route_deps())
     student_bank_routes.register(routes, role_required)
     student_school_routes.register(routes, role_required)
+    practice_routes.register(routes, role_required)
     routes.apply(app)
     app.register_blueprint(anki_routes.create_blueprint(role_required))
     _configure_queues(app)

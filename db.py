@@ -518,6 +518,49 @@ CREATE TABLE IF NOT EXISTS student_weak_points(
   UNIQUE(student_id, course_id, tag));
 CREATE INDEX IF NOT EXISTS idx_swp_student_course ON student_weak_points(student_id, course_id);
 CREATE INDEX IF NOT EXISTS idx_swp_student_status ON student_weak_points(student_id, status);
+-- ============ 薄弱点针对性练习（主动学习流水线）============
+CREATE TABLE IF NOT EXISTS student_practice_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  weak_point_group TEXT NOT NULL,
+  weak_point_title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active'
+    CHECK(status IN ('active','paused','done','abandoned')),
+  total_count INTEGER NOT NULL DEFAULT 0,
+  right_count INTEGER NOT NULL DEFAULT 0,
+  partial_count INTEGER NOT NULL DEFAULT 0,
+  wrong_count INTEGER NOT NULL DEFAULT 0,
+  skipped_count INTEGER NOT NULL DEFAULT 0,
+  answered_count INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(id));
+CREATE TABLE IF NOT EXISTS student_practice_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES student_practice_sessions(id) ON DELETE CASCADE,
+  item_index INTEGER NOT NULL,
+  source TEXT NOT NULL
+    CHECK(source IN ('bank','school','variant')),
+  source_id INTEGER,
+  source_json TEXT NOT NULL,
+  my_answer TEXT,
+  my_judge TEXT
+    CHECK(my_judge IN ('right','partial','wrong','skip',NULL)),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(session_id, item_index));
+CREATE TABLE IF NOT EXISTS student_practice_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  weak_point_group TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_practice_sessions_student ON student_practice_sessions(student_id);
+CREATE INDEX IF NOT EXISTS idx_practice_sessions_course ON student_practice_sessions(course_id);
+CREATE INDEX IF NOT EXISTS idx_practice_sessions_wp ON student_practice_sessions(weak_point_group);
+CREATE INDEX IF NOT EXISTS idx_practice_items_session ON student_practice_items(session_id);
+CREATE INDEX IF NOT EXISTS idx_practice_requests_student_time ON student_practice_requests(student_id, created_at);
 -- 考试逐题标签判定：按考试/学生/题号追踪来源，重复导入替换而不是累加。
 CREATE TABLE IF NOT EXISTS exam_tag_results(
   exam_id INTEGER NOT NULL REFERENCES exams(id),

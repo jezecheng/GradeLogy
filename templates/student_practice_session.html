@@ -1,0 +1,316 @@
+{% set endpoint = 'student_home' %}
+{% extends "base.html" %}
+
+{% block title %}{{ detail.session.weak_point_title }} · 针对性练习{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_practice.css') }}">
+<script defer src="{{ url_for('static', filename='vendor/katex/auto-render.min.js') }}"></script>
+{% endblock %}
+
+{% block content %}
+<!-- ===== 单题模式 ===== -->
+{% if mode == 'session' and detail.current_item %}
+{% set s = detail.session %}
+{% set stat = detail.stats %}
+{% set sources = detail.sources_summary %}
+
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ page_back_url }}">← 返回薄弱点图谱</a>
+</nav>
+
+<div class="practice-session"
+     id="practice-session-root"
+     data-sid="{{ s.id }}"
+     data-current-idx="{{ detail.navigation|selectattr('index','equalto',request.args.get('item', current_idx))|map(attribute='index')|first or 1 }}"
+     data-total-count="{{ stat.total }}"
+     data-answered-count="{{ stat.answered }}"
+     data-self-rate="{{ stat.self_rate or 0 }}">
+
+  <div class="page-heading">
+    <h1>{{ s.weak_point_title }} · 针对性练习</h1>
+  </div>
+
+  <p class="muted small">
+    来源：
+    {% if sources.get('bank',0) %}<span class="pp-source pp-source-bank">系统题库 {{ sources.bank }}</span> {% endif %}
+    {% if sources.get('school',0) %}<span class="pp-source pp-source-school">校内真题 {{ sources.school }}</span> {% endif %}
+    {% if sources.get('variant',0) %}<span class="pp-source pp-source-ai">AI 变式 {{ sources.variant }}</span>{% endif %}
+  </p>
+
+  <!-- 进度卡 -->
+  <div class="pp-progress-card">
+    <div class="pp-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ stat.total }}" aria-valuenow="{{ stat.answered }}">
+      <div class="pp-progress-fill" style="width:{{ stat.progress_pct }}%"></div>
+    </div>
+    <div class="pp-progress-meta">
+      <span class="count">已答 {{ stat.answered }}/{{ stat.total }}</span>
+      <span class="rate">自测正确率 {{ stat.self_rate or 0 }}%</span>
+    </div>
+  </div>
+
+  <!-- 题目卡 -->
+  {% set item = detail.current_item %}
+  {% set snapshot = item.source_json|tojson|fromjson %}
+  {% set idx = item.item_index %}
+
+  <article class="pp-question-card">
+    <div class="pp-question-meta">
+      <span class="pp-question-index">第 {{ idx }} 题 / 共 {{ stat.total }} 题</span>
+      <span><span class="pp-source pp-source-{% if item.source=='bank' %}bank{% elif item.source=='school' %}school{% else %}ai{% endif %}">{{ snapshot.source_label or '题目' }}</span>
+        <span class="muted">· {{ snapshot.source_meta or '' }}</span></span>
+    </div>
+
+    <div class="pp-question-stem math-render">{{ snapshot.stem }}</div>
+
+    {% if snapshot.images %}
+    <div class="pp-question-images">
+      {% for img in snapshot.images[:2] %}
+      <img src="{{ img }}" alt="题目配图" loading="lazy">
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- 作答区 -->
+    <div class="pp-answer-area">
+      <label for="pp-answer-textarea">我的作答（可选）：</label>
+      <textarea id="pp-answer-textarea" name="my_answer" placeholder="写下你的解题过程或答案..."></textarea>
+      <div class="pp-answer-actions">
+        <a class="btn-link" href="javascript:document.getElementById('pp-answer-textarea').focus()">聚焦作答</a>
+      </div>
+    </div>
+
+    <!-- 参考答案折叠 -->
+    <details class="pp-solution">
+      <summary>点击查看参考答案与解析（建议先自己做再看）</summary>
+      <div class="pp-solution-body">
+        {% if snapshot.answer %}
+        <h4>参考答案</h4>
+        <div class="pp-answer-text math-render">{{ snapshot.answer }}</div>
+        {% endif %}
+        {% if snapshot.solution %}
+        <h4 style="margin-top:14px">解析</h4>
+        <div class="pp-solution-text math-render">{{ snapshot.solution }}</div>
+        {% endif %}
+        {% if not snapshot.answer and not snapshot.solution %}
+        <div class="muted small">这道题暂无答案解析。</div>
+        {% endif %}
+      </div>
+    </details>
+
+    <!-- 自我判定 -->
+    <div class="pp-self-judge">
+      <span class="pp-self-judge-label">我这道题：</span>
+      <label><input type="radio" name="my_judge" value="right" data-judge-key="1"> 答对了</label>
+      <label><input type="radio" name="my_judge" value="partial" data-judge-key="2"> 部分对</label>
+      <label><input type="radio" name="my_judge" value="wrong" data-judge-key="3"> 做错了</label>
+      <label><input type="radio" name="my_judge" value="skip" data-judge-key="4"> 没做/跳过</label>
+    </div>
+    <p class="pp-self-judge-hint muted">这是你对自己作答的评价，仅用于本次练习的统计和错题入库，不影响老师批改记录。</p>
+
+    <!-- 操作行 -->
+    <div class="pp-action-row">
+      <button id="pp-prev-btn" class="pp-btn-secondary pp-prev" {% if idx == 1 %}disabled style="visibility:hidden"{% endif %}>← 上一题</button>
+      <button id="pp-save-btn" class="pp-btn-primary pp-save">保存当前并下一题 →</button>
+      <button id="pp-abandon-btn" class="pp-btn-danger pp-abandon">放弃练习</button>
+    </div>
+  </article>
+
+  <!-- 底部导航浮层 -->
+  <div class="pp-footer-nav" role="navigation" aria-label="题目导航">
+    {% for d in detail.navigation %}
+    {% set j = d.judge %}
+    {% set cls = 'is-current' if d.index == idx else (
+      'is-done-right' if j == 'right' else
+      'is-done-wrong' if j == 'wrong' else
+      'is-done-partial' if j == 'partial' else
+      'is-skipped' if j == 'skip' else '') %}
+    <button type="button" class="pp-nav-dot {{ cls }}"
+            data-idx="{{ d.index }}"
+            aria-label="第 {{ d.index }} 题{% if j %} 已判{% endif %}">
+      {% if j == 'right' %}✓{% elif j == 'wrong' %}✗{% elif j == 'partial' %}◐{% elif j == 'skip' %}—{% else %}{{ d.index }}{% endif %}
+    </button>
+    {% endfor %}
+    <button id="pp-finish-btn" class="pp-finish-btn" type="button">完成练习 → 看汇总</button>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      // KaTeX 渲染
+      if (window.renderMathInElement) {
+        renderMathInElement(document.body, {
+          delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '$', right: '$', display: false},
+            {left: '\\[', right: '\\]', display: true},
+            {left: '\\(', right: '\\)', display: false}
+          ],
+          throwOnError: false
+        });
+      }
+      // 选中当前题的自我判定（如果之前判过但 URL item 参数指定了新题）
+      document.querySelectorAll('.pp-self-judge input[type=radio]').forEach(function (r) { r.checked = false; });
+    });
+  </script>
+</div>
+
+<!-- ===== 汇总模式 ===== -->
+{% elif mode == 'summary' and summary %}
+{% set s = summary.session %}
+{% set stat = summary.stats %}
+
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ page_back_url }}">← 回到薄弱点图谱</a>
+</nav>
+
+<div class="practice-session">
+  <div class="page-heading">
+    <h1>🎉 {{ s.weak_point_title }} · 练习完成</h1>
+  </div>
+
+  <!-- Hero -->
+  <div class="pp-summary-hero">
+    <div class="pp-summary-rate">{{ summary.self_rate }}%</div>
+    <div class="pp-summary-rate-label">自测正确率</div>
+    <div class="pp-summary-stats">
+      <div class="pp-summary-stat"><strong>{{ stat.right }}</strong><span>答对</span></div>
+      <div class="pp-summary-stat"><strong>{{ stat.partial }}</strong><span>部分对</span></div>
+      <div class="pp-summary-stat"><strong>{{ stat.wrong }}</strong><span>做错</span></div>
+      <div class="pp-summary-stat"><strong>{{ stat.skipped }}</strong><span>跳过</span></div>
+    </div>
+    {% if summary.prev_error_rate is not none %}
+    <div class="pp-compare-line">
+      <strong>📈 对比之前：</strong>
+      作业中该知识点错误率 {{ summary.prev_error_rate }}% →
+      本次练习自测正确率 {{ summary.self_rate }}%
+      {% if summary.self_rate < summary.prev_error_rate %}
+        （<span class="down">还没达到作业水平</span>，继续巩固）
+      {% elif summary.self_rate >= summary.prev_error_rate + 10 %}
+        （<span class="up">提升了！</span>继续保持）
+      {% else %}
+        （持平，建议再多练几道）
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- 错题回顾 -->
+  {% if summary.wrong_list %}
+  <h2 style="font-size:18px;margin-bottom:12px">错题回顾（{{ summary.wrong_list|length }} 道）</h2>
+  <div class="pp-wrong-list">
+    {% for w in summary.wrong_list %}
+    <div class="pp-wrong-item">
+      <div class="pp-wrong-meta">
+        第 {{ w.index }} 题 · {{ w.source_label }} · {{ w.source_meta }}
+        {% if w.my_judge == 'wrong' %}· 做错了{% else %}· 部分对{% endif %}
+      </div>
+      <div class="pp-wrong-stem">{{ w.stem_preview }}{% if w.stem_preview|length > 60 %}…{% endif %}</div>
+      {% if w.my_answer or w.answer %}
+      <div class="pp-wrong-compare">
+        {% if w.my_answer %}你的：<span class="mine">{{ w.my_answer[:80] }}{% if w.my_answer|length > 80 %}…{% endif %}</span>　{% endif %}
+        {% if w.answer %}标准：<span class="std">{{ w.answer[:80] }}{% if w.answer|length > 80 %}…{% endif %}</span>{% endif %}
+      </div>
+      {% endif %}
+      {% if w.can_add_notebook %}
+      <button type="button" class="pp-btn-primary" style="padding:6px 14px;font-size:13px"
+              disabled title="已在完成练习时自动写入错题本">已自动加入错题本 ✓</button>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="pp-next-step pp-positive">
+    <h3>🎉 这轮练习全部答对了！</h3>
+    <p class="muted small">所有题目都自我判定为"答对了"，做得漂亮！</p>
+  </div>
+  {% endif %}
+
+  <!-- 下一步建议 -->
+  <h2 style="font-size:18px;margin:24px 0 12px">下一步建议</h2>
+
+  {% if summary.recommendation == 'can_master' %}
+  <div class="pp-next-step pp-positive">
+    <h3>⭐ 可以标记为「已掌握」了吗？</h3>
+    <p class="muted small">{{ summary.summary_text }}</p>
+    <form method="post" action="{{ url_for('student_weak_point_status') }}" style="display:inline">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="course_id" value="{{ s.course_id }}">
+      <input type="hidden" name="group" value="{{ s.weak_point_group }}">
+      <input type="hidden" name="status" value="mastered">
+      <button type="submit" class="pp-btn-primary">标记为已掌握</button>
+    </form>
+    <a class="pp-btn-secondary" href="{{ page_back_url }}">先不，再看看</a>
+  </div>
+  {% elif summary.recommendation == 'can_review' %}
+  <div class="pp-next-step pp-warm">
+    <h3>✅ 这个薄弱点可以标记为「已复习」了</h3>
+    <p class="muted small">{{ summary.summary_text }}</p>
+    <form method="post" action="{{ url_for('student_weak_point_status') }}" style="display:inline">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="course_id" value="{{ s.course_id }}">
+      <input type="hidden" name="group" value="{{ s.weak_point_group }}">
+      <input type="hidden" name="status" value="reviewed">
+      <button type="submit" class="pp-btn-primary">标记为已复习</button>
+    </form>
+    <a class="pp-btn-secondary" href="{{ page_back_url }}">先不，继续练习</a>
+  </div>
+  {% else %}
+  <div class="pp-next-step">
+    <h3>🔁 再来一轮？</h3>
+    <p class="muted small">{{ summary.summary_text }}</p>
+    <button type="button" class="pp-btn-primary"
+            onclick="prepareAgain({{ s.course_id }}, '{{ s.weak_point_group }}', 'full')">
+      再练 10 道同知识点的新题
+    </button>
+    <button type="button" class="pp-btn-secondary"
+            onclick="prepareAgain({{ s.course_id }}, '{{ s.weak_point_group }}', 'quick')">
+      只练 5 道（快速过）
+    </button>
+  </div>
+  {% endif %}
+
+  <div style="margin-top:24px">
+    <a class="btn-link" href="{{ page_back_url }}">← 回到薄弱点图谱</a>
+  </div>
+</div>
+
+<!-- ===== 其他状态 ===== -->
+{% else %}
+<div class="practice-session">
+  <nav class="back-navigation"><a class="back-button" href="{{ page_back_url }}">← 返回薄弱点图谱</a></nav>
+  <div class="card" style="padding:40px;text-align:center">
+    <h2>这个练习已结束</h2>
+    <p class="muted small">状态：{{ detail.session.status }}</p>
+    <a class="pp-btn-primary" href="{{ page_back_url }}">回到薄弱点图谱</a>
+  </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block body_end %}
+{% if mode == 'session' %}
+<script defer src="{{ url_for('static', filename='student_practice.js') }}"></script>
+{% elif mode == 'summary' %}
+<script>
+// 汇总页「再来一轮」按钮：同步薄弱点图谱页的 prepare AJAX
+(function () {
+  'use strict';
+  var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  window.prepareAgain = function (courseId, group, mode) {
+    var ok = confirm('准备新一轮针对性练习？会新生成一个练习包（30 分钟冷却内同知识点不能重复）');
+    if (!ok) return;
+    fetch('/student/practice/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ course_id: parseInt(courseId, 10), group: group, mode: mode }),
+    }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok) { alert('准备失败：' + d.error); return; }
+        if (d.session_id) window.location.href = '/student/practice/sessions/' + d.session_id;
+      }).catch(function () { alert('网络错误'); });
+  };
+})();
+</script>
+{% endif %}
+{% endblock %}

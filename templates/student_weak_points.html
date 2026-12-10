@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}我的薄弱点图谱{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_practice.css') }}">
+{% endblock %}
 {% block content %}
 <h1>我的薄弱点图谱</h1>
 <p class="muted">由作业人工复核与自主录入的错题共同更新。同一知识点下的多个标签已合并；掌握自主录入题后，薄弱点星图会相应回缩。</p>
@@ -27,6 +30,48 @@
   <p class="muted">暂无推荐，关联知识图谱后可获得个性化复习建议。</p>
   {% endif %}
 </div>
+
+{% if practice_history %}
+<div class="card wp-history-card">
+  <details open>
+    <summary>📋 我的练习历史 · 最近 {{ practice_history|length }} 次</summary>
+    <div class="wp-history-list">
+      {% for h in practice_history %}
+      <div class="wp-history-item">
+        <div class="wp-history-left">
+          <span class="wp-history-title">{{ h.weak_point_title }}</span>
+          <span class="wp-history-meta">
+            {{ h.started_at|legacytime if h.started_at else '' }} ·
+            共 {{ h.total_count }} 题 ·
+            {% if h.right_count or h.partial_count or h.wrong_count %}
+              答对 {{ h.right_count }} · 部分对 {{ h.partial_count }} · 错 {{ h.wrong_count }}
+            {% else %}
+              未判完
+            {% endif %}
+            {% if h.status == 'abandoned' %} · 放弃{% endif %}
+          </span>
+        </div>
+        {% if h.status == 'done' %}
+          {% if h.right_count is defined and h.total_count > 0 %}
+            {% set pr = (h.right_count / h.total_count * 100)|round|int %}
+            {% if pr >= 80 %}
+              <span class="wp-history-status wp-history-status-done">正确率 {{ pr }}% ✓</span>
+            {% else %}
+              <span class="wp-history-status wp-history-status-abandoned">正确率 {{ pr }}%</span>
+            {% endif %}
+          {% else %}
+            <span class="wp-history-status wp-history-status-done">✅ 完成</span>
+          {% endif %}
+        {% else %}
+          <span class="wp-history-status wp-history-status-abandoned">🏃 放弃</span>
+        {% endif %}
+        <a class="btn-link" href="{{ url_for('session_page', sid=h.id, mode='summary') }}">查看 →</a>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+</div>
+{% endif %}
 
 <details class="card wp-galaxy-card" open>
   <summary class="card-head">
@@ -136,6 +181,28 @@
     <p class="small" style="margin:6px 0">
       <a class="btn-link" href="{{ url_for('student_wrong_questions', course=cid, tags=w.tags | join(',')) }}">查看相关错题 →</a>
     </p>
+
+    {% set ps = w.practice_stats | default(none) %}
+    {% if ps and ps.practice_count %}
+    <div class="wp-practice-hint" title="本月做了 {{ ps.practice_count }} 次练习，共 {{ ps.practiced_t }} 道题，答对 {{ ps.practice_right_t }} 道{% if ps.practice_rate is not none %}，自测正确率 {{ ps.practice_rate }}%{% endif %}">
+      📊 本月练习: <strong>{{ ps.practice_count }} 次</strong> · 练 <strong>{{ ps.practiced_t }}</strong> 题
+      {% if ps.practice_rate is not none %}· 自测正确率 <strong>{{ ps.practice_rate }}%</strong>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if w.status == 'mastered' %}
+      <button type="button" class="wp-practice-btn" disabled title="已标记为已掌握，可改回薄弱后再练">已掌握 · 不再推荐练习</button>
+    {% else %}
+      <button type="button"
+              class="wp-practice-btn js-wp-practice-btn"
+              data-course-id="{{ w.course_id }}"
+              data-group="{{ w.key }}"
+              data-title="{{ w.title }}"
+              data-tags="{{ w.tags | join(',') }}">
+        🎯 开始针对性练习
+      </button>
+    {% endif %}
+
     <form method="post" action="{{ url_for('student_weak_point_status') }}" class="wp-status-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="course_id" value="{{ w.course_id }}">
@@ -207,6 +274,45 @@
         }, 2000);
       }, 100);
     });
+  });
+})();
+</script>
+<script>
+// 薄弱点卡片上的「🎯 开始针对性练习」按钮
+(function () {
+  'use strict';
+  var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('.js-wp-practice-btn');
+    if (!btn) return;
+    var courseId = btn.dataset.courseId;
+    var group = btn.dataset.group;
+    var origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '正在抽题 + 生成 AI 变式…';
+    fetch('/student/practice/prepare', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf,
+      },
+      body: JSON.stringify({ course_id: parseInt(courseId, 10), group: group }),
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) {
+          alert('准备练习失败：' + (res.d.error || '未知错误'));
+          btn.disabled = false;
+          btn.textContent = origText;
+          return;
+        }
+        if (res.d.session_id) {
+          window.location.href = '/student/practice/sessions/' + res.d.session_id;
+        }
+      }).catch(function () {
+        alert('网络错误，请重试');
+        btn.disabled = false;
+        btn.textContent = origText;
+      });
   });
 })();
 </script>
