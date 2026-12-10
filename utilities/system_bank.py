@@ -43,6 +43,21 @@ MAX_EDIT_IMAGES = 20
 MAX_EDIT_IMAGE_BYTES = 5 * 1024 * 1024
 BUSY_WORKFLOW_STATES = {"parse_queued", "parsing", "generation_queued", "generating",
                         "complement_queued", "complementing", "tagify_queued", "tagifying"}
+
+
+def _reconcile_tag_index(db):
+    from utilities import tags as tag_index
+    for row in db.execute("SELECT DISTINCT t.tag,t.category FROM system_bank_question_tags t "
+                           "JOIN system_bank_questions q ON q.id=t.question_id "
+                           "JOIN system_bank_papers p ON p.id=q.paper_id "
+                           "WHERE p.workflow_status='ready'"):
+        tag_index.get_or_create_tag(db, row["tag"], row["category"] or "knowledge")
+    db.execute("UPDATE system_bank_question_tags SET tag_id=(SELECT id FROM tags "
+               "WHERE tags.tag=system_bank_question_tags.tag) WHERE tag_id=0")
+    tag_index.reconcile_published_tag_refs(db)
+    tag_index.rebuild_tag_cooccurrence(db)
+
+
 COMPLETENESS_CHECKS = (
     ("answer", lambda p: isinstance(p.get("answer"), str) and bool(p["answer"].strip()), "答案"),
     ("solution", lambda p: isinstance(p.get("solution"), str) and bool(p["solution"].strip()), "解析"),
@@ -236,7 +251,7 @@ def _metadata(exam, overrides):
     }
 
 
-def _tags(raw):
+def _tags(raw, default_category="knowledge"):
     if raw is None or raw == "":
         return []
     values = [raw] if isinstance(raw, str) else raw
@@ -244,7 +259,7 @@ def _tags(raw):
         raise PackageError("每个母题/小问的知识点标签必须是最多 50 项的列表")
     result, seen = [], set()
     for value in values:
-        category = ""
+        category = default_category
         if isinstance(value, dict):
             category = _text(value.get("category"), "知识点分类", limit=80)
             value = value.get("tag") or value.get("name")
@@ -370,9 +385,12 @@ def _questions(raw):
         difficulty = q.get("difficulty")
         q["difficulty"] = (None if difficulty in (None, "", 0, "0") and not isinstance(difficulty, bool)
                            else _number(difficulty, "题目难度", 1, 5))
-        tags = _tags(q.get("tags"))
+        tags = _tags(q.get("tags"), default_category="")
         q["tags"] = [tag for tag, _ in tags]
         tag_rows.extend((q["key"], tag, category) for tag, category in tags)
+        method_tags = _tags(q.get("method_tags"), default_category="method")
+        q["method_tags"] = [tag for tag, _ in method_tags]
+        tag_rows.extend((q["key"], tag, category) for tag, category in method_tags)
         for kind in ("stem", "answer"):
             images = []
             for field in (f"{kind}_images", f"{kind}_image"):
@@ -400,6 +418,13 @@ def _questions(raw):
     for ordinal, value in enumerate(raw, 1):
         tag_rows = []
         q = normalise(value, f"q{ordinal - 1}", str(ordinal), 1, tag_rows)
+        unique_tag_rows, seen_tag_refs = [], set()
+        for tag_row in tag_rows:
+            reference = (tag_row[0], tag_row[1])
+            if reference not in seen_tag_refs:
+                seen_tag_refs.add(reference)
+                unique_tag_rows.append(tag_row)
+        tag_rows = unique_tag_rows
         difficulty, source = q["difficulty"], "package"
         if difficulty is None:
             child_values = [part["difficulty"] for part in list(walk_parts(q))[1:]
@@ -838,46 +863,14 @@ def _save_import(db, root, staging, exam, questions, assets, pdfs,
                  item["difficulty"], item["difficulty_source"], item["search_text"], q_marks))
             db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
                            [(cursor.lastrowid, *tag) for tag in item["tag_rows"]])
-        # 同步到 tags 主表（ref_count++）+ question_tags + tag_cooccurrence
+        # 同步规范标签索引；计数由真实关联表重算，重复导入不会增加引用数。
         try:
             from utilities import tags as _tags
-            # 1. 批量 UPSERT 主表 + ref_count++
-            for item in items:
-                for _, _, t, c in item.get("tag_rows", []):
-                    _tags.get_or_create_tag(db, t, category=c or "")
-            all_new_ids = [r["id"] for r in db.execute(
-                "SELECT id FROM tags WHERE ref_count=0").fetchall()]
-            db.executemany(
-                "UPDATE tags SET ref_count=ref_count+1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                [(tid,) for tid in all_new_ids])
-            # 2. 回填 system_bank_question_tags.tag_id
-            rows = db.execute(
-                "SELECT id, tag FROM tags WHERE tag IN (SELECT DISTINCT tag FROM system_bank_question_tags)").fetchall()
-            tag_to_id = {r["tag"]: r["id"] for r in rows}
-            for t, tid in tag_to_id.items():
-                db.execute("UPDATE system_bank_question_tags SET tag_id=? WHERE tag=?", (tid, t))
-            # 3. 更新 tag_cooccurrence（从 question_json 里抽共现对）
-            for item in items:
-                q = json.loads(item["question_json"]) if isinstance(item.get("question_json"), str) else item.get("question_json", {})
-                pairs = []
-                def collect(nodes):
-                    for n in (nodes or []):
-                        if isinstance(n, dict):
-                            ts = sorted(set(tag_names(n.get("tags")) + tag_names(n.get("method_tags"))))
-                            for i in range(len(ts)):
-                                for j in range(i+1, len(ts)):
-                                    pairs.append((ts[i], ts[j]))
-                            collect(n.get("subquestions") or n.get("children") or [])
-                collect([q])
-                if pairs:
-                    db.executemany(
-                        "INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,source_count,updated_at)"
-                        " VALUES(?,?,1,1,CURRENT_TIMESTAMP)"
-                        " ON CONFLICT(tag_a,tag_b) DO UPDATE SET"
-                        " co_count=co_count+excluded.co_count,"
-                        " source_count=source_count+excluded.source_count,"
-                        " updated_at=CURRENT_TIMESTAMP",
-                        pairs)
+            for item in questions:
+                for _part_key, t, c in item.get("tag_rows", []):
+                    _tags.get_or_create_tag(db, t, category=c or "knowledge")
+                _tags.register_published_tag_aliases(db, [item.get("data") or {}], exam.get("subject") or "")
+            _reconcile_tag_index(db)
         except Exception:
             import logging as _log
             _log.getLogger(__name__).exception("题库导入后同步 tags 主表失败（不影响导入本身）")
@@ -1214,6 +1207,7 @@ def delete_questions(db, paper_id, selected, *, deleted_by, expected_version):
         version = metadata_content_hash(db, current)
         db.execute("UPDATE system_bank_papers SET question_count=?,content_hash=?,updated_at=CURRENT_TIMESTAMP "
                    "WHERE id=?", (len(remaining), version, paper_id))
+        _reconcile_tag_index(db)
         db.commit()
     except BaseException:
         db.rollback()
@@ -1287,8 +1281,9 @@ def _apply_question_changes(question, changes):
                     part[field[:-1] + "_meta"] = {"status": "manual"}
             elif field == "tags":
                 old = dict(_tags(part.get("tags")))
+                incoming = _tags(value, default_category="")
                 part[field] = [{"tag": tag, "category": category or old.get(tag, "")}
-                               for tag, category in _tags(value)]
+                               for tag, category in incoming]
                 changed = list(old) != [tag for tag, _ in _tags(part[field])]
             elif field == "source_no":
                 part[field] = _text(value, "题号", required=True, limit=120)
@@ -1427,6 +1422,7 @@ def delete_paper(db, upload_dir, paper_id, *, deleted_by, confirmed_title):
         cursor = db.execute("DELETE FROM system_bank_papers WHERE id=?", (paper_id,))
         if cursor.rowcount != 1:
             raise LookupError("试卷不存在")
+        _reconcile_tag_index(db)
         db.commit()
     except BaseException:
         db.rollback()
@@ -1505,6 +1501,7 @@ def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expect
                     raise FileExistsError("题库附图名称冲突")
                 os.rename(os.path.join(staging, asset["name"]), path)
                 moved.append(path)
+            _reconcile_tag_index(db)
             db.commit()
         except BaseException:
             db.rollback()

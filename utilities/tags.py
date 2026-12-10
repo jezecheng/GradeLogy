@@ -10,7 +10,31 @@
 import re
 
 _VERDICT_FIELD = {"对": "n_right", "半对": "n_partial", "错": "n_wrong",
-                  "无法判定": "n_unknown"}
+                   "无法判定": "n_unknown"}
+
+# The retired scorecard emitter used this reserved source_no format for
+# automatically generated manual cards. Keep the rows, but not an active source.
+ACTIVE_MANUAL_SOURCE_SQL = "q.source_no NOT GLOB 'exam:[0-9]*:[0-9]*'"
+
+# Alias w denotes a student_weak_points row. Retain raw legacy data, but do
+# not treat an exam-only automatic weakness as active learning evidence.
+# Explicit personal notes/progress, bank selections and manual questions remain.
+ACTIVE_WEAK_SOURCE_SQL = """NOT (
+  EXISTS(SELECT 1 FROM exam_tag_results r WHERE r.student_id=w.student_id
+             AND r.course_id=w.course_id AND r.tag=w.tag)
+  AND COALESCE(w.student_note,'')='' AND w.status='weak'
+  AND NOT EXISTS(SELECT 1 FROM question_tags t JOIN lectures l ON l.id=t.lecture_id
+                 JOIN submissions s ON s.lecture_id=l.id AND s.student_id=w.student_id
+                 WHERE l.course_id=w.course_id AND t.tag=w.tag AND s.report_published=1)
+  AND NOT EXISTS(SELECT 1 FROM student_bank_question_reviews r
+                 JOIN system_bank_question_tags t ON t.question_id=r.question_id
+                 WHERE r.student_id=w.student_id AND t.tag=w.tag)
+  AND NOT EXISTS(SELECT 1 FROM student_manual_wrong_questions q
+                 JOIN student_manual_question_nodes n ON n.question_id=q.id
+                 WHERE q.student_id=w.student_id AND q.course_id=w.course_id
+                   AND q.dismissed=0 AND n.node_id=w.node_id
+                   AND q.source_no NOT GLOB 'exam:[0-9]*:[0-9]*')
+)"""
 
 
 def _no_key(value):
@@ -100,24 +124,8 @@ def latest_published_attempts(db, student_id, course_id=None):
 
 
 def exam_tag_attempts(db, student_id, course_id=None):
-    """考试逐题来源；只能落在该学生仍加入的课程，不混入其他人的数据。"""
-    sql = ("SELECT r.* FROM exam_tag_results r "
-           "JOIN exams e ON e.id=r.exam_id AND e.course_id=r.course_id "
-           "JOIN enrollments en ON en.course_id=r.course_id AND en.student_id=r.student_id "
-           "JOIN users u ON u.id=r.student_id AND u.role='student' AND u.active=1 "
-           "LEFT JOIN exam_scores s ON s.exam_id=r.exam_id AND s.student_id=r.student_id "
-           "WHERE r.student_id=? AND (s.exam_id IS NULL OR s.status='recorded')")
-    params = [student_id]
-    if course_id is not None:
-        sql += " AND r.course_id=?"
-        params.append(course_id)
-    attempts = {}
-    for row in db.execute(sql + " ORDER BY r.exam_id,r.question_no", params):
-        item = attempts.setdefault((row["exam_id"], row["question_no"]), {
-            "exam_id": row["exam_id"], "course_id": row["course_id"],
-            "question_no": row["question_no"], "verdict": row["verdict"], "tags": set()})
-        item["tags"].add(row["tag"])
-    return list(attempts.values())
+    """Legacy compatibility for cleanup paths: course exams no longer produce verdicts."""
+    return []
 
 
 def verdict_tag_totals(attempts):
@@ -686,6 +694,9 @@ def get_or_create_tag(db, tag_text, category=""):
     db.execute(
         "INSERT OR IGNORE INTO tags(tag, category) VALUES(?,?)",
         (t, category))
+    if category:
+        db.execute("UPDATE tags SET category=? WHERE tag=? AND COALESCE(category,'')=''",
+                   (category, t))
     row = db.execute(
         "SELECT id FROM tags WHERE tag=?", (t,)).fetchone()
     return (row[0], True) if row else (0, False)
@@ -732,6 +743,25 @@ def _extract_tag_list(tag_field):
     return out
 
 
+def register_published_tag_aliases(db, nodes, subject=""):
+    """Persist only teacher-published semantic aliases; draft matches are transient."""
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        for item in node.get("tag_resolution") or []:
+            if not isinstance(item, dict) or item.get("status") != "matched":
+                continue
+            alias = str(item.get("raw") or "").strip()
+            canonical = str(item.get("label") or "").strip()
+            if not alias or not canonical or alias == canonical:
+                continue
+            row = db.execute("SELECT id FROM tags WHERE tag=?", (canonical,)).fetchone()
+            if row:
+                db.execute("INSERT OR IGNORE INTO tag_aliases(alias,tag_id,category,subject) VALUES(?,?,?,?)",
+                           (alias, row["id"], item.get("category") or "knowledge", subject or ""))
+        register_published_tag_aliases(db, node.get("subquestions") or [], subject)
+
+
 def walk_questions_extract_tags(nodes):
     """递归遍历 scope_candidates，抽出所有子题的 tag 数据。
     
@@ -761,62 +791,41 @@ def walk_questions_extract_tags(nodes):
 def sync_single_question_tags(db, *, exam_id=0, lecture_id=0,
                               question_key="", question_no="",
                               tags=None, method_tags=None, source_label="ai"):
-    """同步单道题的 tags。先 ref_count-- 旧 tag → UPSERT 主表 ref_count++ → 写中间表。"""
-    all_tags = list(dict.fromkeys(
-        _extract_tag_list(tags) + _extract_tag_list(method_tags)))
-    
-    # 1. 取出旧中间表行的 tag_ids → ref_count--
-    old_tag_ids = []
+    """Replace one published question's tag edges, then reconcile derived indexes."""
+    assignments = list(dict.fromkeys(
+        [(text, "knowledge") for text in _extract_tag_list(tags)] +
+        [(text, "method") for text in _extract_tag_list(method_tags)]))
+    all_tags = [text for text, _category in assignments]
     if exam_id:
-        rows = db.execute(
-            "SELECT tag_id FROM question_tags WHERE exam_id=? AND question_key=? AND question_no=?",
-            (exam_id, question_key, question_no)).fetchall()
         db.execute(
             "DELETE FROM question_tags WHERE exam_id=? AND question_key=? AND question_no=?",
             (exam_id, question_key, question_no))
     elif lecture_id:
-        rows = db.execute(
-            "SELECT tag_id FROM question_tags WHERE lecture_id=? AND question_key=? AND question_no=?",
-            (lecture_id, question_key, question_no)).fetchall()
         db.execute(
             "DELETE FROM question_tags WHERE lecture_id=? AND question_key=? AND question_no=?",
             (lecture_id, question_key, question_no))
-    else:
-        rows = []
-    
-    old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
-    _decrement_refcount(db, old_tag_ids)
-    
-    # 2. UPSERT 新 tag 到主表 → ref_count++
-    tag_texts = all_tags
-    tag_id_map = _resolve_tag_ids(db, tag_texts)
-    new_tag_ids = [tag_id_map[t] for t in tag_texts if tag_id_map.get(t)]
-    _increment_refcount(db, new_tag_ids)
-    
-    # 3. 写中间表（带 tag_id 外键）
-    if exam_id and all_tags:
+    tag_id_map = {text: get_or_create_tag(db, text, category)[0]
+                  for text, category in assignments}
+    if exam_id and assignments:
         db.executemany(
-            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
-            " VALUES(0,?,?,?,?,?,?)",
-            [(exam_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label)
-             for t in all_tags])
-    elif lecture_id and all_tags:
+            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source,category)"
+            " VALUES(0,?,?,?,?,?,?,?)",
+            [(exam_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label, category)
+             for t, category in assignments])
+    elif lecture_id and assignments:
         db.executemany(
-            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
-            " VALUES(?,0,?,?,?,?,?)",
-            [(lecture_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label)
-             for t in all_tags])
-    
-    # 4. 更新共现
-    if len(tag_texts) >= 2:
-        _update_cooccurrence(db, tag_texts)
-    elif tag_texts:
-        _recompute_tag_frequencies(db)
+            "INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source,category)"
+            " VALUES(?,0,?,?,?,?,?,?)",
+            [(lecture_id, question_key, question_no, tag_id_map.get(t, 0), t, source_label, category)
+             for t, category in assignments])
+    reconcile_published_tag_refs(db)
+    rebuild_tag_cooccurrence(db)
 
 
 # --- 批量同步（整张卷子 analyze 完 / system_bank 导入完） ---
 
-def sync_scope_candidates(db, *, scope_candidates, exam_id=0, lecture_id=0, source_label="ai"):
+def sync_scope_candidates(db, *, scope_candidates, exam_id=0, lecture_id=0,
+                          source_label="ai", subject=""):
     """把 scope_candidates 里所有子题批量同步。
     
     策略：
@@ -825,60 +834,54 @@ def sync_scope_candidates(db, *, scope_candidates, exam_id=0, lecture_id=0, sour
     3. 批量写中间表（带 tag_id）
     4. 批量更新 tag_cooccurrence
     """
-    # 1. 取旧 → ref_count--
-    old_tag_ids = []
+    # Remove this source's prior edges before rebuilding it; retries are idempotent.
     if exam_id:
-        rows = db.execute("SELECT tag_id FROM question_tags WHERE exam_id=?", (exam_id,)).fetchall()
-        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
         db.execute("DELETE FROM question_tags WHERE exam_id=?", (exam_id,))
     elif lecture_id:
-        rows = db.execute("SELECT tag_id FROM question_tags WHERE lecture_id=?", (lecture_id,)).fetchall()
-        old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
         db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
-    _decrement_refcount(db, old_tag_ids)
     
     # 2. 抽取所有 tag + UPSERT 主表
     extracted = walk_questions_extract_tags(scope_candidates)
     all_tag_texts = set()
     for _, _, _, tags, methods in extracted:
         all_tag_texts.update(tags + methods)
-    tag_id_map = _resolve_tag_ids(db, all_tag_texts)
-    _increment_refcount(db, tag_id_map.values())
+    assignments = []
+    for _parent_key, _key, _no, knowledge, methods in extracted:
+        assignments.extend((text, "knowledge") for text in knowledge)
+        assignments.extend((text, "method") for text in methods)
+    tag_id_map = {text: get_or_create_tag(db, text, category)[0]
+                  for text, category in dict.fromkeys(assignments)}
     
     # 3. 批量写中间表
     co_pairs = []
     for parent_key, key, no, tags, methods in extracted:
-        all_t = list(dict.fromkeys(tags + methods))
-        if not all_t:
+        question_assignments = list(dict.fromkeys(
+            [(text, "knowledge") for text in tags] + [(text, "method") for text in methods]))
+        all_t = [text for text, _category in question_assignments]
+        if not question_assignments:
             continue
         if exam_id:
-            db.executemany(
-                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
-                " VALUES(0,?,?,?,?,?,?)",
-                [(exam_id, key, no, tag_id_map.get(t, 0), t, source_label) for t in all_t])
+            db.executemany("INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source,category) "
+                           "VALUES(0,?,?,?,?,?,?,?)",
+                           [(exam_id, key, no, tag_id_map.get(t, 0), t, source_label, category)
+                            for t, category in question_assignments])
         elif lecture_id:
-            db.executemany(
-                "INSERT OR IGNORE INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source)"
-                " VALUES(?,0,?,?,?,?,?)",
-                [(lecture_id, key, no, tag_id_map.get(t, 0), t, source_label) for t in all_t])
+            db.executemany("INSERT INTO question_tags(lecture_id,exam_id,question_key,question_no,tag_id,tag,source,category) "
+                           "VALUES(?,0,?,?,?,?,?,?)",
+                           [(lecture_id, key, no, tag_id_map.get(t, 0), t, source_label, category)
+                            for t, category in question_assignments])
         
         # 共现对
         sorted_tags = sorted(set(all_t))
         for i in range(len(sorted_tags)):
             for j in range(i + 1, len(sorted_tags)):
                 co_pairs.append((sorted_tags[i], sorted_tags[j]))
+
+    register_published_tag_aliases(db, scope_candidates, subject)
     
-    # 4. 更新共现
-    if co_pairs:
-        db.executemany(
-            "INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,source_count,updated_at)"
-            " VALUES(?,?,1,1,CURRENT_TIMESTAMP)"
-            " ON CONFLICT(tag_a,tag_b) DO UPDATE SET"
-            " co_count=co_count+excluded.co_count,"
-            " source_count=source_count+excluded.source_count,"
-            " updated_at=CURRENT_TIMESTAMP",
-            co_pairs)
-    _recompute_tag_frequencies(db)
+    # Recompute all derived counters from durable published relationships.
+    reconcile_published_tag_refs(db)
+    rebuild_tag_cooccurrence(db)
 
 
 # --- 删除链路：删 exam / lecture 时调这里，ref_count-- 但永不删 tags 主表 ---
@@ -895,7 +898,8 @@ def delete_source_tags(db, *, exam_id=0, lecture_id=0):
         old_tag_ids = [r["tag_id"] for r in rows if r["tag_id"]]
         db.execute("DELETE FROM question_tags WHERE lecture_id=?", (lecture_id,))
     _decrement_refcount(db, old_tag_ids)
-    _recompute_tag_frequencies(db)
+    reconcile_published_tag_refs(db)
+    rebuild_tag_cooccurrence(db)
 
 
 # --- 旧版兼容（保留函数名，内部走 v2 主表机制） ---
@@ -933,11 +937,83 @@ def _update_cooccurrence(db, tags):
 
 def _recompute_tag_frequencies(db):
     db.execute("""UPDATE tag_cooccurrence SET
-                  tag_a_freq = (SELECT COUNT(*) FROM question_tags qt
-                                WHERE qt.tag = tag_cooccurrence.tag_a),
-                  tag_b_freq = (SELECT COUNT(*) FROM question_tags qt
-                                WHERE qt.tag = tag_cooccurrence.tag_b),
+                  tag_a_freq = (SELECT COUNT(DISTINCT tag_a) FROM tag_cooccurrence c
+                                WHERE c.tag_a = tag_cooccurrence.tag_a),
+                  tag_b_freq = (SELECT COUNT(DISTINCT tag_b) FROM tag_cooccurrence c
+                                WHERE c.tag_b = tag_cooccurrence.tag_b),
                   updated_at = CURRENT_TIMESTAMP""")
+
+
+def reconcile_published_tag_refs(db):
+    """Set counts from published junctions; drafts in hidden workbench courses do not count."""
+    counts = {}
+    rows = db.execute("""
+        SELECT qt.tag_id,qt.lecture_id,qt.exam_id,qt.question_key,qt.question_no,qt.category,
+               COALESCE(c.workspace_owner_id,0) AS workspace_owner_id
+        FROM question_tags qt
+        LEFT JOIN exams e ON e.id=qt.exam_id AND qt.exam_id<>0
+        LEFT JOIN courses c ON c.id=e.course_id
+        WHERE qt.tag_id>0
+    """).fetchall()
+    seen = set()
+    for row in rows:
+        if row["exam_id"] and row["workspace_owner_id"]:
+            continue
+        key = (row["tag_id"], row["lecture_id"], row["exam_id"], row["question_key"],
+               row["question_no"], row["category"] or "")
+        if key not in seen:
+            seen.add(key)
+            counts[row["tag_id"]] = counts.get(row["tag_id"], 0) + 1
+    for row in db.execute("SELECT t.tag_id,t.question_id,t.part_key,t.category "
+                          "FROM system_bank_question_tags t JOIN system_bank_questions q ON q.id=t.question_id "
+                          "JOIN system_bank_papers p ON p.id=q.paper_id "
+                          "WHERE t.tag_id>0 AND p.workflow_status='ready'"):
+        key = (row["tag_id"], "bank", row["question_id"], row["part_key"], row["category"] or "")
+        if key not in seen:
+            seen.add(key)
+            counts[row["tag_id"]] = counts.get(row["tag_id"], 0) + 1
+    db.executemany("UPDATE tags SET ref_count=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                   [(count, tag_id) for tag_id, count in counts.items()])
+    db.execute("UPDATE tags SET ref_count=0,updated_at=CURRENT_TIMESTAMP WHERE id NOT IN "
+               "(SELECT DISTINCT tag_id FROM question_tags WHERE tag_id>0) "
+               "AND id NOT IN (SELECT DISTINCT tag_id FROM system_bank_question_tags WHERE tag_id>0)")
+
+
+def rebuild_tag_cooccurrence(db):
+    """Rebuild co-occurrence from the active lecture/course/bank indexes (idempotent)."""
+    from collections import defaultdict
+
+    groups = defaultdict(set)
+    rows = db.execute("""
+        SELECT qt.lecture_id,qt.exam_id,qt.question_key,qt.question_no,qt.tag
+        FROM question_tags qt
+        LEFT JOIN exams e ON e.id=qt.exam_id AND qt.exam_id<>0
+        LEFT JOIN courses c ON c.id=e.course_id
+        WHERE COALESCE(qt.tag,'')<>'' AND NOT (qt.exam_id<>0 AND COALESCE(c.workspace_owner_id,0)>0)
+    """).fetchall()
+    for row in rows:
+        key = ("course", row["lecture_id"], row["exam_id"], row["question_key"], row["question_no"])
+        groups[key].add(row["tag"])
+    rows = db.execute("SELECT t.question_id,t.part_key,t.tag FROM system_bank_question_tags t "
+                       "JOIN system_bank_questions q ON q.id=t.question_id "
+                       "JOIN system_bank_papers p ON p.id=q.paper_id "
+                       "WHERE COALESCE(t.tag,'')<>'' AND p.workflow_status='ready'").fetchall()
+    for row in rows:
+        groups[("bank", row["question_id"], row["part_key"])].add(row["tag"])
+    pairs = defaultdict(int)
+    frequencies = defaultdict(int)
+    for labels in groups.values():
+        ordered = sorted(labels)
+        for tag in ordered:
+            frequencies[tag] += 1
+        for index, first in enumerate(ordered):
+            for second in ordered[index + 1:]:
+                pairs[(first, second)] += 1
+    db.execute("DELETE FROM tag_cooccurrence")
+    db.executemany("INSERT INTO tag_cooccurrence(tag_a,tag_b,co_count,tag_a_freq,tag_b_freq,source_count) "
+                   "VALUES(?,?,?,?,?,?)",
+                   [(a, b, count, frequencies[a], frequencies[b], count)
+                    for (a, b), count in pairs.items()])
 
 
 # ---- 查询 API ----

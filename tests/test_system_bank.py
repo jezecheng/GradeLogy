@@ -530,6 +530,34 @@ def test_admin_can_delete_entire_paper_and_cascades_only_bank_data(bank_app, man
         assert not directory.exists()
 
 
+def test_published_bank_tags_reconcile_refs_idempotently_on_import_and_delete(bank_app, manifest):
+    result = import_zip(bank_app, package(manifest))
+    with bank_app.app_context():
+        db = a.get_db()
+        refs = db.execute(
+            "SELECT t.tag_id,COUNT(DISTINCT t.question_id || ':' || t.part_key || ':' || t.category) AS n "
+            "FROM system_bank_question_tags t JOIN system_bank_questions q ON q.id=t.question_id "
+            "WHERE q.paper_id=? GROUP BY t.tag_id", (result.paper_id,)).fetchall()
+        expected = {row["tag_id"]: row["n"] for row in refs}
+        assert expected
+        for tag_id, count in expected.items():
+            assert db.execute("SELECT ref_count FROM tags WHERE id=?", (tag_id,)).fetchone()[0] == count
+
+    duplicate = import_zip(bank_app, package(manifest))
+    assert duplicate.duplicate and duplicate.paper_id == result.paper_id
+    with bank_app.app_context():
+        db = a.get_db()
+        for tag_id, count in expected.items():
+            assert db.execute("SELECT ref_count FROM tags WHERE id=?", (tag_id,)).fetchone()[0] == count
+        paper = bank.get_paper(db, result.paper_id)
+        assert bank.delete_paper(db, bank_app.config["STORAGE_DIR"], result.paper_id,
+                                 deleted_by=1, confirmed_title=paper["title"])
+        for tag_id in expected:
+            assert db.execute("SELECT ref_count FROM tags WHERE id=?", (tag_id,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM tags WHERE id IN (%s)" % ",".join("?" * len(expected)),
+                          tuple(expected)).fetchone()[0] == len(expected)
+
+
 def test_whole_paper_delete_requires_admin_exact_title_and_idle_workflow(bank_app, manifest):
     result = import_zip(bank_app, package(manifest))
     with bank_app.app_context():

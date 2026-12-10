@@ -373,6 +373,12 @@ CREATE TABLE IF NOT EXISTS settings(
   key TEXT NOT NULL,
   value TEXT DEFAULT '',
   PRIMARY KEY(teacher_id, key));
+-- 管理员统一 AI 配置；旧教师 settings / ai_api_keys 保留但不自动作为系统配置。
+CREATE TABLE IF NOT EXISTS system_ai_settings(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 -- 老师可保存多个 AI API Key，is_active=1 的那条会被写入 settings 的 ai_api_url/ai_api_key，
 -- 这样批改、同步模型、测试连接等既有调用链不需要感知多 Key。
 CREATE TABLE IF NOT EXISTS ai_api_keys(
@@ -782,6 +788,21 @@ CREATE TABLE IF NOT EXISTS student_variant_requests(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_student_variant_requests_limit
   ON student_variant_requests(student_id,source_type,record_id,created_at);
+CREATE TABLE IF NOT EXISTS student_variant_questions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK(source_type IN ('homework','bank','school','manual')),
+  source_record_id INTEGER NOT NULL,
+  subject TEXT NOT NULL DEFAULT '英语',
+  title TEXT NOT NULL DEFAULT '',
+  stem TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  solution TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  generated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  saved_at TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_student_variant_bank
+  ON student_variant_questions(student_id,saved_at,generated_at);
 -- 学生错题答案补录：记录作答原文/照片、回忆状态与图形复杂度，供错因分析与后续卡片生成使用。
 CREATE TABLE IF NOT EXISTS student_wrong_question_notes(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1801,6 +1822,13 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.execute("ALTER TABLE exams ADD COLUMN pushed_at TEXT NOT NULL DEFAULT ''")
     if "pushed_kind" not in ecols:
         con.execute("ALTER TABLE exams ADD COLUMN pushed_kind TEXT NOT NULL DEFAULT ''")
+    # Workbench is deliberately staged: deconstruct -> teacher confirms -> enrich -> publish.
+    if "workspace_stage" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN workspace_stage TEXT NOT NULL DEFAULT 'legacy'")
+    if "workspace_mode" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT ''")
+    if "structure_confirmed_signature" not in ecols:
+        con.execute("ALTER TABLE exams ADD COLUMN structure_confirmed_signature TEXT NOT NULL DEFAULT ''")
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(
@@ -1823,6 +1851,15 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
     con.execute("""CREATE INDEX IF NOT EXISTS idx_tags_refcount
                   ON tags(ref_count DESC)""")
+    # Explicit aliases are lookup aids, never independent canonical tags/references.
+    con.execute("""CREATE TABLE IF NOT EXISTS tag_aliases(
+      alias TEXT NOT NULL,
+      tag_id INTEGER NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(alias,tag_id,category,subject))""")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_tag_alias_lookup ON tag_aliases(alias,category,subject)")
     # tag_cooccurrence：所有来源（题库+课程考试）的标签共现对，用于 Lift/PMI 效应与出题推荐
     con.execute("""CREATE TABLE IF NOT EXISTS tag_cooccurrence(
       tag_a TEXT NOT NULL,
