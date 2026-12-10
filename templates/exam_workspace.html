@@ -6,9 +6,23 @@
   <div class="page-heading-actions">
     <a class="link-button" href="{{ url_for('paper_generator_page') }}">英语智能出题</a>
     <button type="button" data-ui-dialog="exam-workspace-create">新建考试包</button>
+    <button type="button" data-ui-dialog="exam-workspace-import">导入 ZIP</button>
   </div>
 </div>
-<p class="muted">上传 DOCX 或 PDF 解析题目，手动补图与调整后由 AI 补全答案、难度和标签，再传输到课程、发布到系统题库或导出 ZIP。</p>
+<p class="muted">上传 DOCX/PDF 或导入 ZIP，核对题目后补全参考答案、解析和标签，再传输到课程。课程仅关联试卷供学生自主勾选，不录分或批改学生答卷。</p>
+<dialog id="exam-workspace-import" class="modal">
+  <h2>导入考试包到工作台</h2>
+  <form method="post" action="{{ url_for('exam_workspace_import') }}" enctype="multipart/form-data" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>学科<select name="subject" required>
+      <option value="">-- 请选择学科 --</option>
+      {% for subj in available_subjects %}<option value="{{ subj }}">{{ subj }}</option>{% endfor %}
+    </select></label>
+    <label>考试包 ZIP<input type="file" name="package" accept=".zip" required></label>
+    <p class="muted small">导入不调用 AI，不计入本地新消耗；需在工作台传输后才成为课程关联试卷。</p>
+    <div class="modal-actions"><button type="button" class="ghost" data-ui-close>取消</button><button type="submit">导入</button></div>
+  </form>
+</dialog>
 
 <dialog id="exam-workspace-create" class="modal">
   <h2>新建考试包</h2>
@@ -33,8 +47,9 @@
   </form>
 </dialog>
 
-{% set status_labels = {'parsing': '识别中', 'failed': '解析失败', 'empty': '待上传',
-                        'done': '已完成', 'incomplete': '待完善', 'generating': '出题中'} %}
+{% set status_labels = {'parsing': '结构解构中', 'failed': '处理失败', 'empty': '待上传',
+                        'structure_review': '待人工确认结构', 'content_review': '待复核 AI 资料',
+                        'ready': '已确认可发布', 'done': '待核对', 'incomplete': '待上传', 'generating': 'AI 资料生成中'} %}
 {% set pushed_kind_labels = {'transfer': '已推送 · 传输到课程', 'publish': '已推送 · 发布到系统题库'} %}
 {% macro draft_card(d) %}
   <div class="card course-card">

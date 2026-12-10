@@ -29,8 +29,9 @@ def storage_dir(application):
 
 def make_question():
     return {"key": "q0", "no": "1", "source_no": "1", "hint": "单选题",
-            "stem": "草稿题干", "answer": "A", "full_score": 3,
-            "tags": ["力学"], "method_tags": ["受力分析"], "subquestions": []}
+            "stem": "草稿题干", "answer": "A", "solution": "按题目条件判断。",
+            "method": "提取已知条件", "difficulty": 2, "difficulty_reason": "直接判断。",
+            "full_score": 3, "tags": ["力学"], "method_tags": ["受力分析"], "subquestions": []}
 
 
 def attach_pdf(application, eid, cid, content=b"%PDF-1.4\n%minimal test pdf\n"):
@@ -46,17 +47,17 @@ def attach_pdf(application, eid, cid, content=b"%PDF-1.4\n%minimal test pdf\n"):
     return rel
 
 
-def create_workspace_exam(application, title="工作台草稿", questions=None):
+def create_workspace_exam(application, title="工作台草稿", questions=None, *, stage="structure_review"):
     with application.app_context():
         db = a.get_db()
         course = exam_workspace.ensure_course(db, 2, "物理")
         questions = questions or []
         eid = db.execute(
-            "INSERT INTO exams(course_id,title,full_score,scope_candidates,scope_selected) "
-            "VALUES(?,?,?,?,?)",
+            "INSERT INTO exams(course_id,title,full_score,scope_candidates,scope_selected,workspace_stage) "
+            "VALUES(?,?,?,?,?,?)",
             (course["id"], title, 100,
              json.dumps(questions, ensure_ascii=False),
-             json.dumps([q["key"] for q in questions], ensure_ascii=False))).lastrowid
+             json.dumps([q["key"] for q in questions], ensure_ascii=False), stage)).lastrowid
         db.commit()
         return eid, course["id"]
 
@@ -119,7 +120,8 @@ def test_workspace_create_and_upload_docx(teaching_app, client_for):
         assert os.path.isfile(path)
 
     html = client.get(f"/exam/{eid}").get_data(as_text=True)
-    assert "AI 生成/补全全部" in html
+    assert "识别只生成题目结构，不会提前调用答案/标签生成" in html
+    assert "AI 生成/补全全部" not in html
     assert "传输到课程" in html and "发布到系统题库" in html
     assert "试卷 DOCX（仅文字解析）" in html
     # 工作台模式隐藏成绩相关区块
@@ -127,7 +129,7 @@ def test_workspace_create_and_upload_docx(teaching_app, client_for):
     assert "成绩录入" not in html
 
 
-def test_docx_scope_runner_parses_and_triggers_auto_analysis(teaching_app):
+def test_docx_scope_runner_stops_at_structure_review(teaching_app):
     with teaching_app.app_context():
         db = a.get_db()
         eid, cid = create_workspace_exam(teaching_app, "DOCX 解析草稿")
@@ -145,41 +147,34 @@ def test_docx_scope_runner_parses_and_triggers_auto_analysis(teaching_app):
 
         questions = [{"key": "q0", "no": "1", "source_no": "1",
                       "stem": "合成题干", "stem_confidence": 95, "subquestions": []}]
-        answers = {"q0": {"answer": "A", "answer_confidence": 96}}
-        captured = {}
-
-        def fake_analyze(*args, **kwargs):
-            captured["args"] = args
-            captured["kwargs"] = kwargs
-            return {"requested": 1}
-
         with mock.patch.object(a.kg_text, "extract_pages",
                                side_effect=lambda path: [(1, "文字")]), \
              mock.patch.object(exam_parse, "exam_scope_parse_text",
                                return_value=(questions, "")), \
              mock.patch.object(exam_parse, "exam_answer_extract_text",
-                               return_value=(answers, "")), \
-             mock.patch.object(a, "_exam_analyze_ready", side_effect=fake_analyze):
+                               side_effect=AssertionError("answer extraction must wait for teacher confirmation")) as answer_extract, \
+             mock.patch.object(a, "_exam_analyze_ready") as analyze:
             a._exam_docx_scope_runner(db, op, eid, "split", f"{rel}/exam.docx",
                                       f"{rel}/answer.docx",
                                       ai_endpoint=("http://ai.test", "key", "model"))
 
         row = db.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
-        assert row["parse_status"] == "done"
+        assert row["parse_status"] == "structure_review"
+        assert row["workspace_stage"] == "structure_review"
         saved = json.loads(row["scope_candidates"])
-        assert saved[0]["answer"] == "A"
-        # 解构得到的批改项与整卷都应带上所用模型的 AI 标记，并生成简介声明。
+        assert saved[0].get("answer", "") == ""
         assert saved[0].get("ai_marks")
         assert json.loads(row["ai_marks"])
         assert "请谨慎对待" in (row["description"] or "")
-        assert captured["kwargs"]["auto_answer"] is True
+        answer_extract.assert_not_called()
+        analyze.assert_not_called()
         status = db.execute("SELECT status FROM ai_operations WHERE id=?",
                             (op["id"],)).fetchone()[0]
         assert status == "success"
 
 
 def test_transfer_and_publish_keep_source_pdf(teaching_app, client_for):
-    eid, cid = create_workspace_exam(teaching_app, "带PDF草稿", [make_question()])
+    eid, cid = create_workspace_exam(teaching_app, "带PDF草稿", [make_question()], stage="ready")
     attach_pdf(teaching_app, eid, cid)
 
     client = client_for(2)
@@ -207,7 +202,7 @@ def test_transfer_and_publish_keep_source_pdf(teaching_app, client_for):
 
 
 def test_workspace_transfer_and_publish(teaching_app, client_for):
-    eid, cid = create_workspace_exam(teaching_app, "可分发草稿", [make_question()])
+    eid, cid = create_workspace_exam(teaching_app, "可分发草稿", [make_question()], stage="ready")
     attach_pdf(teaching_app, eid, cid)
     client = client_for(2)
 

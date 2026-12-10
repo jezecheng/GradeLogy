@@ -69,6 +69,11 @@ def question_count(questions):
 
 
 def draft_status(draft):
+    stage = (draft.get("workspace_stage") or "").strip()
+    if stage == "generating":
+        return "generating"
+    if stage in ("structure_review", "content_review", "ready"):
+        return stage
     status = (draft.get("parse_status") or "").strip()
     if status == "generating":
         return "generating"
@@ -88,7 +93,7 @@ def list_drafts(db, teacher_id, upload_dir=""):
     rows = db.execute(
         "SELECT e.id,e.title,e.description,e.exam_date,e.full_score,e.parse_status,"
         "e.parse_error,e.scope_candidates,e.exam_pdf,e.answer_pdf,e.created_at,"
-        "e.pushed_at,e.pushed_kind,"
+        "e.pushed_at,e.pushed_kind,e.workspace_stage,"
         "c.id AS course_id,c.subject AS subject "
         "FROM exams e JOIN courses c ON c.id=e.course_id "
         "WHERE c.workspace_owner_id=? ORDER BY e.id DESC", (teacher_id,)).fetchall()

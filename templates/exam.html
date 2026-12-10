@@ -27,11 +27,18 @@
   </div>
   <div class="small muted exam-analysis-reason" data-analysis-reason>{{ q.analysis_reason or '' }}</div>
 {% endmacro %}
-{% macro question_tags(q, key) %}
+  {% macro question_tags(q, key) %}
   {% for field, label in [('tags','考察知识点'),('method_tags','核心方法论')] %}
+  {% set category = 'knowledge' if field == 'tags' else 'method' %}
   <div class="small muted">{{ label }}</div>
   <div class="exam-tags" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-field="{{ field }}">
-    {% for tag in (q.get(field) or []) %}<span class="tag {{ 'tag-method' if field == 'method_tags' else 'tag-knowledge' }} tag-editable" data-tag="{{ tag }}">{{ tag }}<span class="tag-remove" title="删除">×</span></span>{% endfor %}
+    {% for tag in (q.get(field) or []) %}
+      {% set resolution = (q.get('tag_resolution') or [])|selectattr('category','equalto',category)|selectattr('label','equalto',tag)|list|first %}
+      <span class="tag {{ 'tag-method' if field == 'method_tags' else 'tag-knowledge' }} {{ 'tag-new-proposal' if resolution and resolution.status == 'new' else '' }} tag-editable"
+            data-tag="{{ tag }}" {% if resolution and resolution.status == 'new' %}title="新标签候选 · {{ resolution.reason or '请核对标签' }}"{% endif %}>
+        {{ tag }}{% if resolution and resolution.status == 'new' %}<b class="tag-new-badge">新</b>{% endif %}<span class="tag-remove" title="删除">×</span>
+      </span>
+    {% endfor %}
     <span class="tag-add" title="添加{{ label }}">+</span>
   </div>
   {% endfor %}
@@ -132,6 +139,14 @@
       <span class="review-value">{{ review.suggestion }}</span>
     </div>
     {% endif %}
+    {% if workspace and review.status in ('suspicious','likely_wrong','wrong') and q.get('answer_source') == 'teacher_reference' %}
+    <div class="review-actions" role="group" aria-label="裁定参考答案">
+      <span class="review-hint">请裁定后再发布：</span>
+      <button type="button" class="small answer-decision-btn" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-decision="keep_reference">保留教师参考答案</button>
+      {% if review.verified_answer %}<button type="button" class="small answer-decision-btn" data-exam-id="{{ exam.id }}" data-question-key="{{ key }}" data-decision="adopt_suggestion">采用 AI 修订建议</button>{% endif %}
+      {% if q.get('answer_decision') %}<span class="muted small">已选择：{{ '保留参考答案' if q.answer_decision == 'keep_reference' else '采用 AI 建议' }}</span>{% endif %}
+    </div>
+    {% endif %}
   </div>
   {% endif %}
 {% endmacro %}
@@ -187,21 +202,30 @@
   <a class="btn secondary small" href="{{ url_for('exam_paper_preview', eid=exam.id) }}"
      target="_blank" rel="noopener">📄 预览试卷</a>
   {% endif %}
-  <a class="btn secondary small" href="{{ url_for('exam_class_report_view', eid=exam.id) }}"
-     target="_blank" rel="noopener">📊 班级评价报告</a>
   <a href="{{ url_for('exam_package_page', eid=exam.id) }}" class="btn secondary small">📦 资料包 / AI 履历</a>
 </div>
 
 {% if workspace %}
 <div class="card workspace-action-bar">
   <div class="workspace-action-buttons">
-    <form method="post" action="{{ url_for('exam_workspace_generate', eid=exam.id) }}">
+    {% if exam.workspace_stage == 'structure_review' %}
+    <form method="post" action="{{ url_for('exam_workspace_confirm_structure', eid=exam.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <button type="submit" {% if not candidates %}disabled{% endif %}
-              title="为未补全的题目生成答案、解析、难度、知识点与方法论">🤖 AI 生成/补全全部</button>
+      <button type="submit" class="btn-primary" {% if not candidates %}disabled{% endif %}>✓ 确认解构并开始 AI 处理</button>
     </form>
-    <button type="button" data-ui-dialog="workspace-transfer-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>📚 传输到课程</button>
-    <button type="button" data-ui-dialog="workspace-publish-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>🏛️ 发布到系统题库</button>
+    {% elif exam.workspace_stage == 'content_review' %}
+    <form method="post" action="{{ url_for('exam_workspace_approve_content', eid=exam.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="btn-primary">✓ 我已复核，允许发布</button>
+    </form>
+    {% elif exam.workspace_stage == 'ready' %}
+      <button type="button" data-ui-dialog="workspace-transfer-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>📚 传输到课程</button>
+      <button type="button" data-ui-dialog="workspace-publish-dialog" {% if not candidates or not exam.exam_pdf %}disabled title="请先补传试卷 PDF"{% endif %}>🏛️ 发布到系统题库</button>
+    {% elif exam.workspace_stage in ('uploaded','deconstructing') %}
+    <p class="muted small">文件正在解构或等待识别完成；识别只生成题目结构，不会提前调用答案/标签生成。</p>
+    {% else %}
+    <p class="muted small">请先核对题干、题号、题目层级和参考答案映射，再确认解构。</p>
+    {% endif %}
     {% if candidates %}
     <a class="btn secondary" href="{{ url_for('exam_package_export', eid=exam.id) }}">📦 导出 ZIP</a>
     {% else %}
@@ -209,7 +233,7 @@
     {% endif %}
     <a class="btn ghost" href="{{ url_for('exam_workspace_page') }}">← 返回草稿箱</a>
   </div>
-  {% if not candidates %}<p class="muted small">先上传试卷并完成题目识别，才能生成、传输、发布或导出。</p>
+  {% if not candidates %}<p class="muted small">先上传试卷并完成结构解构；之后核对并确认，才会启动 AI 资料生成。</p>
   {% elif not exam.exam_pdf %}<p class="muted small">当前草稿只有 DOCX 或缺少试卷 PDF；请先在上方上传试卷 PDF，才能传输到课程或发布到系统题库。</p>{% endif %}
 </div>
 {% endif %}
@@ -226,11 +250,6 @@
 <nav class="exam-section-nav" aria-label="本页内容">
   <a href="#exam-materials">试卷与答案</a>
   {% if candidates %}<a href="#exam-questions">题目清单</a>{% endif %}
-  {% if not workspace %}
-  <a href="#scorecard-section">小分表导入</a>
-  {% if score_matrix and score_matrix.columns %}<a href="#exam-class-analysis">班级分析</a>{% endif %}
-  <a href="#exam-score-entry">成绩录入</a>
-  {% endif %}
 </nav>
 
 {# ---------- 试卷/答案 PDF 上传区（独立于作业） ---------- #}
@@ -272,11 +291,11 @@
   </div>
   {% endif %}
 
-  {% if exam.parse_status == 'queued' or exam.parse_status == 'running' or exam.parse_status == 'generating' %}
+  {% if exam.parse_status in ('queued','running','generating') %}
   <div class="exam-parse-status running" data-exam-status="{{ exam.id }}" data-scope-count="{{ candidates|length }}">
     <div class="status-header">
       <span class="loading-spinner"></span>
-      <span class="status-text">{{ 'AI 正在出题，完成后自动刷新…' if exam.parse_status == 'generating' else ('题目文字已可查看，继续提取答案与自动配图…' if candidates else '正在识别题目结构…') }}</span>
+      <span class="status-text">{{ 'AI 正在生成答案/解题资料…' if exam.workspace_stage == 'generating' else ('正在解构文件，完成后等待教师核对…' if not candidates else '正在处理…') }}</span>
       <span class="status-eta muted small"></span>
     </div>
     <details class="progress-log-details" open>
@@ -297,6 +316,12 @@
   <div class="exam-parse-status error">
     ❌ {{ '出题失败' if exam.parse_error and exam.parse_error.startswith('出题失败') else '识别失败' }}：{{ exam.parse_error or '未知错误' }}
   </div>
+  {% elif workspace and exam.workspace_stage == 'structure_review' %}
+  <div class="exam-parse-status success">✓ 结构解构完成：请先人工核对题干、题号、层级与参考答案映射；确认前不会生成答案/标签。</div>
+  {% elif workspace and exam.workspace_stage == 'content_review' %}
+  <div class="exam-parse-status success">✓ AI 资料生成完成：请核对参考答案评阅、步骤、难度、评分点和高亮的新知识点标签。</div>
+  {% elif workspace and exam.workspace_stage == 'ready' %}
+  <div class="exam-parse-status success">✓ 资料已确认，可传输到课程或发布到系统题库。</div>
   {% endif %}
 
   {# 答案可选，一体 PDF 也只占用 exam_pdf；有试卷即具备上传资料，不记忆展开状态。 #}
@@ -586,646 +611,8 @@
     </tbody>
   </table>
   <p class="muted small" style="margin-top:8px">配图关联信心达到 {{ image_threshold|default(90) }}% 时自动附图，低信心留待人工确认；可上传、粘贴或「动态截图」替换。点击题干、答案、步骤可编辑；公式使用 LaTeX，如 <code>$F=ma$</code>。</p>
-  <p class="muted small">文字与配图均可信后自动分析难度、解题步骤、考察知识点和核心方法论；4–5 星题目生成详细讲解。未知信心、缺图或低信心题需先补齐并确认；AI 建议仍需老师核验，不影响成绩。</p>
+  <p class="muted small">文字与配图均可信后自动分析难度、解题步骤、考察知识点和核心方法论；4–5 星题目生成详细讲解。未知信心、缺图或低信心题需先补齐并确认；AI 建议仍需老师核验，不对学生判分。</p>
 </div>
-{% endif %}
-
-{# ---------- 批量导入小分表（新增） ---------- #}
-{% if not workspace %}
-<div class="card" id="scorecard-section">
-  <h2>📥 批量导入小分表</h2>
-  <p class="muted small">上传 Excel/CSV 小分表（含姓名、准考证号、题号 1,2,3...N 的逐题分），系统自动匹配学生账号、入班，并为每位学生写入逐题小分和生成错题本（分数低于满分的知识点记为薄弱点）。</p>
-
-  <div id="scorecard-upload-area">
-    <input type="file" id="scorecard-file" accept=".xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp,.bmp" style="display:none">
-    <button type="button" class="btn" onclick="document.getElementById('scorecard-file').click()">📂 选择小分表文件</button>
-    <span id="scorecard-file-name" class="muted small" style="margin-left:10px"></span>
-    <button type="button" class="btn btn-primary" id="scorecard-parse-btn" disabled>🔍 开始解析</button>
-  </div>
-
-  <div id="scorecard-notes" style="margin-top:10px"></div>
-
-  <div id="scorecard-preview" style="display:none; margin-top:15px">
-    <h3>📋 解析结果 — 请确认以下两项后再导入</h3>
-
-    <!-- 面板 1：结构匹配（题号一致性） -->
-    <div id="scorecard-structure-panel" style="margin-top:10px; border:1px solid #eee; padding:12px; border-radius:6px">
-      <h4 style="margin:0 0 8px 0">📐 题号结构匹配</h4>
-      <div id="scorecard-structure-summary" class="muted small"></div>
-      <div id="scorecard-manual-mapping" style="margin-top:8px; display:none"></div>
-    </div>
-
-    <!-- 面板 2：学生名单 -->
-    <div id="scorecard-student-panel" style="margin-top:12px; border:1px solid #eee; padding:12px; border-radius:6px">
-      <h4 style="margin:0 0 8px 0">👥 学生名单</h4>
-      <div id="scorecard-student-summary" class="muted small"></div>
-      <div id="scorecard-student-grid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:8px; margin-top:8px"></div>
-    </div>
-
-    <!-- 面板 3：逐题小分预览（折叠） -->
-    <details style="margin-top:12px">
-      <summary class="muted small" style="cursor:pointer">📊 查看逐题小分明细（{{ '{count}人 × {qcols}题' }}）</summary>
-      <div style="overflow-x:auto; margin-top:8px">
-        <table id="scorecard-preview-table" class="data-table" style="font-size:13px">
-          <thead></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </details>
-
-    <div style="margin-top:15px; display:flex; gap:10px">
-      <button type="button" class="btn btn-primary" id="scorecard-commit-btn">✅ 确认导入并更新薄弱点</button>
-      <button type="button" class="btn" onclick="document.getElementById('scorecard-preview').style.display='none'">取消</button>
-    </div>
-  </div>
-</div>
-
-<script src="{{ url_for('static', filename='exam_scorecard.js') }}"></script>
-<script>
-{# ---------- 班级逐题分析排序（学生 × 题目矩阵） ---------- #}
-(function(){
-  var matrix = document.getElementById('score-matrix-table');
-  if (!matrix) return;
-  var colDefs = [];
-  try { colDefs = JSON.parse(matrix.getAttribute('data-columns') || '[]'); } catch(e) {}
-  var qnumToColIndex = {};
-  colDefs.forEach(function(c, i){ qnumToColIndex[String(c.num)] = i; });
-
-  function cellScore(el) {
-    if (!el) return null;
-    var raw = el.getAttribute('data-score');
-    if (raw === '' || raw === null) return null;
-    var v = parseFloat(raw);
-    return isNaN(v) ? null : v;
-  }
-
-  function compareRows(a, b, key) {
-    if (key === 'student_no') {
-      return String(a.student_no || '').localeCompare(String(b.student_no || ''), undefined, {numeric:true, sensitivity:'base'});
-    }
-    if (key === 'total') {
-      var ta = a.total, tb = b.total;
-      if (ta === null && tb === null) return 0;
-      if (ta === null) return 1;
-      if (tb === null) return -1;
-      return ta - tb;
-    }
-    if (key.indexOf('q') === 0) {
-      var qnum = key.substring(1);
-      var idx = qnumToColIndex[qnum];
-      if (idx === undefined) return 0;
-      var aScore = cellScore(a.cells[idx]);
-      var bScore = cellScore(b.cells[idx]);
-      if (aScore === null && bScore === null) return 0;
-      if (aScore === null) return 1;
-      if (bScore === null) return -1;
-      return aScore - bScore;
-    }
-    return 0;
-  }
-
-  // 把 tbody 的 tr 按 sortKey 排好，原地重排 DOM
-  function applySort(sortKey) {
-    var tbody = matrix.querySelector('tbody');
-    if (!tbody) return;
-    var desc = /_desc$/.test(sortKey);
-    var baseKey = sortKey.replace(/_asc$|_desc$/, '');
-    var rowNodes = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-student-id]'));
-    var rowData = rowNodes.map(function(tr) {
-      var tds = tr.querySelectorAll('td');
-      // tds[0]=姓名 tds[1]=学籍号 tds[2]=总分 tds[3..]=各题
-      var studentNoTd = tds[1];
-      var totalTd = tds[2];
-      var cells = Array.prototype.slice.call(tds, 3);
-      var totalRaw = (totalTd && totalTd.getAttribute('data-total')) || '';
-      var total = (totalRaw === '') ? null : parseFloat(totalRaw);
-      if (total !== null && isNaN(total)) total = null;
-      return {
-        tr: tr,
-        student_no: (studentNoTd ? studentNoTd.textContent : '').replace(/\s+/g, '').trim(),
-        total: total,
-        cells: cells,
-      };
-    });
-    rowData.sort(function(a, b) {
-      var c = compareRows(a, b, baseKey);
-      if (c !== 0) return desc ? -c : c;
-      // 次选：学籍号稳定排序
-      return String(a.student_no).localeCompare(String(b.student_no), undefined, {numeric:true, sensitivity:'base'});
-    });
-    // detach & reattach（appendChild 自动从旧位置摘下）
-    rowData.forEach(function(item){ tbody.appendChild(item.tr); });
-  }
-
-  var sortSelect = document.getElementById('score-matrix-sort');
-  if (sortSelect) {
-    sortSelect.addEventListener('change', function() { applySort(sortSelect.value); });
-    // 默认值和下拉框一致：初始化立即按下拉默认值排一次
-    applySort(sortSelect.value);
-  }
-
-  // 点击题头直接排序：同一点击切升/降序；不同点先升序
-  var lastThKey = null, lastAsc = false;
-  matrix.addEventListener('click', function(ev) {
-    var th = ev.target.closest('th[data-sort-key]');
-    if (!th) return;
-    var key = th.getAttribute('data-sort-key');
-    var asc;
-    if (lastThKey === key) {
-      asc = !lastAsc;     // 同列点击 → 切换方向
-    } else {
-      asc = true;          // 换列 → 默认升序
-    }
-    lastThKey = key; lastAsc = asc;
-    applySort(key + (asc ? '_asc' : '_desc'));
-    if (sortSelect) sortSelect.value = key + (asc ? '_asc' : '_desc');
-  });
-})();
-</script>
-<script>
-(function(){
-  const examId = {{ exam.id }};
-  const {escapeHtml, buildCommitPayload} = window.GradeLogyScorecard;
-  let _parsedData = null;
-  let _studentOverrides = {};  // row_index → user_id（fuzzy 手动选的）或 undefined
-
-  const fileInput = document.getElementById('scorecard-file');
-  const fileName = document.getElementById('scorecard-file-name');
-  const parseBtn = document.getElementById('scorecard-parse-btn');
-  const notesEl = document.getElementById('scorecard-notes');
-
-  fileInput.addEventListener('change', function(){
-    if (this.files.length) {
-      fileName.textContent = this.files[0].name;
-      parseBtn.disabled = false;
-    } else {
-      fileName.textContent = '';
-      parseBtn.disabled = true;
-    }
-  });
-
-  parseBtn.addEventListener('click', async function(){
-    const f = fileInput.files[0];
-    if (!f) return;
-    parseBtn.disabled = true;
-    parseBtn.textContent = '⏳ 解析中...';
-    notesEl.innerHTML = '';
-    _parsedData = null;
-    _studentOverrides = {};
-    document.getElementById('scorecard-preview').style.display = 'none';
-
-    const fd = new FormData();
-    fd.append('file', f);
-
-    try {
-      const resp = await fetch(`/exam/${examId}/scorecard/upload`, { method:'POST', body:fd });
-      const data = await resp.json();
-      if (!data.ok) {
-        notesEl.innerHTML = `<span style="color:#c0392b">❌ ${escapeHtml(data.error || '解析失败')}</span>`;
-        return;
-      }
-
-      _parsedData = data;
-      // 显示 notes
-      notesEl.innerHTML = data.notes.map(n => `<div class="muted small">${escapeHtml(n)}</div>`).join('');
-
-      // 渲染预览表
-      renderPreview(data);
-    } catch(e) {
-      notesEl.innerHTML = `<span style="color:#c0392b">❌ 请求异常：${escapeHtml(e.message)}</span>`;
-    } finally {
-      parseBtn.disabled = false;
-      parseBtn.textContent = '🔍 开始解析';
-    }
-  });
-
-  function renderPreview(data){
-    const preview = document.getElementById('scorecard-preview');
-
-    // ========== 面板 1：结构匹配 ==========
-    const struct = data.structure || {};
-    const structSummary = document.getElementById('scorecard-structure-summary');
-    const statusIcons = {exact:'✅', partial:'⚠️', no_match:'❌'};
-    const statusColors = {exact:'#27ae60', partial:'#e67e22', no_match:'#c0392b'};
-    const statusText = {
-      exact: `<b>题号完全匹配</b>（覆盖度 100%）`,
-      partial: `<b>题号部分匹配</b>（覆盖度 ${(struct.coverage*100).toFixed(0)}%）`,
-      no_match: `<b>题号结构不匹配</b>（覆盖度 ${(struct.coverage*100).toFixed(0)}%）`,
-    };
-    structSummary.innerHTML = `
-      <span style="color:${statusColors[struct.status]||'#666'}">
-        ${statusIcons[struct.status]||'📊'} ${statusText[struct.status]||''}
-      </span> |
-      scope 题目 ${struct.total_scope_questions||0} 个 vs 小分表题号列 ${struct.total_scorecard_cols||0} 个
-      ${struct.missing_in_scorecard?.length ? ` | <span style="color:#e67e22">小分表缺: ${struct.missing_in_scorecard.join(',')}</span>` : ''}
-      ${struct.extra_in_scorecard?.length ? ` | <span style="color:#c0392b">小分表多: ${struct.extra_in_scorecard.join(',')}</span>` : ''}
-    `;
-
-    // 手动 mapping 区域
-    const manualMap = document.getElementById('scorecard-manual-mapping');
-    if (struct.status !== 'exact' && struct.manual_mapping_available) {
-      manualMap.style.display = 'block';
-      manualMap.innerHTML = `
-        <p class="muted small" style="color:#2980b9">
-          💡 题号结构不完全一致。<b>左侧</b>是小分表里的题号，<b>右侧下拉</b>选择对应的 scope 题目。
-          自动匹配的已预填，不匹配的需要你手动选。无法对应就选「跳过」。
-        </p>
-        <div id="manual-map-grid" style="display:grid; grid-template-columns:auto 1fr; gap:4px 12px; max-height:300px; overflow-y:auto; border:1px solid #eee; padding:8px">
-          ${renderManualMappingRows(data)}
-        </div>
-      `;
-    } else {
-      manualMap.style.display = 'none';
-    }
-
-    // ========== 面板 2：学生名单（grid 卡片） ==========
-    const studentGrid = document.getElementById('scorecard-student-grid');
-    const studentSummary = document.getElementById('scorecard-student-summary');
-    const itemsByRow = {};
-    data.match.items.forEach(it => itemsByRow[it.row_index] = it);
-
-    const s = data.match.summary;
-    const absentCount = data.rows.filter(r=>r.is_absent).length;
-    studentSummary.innerHTML = `
-      共 <b>${s.total}</b> 人 |
-      ✅ 已匹配 <span style="color:#27ae60">${s.matched}</span> |
-      ⚠️ 模糊待确认 <span style="color:#e67e22">${s.fuzzy}</span> |
-      🆕 自动创建 <span style="color:#2980b9">${s.new}</span> |
-      📋 缺考 ${absentCount}
-    `;
-
-    studentGrid.innerHTML = '';
-    data.rows.forEach((row, i) => {
-      const item = itemsByRow[i] || {};
-      const card = document.createElement('div');
-      card.style.cssText = `border:1px solid ${row.is_absent ? '#ddd' : (item.status==='matched'?'#27ae60':item.status==='fuzzy'?'#e67e22':item.status==='new'?'#2980b9':'#888')}; border-radius:6px; padding:8px; font-size:13px; opacity:${row.is_absent?0.55:1}`;
-      card.dataset.rowIndex = i;
-
-      let headerBadge = '';
-      if (item.status === 'matched') {
-        headerBadge = `<span style="color:#27ae60">✅</span> 已匹配`;
-      } else if (item.status === 'fuzzy') {
-        headerBadge = `<span style="color:#e67e22">⚠️</span> 模糊匹配`;
-      } else if (item.status === 'new') {
-        headerBadge = `<span style="color:#2980b9">🆕</span> 自动创建`;
-      } else {
-        headerBadge = `<span style="color:#888">❓</span> ${escapeHtml(item.status||'未知')}`;
-      }
-
-      let fuzzySelect = '';
-      if (item.status === 'fuzzy' && item.fuzzy_candidates?.length) {
-        fuzzySelect = `<select class="student-match-select" style="margin-top:4px; padding:2px">
-          <option value="">请选择学生（不自动采用首个候选）</option>
-          ${item.fuzzy_candidates.map(c => `<option value="${c.user_id}">${escapeHtml(c.name)} (${escapeHtml(c.student_no||'')})</option>`).join('')}
-        </select>`;
-      }
-
-      let newUsername = '';
-      if (item.status === 'new') {
-        newUsername = `<small class="muted">username: ${escapeHtml(item.created_username || '自动生成')}</small>`;
-      }
-
-      card.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center">
-          <b>${escapeHtml(row.name)}</b>
-          <label style="font-size:12px"><input type="checkbox" class="student-include" data-ri="${i}" checked> 导入</label>
-        </div>
-        <div class="muted small">${escapeHtml(row.student_no || '-')} | 总分 ${escapeHtml(row.total_score ?? '-')}${row.is_absent?' | 缺考':''}</div>
-        <div style="margin-top:4px">${headerBadge}</div>
-        ${fuzzySelect}
-        ${newUsername}
-      `;
-      studentGrid.appendChild(card);
-      const choice = card.querySelector('.student-match-select');
-      if (choice) choice.addEventListener('change', function(){
-        if (this.value) _studentOverrides[i] = Number(this.value);
-        else delete _studentOverrides[i];
-      });
-    });
-
-    // ========== 面板 3：逐题小分明细（折叠表） ==========
-    const qCols = data.question_columns.map(c=>c.num);
-    const showCols = qCols.slice(0, 15);
-    const more = qCols.length > 15 ? ` +${qCols.length-15} 题省略` : '';
-    const table = document.getElementById('scorecard-preview-table');
-    table.querySelector('thead').innerHTML = `<tr>
-      <th>姓名</th><th>准考证</th><th>总分</th>
-      ${showCols.map(n=>`<th style="min-width:28px">${n}</th>`).join('')}
-      ${more ? `<th class="muted small">${more}</th>` : ''}
-    </tr>`;
-    const tbody = table.querySelector('tbody');
-    tbody.innerHTML = '';
-    data.rows.forEach((row, i) => {
-      const tr = document.createElement('tr');
-      tr.className = row.is_absent ? 'muted' : '';
-      const qCells = showCols.map(n => {
-        const v = row.per_question[String(n)];
-        return `<td>${v===undefined?'—':v}</td>`;
-      }).join('');
-      tr.innerHTML = `<td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.student_no||'-')}</td><td>${escapeHtml(row.total_score??'-')}${row.is_absent?'(缺考)':''}</td>${qCells}`;
-      tbody.appendChild(tr);
-    });
-
-    preview.style.display = 'block';
-  }
-
-  function renderManualMappingRows(data){
-    const opts = data.scope_options || [];
-    const optsHtml = `<option value="">跳过（不关联此题）</option>` + opts.map(o =>
-      `<option value="${escapeHtml(o.key)}" data-parent="${escapeHtml(o.parent_hint)}">${escapeHtml(o.label)}</option>`
-    ).join('');
-
-    // 为每个小分表题号生成一行
-    const snMap = data.source_no_map || {};
-    const scCols = data.question_columns || [];
-    return scCols.map(({num: qNum}) => {
-      const snInfo = snMap[qNum];
-      const autoKey = snInfo?.key || '';
-      const autoLabel = snInfo ? `[自动匹配] ${snInfo.parent_hint}` : '[无自动匹配]';
-      return `
-        <div style="font-size:12px; padding:2px 4px; background:#f8f8f8; border-radius:3px">
-          小分表题号 <b>${qNum}</b>
-        </div>
-        <div>
-          <select data-qnum="${qNum}" class="manual-scope-select" style="width:100%; padding:2px">
-            <option value="">跳过</option>
-            <optgroup label="${escapeHtml(autoLabel)}">
-              ${autoKey ? `<option value="${escapeHtml(autoKey)}" selected>✅ ${escapeHtml(snInfo.parent_hint)} (${escapeHtml(snInfo.sub_hint)})</option>` : ''}
-            </optgroup>
-            <optgroup label="全部 scope 题目">
-              ${optsHtml}
-            </optgroup>
-          </select>
-        </div>
-      `;
-    }).join('');
-  }
-
-  document.getElementById('scorecard-commit-btn').addEventListener('click', async function(){
-    if (!_parsedData) return;
-    const btn = this;
-    let retainCredentials = false;
-
-    // 收集：哪些学生行被勾选要导入
-    const includeRows = new Set();
-    document.querySelectorAll('.student-include').forEach(cb => {
-      if (cb.checked) includeRows.add(parseInt(cb.dataset.ri));
-    });
-
-    // 收集：手动题号 mapping
-    const questionOverrides = {};  // {qnumStr: "scope_key" or ""}
-    document.querySelectorAll('.manual-scope-select').forEach(sel => {
-      const qnum = sel.dataset.qnum;
-      const key = sel.value;
-      questionOverrides[qnum] = key;
-      // 空字符串表示"跳过"
-    });
-
-    // 不过滤 rows，而是传 include_rows（原始 index 列表），后端按此过滤
-    const includeRowList = Array.from(includeRows);
-
-    const prepared = buildCommitPayload(_parsedData, includeRowList, _studentOverrides, questionOverrides);
-    if (prepared.error) { alert(prepared.error); return; }
-    const payload = prepared.payload;
-    btn.disabled = true;
-    btn.textContent = '⏳ 写入中...';
-
-    try {
-      const resp = await fetch(`/exam/${examId}/scorecard/commit`, {
-        method:'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json();
-      if (!data.ok) {
-        alert('导入失败: ' + (data.error || '未知错误'));
-        btn.disabled = false; btn.textContent = '✅ 确认导入';
-        return;
-      }
-
-      let msg = `✅ 成功导入 ${data.written} 名学生成绩`;
-      if (data.wrong_points > 0) msg += `，其中 ${data.wrong_points} 人已更新薄弱点统计`;
-      if (data.created_accounts?.length) {
-        retainCredentials = true;
-        const panel = document.createElement('div');
-        const notice = document.createElement('p');
-        notice.textContent = '新账号信息仅在本次创建后展示。请安全复制并分发，首次登录必须改密。';
-        const credentials = document.createElement('textarea');
-        credentials.readOnly = true;
-        credentials.rows = Math.min(12, data.created_accounts.length + 1);
-        credentials.style.width = '100%';
-        credentials.value = '姓名\t账号\t初始密码\n' + data.created_accounts.map(account =>
-          [account.name, account.username, account.temporary_password].join('\t')).join('\n');
-        const refresh = document.createElement('button');
-        refresh.type = 'button';
-        refresh.textContent = '已保存账号信息，刷新成绩';
-        refresh.addEventListener('click', function(){ location.reload(); });
-        panel.append(notice, credentials, refresh);
-        document.getElementById('scorecard-preview').appendChild(panel);
-        credentials.focus();
-        credentials.select();
-        alert(msg + '\n请先保存页面中显示的新账号信息，再刷新。');
-      } else {
-        alert(msg + '\n\n页面即将刷新...');
-        location.reload();
-      }
-    } catch(e) {
-      alert('请求异常: ' + e.message);
-    } finally {
-      btn.disabled = retainCredentials;
-      btn.textContent = retainCredentials ? '已导入，请先保存账号信息' : '✅ 确认导入并更新薄弱点';
-    }
-  });
-})();
-</script>
-
-{% endif %}
-
-{# ---------- 班级逐题分析（小分表导入后自动生成） ---------- #}
-{% if not workspace and score_matrix and score_matrix.columns %}
-<details class="card" id="exam-class-analysis" open>
-  <summary class="card-head" style="cursor:pointer">
-    <h2 style="display:inline;margin:0">📊 班级逐题分析（{{ score_matrix.summary.present_students }}/{{ score_matrix.summary.students }} 人有逐题分 · {{ score_matrix.columns|length }} 题）</h2>
-    {% if score_matrix.summary.total_score_students %}
-    <span class="muted small" style="margin-left:12px">
-      班均值 {{ score_matrix.summary.total_mean }} · 中位数 {{ score_matrix.summary.total_median }} ·
-      最高分 {{ score_matrix.summary.score_range[1] }} / 最低分 {{ score_matrix.summary.score_range[0] }} ·
-      标准差 {{ score_matrix.summary.total_std }}
-    </span>
-    {% else %}
-    <span class="muted small" style="margin-left:12px">尚无已录入总分，成绩统计将在录入后显示</span>
-    {% endif %}
-  </summary>
-  <div class="score-matrix-toolbar">
-    <label class="small muted">排序：
-      <select id="score-matrix-sort">
-        <option value="student_no_asc" selected>学籍号 升序</option>
-        <option value="student_no_desc">学籍号 降序</option>
-        <option value="total_desc">总分 降序（高分在上）</option>
-        <option value="total_asc">总分 升序（低分在上）</option>
-        {% for col in score_matrix.columns %}
-        <option value="q{{ col.num }}_desc">第 {{ col.num }} 题 降序</option>
-        <option value="q{{ col.num }}_asc">第 {{ col.num }} 题 升序</option>
-        {% endfor %}
-      </select>
-    </label>
-    <span class="muted small">点击任意题号列头可单独排序 · 点击学生名/学号可定位</span>
-  </div>
-  <div class="score-matrix-wrapper">
-  <table class="score-matrix-table" id="score-matrix-table" data-columns='{{ score_matrix.columns|tojson }}'>
-    <thead>
-      <tr class="matrix-header-summary">
-        <th rowspan="2" class="matrix-sticky-col">姓名</th>
-        <th rowspan="2" class="matrix-sticky-col">学籍号</th>
-        <th rowspan="2" class="matrix-sticky-col">总分</th>
-        {% for col in score_matrix.columns %}
-        <th colspan="2" class="matrix-q-col" title="{{ col.stem_preview }}">
-          第 {{ col.num }} 题
-          <div class="small muted matrix-q-sub">满分 {{ col.full_score|round(2) }}</div>
-        </th>
-        {% endfor %}
-      </tr>
-      <tr class="matrix-header-detail">
-        {% for col in score_matrix.columns %}
-        <th class="matrix-q-score" data-sort-key="q{{ col.num }}">
-          {% if col.class_stats.attempted %}
-          <div class="muted small">均值 {{ col.class_stats.mean }}</div>
-          {% else %}
-          <div class="muted small">暂无逐题分</div>
-          {% endif %}
-          <div class="matrix-bar">
-            <div class="matrix-bar-fill" style="width:{{ (col.class_stats.full_rate * 100)|round|int }}%;background:var(--color-pass, #2ea44f)"></div>
-          </div>
-          {% if col.class_stats.attempted %}
-          <div class="small muted">全对 {{ (col.class_stats.full_rate * 100)|round|int }}% · 得分率 {{ (col.class_stats.correct_rate * 100)|round|int }}% · {{ col.class_stats.attempted }} 人</div>
-          {% else %}
-          <div class="small muted">0 人录入</div>
-          {% endif %}
-        </th>
-        {% endfor %}
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in score_matrix.rows %}
-      <tr data-student-id="{{ row.student_id }}">
-        <td class="matrix-sticky-col">{{ row.display_name }}</td>
-        <td class="matrix-sticky-col muted">{{ row.student_no or '—' }}</td>
-        <td class="matrix-sticky-col matrix-total" data-total="{{ row.total or '' }}">{{ row.total if row.total is not none else '—' }}</td>
-        {% for col in score_matrix.columns %}
-        {% set cell = row.cells|string -%}
-        {% set cell = row.cells.get(col.num|string, {}) if row.cells else {} %}
-        {% set sc = cell.get('score') %}
-        {% set vt = cell.get('verdict', '—') %}
-        {% if vt == '对' %}
-          <td class="matrix-cell cell-pass" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
-        {% elif vt == '半对' %}
-          <td class="matrix-cell cell-partial" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
-        {% elif vt == '错' %}
-          <td class="matrix-cell cell-fail" data-score="{{ sc or '' }}">{{ sc if sc is not none else '' }}</td>
-        {% else %}
-          <td class="matrix-cell cell-missing" data-score="">{{ sc if sc is not none else '—' }}</td>
-        {% endif %}
-        {% endfor %}
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-</details>
-{% endif %}
-
-{# ---------- 成绩录入（原有功能） ---------- #}
-{% if not workspace %}
-<div class="card" id="exam-score-entry">
-  <h2>成绩录入（{{ rows|length }} 名学生）</h2>
-  {% if rows %}
-  <form method="post" action="{{ url_for('exam_scores_save', eid=exam.id) }}" data-exam-score-form>
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <table class="student-scores-table">
-      <thead>
-        <tr><th>姓名</th><th>学籍号</th><th>答卷</th><th>状态</th><th>得分</th><th>评语</th><th>操作</th></tr>
-      </thead>
-      <tbody>
-      {% for r in rows %}
-      <tr data-student-id="{{ r.id }}">
-        <td>{{ r.display_name }}</td>
-        <td class="muted">{{ r.student_no or '—' }}</td>
-        <td class="answer-sheet-cell">
-          {% if r.answer_sheet %}
-          <a href="{{ url_for('uploaded_file', filename=r.answer_sheet) }}" target="_blank" class="btn small secondary">📄 查看</a>
-          {% else %}
-          <span class="muted small">未上传</span>
-          {% endif %}
-        </td>
-        <td>
-          <select name="status_{{ r.id }}" id="status-{{ r.id }}" data-exam-status
-                  data-score-input="score-{{ r.id }}" data-comment-input="comment-{{ r.id }}">
-            <option value="pending" {% if r.score_status == 'pending' %}selected{% endif %}>待录入</option>
-            <option value="absent" {% if r.score_status == 'absent' %}selected{% endif %}>缺考</option>
-            <option value="recorded" {% if r.score_status == 'recorded' %}selected{% endif %}>已录入</option>
-          </select>
-        </td>
-        <td><input id="score-{{ r.id }}" name="score_{{ r.id }}" value="{{ r.score or '' }}" class="score-input"
-                   placeholder="0 - {{ '%g'|format(exam.full_score|float) }}"></td>
-        <td><input id="comment-{{ r.id }}" name="comment_{{ r.id }}" value="{{ r.comment or '' }}" placeholder="可选"></td>
-        <td class="action-cell">
-          <button type="button" class="btn small upload-answer-btn" data-student-id="{{ r.id }}" title="上传答卷">📤</button>
-          {% if r.answer_sheet and candidates %}
-          <button type="button" class="btn small grade-btn" data-student-id="{{ r.id }}" title="AI 批改">✏️</button>
-          {% endif %}
-          {% if r.grading_report %}
-          <a href="{{ url_for('exam_grading_report', eid=exam.id, student_id=r.id) }}" class="btn small secondary" title="查看批改报告">📊</a>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    <div class="save-bar">
-      <button type="submit">保存状态与成绩</button>
-      <span class="muted small">待录入与缺考不同；输入分数或评语后保存即为已录入，学生立即可见。缺考不按 0 分统计。</span>
-    </div>
-  </form>
-  {% else %}
-  <p class="muted">课程里还没有学生，先到课程页添加学生。</p>
-  {% endif %}
-</div>
-
-{# 上传答卷弹窗 #}
-<dialog id="upload-answer-dialog" class="modal">
-  <h2>上传学生答卷</h2>
-  <p class="muted small">上传 PDF 或图片格式的答卷/答题卡，用于 AI 批改。</p>
-  <form id="upload-answer-form" enctype="multipart/form-data">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <input type="hidden" id="upload-answer-student-id" name="student_id" value="">
-    <div class="form-group">
-      <label>选择文件</label>
-      <input type="file" id="upload-answer-file" name="answer_sheet" accept=".pdf,.png,.jpg,.jpeg" required>
-    </div>
-    <div class="modal-actions">
-      <button type="button" class="ghost" onclick="document.getElementById('upload-answer-dialog').close()">取消</button>
-      <button type="submit">上传</button>
-    </div>
-  </form>
-</dialog>
-
-{# 批改确认弹窗 #}
-<dialog id="grade-confirm-dialog" class="modal">
-  <h2>AI 批改确认</h2>
-  <p>即将对该学生的答卷进行 AI 批改，包括：</p>
-  <ul class="small">
-    <li>识别答卷中每道题的作答区域</li>
-    <li>与标准答案对比，判断对错</li>
-    <li>生成每道题的详细点评</li>
-    <li>计算总分并生成批改报告</li>
-  </ul>
-  <p class="muted small">如答卷上有原有批改痕迹，系统会尝试忽略这些痕迹。</p>
-  <input type="hidden" id="grade-student-id" value="">
-  <div class="modal-actions">
-    <button type="button" class="ghost" onclick="document.getElementById('grade-confirm-dialog').close()">取消</button>
-    <button type="button" id="grade-confirm-btn">开始批改</button>
-  </div>
-</dialog>
 {% endif %}
 
 {% if workspace %}
@@ -1415,14 +802,14 @@
   var statusEta = statusEl.querySelector('.status-eta');
   var logContent = statusEl.querySelector('.progress-log-content');
   var scopeCount = Number(statusEl.dataset.scopeCount || 0);
-  var scoreForm = document.querySelector('[data-exam-score-form]');
-  if (scoreForm) ['input', 'change'].forEach(function (eventName) {
-    scoreForm.addEventListener(eventName, function () { scoreForm.dataset.dirty = '1'; });
+  var infoForm = document.querySelector('#exam-edit-dialog form');
+  if (infoForm) ['input', 'change'].forEach(function (eventName) {
+    infoForm.addEventListener(eventName, function () { infoForm.dataset.dirty = '1'; });
   });
 
   function canRefresh() {
     return !document.querySelector('.exam-edit-textarea, [data-saving="1"], [data-uploading="1"], #exam-preview[open]') &&
-      !(scoreForm && scoreForm.dataset.dirty === '1');
+      !(infoForm && infoForm.dataset.dirty === '1');
   }
   function refreshWhenSafe() {
     if (canRefresh()) {
@@ -1458,8 +845,10 @@
       }
       if (data.image_updates) document.dispatchEvent(new CustomEvent('exam:image-updates', {detail:data.image_updates}));
       if (data.analysis_updates) document.dispatchEvent(new CustomEvent('exam:analysis-updates', {detail:data.analysis_updates}));
-      if (data.parse_status === 'done') {
-        if (statusText) statusText.textContent = '✅ 题目与配图处理完成：' + data.questions_count + ' 道大题';
+      if (data.parse_status === 'structure_review' || data.parse_status === 'content_review' || data.parse_status === 'done') {
+        if (statusText) statusText.textContent = data.parse_status === 'structure_review'
+          ? '✓ 结构解构完成，等待教师确认'
+          : (data.parse_status === 'content_review' ? '✓ AI 资料已生成，等待教师复核' : '✅ 处理完成');
         statusEl.classList.remove('running');
         statusEl.classList.add('success');
         var spinner = statusEl.querySelector('.loading-spinner');
@@ -1515,30 +904,6 @@
     }).catch(function () { setTimeout(poll, 5000); });
   }
   setTimeout(poll, 1000);
-})();
-
-// ============ 成绩状态切换清除确认 ============
-(function () {
-  document.querySelectorAll('select[data-exam-status]').forEach(function (select) {
-    var previous = select.value;
-    select.addEventListener('change', function () {
-      var score = document.getElementById(select.dataset.scoreInput);
-      var comment = document.getElementById(select.dataset.commentInput);
-      var clearsValues = (select.value === 'absent' || select.value === 'pending') &&
-        ((score && score.value.trim()) || (comment && comment.value.trim()));
-      if (clearsValues && !confirm(select.value === 'absent'
-          ? '标记缺考会清除已录入分数，但保留评语。确定继续吗？'
-          : '改为待录入会清除当前分数和评语。确定继续吗？')) {
-        select.value = previous;
-        return;
-      }
-      if (clearsValues) {
-        if (score) score.value = '';
-        if (select.value === 'pending' && comment) comment.value = '';
-      }
-      previous = select.value;
-    });
-  });
 })();
 
 // ============ 题干/考查点点击编辑 ============
@@ -1787,6 +1152,22 @@
         btn.disabled = false;
         btn.textContent = original;
         alert('确认失败：' + e.message);
+      });
+    });
+  });
+
+  document.querySelectorAll('.answer-decision-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var decision = btn.dataset.decision;
+      if (decision === 'adopt_suggestion' && !confirm('这会用 AI 建议替换该题当前答案，确定采用吗？')) return;
+      btn.disabled = true;
+      fetch('/exam/' + btn.dataset.examId + '/scope/edit', {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf.value},
+        body: JSON.stringify({question_key: btn.dataset.questionKey, field: 'answer_decision', value: decision})
+      }).then(function (r) {
+        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '保存裁定失败'); return data; });
+      }).then(function () { location.reload(); }).catch(function (e) {
+        btn.disabled = false; alert(e.message);
       });
     });
   });
@@ -2234,93 +1615,6 @@
   document.querySelectorAll('.exam-tags[data-exam-id]').forEach(bindTagEvents);
   document.addEventListener('exam:tags-updated', function (event) { bindTagEvents(event.detail); });
 
-  // ============ 学生答卷上传 ============
-  (function () {
-    var dialog = document.getElementById('upload-answer-dialog');
-    var form = document.getElementById('upload-answer-form');
-    var studentIdInput = document.getElementById('upload-answer-student-id');
-    var fileInput = document.getElementById('upload-answer-file');
-    if (!dialog || !form) return;
-
-    // 打开上传弹窗
-    document.querySelectorAll('.upload-answer-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        studentIdInput.value = btn.dataset.studentId;
-        fileInput.value = '';
-        dialog.showModal();
-      });
-    });
-
-    // 提交上传
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var submitBtn = form.querySelector('button[type="submit"]');
-      submitBtn.disabled = true;
-      submitBtn.textContent = '上传中...';
-
-      var formData = new FormData(form);
-      fetch('/exam/{{ exam.id }}/student/' + studentIdInput.value + '/upload-answer', {
-        method: 'POST',
-        body: formData
-      }).then(function (r) {
-        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '上传失败'); return data; });
-      }).then(function (data) {
-        dialog.close();
-        submitBtn.disabled = false;
-        submitBtn.textContent = '上传';
-        // 刷新页面以显示新上传的答卷
-        location.reload();
-      }).catch(function (e) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = '上传';
-        alert('上传失败：' + e.message);
-      });
-    });
-  })();
-
-  // ============ AI 批改 ============
-  (function () {
-    var dialog = document.getElementById('grade-confirm-dialog');
-    var studentIdInput = document.getElementById('grade-student-id');
-    var confirmBtn = document.getElementById('grade-confirm-btn');
-    if (!dialog || !confirmBtn) return;
-
-    // 打开批改确认弹窗
-    document.querySelectorAll('.grade-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        studentIdInput.value = btn.dataset.studentId;
-        dialog.showModal();
-      });
-    });
-
-    // 确认批改
-    confirmBtn.addEventListener('click', function () {
-      var studentId = studentIdInput.value;
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = '正在启动批改...';
-
-      fetch('/exam/{{ exam.id }}/student/' + studentId + '/grade', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('input[name="_csrf"]').value}
-      }).then(function (r) {
-        return r.json().then(function (data) { if (!r.ok) throw new Error(data.error || '启动批改失败'); return data; });
-      }).then(function (data) {
-        dialog.close();
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = '开始批改';
-        if (data.queued) {
-          alert('批改任务已启动，完成后会显示在批改报告中。');
-          // 可以启动轮询检查状态
-        } else if (data.report_url) {
-          window.location.href = data.report_url;
-        }
-      }).catch(function (e) {
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = '开始批改';
-        alert('启动批改失败：' + e.message);
-      });
-    });
-  })();
 })();
 </script>
 

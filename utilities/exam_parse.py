@@ -404,10 +404,7 @@ def exam_scope_parse_text(text, api_url, api_key, model, mode="split",
 EXAM_ANSWER_EXTRACT_PROMPT = get_prompt_text("exam.deconstruct.answer_pdf")
 
 
-EXAM_ANSWER_TEXT_PROMPT = (
-    "你是阅卷助理。输入是从教师版答案 DOCX 中提取的全部文字；随后给出已识别的题目结构（JSON）。\n"
-    + EXAM_ANSWER_EXTRACT_PROMPT.split("\n", 1)[1]
-).replace("答案 PDF", "答案文字")
+EXAM_ANSWER_TEXT_PROMPT = get_prompt_text("exam.deconstruct.answer_docx")
 
 
 def _answer_keys(questions):
@@ -720,22 +717,7 @@ def build_source_no_map(questions):
 # 单题重新生成元数据 prompt
 # ---------------------------------------------------------------------------
 
-REGENERATE_METADATA_PROMPT = (
-    "你是阅卷助理。请根据以下题目信息，重新生成难度、知识点标签和解题步骤。\n\n"
-    "题目信息：\n"
-    "- 题干：{stem}\n"
-    "- 标准答案：{answer}\n\n"
-    "请只输出 JSON，不要输出解释或代码块标记：\n"
-    '{{"difficulty":1-5的整数（1=简单，5=很难）,'
-    '"tags":["知识点1","知识点2"],'
-    '"solution":"解题思路和步骤（逐步说明）",'
-    '"confidence":0-100的整数（你对结果的信心）}}\n\n'
-    "规则：\n"
-    "1. difficulty 评估标准：1=直接套公式，2=单步变换，3=两三步推理，4=多步综合，5=竞赛/压轴难度\n"
-    "2. tags 是具体知识点，如「欧姆定律」「摩擦起电」「二次函数」，不要写「物理」「数学」这类大类\n"
-    "3. solution 要简洁但完整，包含关键公式和步骤，不要重复题干\n"
-    "4. confidence 表示你对生成结果的信心，考虑题干清晰度、答案完整度等因素"
-)
+REGENERATE_METADATA_PROMPT = get_prompt_text("legacy.exam_parse.regenerate_metadata_prompt")
 
 
 def regenerate_question_metadata(question, api_url, api_key, model, usage_hook=None):
