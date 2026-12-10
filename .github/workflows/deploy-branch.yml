@@ -111,6 +111,8 @@ jobs:
             export GIT_COMMIT_DATE="$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')"
 
             echo "=== docker compose up branch (commit=$GIT_COMMIT) ==="
+            # 临时：本次 push 用于 tag 分布分析，开启 DEBUG_DB_API（只读 SQL，admin-only）
+            export DEBUG_DB_API=1
             # 分支数据目录：bind mount 首次创建是 root，容器内 app(uid 1000) 写不了 → 提前 mkdir + chown
             mkdir -p "$APP_DIR/data-branch"
             chown -R 1000:1000 "$APP_DIR/data-branch" 2>/dev/null || true

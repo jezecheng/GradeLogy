@@ -27,6 +27,8 @@ services:
       SYSTEM_BANK_MAX_UPLOAD_MB: ${SYSTEM_BANK_MAX_UPLOAD_MB:-100}
       SYSTEM_BANK_MAX_EXTRACT_MB: ${SYSTEM_BANK_MAX_EXTRACT_MB:-500}
       SYSTEM_BANK_MAX_BATCH_PAPERS: ${SYSTEM_BANK_MAX_BATCH_PAPERS:-20}
+      # 临时：本次 push 用于 tag 分布分析，deploy-branch.yml 会 export DEBUG_DB_API=1
+      DEBUG_DB_API: ${DEBUG_DB_API:-0}
     volumes:
       - ./data-branch:/data
     healthcheck:
