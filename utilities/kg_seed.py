@@ -46,6 +46,10 @@ _SNAPSHOT_INFO_PATH = os.path.join(_SNAPSHOT_DIR, "SNAPSHOT.json")
 # 图谱名称后缀（cn_taxonomy_import 会自动拼出形如 数学-CN-Math-Taxonomy 的名称）
 _GRAPH_NAME_SUFFIX = "-CN-Math-Taxonomy"
 
+# 用户已手动清空 CN-Math-Taxonomy 全部 11 张内置图谱，认为它们无价值且会过期。
+# 把这个开关设为 False 即可彻底禁用种子自动灌入；恢复 True 可随时重新启用。
+_AUTO_SEED_ENABLED: bool = False
+
 
 def _load_snapshot_info() -> dict[str, Any]:
     """读取快照元信息；缺失时返回空 dict。"""
@@ -120,6 +124,14 @@ def seed_cn_taxonomy_graphs(db, upload_dir: str) -> dict[str, Any]:
         "snapshot_version": snapshot_version,
         "reason": "",
     }
+
+    # 用户主动禁用（手动清空过一次，不想再自动灌回来）
+    if not _AUTO_SEED_ENABLED:
+        result["reason"] = (
+            "用户已禁用（_AUTO_SEED_ENABLED=False），跳过种子 "
+            f"(version={snapshot_version})")
+        kg_log.info("cn-math-taxonomy 种子已禁用：%s", result["reason"])
+        return result
 
     # 幂等检测
     if _has_any_seeded_graphs(db):
