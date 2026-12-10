@@ -43,6 +43,8 @@
 .exam-analysis-reason { margin-top: 4px; overflow-wrap: anywhere; }
 .exam-ocr-confidence { margin-top: 6px; line-height: 1.7; }
 .exam-workspace .tag-method { background: #f0eaff; color: #5f35a0; }
+.exam-workspace .tag-new-proposal { outline: 2px solid #d97706; outline-offset: 1px; background: #fff7df; color: #7a3e00; }
+.exam-workspace .tag-new-badge { display: inline-block; margin-left: 4px; border-radius: 3px; padding: 0 3px; background: #b45309; color: #fff; font-size: 10px; line-height: 1.4; }
 .exam-workspace .exam-tags { margin-bottom: 8px; }
 .exam-workspace .card-head { margin-bottom: 12px; }
 .exam-attachment-hint { margin-top: 10px; }
