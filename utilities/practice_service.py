@@ -31,19 +31,21 @@ def _edit_distance(a, b):
     """截断到前 800 字符计算，避免超长字符串性能问题。"""
     if a == b:
         return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
     if len(a) < len(b):
         a, b = b, a
     a, b = a[:800], b[:800]
-    if not b:
-        return len(a)
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
-        curr = [i]
+        curr = [i] + [0] * len(b)
         for j, cb in enumerate(b, 1):
-            curr.append(min(
+            curr[j] = min(
                 curr[j] + 1,
                 prev[j] + 1,
-                prev[j - 1] + (0 if ca == cb else 1)))
+                prev[j - 1] + (0 if ca == cb else 1))
         prev = curr
     return prev[-1]
 
