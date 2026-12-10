@@ -1,23 +1,83 @@
 {% extends "base.html" %}
-{% block title %}登录 - 作业管理平台{% endblock %}
+{% block title %}登录 · GradeLogy{% endblock %}
+{% block body_class %}sap-login-shell{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">{% endblock %}
 {% block content %}
-<div class="card narrow login-card">
-  <img class="login-logo" src="{{ url_for('static', filename='gradelogy-logo.png') }}" alt="GradeLogy · Smart Grading & Logic">
-  <h1>作业管理平台</h1>
-  <section aria-labelledby="login-help-title">
-    <h2 id="login-help-title">登录帮助</h2>
-    <p>管理员、教师和学生共用当前登录入口；账号由管理员或教师发放。</p>
-    <p>忘记密码请联系管理员，教师也可联系管理员处理。</p>
+<div class="sap-login-layout">
+  <section class="sap-login-overview" aria-labelledby="overview-title">
+    <a class="sap-brand" href="{{ url_for('login') }}" aria-label="GradeLogy 登录首页">
+      <img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="">
+      <span>GradeLogy</span>
+      <span class="sap-brand-divider" aria-hidden="true"></span>
+      <span class="sap-brand-product">Learning Workspace</span>
+    </a>
+
+    <div class="sap-overview-copy">
+      <p class="sap-eyebrow">SMART TEACHING · TRUSTED WORKFLOW</p>
+      <h1 id="overview-title">让教学过程清晰、<br>让每一次练习有迹可循。</h1>
+      <p class="sap-overview-lead">GradeLogy 将课程、作业批阅、教师复核和学生自主复习连接在一个教学工作空间中。</p>
+      <div class="sap-feature-list">
+        <article><span class="sap-feature-icon" aria-hidden="true">01</span><div><h2>作业与复核</h2><p>教师准备题目与标准答案，复核后再向学生发布反馈。</p></div></article>
+        <article><span class="sap-feature-icon" aria-hidden="true">02</span><div><h2>试卷资料工作台</h2><p>核对解构题目、答案与考点，再将试卷资料传输到课程。</p></div></article>
+        <article><span class="sap-feature-icon" aria-hidden="true">03</span><div><h2>个人学习空间</h2><p>学生自主收录题目、记录复习进度，并整理自己的练习。</p></div></article>
+      </div>
+    </div>
+
+    <div class="sap-overview-footer">
+      <div class="sap-doc-links" aria-label="公开文档">
+        <span>了解系统</span>
+        <a href="{{ url_for('login_public_doc', name='quick-start') }}">快速上手</a>
+        <a href="{{ url_for('login_public_doc', name='architecture') }}">系统架构</a>
+      </div>
+      <div class="sap-system-meta">
+        <div><span>系统时间</span><time id="system-clock" data-server-time="{{ current_time_epoch_ms }}">{{ display_current_time }}</time></div>
+        <div><span>本次启动</span><time>{{ app_started }}</time></div>
+        <div><span>系统版本</span><strong>v{{ app_version }}{% if app_commit %} · {{ app_commit }}{% endif %}</strong></div>
+      </div>
+      <p class="sap-copyright">© GradeLogy · 教学资料仅在授权范围内使用</p>
+    </div>
   </section>
-  <form method="post" class="stack-form">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>用户名<input name="username" required autofocus></label>
-    <label>密码<input name="password" type="password" required></label>
-    <button type="submit">登录</button>
-  </form>
-  <p class="muted small center">v{{ app_version }}{% if app_commit %}_{{ app_commit }}{% endif %}</p>
-  {% if app_version_updated %}
-  <p class="muted small center">版本更新于 {{ app_version_updated }}</p>
-  {% endif %}
+
+  <section class="sap-login-panel" aria-labelledby="login-title">
+    <div class="sap-login-card">
+      <div class="sap-login-mobile-brand">
+        <img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="">
+        <span>GradeLogy</span>
+      </div>
+      <p class="sap-eyebrow">SECURE SIGN IN</p>
+      <h2 id="login-title">登录工作空间</h2>
+      <p class="sap-login-intro">使用管理员发放的账号继续。</p>
+      <form method="post" class="sap-login-form" autocomplete="on">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <label for="login-username">用户名</label>
+        <input id="login-username" name="username" autocomplete="username" required autofocus>
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">登录 <span aria-hidden="true">→</span></button>
+      </form>
+      <div class="sap-login-support">
+        <span class="sap-support-mark" aria-hidden="true">i</span>
+        <p>忘记密码或无法登录？<br>请联系系统管理员协助处理。</p>
+      </div>
+    </div>
+    <p class="sap-panel-foot">单一入口 · 按角色提供相应的课程与学习工具</p>
+  </section>
 </div>
+<script>
+(function () {
+  var clock = document.getElementById('system-clock');
+  if (!clock) return;
+  var serverAtRender = Number(clock.dataset.serverTime || 0);
+  var clientAtRender = Date.now();
+  var formatter = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+  });
+  function tick() {
+    clock.textContent = formatter.format(new Date(serverAtRender + (Date.now() - clientAtRender)));
+  }
+  tick();
+  window.setInterval(tick, 1000);
+})();
+</script>
 {% endblock %}

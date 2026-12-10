@@ -83,9 +83,8 @@ class AIDebugLogTest(unittest.TestCase):
                 [(2, "teacher", "张老师", "teacher"),
                  (3, "other", "其他老师", "teacher"),
                  (4, "student", "学生", "student")])
-            db.execute(
-                "INSERT INTO ai_api_keys(teacher_id,name,base_url,api_key,model,is_active) "
-                "VALUES(2,'测试配置',?,?,?,1)", (BASE_URL, API_KEY, "model-a"))
+            db.executemany("INSERT INTO system_ai_settings(key,value,updated_by) VALUES(?,?,1)",
+                           [("ai_api_url", BASE_URL), ("ai_api_key", API_KEY), ("ai_model", "model-a")])
             db.commit()
         self.teacher = self.login(2)
         self.other_teacher = self.login(3)
@@ -404,7 +403,7 @@ class AIDebugLogTest(unittest.TestCase):
     def test_connection_test_records_transport(self):
         with mock.patch.object(llm.urllib.request, "urlopen",
                                side_effect=[FakeResponse(chat_body("正常"))]):
-            response = self.teacher.post("/settings/test", headers={"X-CSRF-Token": CSRF})
+            response = self.login(1).post("/admin/ai-settings/test", headers={"X-CSRF-Token": CSRF})
         self.assertEqual(response.status_code, 302)
         operations = self.rows(
             "SELECT * FROM ai_operations WHERE operation_type='connection_test'")
@@ -416,31 +415,20 @@ class AIDebugLogTest(unittest.TestCase):
         request_data = json.loads(self.payload(events[0], "request"))
         self.assertEqual(request_data["messages"][0]["content"], "只回复两个字：正常")
 
-    def test_manual_model_sync_records_get_without_inventing_request_body(self):
+    def test_retired_teacher_model_sync_does_not_call_transport(self):
         body = json.dumps({"data": [
             {"id": "deepseek-v4.1-flash", "name": "DeepSeek", "status": "ready"}],
             "vendor_extension": {"request": "models-raw"}}, ensure_ascii=False).encode()
         with mock.patch.object(llm.urllib.request, "urlopen",
-                               side_effect=[FakeResponse(body)]), \
+                               side_effect=[FakeResponse(body)]) as transport, \
                 mock.patch.object(a, "fetch_tokenhub_prices",
                                   return_value={"prices": {}, "multimodal_ids": set()}):
             response = self.teacher.post("/settings/models/sync",
                                          headers={"X-CSRF-Token": CSRF})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 404)
+        transport.assert_not_called()
         operations = self.rows("SELECT * FROM ai_operations WHERE operation_type='model_sync'")
-        self.assertEqual(len(operations), 1)
-        self.assertEqual(operations[0]["status"], "success")
-        self.assertEqual(json.loads(operations[0]["result_json"])["model_count"], 1)
-        event = self.rows("SELECT * FROM ai_usage_events WHERE operation_id=?",
-                          (operations[0]["id"],))[0]
-        self.assertEqual(event["request_kind"], "models")
-        self.assertEqual(event["stage"], "model_sync.models")
-        self.assertFalse(event["request_path"])
-        self.assertEqual(self.payload(event, "response"), body)
-        archive = self.teacher.get(self.zip_url(operations[0]["id"]))
-        self.addCleanup(archive.close)
-        with zipfile.ZipFile(io.BytesIO(archive.data)) as bundle:
-            self.assertTrue(json.loads(bundle.read("manifest.json"))["complete"])
+        self.assertEqual(operations, [])
 
     def test_payload_path_traversal_is_rejected(self):
         result = self.run_chat([FakeResponse(chat_body())])

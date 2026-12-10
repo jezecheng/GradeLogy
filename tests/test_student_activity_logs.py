@@ -97,7 +97,8 @@ def _fake_chat_completion(seen_events):
     return fake
 
 
-def test_assistant_real_call_is_logged(teaching_app, client_for):
+def test_mocked_assistant_call_is_logged(teaching_app, client_for):
+    """Exercise non-demo logging with fake model/tool rounds, never a provider."""
     client = client_for(3)
     seen = []
     with mock.patch.object(a.llm, "resolve_config",

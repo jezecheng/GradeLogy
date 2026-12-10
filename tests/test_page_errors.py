@@ -273,7 +273,8 @@ class TestTeacherPages:
     def test_prompts_page(self, client):
         rv = client.get('/prompts')
         assert rv.status_code == 200
-        assert '我的提示词'.encode() in rv.data
+        assert '系统提示词'.encode() in rv.data
+        assert '文件管理 · 只读'.encode() in rv.data
     
     def test_teacher_ai_usage(self, client):
         rv = client.get('/ai-usage')
@@ -288,7 +289,7 @@ class TestTeacherPages:
     
     def test_settings_page(self, client):
         rv = client.get('/settings')
-        assert rv.status_code == 200
+        assert rv.status_code == 404
     
     def test_grading_queue(self, client):
         rv = client.get('/grading-queue')

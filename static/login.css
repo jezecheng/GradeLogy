@@ -1,0 +1,52 @@
+:root { --login-ink: #152536; --login-muted: #607286; --login-blue: #0876c9; --login-line: #dce5ee; }
+body.sap-login-shell { min-height: 100vh; margin: 0; color: var(--login-ink); background: #edf2f7; }
+.sap-login-shell .container { width: 100%; max-width: none; min-height: 100vh; margin: 0; padding: 0; }
+.sap-login-layout { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(390px, .85fr); background: #fff; }
+.sap-login-overview { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; min-height: 100vh; padding: clamp(30px, 5vw, 72px); color: #f5f9fc; background: radial-gradient(ellipse at 80% 12%, rgba(21,133,206,.38), transparent 34%), linear-gradient(145deg, #102b43 0%, #153c5d 55%, #0c2740 100%); }
+.sap-login-overview::before,.sap-login-overview::after { position: absolute; content: ""; pointer-events: none; border: 1px solid rgba(183,220,247,.12); border-radius: 50%; }
+.sap-login-overview::before { width: 620px; height: 620px; right: -260px; top: 19%; }
+.sap-login-overview::after { width: 430px; height: 430px; right: -165px; top: 27%; }
+.sap-brand { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 11px; width: fit-content; color: #fff; text-decoration: none; font-size: 18px; font-weight: 700; letter-spacing: .01em; }
+.sap-brand img,.sap-login-mobile-brand img { width: 34px; height: 34px; object-fit: contain; }
+.sap-brand-divider { width: 1px; height: 23px; margin: 0 4px; background: rgba(255,255,255,.35); }
+.sap-brand-product { color: #c2d6e7; font-size: 13px; font-weight: 500; }
+.sap-overview-copy { position: relative; z-index: 1; max-width: 700px; padding: 48px 0 34px; }
+.sap-eyebrow { margin: 0 0 15px; color: #1480c8; font-size: 11px; font-weight: 750; letter-spacing: .16em; }
+.sap-login-overview .sap-eyebrow { color: #85cfff; }
+.sap-overview-copy h1 { margin: 0; color: #fff; font-size: clamp(34px, 4.1vw, 58px); font-weight: 650; line-height: 1.28; letter-spacing: -.035em; }
+.sap-overview-lead { max-width: 570px; margin: 22px 0 0; color: #d4e3ef; font-size: 16px; line-height: 1.9; }
+.sap-feature-list { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 18px; margin-top: 42px; }
+.sap-feature-list article { display: flex; gap: 12px; padding-top: 16px; border-top: 1px solid rgba(207,229,245,.23); }
+.sap-feature-icon { flex: 0 0 auto; color: #8ccfff; font: 700 11px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sap-feature-list h2 { margin: 0 0 7px; color: #fff; font-size: 14px; font-weight: 650; }
+.sap-feature-list p { margin: 0; color: #c3d5e4; font-size: 12px; line-height: 1.75; }
+.sap-overview-footer { position: relative; z-index: 1; }
+.sap-doc-links { display: flex; align-items: center; gap: 18px; margin-bottom: 22px; font-size: 12px; }
+.sap-doc-links span { color: #9db5c9; }
+.sap-doc-links a { color: #e0f2ff; text-decoration: none; border-bottom: 1px solid rgba(224,242,255,.4); padding-bottom: 2px; }
+.sap-doc-links a:hover { color: #fff; border-color: #fff; }
+.sap-system-meta { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding-top: 17px; border-top: 1px solid rgba(207,229,245,.2); }
+.sap-system-meta div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sap-system-meta span { color: #91abc0; font-size: 10px; letter-spacing: .05em; }
+.sap-system-meta time,.sap-system-meta strong { color: #e3edf5; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
+.sap-copyright { margin: 18px 0 0; color: #8fa8bc; font-size: 10px; }
+.sap-login-panel { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 48px clamp(28px, 6vw, 96px); background: #fff; }
+.sap-login-card { width: min(100%, 410px); }
+.sap-login-card h2 { margin: 0; color: #1b2c3d; font-size: 30px; font-weight: 650; letter-spacing: -.025em; }
+.sap-login-intro { margin: 10px 0 32px; color: #6c7d8d; font-size: 14px; }
+.sap-login-form { display: flex; flex-direction: column; }
+.sap-login-form label { margin: 0 0 8px; color: #33485b; font-size: 13px; font-weight: 650; }
+.sap-login-form input { width: 100%; min-height: 48px; margin: 0 0 21px; padding: 0 13px; color: #1d2c3a; background: #fff; border: 1px solid #cbd6df; border-radius: 4px; box-shadow: inset 0 1px 2px rgba(18,40,58,.03); font-size: 15px; }
+.sap-login-form input:hover { border-color: #8799a8; }
+.sap-login-form input:focus { outline: 2px solid rgba(8,118,201,.2); border-color: var(--login-blue); }
+.sap-login-form button { display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 3px; padding: 0 16px; color: #fff; background: #0876c9; border: 1px solid #0876c9; border-radius: 4px; font-size: 14px; font-weight: 650; cursor: pointer; }
+.sap-login-form button:hover { background: #0567b1; border-color: #0567b1; }
+.sap-login-form button:focus-visible,.sap-doc-links a:focus-visible { outline: 3px solid #f1b500; outline-offset: 3px; }
+.sap-login-support { display: flex; align-items: flex-start; gap: 11px; margin-top: 25px; padding: 14px; background: #f5f8fa; border: 1px solid #e5ebf0; border-radius: 4px; }
+.sap-support-mark { display: grid; place-items: center; width: 18px; height: 18px; flex: 0 0 auto; color: #1875b8; border: 1px solid #8cb8d5; border-radius: 50%; font-size: 11px; font-weight: 700; }
+.sap-login-support p { margin: 0; color: #607285; font-size: 12px; line-height: 1.7; }
+.sap-panel-foot { margin: 26px 0 0; color: #8492a0; font-size: 11px; text-align: center; }
+.sap-login-mobile-brand { display: none; }
+@media (max-width: 900px) { .sap-login-layout { grid-template-columns: minmax(0,1fr) minmax(350px,.9fr); } .sap-feature-list { grid-template-columns: 1fr; gap: 10px; margin-top: 27px; } .sap-feature-list article { padding-top: 10px; } }
+@media (max-width: 700px) { .sap-login-layout { display: block; } .sap-login-overview { display: none; } .sap-login-panel { min-height: 100vh; padding: 34px 24px; } .sap-login-mobile-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 44px; color: #183752; font-size: 18px; font-weight: 700; } .sap-panel-foot { margin-top: 30px; } }
+@media (prefers-reduced-motion: no-preference) { .sap-login-card { animation: sap-login-enter .35s ease-out both; } @keyframes sap-login-enter { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } } }

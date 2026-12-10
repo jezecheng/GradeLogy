@@ -29,7 +29,7 @@ def _write_json(path, value):
                     encoding="utf-8")
 
 
-def inspect_pdf(source, processing_dir, scale=3.0):
+def inspect_pdf(source, processing_dir, scale=3.0, *, render_pages=True, extract_images=True):
     """Copy source bytes unchanged; render pages and inventory PDF objects.
 
     Bboxes in the object inventory are normalized visible-page XYWH with a
@@ -70,11 +70,14 @@ def inspect_pdf(source, processing_dir, scale=3.0):
             info["text_layer_present"] |= bool(char_count)
             text_name = f"native-text/page_{index + 1:02d}.txt"
             (processing / text_name).write_text(text, encoding="utf-8")
-            bitmap = page.render(scale=scale)
-            image = bitmap.to_pil().copy()
-            bitmap.close()
-            page_name = f"pages/page_{index + 1:02d}.png"
-            image.convert("RGB").save(processing / page_name, format="PNG", optimize=True)
+            page_name, rendered_pixels = None, None
+            if render_pages:
+                bitmap = page.render(scale=scale)
+                image = bitmap.to_pil().copy()
+                bitmap.close()
+                page_name = f"pages/page_{index + 1:02d}.png"
+                image.convert("RGB").save(processing / page_name, format="PNG", optimize=True)
+                rendered_pixels = list(image.size)
 
             objects = []
             for number, obj in enumerate(page.get_objects(), 1):
@@ -87,7 +90,7 @@ def inspect_pdf(source, processing_dir, scale=3.0):
                     "visible_page_bbox": [left / width, 1 - top / height,
                                            (right - left) / width, (top - bottom) / height],
                 }
-                if obj.type == pdfium.raw.FPDF_PAGEOBJ_IMAGE:
+                if extract_images and obj.type == pdfium.raw.FPDF_PAGEOBJ_IMAGE:
                     encoded = io.BytesIO()
                     obj.extract(encoded, fb_format="png")
                     encoded.seek(0)
@@ -102,7 +105,7 @@ def inspect_pdf(source, processing_dir, scale=3.0):
             info["pages"].append({
                 "page": index + 1,
                 "size_points": [width, height],
-                "rendered_pixels": list(image.size),
+                "rendered_pixels": rendered_pixels,
                 "rendered_image": page_name,
                 "native_text_file": text_name,
                 "native_text_chars": char_count,
@@ -111,3 +114,32 @@ def inspect_pdf(source, processing_dir, scale=3.0):
             page.close()
     _write_json(processing / "source-info.json", info)
     return info
+
+
+def render_pdf_page(processing_dir, page_number, scale=3.0):
+    """Render one page on demand for a model-selected crop; not crop approval."""
+    processing = Path(processing_dir)
+    if not isinstance(page_number, int) or isinstance(page_number, bool) or page_number < 1:
+        raise ValueError("Expected a one-based PDF page number")
+    target = processing / f"pages/page_{page_number:02d}.png"
+    if target.exists():
+        return target
+    with pdfium.PdfDocument(str(processing / "exam.pdf")) as document:
+        if page_number > len(document):
+            raise ValueError("Page number exceeds PDF page count")
+        page = document[page_number - 1]
+        bitmap = page.render(scale=scale)
+        image = bitmap.to_pil().copy()
+        bitmap.close()
+        page.close()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    image.convert("RGB").save(target, format="PNG", optimize=True)
+    metadata = processing / "source-info.json"
+    if metadata.exists():
+        info = json.loads(metadata.read_text(encoding="utf-8"))
+        if page_number <= len(info.get("pages", [])):
+            entry = info["pages"][page_number - 1]
+            entry.update(rendered_image=target.relative_to(processing).as_posix(),
+                         rendered_pixels=list(image.size), rendered_for_visual_review_or_crop=True)
+            _write_json(metadata, info)
+    return target

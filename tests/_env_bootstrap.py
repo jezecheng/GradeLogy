@@ -10,6 +10,15 @@ import shutil
 import sys
 import tempfile
 
+if __package__:
+    from ._offline_guard import install
+else:
+    from _offline_guard import install
+
+# Install before importing the app, not only while a pytest fixture is active.
+# This also protects unittest and Python child processes that use this bootstrap.
+install()
+
 if not ({"config", "db", "app"} & set(sys.modules)):
     _ROOT = tempfile.mkdtemp(prefix="gradelogy-tests-")
     for _key in ("DB_PATH", "STORAGE_DIR", "LOG_DIR", "BACKUP_DIR", "EXPORT_DIR",

@@ -1,12 +1,12 @@
 """Offline guard and independent synthetic fixtures for new pytest regressions."""
 import json
-import socket
 from unittest import mock
 
 import pytest
 from flask import url_for
 
 from tests import _env_bootstrap  # noqa: F401
+from tests import _offline_guard
 import app as a
 from utilities.sessions import session_epoch
 
@@ -14,11 +14,7 @@ from utilities.sessions import session_epoch
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """An unmocked model request must fail locally, never contact a provider."""
-    def blocked(*args, **kwargs):
-        raise AssertionError("Offline tests cannot open sockets; mock the transport")
-
-    monkeypatch.setattr(socket.socket, "connect", blocked)
-    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    _offline_guard.install(monkeypatch.setattr)
 
 
 @pytest.fixture

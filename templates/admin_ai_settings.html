@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}系统 AI 配置{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+<h1>系统 AI 配置</h1>
+<p class="muted">仅管理员维护。作业、工作台、题库和数字助手使用同一连接；模型调用仍按实际发起账号记录用量。历史教师密钥不会自动成为系统配置。</p>
+<section class="card narrow">
+  <h2>统一模型连接</h2>
+  <p role="status">{{ '已配置密钥' if key_configured else '尚未配置密钥' }}{% if env_managed %} · 连接由部署环境管理，网页不能覆盖{% endif %}</p>
+  <form method="post" action="{{ url_for('admin_ai_settings') }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>API 基地址<input name="ai_api_url" value="{{ api_url }}" placeholder="https://example.com/v1" {% if env_managed %}disabled{% else %}required{% endif %}></label>
+    <label>模型 ID<input name="ai_model" value="{{ model }}" {% if env_managed %}disabled{% else %}required{% endif %}></label>
+    <label>API Key<input name="ai_api_key" type="password" autocomplete="new-password" placeholder="留空保留已保存的密钥" {% if env_managed %}disabled{% endif %}></label>
+    <p class="muted small">密钥从不回显。环境变量提供 Key 时必须同时提供接口和模型，不使用数据库补齐。</p>
+    <label class="checkbox"><input name="ai_demo" type="checkbox" {% if ai_demo %}checked{% endif %}>作业演示模式（不调用外部模型）</label>
+    <label class="checkbox"><input name="ai_offpeak_only" type="checkbox" {% if ai_offpeak_only %}checked{% endif %}>作业仅闲时批阅</label>
+    <label>每生每讲自动批阅次数<input name="ai_auto_grade_attempts" type="number" min="1" max="100" value="{{ auto_grade_attempts }}"></label>
+    <details><summary>各场景输出上限</summary>
+      {% for key, item in max_tokens_settings.items() %}
+      <label>{{ item.label }}<input name="{{ key }}" type="number" min="1" max="262144" value="{{ max_tokens[key] }}"></label>
+      {% endfor %}
+    </details>
+    <button type="submit" name="action" value="save">保存系统配置</button>
+  </form>
+  <form method="post" action="{{ url_for('admin_ai_settings_test') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="secondary" {% if not key_configured %}disabled{% endif %}>测试已保存的连接</button>
+    <span class="muted small">仅明确点击时发送一个最小模型请求。</span>
+  </form>
+  {% if not env_managed %}
+  <form method="post" action="{{ url_for('admin_ai_settings') }}" onsubmit="return confirm('清空统一连接后，相关 AI 功能将不可用；历史教师密钥仍保留。确定？')">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="danger" name="action" value="clear_connection">清空系统连接</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

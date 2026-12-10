@@ -1,6 +1,6 @@
 # 代码结构与数据流
 
-本文说明 `feat/multi-subject-phase1` 的模块边界。用户操作见[教师流程表](teacher-workflows.md)，配置见[配置参考](configuration.md)，验证见[测试指南](testing.md)。起点为 `d270173`（2026-12-05），原审计缺陷的修复与当前权限合同见[修复记录](documentation-audit-2026-12-05.md)。
+本文说明当前模块边界（2026-12-11）。用户操作见[教师流程表](teacher-workflows.md)，考试工作台、答案裁定和标签同步见[考试分析说明](exam-analysis.md)，配置见[配置参考](configuration.md)，验证见[测试指南](testing.md)。2026-12-05 审计是其日期基线的历史记录。
 
 ## 1. 运行形态与生命周期
 
@@ -8,8 +8,8 @@
 - 无独立消息队列或图数据库。图谱使用 SQLite 节点/关系表，任务使用内存线程池和数据库操作记录。
 - `create_app(overrides)` 创建应用、路由、签名器和队列，并准备目录、日志和密钥；**不迁移数据库，不启动后台线程**。因此导入 `app` 也不是完全无文件系统副作用。
 - `GradeLogyRequest` 在解析前应用端点级上传上限，兼容 Flask 3.0/3.1；大包额度不扩大普通请求，工厂实例配置及无长度流均有回归。
-- `initialize_app(app, start_workers=False)` 建表/迁移并尝试导入内置图谱，不恢复中断任务，不启动后台服务。
-- `initialize_app(app)` 还会恢复/标记中断任务，并启动图谱/考试恢复、自动备份、模型同步和定时批阅。
+- `initialize_app(app, start_workers=False)` 建表/迁移并调用图谱种子钩子；当前 `utilities/kg_seed.py` 自动导入开关关闭，因此不导入快照；不恢复中断任务，不启动后台服务。
+- `initialize_app(app)` 还会恢复/标记中断任务，并启动图谱/考试恢复、自动备份、模型同步和定时批阅。CN-Math-Taxonomy 仍可手动转换/导入，启动不会替用户灌入。
 - 本地入口为 `python app.py`，生产入口为 `wsgi:app`。Docker 使用 **1 worker、8 threads、600 秒 worker timeout**，不能直接增加 worker 数。
 
 用环境变量设置 `DATA_DIR` 时，各路径由 `config.py` 推导。用工厂参数覆盖 `DATA_DIR` 时，测试应同时显式覆盖 `ARCHIVE_DIR`：目前工厂的路径推导清单不包含归档目录。
@@ -26,15 +26,16 @@
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |
 | `utilities/ai_task_queue.py`、`ai_task_runtime.py` | 通用后台 AI 队列、共享顶层执行锁 |
 | `utilities/pdfgrade.py`、`pdfium_runtime.py` | 讲次整页批阅、范围/标签/报告评价、PDFium 渲染锁 |
-| `utilities/exam_parse.py`、`exam_images.py`、`exam_analysis.py`、`exam_eta.py` | 考试题目/答案识别、原生或扫描配图、教学分析与耗时预估 |
-| `utilities/exam_grading.py` | 试验性考试答卷预处理、分栏/大题框定位、手写识别、评分和报告 |
-| `utilities/exam_import.py`、`exam_wrong.py` | 小分表校验、有效学生匹配/建号、逐题来源替换与幂等薄弱点重算 |
+| `utilities/exam_parse.py`、`exam_images.py`、`exam_analysis.py`、`exam_eta.py` | 考试题目/答案识别、原生或扫描配图、单题/母题批量教学分析与耗时预估；prompt 选择和标签规范化见[考试分析说明](exam-analysis.md) |
+| `scripts/exam_toolkit/`、`scripts/build_exam_batch.py` | 离线 PDF/DOCX 盘点、按需页面渲染、裁剪/参考作图与单卷/集合 ZIP 机械处理；不承担 AI 识题/解题，也不属于 Web 运行时 |
+| `utilities/exam_grading.py`、`exam_import.py`、`exam_report.py` | 退役功能的遗留辅助代码，不再由 Web/助手/MCP 调用；历史原始数据保留 |
+| `utilities/exam_wrong.py`、`tags.py` | 历史来源清理兼容与当前作业标签统计；考试判定不再进入学习统计 |
 | `utilities/exam_export.py`、`exam_package.py`、`exam_ai_history.py` | 试卷 Markdown/HTML/发布快照、考试资料 ZIP 与独立 AI 来源履历 |
 | `utilities/knowledge_graph.py`、`kg_text.py` | 资料文字抽取、分块、增量建图、防环和查询 |
 | `utilities/kg_transfer.py`、`kg_archive.py`、`kg_dedup.py`、`kg_relevance.py` | 图谱迁移、归档、智能去重和无关性治理 |
-| `utilities/cn_taxonomy_import.py`、`kg_seed.py` | 离线 K12 快照转换与首次启动种子导入 |
+| `utilities/cn_taxonomy_import.py`、`kg_seed.py` | 离线 K12 快照转换；自动种子导入开关当前关闭，默认启动不导入 |
 | `utilities/uploads.py`、`deletion.py`、`sessions.py` | 附件白名单、教学记录删除、会话与恢复后的失效 |
-| `utilities/tags.py`、`report.py`、`teacher_views.py` | 标签统计、报告安全渲染、教师待办汇总 |
+| `utilities/tags.py`、`report.py`、`teacher_views.py` | 标签聚合、中心标签登记/引用计数/共现统计，报告安全渲染、教师待办汇总 |
 | `utilities/assistant.py`、`mcp_server.py`、`app.py`（`/mcp`、`/api/exam-drafts/*`） | 按角色工具和正式手册检索；学生学习助手汇总作业 / 考试 / 错题本三类错题并按知识点标签聚类；stdio 与 HTTP `/mcp`（默认关闭，需 `MCP_HTTP_ENABLED=1`）共用工具层，固定教师/管理员身份；另有普通 HTTP 接口 `/api/exam-drafts/*` 供外部系统读写考试包草稿（支持 base64 图片出入、平台异步补全、`GRADELOGY_API_TOKEN` 鉴权）；草稿读写工具通过 `surface=chat` 对网页数字助手隔离，仅 MCP/HTTP 外部客户端可见 |
 | `utilities/ai_debug.py`、`logview.py` | 模型载荷安全副本、调试包、分类日志读取 |
 | `utilities/flashcards.py`、`card_suggestions.py`、`variant_service.py`、`student_manual_questions.py` | 卡组/卡片模型与 TSV 消毒、错题答案补录、AI 变式题与建卡建议（系统卡匹配、候选生成、限流与内容去重） |
@@ -54,17 +55,19 @@
 
 ### 考试
 
-`试卷 PDF → 题干/答案识别 → 配图 → 教学分析 → 题目整理/导出`
+`工作台 PDF/ZIP → 识别/配图/题目整理 → 传输到课程 → 已选课学生自主勾选`
 
-成绩可手动录入，另有小分表导入和学生答卷 AI 评分的试验入口。考试使用 `exams.scope_candidates`、`exam_scores` 和 `exam_publications`，**不复用讲次的 `questions/submissions/report_published` 链路**。
+普通课程考试仅管理试卷关联；整理与 AI 队列只接受工作台。成绩录入、小分表、学生答卷批改与考试报告的 HTTP 和助手/MCP 入口退役。历史 `exam_scores`、`exam_tag_results`、报告和附件保留，但不进入当前学习统计；个人笔记保留，不自动清库。
 
-- 手动录分保存即学生可见；答卷 AI 评分成功也会写入已录入成绩，没有额外成绩发布开关。
-- 试卷发布是资料快照，不能视为成绩发布。学生端当前没有考试逐题批改报告入口。
-- `exam_tag_results` 按考试/学生/题号/标签记录来源，重导替换而不累加，并与讲次公开判定合并统计；缺考、待录入及删除撤销对应贡献。学生错题列表仍只查询讲次题目，不把来源统计修复称为考试错题 UI 集成。
+课程材料使用 `exams.scope_candidates` 和 `exam_publications`，个人勾选使用独立收录表，不写学生判定。`self` 快照不公开参考答案、解析或评分点，不复用讲次的 `questions/submissions/report_published` 链路。AI 连接及参数由管理员存入 `system_ai_settings`，环境 Key 接管整套连接；发起人与用量归属不变。
+
+### 统一标签存储
+
+`tags` 是跨题目来源的标签主表，按标签文本唯一登记，并保存分类与 `ref_count`；`question_tags` 关联讲次/考试题目，`system_bank_question_tags` 关联系统题库母题/小问。AI 生成、人工编辑和来源删除都通过同步逻辑更新引用计数；计数归零的主表记录保留，不物理删除。`tag_cooccurrence` 记录标签共现，代码提供 Lift/PMI 查询帮助函数；这些共现值不是判分依据，也不代表已上线的自动出题或因果推荐。实现细节见[考试分析与标签同步](exam-analysis.md)。
 
 ### 知识图谱与学习可视化
 
-`上传资料或离线种子 → 节点/前置关系 → 课程关联 → 标签匹配 → 报告归因/横纵分析/薄弱点`
+`上传资料或手动导入图谱 → 节点/前置关系 → 课程关联 → 标签匹配 → 报告归因/横纵分析/薄弱点`
 
 图谱不参与讲次判分。课程雷达和趋势直接查询已发布作业统计；雷达不要求关联图谱。迷你图谱、图谱热力图和薄弱点前置推荐是不同的消费入口，匹配和统计口径也不完全相同，见[图谱说明](knowledge_graph.md)。
 

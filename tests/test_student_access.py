@@ -23,10 +23,10 @@ def private_records(teaching_app, tmp_path):
     return teaching_app
 
 
-def test_student_home_ignores_forged_identity_and_only_shows_own_scores(private_records, client_for):
+def test_student_home_ignores_forged_identity_and_hides_all_legacy_scores(private_records, client_for):
     page = client_for(3).get("/student?student_id=4&course=11")
     assert page.status_code == 200
-    assert "PRIVATE_SCORE_A" in page.text
+    assert "PRIVATE_SCORE_A" not in page.text
     assert "PRIVATE_SCORE_B" not in page.text
     assert "PRIVATE_SCORE_C" not in page.text
     assert "OTHER_COURSE_EXAM" not in page.text
@@ -74,7 +74,7 @@ def test_student_cannot_use_teacher_write_endpoints(private_records, client_for,
     response = client_for(3).post(path, headers={"X-CSRF-Token": "regression-token"}, json={
         "rows": [{"name": "合成学生乙", "student_no": "0004", "total_score": 0}],
     })
-    assert response.status_code == 403
+    assert response.status_code == 404
     with private_records.app_context():
         assert a.get_db().execute("SELECT score FROM exam_scores WHERE exam_id=50 AND student_id=4").fetchone()[0] == "2"
 

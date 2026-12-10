@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ exam.title }} · 课程试卷{% endblock %}
+{% block content %}
+<nav aria-label="返回课程"><a href="{{ url_for('course_detail', cid=course.id) }}#course-exams">← 返回课程</a></nav>
+<h1>{{ exam.title }}</h1>
+<p class="muted">{{ course.name }}{% if exam.exam_date %} · {{ exam.exam_date }}{% endif %}</p>
+<p>本页仅管理课程的试卷关联，不录入成绩、不批改答卷，也不生成考试成绩报告。学生可在「校内试卷」自主勾选需要复习的小问；勾选不代表系统判错。</p>
+<section class="card">
+  <h2>关联资料</h2>
+  <p class="muted">{{ exam.description or '暂无说明' }}</p>
+  {% if exam.exam_pdf %}
+  <a href="{{ url_for('uploaded_file', filename=exam.exam_pdf) }}" data-pdf-toggle data-pdf-src="{{ url_for('uploaded_file', filename=exam.exam_pdf) }}" data-pdf-title="{{ exam.title }}">预览试卷 PDF</a>
+  {% endif %}
+  <p class="small muted">题目、附图与解析由工作台整理后传输；课程内不再上传识别或调用 AI 补全。</p>
+  <a class="btn secondary" href="{{ url_for('exam_workspace_page') }}">去工作台整理试卷</a>
+</section>
+<details class="card"><summary>管理关联信息</summary>
+  <form method="post" action="{{ url_for('exam_edit', eid=exam.id) }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label>试卷名称<input name="title" value="{{ exam.title }}" required></label>
+    <label>日期<input name="exam_date" type="date" value="{{ exam.exam_date or '' }}"></label>
+    <label>说明<textarea name="description">{{ exam.description or '' }}</textarea></label>
+    <button>保存关联信息</button>
+  </form>
+</details>
+{% macro question(node) %}
+<details class="card" open>
+  <summary>{{ node.source_no or node.no or node.key }}</summary>
+  <div class="question-stem">{{ node.stem or '' }}</div>
+  {% for path in node.stem_images or ([node.stem_image] if node.stem_image else []) %}
+  <img src="{{ url_for('uploaded_file', filename=path) }}" alt="题干附图" style="max-width:100%">
+  {% endfor %}
+  {% for child in node.subquestions or [] %}{{ question(child) }}{% endfor %}
+</details>
+{% endmacro %}
+<section aria-label="关联题目">
+  <h2>试卷题目（{{ candidates|length }} 道母题）</h2>
+  {% for node in candidates %}{{ question(node) }}{% else %}<p class="muted">这份历史资料尚无可勾选的结构化题目，请从工作台传输完整试卷。</p>{% endfor %}
+</section>
+{% include "_pdf_panel.html" %}
+{% endblock %}

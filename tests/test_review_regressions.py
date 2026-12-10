@@ -475,12 +475,13 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_prompts_page_browses_all_system_prompts(self):
         html = self.client(2).get(self.url("prompts_page")).get_data(as_text=True)
-        self.assertIn("我的提示词", html)
+        self.assertIn("系统提示词", html)
         for name in ("作业批改提示词", "教师助手系统提示词", "知识图谱相关性判断提示词",
                      "横向标签分析提示词"):
             self.assertIn(name, html)
+        self.assertNotIn("复制为我的提示词", html)
 
-    def test_cannot_copy_browse_only_system_prompt(self):
+    def test_prompt_copy_endpoint_is_retired(self):
         self.db.execute(
             "INSERT INTO prompts(teacher_id,kind,name,content,is_default) "
             "VALUES(0,'kg_build','系统内置构建词','x',1)")
@@ -489,7 +490,7 @@ class ReviewRegressionTest(unittest.TestCase):
             "SELECT id FROM prompts WHERE kind='kg_build'").fetchone()["id"]
         resp = self.client(2).post(
             self.url("prompt_copy", pid=pid), data={"_csrf": "test-token"})
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 410)
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM prompts WHERE teacher_id=2").fetchone()[0], 0)
 
@@ -954,7 +955,7 @@ class ReviewRegressionTest(unittest.TestCase):
         self.assertEqual(status, "failed")
         self.assertEqual([r[0] for r in self.db.execute("SELECT tag FROM question_tags")], ["Old"])
 
-    def test_report_uses_submission_course_prompt_with_different_ids(self):
+    def test_legacy_course_prompt_is_ignored_for_file_managed_runtime(self):
         self.db.executemany("INSERT INTO prompts(id,teacher_id,kind,name,content) VALUES(?,?,'report',?,?)",
                             [(100, 2, "A", "PROMPT_A"), (101, 3, "B", "PROMPT_B")])
         self.db.execute("UPDATE courses SET report_prompt_id=100 WHERE id=10")
@@ -979,7 +980,7 @@ class ReviewRegressionTest(unittest.TestCase):
               mock.patch.object(a, "ai_report_comment", return_value={
                   "good": "OK", "question_comments": {"1": "结合标准答案，本题反应条件遗漏。"}}) as call):
             a.generate_report(a.get_db(), 30, 2)
-        self.assertEqual(call.call_args.kwargs["prompt"], "PROMPT_A")
+        self.assertEqual(call.call_args.kwargs["prompt"], "")
         self.assertIn("氧化还原反应", call.call_args.kwargs["kg_question_context"])
         self.assertEqual(call.call_args.args[0][0]["ocr_text"], "学生遗漏反应条件")
         self.assertEqual(call.call_args.args[0][0]["standard_answer"], "应写反应条件")
@@ -1036,7 +1037,8 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_env_key_takes_over_entire_ai_configuration(self):
         import ai_config
-        self.db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) VALUES(2,'https://db','db-key','db-model',1)")
+        self.db.executemany("INSERT OR REPLACE INTO system_ai_settings(key,value) VALUES(?,?)",
+                            [("ai_api_url", "https://db"), ("ai_api_key", "db-key"), ("ai_model", "db-model")])
         self.db.commit()
         with mock.patch.dict(ai_config.ENV_AI_SETTINGS, {"ai_api_url": "https://env/", "ai_api_key": "env-key", "ai_model": "env-model"}):
             conf = ai_config.resolve(2, db=self.db)

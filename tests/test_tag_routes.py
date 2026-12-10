@@ -447,16 +447,16 @@ class TagRouteTest(unittest.TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.get_json()["status"], "queued")
 
-    def test_prompts_page_lists_all_kinds_and_placeholders(self):
+    def test_prompts_page_is_a_read_only_catalog(self):
         resp = self.client.get(self.url("prompts_page"))
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
-        for text in ("横向分析提示词", "纵向分析提示词",
-                     "默认横向知识点分析提示词", "默认纵向知识点分析提示词",
-                     "{aggregated_question_stats}", "{module_mastery_stats}"):
+        for text in ("系统提示词", "当前 Prompt 目录", "文件管理 · 只读", "/prompts/catalog/"):
             self.assertIn(text, html)
+        for text in ("新建", "复制为我的提示词", "保存修改", "删除提示词"):
+            self.assertNotIn(text, html)
 
-    def test_course_custom_horizontal_prompt_is_passed_to_ai(self):
+    def test_legacy_course_prompt_is_not_passed_to_ai(self):
         con = self._db()
         con.execute(
             "INSERT INTO prompts(teacher_id,kind,name,content) VALUES(2,?,?,?)",
@@ -473,9 +473,9 @@ class TagRouteTest(unittest.TestCase):
                                   return_value=result) as ai:
             resp = self._post("lecture_tag_analysis", hid=20)
         self.assertEqual(resp.status_code, 302)
-        self.assertEqual(ai.call_args.kwargs["prompt"], "自定义横向口径")
+        self.assertNotEqual(ai.call_args.kwargs["prompt"], "自定义横向口径")
 
-    def test_course_prompts_save_stores_tag_prompts(self):
+    def test_course_settings_ignore_legacy_prompt_ids_and_save_tolerance(self):
         con = self._db()
         con.executemany(
             "INSERT INTO prompts(teacher_id,kind,name,content) VALUES(2,?,?,?)",
@@ -487,14 +487,15 @@ class TagRouteTest(unittest.TestCase):
         resp = self._post("course_prompts_save", {
             "grade_prompt_id": "0", "report_prompt_id": "0",
             "tag_horizontal_prompt_id": str(hpid),
-            "tag_vertical_prompt_id": str(vpid)}, cid=10)
+            "tag_vertical_prompt_id": str(vpid), "calc_tolerance": "4.5"}, cid=10)
         self.assertEqual(resp.status_code, 302)
         con = self._db()
-        row = con.execute("SELECT tag_horizontal_prompt_id, tag_vertical_prompt_id "
+        row = con.execute("SELECT tag_horizontal_prompt_id, tag_vertical_prompt_id, calc_tolerance "
                           "FROM courses WHERE id=10").fetchone()
         con.close()
-        self.assertEqual(row["tag_horizontal_prompt_id"], hpid)
-        self.assertEqual(row["tag_vertical_prompt_id"], vpid)
+        self.assertEqual(row["tag_horizontal_prompt_id"], 0)
+        self.assertEqual(row["tag_vertical_prompt_id"], 0)
+        self.assertEqual(row["calc_tolerance"], 4.5)
 
     def test_course_prompts_save_rejects_other_teachers_prompt(self):
         con = self._db()
@@ -512,6 +513,25 @@ class TagRouteTest(unittest.TestCase):
             "SELECT tag_vertical_prompt_id FROM courses WHERE id=10").fetchone()[0]
         con.close()
         self.assertEqual(stored, 0)
+
+    def test_legacy_prompt_editor_routes_are_retired_without_deleting_records(self):
+        con = self._db()
+        con.execute("INSERT INTO prompts(teacher_id,kind,name,content) VALUES(2,'grade','旧提示词','旧正文')")
+        pid = con.execute("SELECT id FROM prompts WHERE name='旧提示词'").fetchone()[0]
+        con.commit()
+        con.close()
+        requests = (
+            ("prompt_create", {}, {"kind": "grade", "name": "new", "content": "new"}),
+            ("prompt_save", {"pid": pid}, {"name": "旧提示词", "content": "覆盖"}),
+            ("prompt_copy", {"pid": pid}, {}),
+            ("prompt_delete", {"pid": pid}, {}),
+        )
+        for endpoint, args, data in requests:
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self._post(endpoint, data, **args).status_code, 410)
+        con = self._db()
+        self.assertEqual(con.execute("SELECT content FROM prompts WHERE id=?", (pid,)).fetchone()[0], "旧正文")
+        con.close()
 
     def _assign_graphs(self, graph_ids, client=None, cid=10):
         payload = MultiDict([("_csrf", "test-token")])

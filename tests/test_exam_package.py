@@ -409,8 +409,8 @@ def test_package_page_export_and_imported_payload_access(teaching_app, client_fo
 
     exported = teacher.get(route_url("exam_package_export", eid=50, include_ai_payloads=1))
     assert exported.status_code == 200
-    response = teacher.post(route_url("exam_package_import", cid=10), data={
-        "package": (io.BytesIO(exported.data), "paper.zip"), "_csrf": "regression-token"})
+    response = teacher.post(route_url("exam_workspace_import"), data={
+        "subject": "物理", "package": (io.BytesIO(exported.data), "paper.zip"), "_csrf": "regression-token"})
     assert response.status_code == 302
     with teaching_app.app_context():
         exam_id = a.get_db().execute("SELECT MAX(id) FROM exams").fetchone()[0]
@@ -431,7 +431,8 @@ def test_package_page_export_and_imported_payload_access(teaching_app, client_fo
 def test_import_uses_package_limit_not_regular_attachment_limit(teaching_app, client_for, route_url):
     settings = teaching_app.config["GRADELOGY_SETTINGS"]
     settings.update(MAX_UPLOAD_MB=0, MAX_RESTORE_MB=1)
-    response = client_for(2).post(route_url("exam_package_import", cid=10), data={
+    response = client_for(2).post(route_url("exam_workspace_import"), data={
+        "subject": "物理",
         "package": (io.BytesIO(make_package(legacy_manifest())), "legacy.zip"),
         "_csrf": "regression-token"})
     assert response.status_code == 302
@@ -440,11 +441,11 @@ def test_import_uses_package_limit_not_regular_attachment_limit(teaching_app, cl
 
 
 def test_missing_csrf_or_student_import_cannot_create_exam(teaching_app, client_for, route_url):
-    url = route_url("exam_package_import", cid=10)
+    url = route_url("exam_workspace_import")
     data = make_package(legacy_manifest())
     # HTML form CSRF failures redirect with a flash; the important contract is no write.
-    assert client_for(2).post(url, data={"package": (io.BytesIO(data), "paper.zip")}).status_code == 302
-    assert client_for(3).post(url, data={"package": (io.BytesIO(data), "paper.zip"),
+    assert client_for(2).post(url, data={"subject": "物理", "package": (io.BytesIO(data), "paper.zip")}).status_code == 302
+    assert client_for(3).post(url, data={"subject": "物理", "package": (io.BytesIO(data), "paper.zip"),
                                         "_csrf": "regression-token"}).status_code == 403
     with teaching_app.app_context():
         assert a.get_db().execute("SELECT COUNT(*) FROM exams").fetchone()[0] == 1
@@ -493,4 +494,3 @@ def test_exam_package_preserves_ai_marks_on_round_trip(teaching_app):
         db = a.get_db()
         stored = json.loads(db.execute("SELECT ai_marks FROM exams WHERE id=?", (exam_id,)).fetchone()[0])
         assert stored == [mark]
-

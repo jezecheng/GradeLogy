@@ -77,7 +77,7 @@ class ExamWorkspaceTest(unittest.TestCase):
                                (4, "exam_member", "共同老师", "teacher"),
                                (5, "exam_outsider", "其他老师", "teacher"),
                            ])
-            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'合成物理课程',2)")
+            db.execute("INSERT INTO courses(id,name,teacher_id,workspace_owner_id,subject) VALUES(10,'合成物理工作台',2,2,'物理')")
             db.executemany("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,?)", [(2,), (4,)])
             db.execute("INSERT INTO enrollments(course_id,student_id) VALUES(10,3)")
             db.execute("INSERT INTO exams(id,course_id,title,exam_pdf,answer_pdf,parse_status,scope_candidates,scope_selected) "

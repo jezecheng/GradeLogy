@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """教学管理平台
 结构：课程 → 作业（作业 + AI 批阅）/ 考试（只录分数）
-角色：admin（用户管理）/ teacher（课程、作业、考试、批改、AI 设置）/ student（提交与查看批改）
+角色：admin（用户管理、统一 AI 配置）/ teacher（课程、作业批改、工作台试卷）/ student（提交、已发布批改、自主收录）
 """
 import difflib
 import fcntl
@@ -49,7 +49,8 @@ import student_school_routes
 import practice_routes
 import config as cfg
 import db as database
-from ai_config import AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, get_ai_setting
+from ai_config import (AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, SYSTEM_AI_SETTING_KEYS,
+                       get_ai_setting, get_system_setting, save_system_setting)
 from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _ai_operation_history, _ai_usage_text, _compact_number,
                       _finish_ai_operation, _log_ai_progress, _record_eta_history,
@@ -191,6 +192,31 @@ class GradeLogyRequest(FlaskRequest):
         self._gradelogy_max_content_length = value
 
 
+RETIRED_EXAM_ENDPOINTS = frozenset((
+    "exam_create", "exam_package_import", "exam_scorecard_upload", "exam_scorecard_commit",
+    "exam_scorecard_check", "exam_scores_save", "exam_upload_student_answer", "exam_grade_student",
+    "exam_grading_report", "exam_class_report", "exam_class_report_view",
+))
+WORKSPACE_EXAM_ENDPOINTS = frozenset((
+    "exam_upload", "exam_scope_status", "exam_scope_edit", "exam_scope_confirm",
+    "exam_scope_regenerate", "exam_scope_delete", "exam_scope_upload_image", "exam_scope_delete_image",
+    "exam_ai_marks",
+))
+
+
+def _workspace_view(fn):
+    @wraps(fn)
+    def restricted(*args, **kwargs):
+        user = g.get("user")
+        if user is not None and user["role"] == "teacher":
+            exam = own_exam(kwargs["eid"])
+            course = own_course(exam["course_id"])
+            if not exam_workspace.is_workspace_course(course):
+                abort(410, description="课程试卷只供关联与学生自主勾选；请在考试包工作台整理后传输。")
+        return fn(*args, **kwargs)
+    return restricted
+
+
 class AppRoutes:
     """延迟注册路由与请求钩子，由 create_app() 绑定到具体的 app 实例。
 
@@ -233,7 +259,11 @@ class AppRoutes:
     def apply(self, app):
         for kind, args, options, fn in self._items:
             if kind == "route":
-                app.add_url_rule(args[0], endpoint=fn.__name__, view_func=fn, **options)
+                # Legacy per-teacher AI settings are retired, not merely hidden.
+                if fn.__name__.startswith("settings_") or fn.__name__ in RETIRED_EXAM_ENDPOINTS:
+                    continue
+                view = _workspace_view(fn) if fn.__name__ in WORKSPACE_EXAM_ENDPOINTS else fn
+                app.add_url_rule(args[0], endpoint=fn.__name__, view_func=view, **options)
             elif kind == "before_request":
                 app.before_request(fn)
             elif kind == "after_request":
@@ -325,6 +355,7 @@ HELP_DOCS = {
 def _inject_app_meta():
     user = getattr(g, "user", None)
     current_time = now_beijing()
+    started_at = current_app.extensions.get("gradelogy_started_at", APP_STARTED_AT)
     display_timezone = _display_timezone_name()
     public_anki_cutover = bool(user and (
         cfg.get("UNIFIED_CARD_LIBRARY_ENTRY", True) or get_db().execute(
@@ -336,10 +367,11 @@ def _inject_app_meta():
         "app_branch": APP_GIT_BRANCH,
         "app_version_updated": _legacytime(APP_GIT_DATE),
         "app_python": platform.python_version(),
-        "app_started": _legacytime(APP_STARTED_AT),
+        "app_started": _legacytime(started_at),
+        "system_started_epoch_ms": int(started_at.timestamp() * 1000),
         "display_current_time": _format_display_time(
             current_time, "UTC", "%Y-%m-%d %H:%M:%S"),
-        "current_time_epoch_ms": int(current_time.timestamp() * 1000),
+        "current_time_epoch_ms": int(current_time.timestamp()) * 1000,
         "display_timezone": display_timezone,
         "display_timezone_options": DISPLAY_TIMEZONE_OPTIONS,
         "public_anki_cutover": public_anki_cutover,
@@ -625,6 +657,8 @@ def get_setting(teacher_id, key, default=""):
     # AI 配置的优先级（环境变量 / 多套 Key / 旧版 settings）统一由 ai_config 解析
     if key in AI_SETTING_KEYS:
         return get_ai_setting(teacher_id, key, default, db=get_db())
+    if key in SYSTEM_AI_SETTING_KEYS:
+        return get_system_setting(get_db(), key, default)
     row = get_db().execute("SELECT value FROM settings WHERE teacher_id=? AND key=?",
                            (teacher_id, key)).fetchone()
     return row["value"] if row else default
@@ -650,50 +684,7 @@ def _get_max_tokens(teacher_id, key):
         return default
 
 
-# ---------- 老师：多组 AI API Key ----------
-def _mask_api_key(value):
-    """列表里只展示 Key 首尾，避免明文出现在页面和截图里。"""
-    value = (value or "").strip()
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "••••"
-    return f"{value[:4]}…{value[-4:]}"
-
-
-def _api_key_rows(teacher_id):
-    rows = get_db().execute(
-        "SELECT id,name,base_url,api_key,model,is_active,created_at FROM ai_api_keys "
-        "WHERE teacher_id=? ORDER BY is_active DESC, id DESC", (teacher_id,)).fetchall()
-    result = []
-    for row in rows:
-        item = dict(row)
-        item["masked_key"] = _mask_api_key(item["api_key"])
-        result.append(item)
-    return result
-
-
-def _activate_api_key(teacher_id, key_id):
-    """指定当前使用的 Key：同步写回 settings，让批改、同步、测试连接沿用同一份配置。"""
-    db = get_db()
-    row = db.execute("SELECT base_url,api_key,model FROM ai_api_keys "
-                     "WHERE id=? AND teacher_id=?", (key_id, teacher_id)).fetchone()
-    if row is None:
-        return False
-    db.execute("UPDATE ai_api_keys SET is_active=0 WHERE teacher_id=?", (teacher_id,))
-    db.execute("UPDATE ai_api_keys SET is_active=1, updated_at=CURRENT_TIMESTAMP "
-               "WHERE id=?", (key_id,))
-    save_setting(teacher_id, "ai_api_url", row["base_url"] or "")
-    save_setting(teacher_id, "ai_api_key", row["api_key"])
-    if row["model"]:
-        save_setting(teacher_id, "ai_model", row["model"])
-    return True
-
-
-# ---------- 提示词（批改 / 报告 / 知识点分析）----------
-PROMPT_KINDS = ("grade", "report", "tag_horizontal", "tag_vertical")
-PROMPT_KIND_LABEL = {"grade": "批改", "report": "报告",
-                     "tag_horizontal": "横向分析", "tag_vertical": "纵向分析"}
+# ---------- 只读 Prompt 目录展示元数据 ----------
 PROMPT_PLACEHOLDER_HINTS = {
     "grade": "",
     "report": "",
@@ -704,83 +695,64 @@ PROMPT_PLACEHOLDER_HINTS = {
                      "{kg_weakness_chains}、{error_habit_stats}、{trend_data}"),
 }
 
-# 所有系统内置 Prompt 的统一清单：kind、展示名、分类、是否可被课程配置替换、正文。
-# 可替换的 4 类（PROMPT_KINDS）会写入 prompts 表并可在课程设置中选用；
-# 其余 Prompt 由固定流程调用，仅供教师在「我的提示词」中浏览其规则。
+# 旧 prompts 表仍保留系统默认记录以兼容既有数据库；实际运行正文统一来自 prompts/ 文件。
 SYSTEM_PROMPT_CATEGORIES = ("批改与评语", "知识点分析", "AI 助手", "知识图谱治理", "系统维护")
 SYSTEM_PROMPT_CATALOG = (
     {"kind": "grade", "name": "默认批改提示词", "category": "批改与评语",
-     "replaceable": True, "content": DEFAULT_GRADE_PROMPT, "hint": ""},
+     "content": DEFAULT_GRADE_PROMPT, "hint": ""},
     {"kind": "report", "name": "默认报告提示词", "category": "批改与评语",
-     "replaceable": True, "content": DEFAULT_REPORT_PROMPT, "hint": ""},
+     "content": DEFAULT_REPORT_PROMPT, "hint": ""},
     {"kind": "tag_horizontal", "name": "默认横向知识点分析提示词", "category": "知识点分析",
-     "replaceable": True, "content": DEFAULT_TAG_HORIZONTAL_PROMPT,
+     "content": DEFAULT_TAG_HORIZONTAL_PROMPT,
      "hint": PROMPT_PLACEHOLDER_HINTS["tag_horizontal"]},
     {"kind": "tag_vertical", "name": "默认纵向知识点分析提示词", "category": "知识点分析",
-     "replaceable": True, "content": DEFAULT_TAG_VERTICAL_PROMPT,
+     "content": DEFAULT_TAG_VERTICAL_PROMPT,
      "hint": PROMPT_PLACEHOLDER_HINTS["tag_vertical"]},
     {"kind": "quick_note", "name": "单题评语提示词", "category": "批改与评语",
-     "replaceable": False, "content": QUICK_NOTE_PROMPT,
+     "content": QUICK_NOTE_PROMPT,
      "hint": "人工复核时点「自动更新评语」调用；判定与合理误差由系统补充。"},
     {"kind": "scope", "name": "答案页与批改范围识别提示词", "category": "批改与评语",
-     "replaceable": False, "content": SCOPE_PROMPT,
+     "content": SCOPE_PROMPT,
      "hint": "解析标准答案 PDF 时调用，用于生成题目/小问清单与题干。"},
     {"kind": "question_tags", "name": "题目知识点打标提示词", "category": "知识点分析",
-     "replaceable": False, "content": TAG_PROMPT,
+     "content": TAG_PROMPT,
      "hint": "为本次作业题目匹配知识点标签时调用。"},
     {"kind": "lecture_summary", "name": "作业小结提示词", "category": "批改与评语",
-     "replaceable": False, "content": LECTURE_SUMMARY_PROMPT,
+     "content": LECTURE_SUMMARY_PROMPT,
      "hint": "批改完成后生成作业级教学小结时调用。"},
     {"kind": "assistant_teacher", "name": "教师助手系统提示词", "category": "AI 助手",
-     "replaceable": False, "content": assistant.SYSTEM_PROMPT,
+     "content": assistant.SYSTEM_PROMPT,
      "hint": "教师端 AI 助手对话的系统角色设定。"},
     {"kind": "assistant_student", "name": "学生助手系统提示词", "category": "AI 助手",
-     "replaceable": False, "content": assistant.STUDENT_SYSTEM_PROMPT,
+     "content": assistant.STUDENT_SYSTEM_PROMPT,
      "hint": "学生端 AI 助手对话的系统角色设定。"},
     {"kind": "assistant_admin", "name": "管理员助手系统提示词", "category": "AI 助手",
-     "replaceable": False, "content": assistant.ADMIN_SYSTEM_PROMPT,
+     "content": assistant.ADMIN_SYSTEM_PROMPT,
      "hint": "管理员端 AI 助手对话的系统角色设定。"},
     {"kind": "kg_build", "name": "知识图谱构建提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_utils.KG_BUILD_PROMPT,
+     "content": kg_utils.KG_BUILD_PROMPT,
      "hint": "从学科资料抽取概念与关系、构建知识图谱时调用。"},
     {"kind": "kg_audit", "name": "知识图谱审校提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_utils.AUDIT_PROMPT,
+     "content": kg_utils.AUDIT_PROMPT,
      "hint": "检查概念与关系、给出修正建议时调用。"},
     {"kind": "kg_category", "name": "知识图谱分类整理提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_utils.CATEGORY_PROMPT,
+     "content": kg_utils.CATEGORY_PROMPT,
      "hint": "整理知识图谱分类标签时调用。"},
     {"kind": "kg_dedup", "name": "知识图谱去重提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_dedup_utils.DEDUP_PROMPT,
+     "content": kg_dedup_utils.DEDUP_PROMPT,
      "hint": "判定候选概念是否重复、给出合并建议时调用。"},
     {"kind": "kg_relevance", "name": "知识图谱无关性分析提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_relevance_utils.RELEVANCE_PROMPT,
+     "content": kg_relevance_utils.RELEVANCE_PROMPT,
      "hint": "分批分析概念与本学科是否无关时调用。"},
     {"kind": "kg_cycle", "name": "知识图谱成环修复提示词", "category": "知识图谱治理",
-     "replaceable": False, "content": kg_utils.CYCLE_PROMPT,
+     "content": kg_utils.CYCLE_PROMPT,
      "hint": "前置关系成环时，给出反向/删除关系的修复建议。"},
-    {"kind": "price_ocr", "name": "价目截图识别提示词", "category": "系统维护",
-     "replaceable": False, "content": ai_routes.PRICE_IMAGE_PROMPT,
-     "hint": "管理员上传模型价目截图、自动识别价格时调用。"},
 )
 
 
 def _prompt_content(kind, prompt_id):
-    """取提示词正文；0 或已失效时返回空串，由调用方回落到系统内置默认提示词。"""
-    if not prompt_id:
-        return ""
-    row = get_db().execute("SELECT content FROM prompts WHERE id=? AND kind=?",
-                           (prompt_id, kind)).fetchone()
-    return (row["content"] or "").strip() if row else ""
-
-
-def _prompt_options(course_id, kind):
-    """课程可选的提示词：系统内置 + 本课程所有管理老师自建的。"""
-    return get_db().execute("""
-        SELECT p.id, p.name, p.is_default, u.display_name AS owner
-        FROM prompts p LEFT JOIN users u ON u.id=p.teacher_id
-        WHERE p.kind=? AND (p.is_default=1 OR p.teacher_id IN
-              (SELECT teacher_id FROM course_teachers WHERE course_id=?))
-        ORDER BY p.is_default DESC, p.id""", (kind, course_id)).fetchall()
+    """Legacy per-teacher prompt rows are retained but no longer runtime sources."""
+    return ""
 
 
 # ---------- 访问日志 ----------
@@ -898,7 +870,7 @@ def limit_body_size():
 
     必须排在 CSRF 校验之前：CSRF 会解析表单，超大请求应在解析前就拒绝。
     """
-    if request.endpoint == "exam_package_import":
+    if request.endpoint == "exam_workspace_import":
         from utilities.exam_package import MAX_PACKAGE_BYTES
         cap = min(cfg.get("MAX_RESTORE_MB"), MAX_PACKAGE_BYTES // (1024 * 1024))
     elif request.endpoint in ("admin_restore", "knowledge_graph_import"):
@@ -1214,6 +1186,20 @@ def help_doc(name):
     except OSError:
         abort(404)
     return render_template("help.html", doc_title=meta[0], body=body)
+
+
+@_routes.route("/login/docs/<name>")
+def login_public_doc(name):
+    """Public role-neutral onboarding links shown on the login screen."""
+    titles = {"quick-start": "快速上手", "architecture": "系统架构"}
+    if name not in titles:
+        abort(404)
+    try:
+        with open(os.path.join(BASE_DIR, "docs", f"{name}.md"), encoding="utf-8") as source:
+            body = render_markdown(source.read())
+    except OSError:
+        abort(404)
+    return render_template("help.html", doc_title=titles[name], body=body)
 
 
 @_routes.route("/student_home")
@@ -1657,11 +1643,143 @@ def exam_workspace_create():
     db = get_db()
     course = exam_workspace.ensure_course(db, g.user["id"], subject)
     eid = db.execute(
-        "INSERT INTO exams(course_id,title,description,exam_date,full_score) VALUES(?,?,?,?,?)",
+        "INSERT INTO exams(course_id,title,description,exam_date,full_score,workspace_stage) "
+        "VALUES(?,?,?,?,?,'uploaded')",
         (course["id"], title, request.form.get("description", "").strip(),
          request.form.get("exam_date", "").strip(), full_score)).lastrowid
     db.commit()
     return redirect(url_for("exam_detail", eid=eid))
+
+
+@_routes.route("/exam-workspace/<int:eid>/confirm-structure", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_confirm_structure(eid):
+    """Explicit human gate: a confirmed structure is the only enrichment input."""
+    exam, _course = _workspace_exam(eid)
+    db = get_db()
+    if exam["workspace_stage"] != "structure_review":
+        abort(409, description="当前草稿不在结构审核阶段")
+    questions = _json_or_none(exam["scope_candidates"] or "[]")
+    if not isinstance(questions, list) or not questions:
+        flash("请先完成文件解构并核对至少一道题目")
+        return redirect(url_for("exam_detail", eid=eid))
+    try:
+        from utilities.exam_images import question_index
+        if not question_index(questions):
+            raise ValueError()
+    except (TypeError, ValueError):
+        flash("题目层级无效，请修正后再确认")
+        return redirect(url_for("exam_detail", eid=eid))
+    if not (exam["exam_pdf"] or "").strip():
+        rel_path = f"course_{exam['course_id']}/exams/exam_{eid}/exam.docx"
+        if not os.path.isfile(os.path.join(_upload_dir(), *rel_path.split("/"))):
+            flash("找不到原始试卷文件，请重新上传后解构")
+            return redirect(url_for("exam_detail", eid=eid))
+    _set_workspace_inputs_confirmed(questions)
+    db.execute("UPDATE exams SET scope_candidates=?,workspace_stage='generating',parse_status='queued',"
+               "structure_confirmed_signature=? WHERE id=? AND workspace_stage='structure_review'",
+               (json.dumps(questions, ensure_ascii=False), _workspace_structure_signature(exam, questions), eid))
+    db.commit()
+    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
+    if error:
+        db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
+                   "structure_confirmed_signature='' WHERE id=?", (eid,))
+        db.commit()
+        flash(error)
+        return redirect(url_for("exam_detail", eid=eid))
+    exam_pdf, answer_pdf = exam["exam_pdf"] or "", exam["answer_pdf"] or ""
+
+    def runner(database, operation):
+        _exam_workspace_enrichment_runner(database, operation, eid, exam_pdf, answer_pdf,
+                                          (api_url, api_key, model))
+
+    operation, queue_error = _ai_task_queue.submit(
+        g.user["id"], "exam_analysis", model=model, runner=runner,
+        course_id=exam["course_id"], resource_key=f"exam:{eid}",
+        dedup_key=f"exam_workspace_enrichment|{eid}")
+    if queue_error:
+        db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
+                   "structure_confirmed_signature='' WHERE id=?", (eid,))
+        db.commit()
+        flash(queue_error)
+        return redirect(url_for("exam_detail", eid=eid))
+    db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+    db.commit()
+    flash("结构已确认，正在生成答案评阅、解题步骤、难度与标签")
+    return redirect(url_for("exam_detail", eid=eid))
+
+
+@_routes.route("/exam-workspace/<int:eid>/approve-content", methods=["POST"])
+@role_required("teacher")
+def exam_workspace_approve_content(eid):
+    """Teacher approves a reviewed draft for transfer/publication."""
+    exam, _course = _workspace_exam(eid)
+    db = get_db()
+    if exam["workspace_stage"] != "content_review":
+        abort(409, description="当前草稿不在资料复核阶段")
+    questions = _json_or_none(exam["scope_candidates"] or "[]")
+    if not isinstance(questions, list) or not questions:
+        flash("没有可发布的结构化题目")
+        return redirect(url_for("exam_detail", eid=eid))
+    from utilities.exam_images import question_index
+    leaves = [question for question, _parent in question_index(questions).values()
+              if not question.get("subquestions")]
+    missing = [str(q.get("no") or q.get("key") or "?") for q in leaves
+               if q.get("analysis_status") not in ("done", "needs_review")
+               or not all(str(q.get(field) or "").strip()
+                          for field in ("stem", "answer", "solution", "method"))
+               or not q.get("tags") or not q.get("method_tags")
+               or q.get("difficulty") not in (1, 2, 3, 4, 5)]
+    conflicts = [q for q in leaves if (q.get("answer_review") or {}).get("status")
+                 in ("suspicious", "likely_wrong", "wrong")
+                 and q.get("answer_decision") not in ("keep_reference", "adopt_suggestion")]
+    unreviewed = [str(q.get("no") or q.get("key") or "?") for q in leaves
+                  if q.get("analysis_status") == "needs_review" and not q.get("confirmed")]
+    if missing:
+        flash("尚有题目资料缺项，请补齐：" + "、".join(missing[:12]))
+        return redirect(url_for("exam_detail", eid=eid))
+    if conflicts:
+        flash("有参考答案与 AI 核验不一致的题目；请逐题选择保留参考答案或采用修订建议后再发布")
+        return redirect(url_for("exam_detail", eid=eid))
+    if unreviewed:
+        flash("仍有 AI 建议需要人工核对并逐题确认：" + "、".join(unreviewed[:12]))
+        return redirect(url_for("exam_detail", eid=eid))
+    db.execute("UPDATE exams SET workspace_stage='ready',parse_status='done' WHERE id=?", (eid,))
+    db.commit()
+    flash("资料已确认，可以传输到课程或发布到系统题库")
+    return redirect(url_for("exam_detail", eid=eid))
+
+
+def _workspace_structure_signature(exam, questions=None):
+    """Hash teacher-reviewed structure/source inputs, excluding workflow metadata."""
+    import hashlib
+    if questions is None:
+        questions = _json_or_none(exam["scope_candidates"] or "[]") or []
+
+    def clean(nodes):
+        result = []
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            item = {key: node.get(key) for key in (
+                "key", "no", "source_no", "stem", "answer", "hint", "needs_image",
+                "answer_needs_image", "stem_image", "stem_images", "answer_image", "answer_images",
+                "answer_source") if key in node}
+            item["subquestions"] = clean(node.get("subquestions") or [])
+            result.append(item)
+        return result
+
+    payload = {"exam_pdf": exam["exam_pdf"] or "", "answer_pdf": exam["answer_pdf"] or "",
+               "mode": exam["workspace_mode"] or "", "questions": clean(questions)}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def _set_workspace_inputs_confirmed(questions):
+    from utilities.exam_images import question_index
+    for question, _parent in question_index(questions).values():
+        question["confirmed"] = True
+        question["inputs_confirmed"] = True
 
 
 def _workspace_exam(eid):
@@ -1672,29 +1790,18 @@ def _workspace_exam(eid):
     return exam, course
 
 
-@_routes.route("/exam-workspace/<int:eid>/generate", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_generate(eid):
-    """对草稿中尚未补全的题目重新跑 AI 分析（有答案作参考，无答案自动生成）。"""
-    exam, _course = _workspace_exam(eid)
-    if not json.loads(exam["scope_candidates"] or "[]"):
-        flash("请先上传试卷并完成题目识别")
-        return redirect(url_for("exam_detail", eid=eid))
-    result = _queue_exam_analysis(eid, auto_answer=True)
-    if result.get("error"):
-        flash(result["error"])
-    elif result.get("queued"):
-        flash("已开始生成剩余分析内容，可在页面查看进度")
-    else:
-        flash(result.get("reason") or "没有需要补全的题目")
-    return redirect(url_for("exam_detail", eid=eid))
-
-
 @_routes.route("/exam-workspace/<int:eid>/transfer", methods=["POST"])
 @role_required("teacher")
 def exam_workspace_transfer(eid):
     """把草稿作为考试包导入到普通课程。"""
     exam, _course = _workspace_exam(eid)
+    if exam["workspace_stage"] != "ready":
+        flash("请先完成结构确认、AI 资料生成及内容复核，再传输到课程。")
+        return redirect(url_for("exam_detail", eid=eid))
+    questions = _json_or_none(exam["scope_candidates"] or "[]")
+    if not isinstance(questions, list) or not questions:
+        flash("请先在工作台完成结构化题目整理，再传输到课程供学生勾选。")
+        return redirect(url_for("exam_detail", eid=eid))
     if not (exam["exam_pdf"] or "").strip():
         flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再传输到课程。")
         return redirect(url_for("exam_detail", eid=eid))
@@ -1720,6 +1827,11 @@ def exam_workspace_transfer(eid):
         db.rollback()
         flash(error)
         return redirect(url_for("exam_detail", eid=eid))
+    published = db.execute("SELECT scope_candidates FROM exams WHERE id=?", (new_id,)).fetchone()
+    from utilities import tags as tag_index
+    tag_index.sync_scope_candidates(
+        db, scope_candidates=_json_or_none(published["scope_candidates"] or "[]") or [],
+        exam_id=new_id, source_label="published", subject=target["subject"] or "")
     db.commit()
     db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='transfer' WHERE id=?",
                (eid,))
@@ -1733,6 +1845,9 @@ def exam_workspace_transfer(eid):
 def exam_workspace_publish_bank(eid):
     """把草稿发布到系统题库；发布时补充学科、年份与考试类型。"""
     exam, _course = _workspace_exam(eid)
+    if exam["workspace_stage"] != "ready":
+        flash("请先完成结构确认、AI 资料生成及内容复核，再发布到系统题库。")
+        return redirect(url_for("exam_detail", eid=eid))
     if not (exam["exam_pdf"] or "").strip():
         flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再发布到系统题库。")
         return redirect(url_for("exam_detail", eid=eid))
@@ -1763,7 +1878,7 @@ def exam_workspace_publish_bank(eid):
     item = result.items[0] if result.items else None
     if item and item.status in ("imported", "duplicate"):
         db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='publish' "
-                   "WHERE id=?", (eid,))
+                   ",workspace_stage='published' WHERE id=?", (eid,))
         db.commit()
     if item and item.status == "duplicate":
         flash("该考试包已存在于系统题库（内容重复），未重复导入")
@@ -1915,8 +2030,7 @@ def course_detail(cid):
     plans = db.execute("SELECT * FROM lesson_plans WHERE course_id=? ORDER BY updated_at DESC",
                        (cid,)).fetchall()
     exams = db.execute("""
-        SELECT e.*,
-          (SELECT COUNT(*) FROM exam_scores s WHERE s.exam_id=e.id AND s.score!='') AS n_scores
+        SELECT e.*
         FROM exams e WHERE e.course_id=? ORDER BY e.id DESC""", (cid,)).fetchall()
     teachers = db.execute("""
         SELECT u.id, u.username, u.display_name,
@@ -1941,11 +2055,7 @@ def course_detail(cid):
                            candidates=candidates, lectures=lectures, exams=exams,
                            plans=plans, teachers=teachers,
                            teacher_candidates=teacher_candidates,
-                           kg_options=kg_options, assigned_kg_ids=assigned_kg_ids,
-                           grade_prompts=_prompt_options(cid, "grade"),
-                           report_prompts=_prompt_options(cid, "report"),
-                           tag_horizontal_prompts=_prompt_options(cid, "tag_horizontal"),
-                           tag_vertical_prompts=_prompt_options(cid, "tag_vertical"),
+                            kg_options=kg_options, assigned_kg_ids=assigned_kg_ids,
                             exports=_course_exports(cid),
                             can_edit_course=(is_course_owner(course) or cfg.get(
                                 "TEMPORARY_GLOBAL_TEACHER_ACCESS", True)),
@@ -3587,11 +3697,11 @@ def lecture_summary_generate(hid):
             error_type = result.get("error_type", "")
             hint = ""
             if error_type == "truncated":
-                hint = "请到 AI 设置 → 「作业汇总」max_tokens 调大（如 8192 或 16384）后重试"
+                hint = "请联系管理员调大统一 AI 配置的「作业汇总」输出上限后重试"
             elif error_type == "network":
-                hint = "请检查 AI 设置中的 API 地址和密钥是否正确，网络是否通畅"
+                hint = "请联系管理员检查统一 AI 接口地址、密钥和网络"
             else:
-                hint = "请重试，或检查 AI 设置"
+                hint = "请重试，或联系管理员检查统一 AI 配置"
             _finish_ai_operation(operation, "failed", f"{ai_error}。{hint}")
             return
         if not result or not result.get("overall"):
@@ -3667,11 +3777,8 @@ def student_detail(cid, sid):
         FROM lectures h WHERE h.course_id=?
         ORDER BY h.title COLLATE NOCASE, h.id""",
         (sid, sid, sid, cid)).fetchall()
-    exams = db.execute("""
-        SELECT x.id, x.title, x.exam_date, x.full_score, s.score, s.comment,
-               COALESCE(s.status,'pending') AS score_status
-        FROM exams x LEFT JOIN exam_scores s ON s.exam_id=x.id AND s.student_id=?
-        WHERE x.course_id=? ORDER BY x.id DESC""", (sid, cid)).fetchall()
+    exams = db.execute("SELECT id,title,exam_date FROM exams WHERE course_id=? ORDER BY id DESC",
+                       (cid,)).fetchall()
     acc_by = _accuracy_by_submission(db, [h["last_sub_id"] for h in lectures])
     mastery_stats = tag_utils.student_mastery_stats(db, cid, sid)
     weak_stats = [row for row in mastery_stats if row["n_wrong"] or row["n_partial"]]
@@ -3790,25 +3897,6 @@ def own_exam(eid):
     return exam
 
 
-@_routes.route("/course/<oid:cid>/exam/create", methods=["POST"])
-@role_required("teacher")
-def exam_create(cid):
-    own_course(cid)
-    title = request.form.get("title", "").strip()
-    if title:
-        try:
-            full_score = float(request.form.get("full_score") or 100)
-        except ValueError:
-            full_score = 100.0
-        db = get_db()
-        db.execute("INSERT INTO exams(course_id,title,description,exam_date,full_score) "
-                   "VALUES(?,?,?,?,?)",
-                   (cid, title, request.form.get("description", "").strip(),
-                    request.form.get("exam_date", ""), full_score))
-        db.commit()
-    return redirect(url_for("course_detail", cid=cid))
-
-
 # =============================================================================
 # 考试独立链路：上传试卷/答案 + OCR scope 识别（与作业完全独立）
 # =============================================================================
@@ -3837,7 +3925,7 @@ def exam_upload(eid):
             raise ValueError("题目识别或自动配图仍在后台处理，请等待完成后再重新上传")
         api_url, api_key, model, config_error = _ai_endpoint(g.user["id"])
         if config_error:
-            raise ValueError("未配置 AI API Key，请先在 AI 设置中保存完整连接" if
+            raise ValueError("未配置 AI API Key，请联系管理员保存完整统一连接" if
                              config_error == "尚未配置 AI 接口" else config_error)
 
         if mode == "auto_answer":
@@ -3907,8 +3995,9 @@ def exam_upload(eid):
         db.execute(
             "UPDATE exams SET exam_pdf=?, answer_pdf=?, "
             "scope_candidates='', scope_selected='', "
-            "parse_status='queued', parse_error='' WHERE id=?",
-            (exam_name or "", answer_name or "", eid))
+            "parse_status='queued', parse_error='',workspace_mode=?,workspace_stage='deconstructing',"
+            "structure_confirmed_signature='' WHERE id=?",
+            (exam_name or "", answer_name or "", mode, eid))
         db.commit()
 
         docx_mode = bool(exam_docx_rel)
@@ -3952,7 +4041,8 @@ def exam_upload(eid):
 
 
 def _exam_source_current(database, operation, eid, exam_name, answer_name):
-    row = database.execute("SELECT exam_pdf,answer_pdf FROM exams WHERE id=?", (eid,)).fetchone()
+    row = database.execute("SELECT e.exam_pdf,e.answer_pdf FROM exams e JOIN courses c ON c.id=e.course_id "
+                           "WHERE e.id=? AND COALESCE(c.workspace_owner_id,0)>0", (eid,)).fetchone()
     latest = database.execute("SELECT id FROM ai_operations WHERE (exam_id=? OR resource_key=?) "
                               "AND operation_type IN ('exam_scope','exam_analysis') "
                               "AND status NOT IN ('interrupted','failed') ORDER BY id DESC LIMIT 1",
@@ -4059,6 +4149,8 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
     from utilities.exam_images import question_index
 
     api_url, api_key, model = endpoint
+    application = current_app._get_current_object()
+    storage_dir = _upload_dir()
     summary = {"done": 0, "needs_review": 0, "failed": 0, "stale": 0, "waiting": 0, "attempted": 0}
     visited = set()
     tracked = tracker and any(stage["key"] == "analysis" for stage in tracker.stages)
@@ -4080,6 +4172,13 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         return groups
     
     def process_group(parent_key, group_data):
+        # Flask contexts do not propagate into ThreadPoolExecutor workers.
+        # Configuration and usage hooks need the owning app; each worker gets
+        # its own g/SQLite connection, closed by the app-context teardown.
+        with application.app_context():
+            return analyze_group(parent_key, group_data)
+
+    def analyze_group(parent_key, group_data):
         """处理一个题目组（批量或单独）"""
         parent = group_data["parent"]
         children = group_data["children"]
@@ -4090,11 +4189,9 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         if len(children) == 1 and not parent:
             key, question, signature = children[0]
             reference = json.loads(json.dumps(question))
-            if tracked:
-                tracker.progress(f"正在分析题目 {question.get('no', key)}...")
             try:
                 result, error = analysis.analyze_question(key, question, None, api_url, api_key, model,
-                                                         _upload_dir(), subject=subject,
+                                                         storage_dir, subject=subject,
                                                          usage_hook=operation.get("usage_hook"),
                                                          auto_answer=use_auto_answer)
             except Exception:
@@ -4102,19 +4199,14 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 result, error = None, "题目分析异常"
             error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
             results.append((key, signature, result, error, reference))
-            if tracked:
-                tracker.progress(f"题目 {question.get('no', key)}：{'已生成' if result else '失败'}")
             return results
         
         # 多个小题：使用批量分析
-        if tracked:
-            child_nos = [q.get('no', k) for k, q, _ in children]
-            tracker.progress(f"正在批量分析母题 {parent_key} 的 {len(children)} 个小题：{', '.join(str(n) for n in child_nos)}...")
-        
+        references = {key: json.loads(json.dumps(question)) for key, question, _ in children}
         try:
             batch_results = analysis.analyze_question_batch(
                 parent, [(k, q) for k, q, _ in children],
-                api_url, api_key, model, _upload_dir(),
+                api_url, api_key, model, storage_dir,
                 subject=subject, usage_hook=operation.get("usage_hook"),
                 auto_answer=use_auto_answer
             )
@@ -4123,20 +4215,11 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
             batch_results = {k: (None, "批量分析异常") for k, _, _ in children}
         
         # 转换结果格式
-        done_count, fail_count = 0, 0
         for key, question, signature in children:
-            reference = json.loads(json.dumps(question))
+            reference = references[key]
             result, error = batch_results.get(key, (None, "未返回结果"))
             error = str(error or "").replace(api_key, "[REDACTED]") if api_key else str(error or "")
             results.append((key, signature, result, error, reference))
-            if result:
-                done_count += 1
-            else:
-                fail_count += 1
-        
-        if tracked:
-            tracker.progress(f"母题 {parent_key} 批量分析完成：{done_count} 个成功，{fail_count} 个失败")
-        
         return results
     
     while True:
@@ -4145,7 +4228,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
         questions = json.loads(row["scope_candidates"] or "[]")
         
-        ready, waiting = analysis.pending_questions(questions, _upload_dir(), force_keys,
+        ready, waiting = analysis.pending_questions(questions, storage_dir, force_keys,
                                                     auto_answer=auto_answer)
         summary["waiting"] = len(waiting)
         
@@ -4194,11 +4277,22 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 if lacks_answer:
                     subgroups.append({**group_data, "children": lacks_answer, "auto": True})
             for subgroup in subgroups:
+                # Even an unexpected worker exception/empty result must not
+                # resubmit unchanged inputs forever (including forced retries).
+                visited.update((key, signature) for key, _, signature in subgroup["children"])
+                if tracked:
+                    children = subgroup["children"]
+                    if len(children) == 1 and not subgroup["parent"]:
+                        key, question, _ = children[0]
+                        tracker.progress(f"正在分析题目 {question.get('no', key)}...")
+                    else:
+                        child_nos = [str(q.get("no", k)) for k, q, _ in children]
+                        tracker.progress(f"正在批量分析母题 {parent_key} 的 {len(children)} 个小题：{', '.join(child_nos)}...")
                 tasks.append((parent_key, subgroup))
         
-        # ThreadPoolExecutor 并发跑 API 调用（写回 DB 在主线程）
+        # API 请求并发；题目/进度由调度线程写回，用量使用 worker 的独立连接。
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+        with ThreadPoolExecutor(max_workers=max_parallel, thread_name_prefix="exam-analysis") as pool:
             future_map = {pool.submit(process_group, pk, sg): (pk, sg) for pk, sg in tasks}
             for future in as_completed(future_map):
                 parent_key, subgroup = future_map[future]
@@ -4206,15 +4300,39 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                     group_results = future.result()
                 except Exception:
                     log.exception("process_group 异常 parent=%s", parent_key)
-                    group_results = []
+                    group_results = [
+                        (key, signature, None, "题目组分析异常，请查看日志后重试", json.loads(json.dumps(question)))
+                        for key, question, signature in subgroup["children"]
+                    ]
+
+                if tracked:
+                    done_count = sum(bool(item[2]) for item in group_results)
+                    tracker.progress(f"母题 {parent_key} 分析完成：{done_count} 个成功，{len(group_results) - done_count} 个失败")
                 
                 # 主线程写回 DB（安全）
                 for key, signature, result, error, reference in group_results:
-                    visited.add((key, signature))
                     summary["attempted"] += 1
+
+                    if result and not error:
+                        try:
+                            from utilities.tag_library import resolve_tags
+                            result["tags"], result["method_tags"], result["tag_resolution"] = resolve_tags(
+                                database, result.get("tags") or [], result.get("method_tags") or [],
+                                subject, endpoint, usage_hook=operation.get("usage_hook"))
+                        except Exception:
+                            # Keep the raw proposal visible; a matching outage must
+                            # not erase tags or prevent teacher review of other fields.
+                            log.exception("考点标签语义匹配失败 exam=%s key=%s", eid, key)
+                            result["tag_resolution"] = [
+                                {"raw": str(value), "label": str(value), "category": category,
+                                 "status": "new", "confidence": None,
+                                 "reason": "语义匹配暂不可用；保留为新标签候选", "candidates": []}
+                                for category, values in (("knowledge", result.get("tags") or []),
+                                                         ("method", result.get("method_tags") or []))
+                                for value in values]
                     
                     def merge_analysis(current, k=key, r=reference, s=signature, res=result, err=error):
-                        status = analysis.apply_analysis(current, k, r, s, res, err, _upload_dir())
+                        status = analysis.apply_analysis(current, k, r, s, res, err, storage_dir)
                         if status in ("done", "needs_review"):
                             mark = ai_marks.make_mark(model=model, source="generate")
                             if mark:
@@ -4238,17 +4356,6 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
         tracker.finish("analysis", "done" if summary["attempted"] else "skipped", record=bool(summary["attempted"]))
         tracker.progress(f"题目分析：完成 {summary['done']} 题，待复核 {summary['needs_review']} 题，"
                          f"待补齐条件 {summary['waiting']} 题，失败 {summary['failed']} 题")
-    # --- 同步 tag 到专用表 ---
-    if summary["attempted"]:
-        try:
-            from utilities import tags as _tags
-            row = database.execute("SELECT scope_candidates FROM exams WHERE id=?", (eid,)).fetchone()
-            if row and row["scope_candidates"]:
-                scope = json.loads(row["scope_candidates"])
-                _tags.sync_scope_candidates(database, scope_candidates=scope,
-                                            exam_id=eid, source_label="ai")
-        except Exception:
-            log.exception("同步 exam=%s 的 tags 到 question_tags/tag_cooccurrence 失败", eid)
     return summary
 
 
@@ -4279,10 +4386,12 @@ def _queue_exam_analysis(eid, force_keys=(), auto_answer=False):
     """Queue only ready inputs; the OCR pipeline itself handles edits made while busy."""
     from utilities.exam_analysis import pending_questions
     db = get_db()
-    exam = db.execute("SELECT e.*,c.name AS course_name,c.subject AS subject FROM exams e "
+    exam = db.execute("SELECT e.*,c.name AS course_name,c.subject AS subject,c.workspace_owner_id FROM exams e "
                       "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
     if not exam:
         return {"queued": False, "error": "考试不存在"}
+    if not exam_workspace.is_workspace_course(exam):
+        return {"queued": False, "error": "课程试卷只供关联与自主勾选，请从工作台传输。"}
     if db.execute("SELECT 1 FROM ai_operations WHERE operation_type IN ('exam_scope','exam_analysis') "
                   "AND status IN ('queued','running') AND (exam_id=? OR resource_key=?) LIMIT 1",
                   (eid, f"exam:{eid}")).fetchone():
@@ -4336,14 +4445,13 @@ def _queue_exam_analysis(eid, force_keys=(), auto_answer=False):
 def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf_name, ai_endpoint=None):
     """OCR first, then non-blocking stem/answer figure enrichment with stage ETA."""
     import time as _time
-    from utilities.exam_parse import exam_scope_parse, exam_answer_extract
-    from utilities.exam_images import (apply_image_matches, context_signature,
-                                       locate_question_images, question_index)
-    from utilities.exam_eta import ExamStageTracker, stage_plan
+    from utilities.exam_parse import exam_scope_parse, build_source_no_map
+    from utilities.exam_eta import ExamStageTracker, STAGES
     from utilities.pdfgrade import pdf_page_count
 
     started = _time.time()
-    exam = database.execute("SELECT e.*,c.name AS course_name,c.subject AS subject FROM exams e "
+    exam = database.execute("SELECT e.*,c.name AS course_name,c.subject AS subject,"
+                            "c.workspace_owner_id AS workspace_owner_id FROM exams e "
                             "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
     if not exam:
         _finish_ai_operation(operation, "failed", "考试不存在")
@@ -4354,8 +4462,7 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
         return
     if ai_endpoint is None:  # Compatibility for direct service callers.
-        key = database.execute("SELECT base_url,api_key,model FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone()
-        ai_endpoint = tuple(key) if key else ("", "", "")
+        ai_endpoint = tuple(get_ai_setting(None, key, db=database) for key in AI_SETTING_KEYS)
     api_url, api_key, model = ai_endpoint
     if not api_key:
         database.execute("UPDATE exams SET parse_status='failed',parse_error='未配置 AI API Key' WHERE id=?", (eid,))
@@ -4365,11 +4472,12 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     subject = _exam_subject(exam)
     exam_path = os.path.join(_upload_dir(), exam_pdf_name)
     answer_path = os.path.join(_upload_dir(), answer_pdf_name) if answer_pdf_name else ""
-    # auto_answer 模式：只传了试卷 PDF，没有标准答案，跳过从 PDF 提取答案（会在后面直接 AI 生成）
-    answer_source = "" if mode == "auto_answer" else (answer_path if mode == "split" else exam_path)
     exam_pages = pdf_page_count(exam_path)
     answer_pages = pdf_page_count(answer_path) if answer_path else 0
-    stages = stage_plan(exam_pages, answer_pages, mode)
+    # Stage 1 deliberately stops after structural decomposition. Answer/image
+    # enrichment is not allowed to run until the teacher confirms the structure.
+    stages = [{"key": "scope", "label": STAGES["scope"][0],
+               "history_type": STAGES["scope"][1], "pages": exam_pages, "status": "pending"}]
     tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
     _log_ai_progress(operation, f"开始处理考试「{exam['title']}」", {
         "exam_id": eid, "subject": subject, "model": model, "mode": mode,
@@ -4398,11 +4506,10 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
         _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
         return
     _append_exam_ai_notice(database, eid, api_url, model)
-    tracker.progress(f"✓ 识别到 {len(questions)} 道大题、{len(all_keys)} 个批改项；文字已可查看，继续并行提取答案与配图")
+    tracker.progress(f"✓ 解构到 {len(questions)} 道母题、{len(all_keys)} 个小问；等待教师确认后再开始 AI 资料生成")
 
-    # 保存 source_no_map（小分表题号 → scope key 映射），用于后续小分表导入
+    # Preserve source numbering for the workbench/package view.
     try:
-        from utilities.exam_parse import build_source_no_map
         _sn_map = build_source_no_map(questions)
         database.execute("UPDATE exams SET source_no_map=? WHERE id=?",
                          (json.dumps(_sn_map, ensure_ascii=False), eid))
@@ -4410,168 +4517,162 @@ def _exam_scope_runner(database, operation, eid, mode, exam_pdf_name, answer_pdf
     except Exception:
         pass  # 非关键路径，失败不影响主流程
 
-    # scope 完成后，answers / stem_images / answer_images 三者互不依赖，并行执行
-    # --------------------------------------------------------------------------
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    # 捕获具体的 app 对象，避免工作线程里 current_app 不可用
-    _flask_app = current_app._get_current_object()
-
-    parallel_tasks = []  # [(name, stage_key, callable), ...]
-    if answer_source:
-        reference = json.loads(json.dumps(questions))
-
-        def _run_answers():
-            """提取标准答案文字 —— 只返回结果，不写 db。"""
-            with _flask_app.app_context():
-                try:
-                    ans, err = exam_answer_extract(answer_source, reference, api_url, api_key, model,
-                                                   usage_hook=usage_hook)
-                    return ("answers", ans, err)
-                except Exception as exc:
-                    log.exception("考试标准答案提取异常 exam=%s", eid)
-                    return ("answers", None, f"标准答案提取异常：{type(exc).__name__}")
-        parallel_tasks.append(_run_answers)
-
-    if exam_path:
-        def _run_stem_images():
-            with _flask_app.app_context():
-                try:
-                    ref = json.loads(json.dumps(questions))
-                    result, err = locate_question_images(exam_path, ref, api_url, api_key, model,
-                                                         side="stem", mode=mode, usage_hook=usage_hook)
-                    return ("stem_images", result, err)
-                except Exception as exc:
-                    log.exception("考试试卷配图异常 exam=%s", eid)
-                    return ("stem_images", None, f"配图处理异常：{type(exc).__name__}")
-        parallel_tasks.append(_run_stem_images)
-
-    if answer_source and answer_source != exam_path:
-        def _run_answer_images():
-            with _flask_app.app_context():
-                try:
-                    ref = json.loads(json.dumps(questions))
-                    result, err = locate_question_images(answer_source, ref, api_url, api_key, model,
-                                                         side="answer", mode=mode, usage_hook=usage_hook)
-                    return ("answer_images", result, err)
-                except Exception as exc:
-                    log.exception("考试答案配图异常 exam=%s", eid)
-                    return ("answer_images", None, f"配图处理异常：{type(exc).__name__}")
-        parallel_tasks.append(_run_answer_images)
-
-    # 并行执行所有可并行的任务
-    tracker.progress(f"🚀 并行启动 {len(parallel_tasks)} 个处理任务："
-                     f"{'、'.join([t.__name__.replace('_run_', '') for t in parallel_tasks])}")
-    parallel_results = {}
-    with ThreadPoolExecutor(max_workers=min(3, len(parallel_tasks) or 1)) as pool:
-        futures = {pool.submit(fn): fn.__name__.replace("_run_", "") for fn in parallel_tasks}
-        for future in as_completed(futures):
-            name = futures[future]
-            tracker.progress(f"⏳ {name} 完成，等待其余并行任务...")
-            try:
-                parallel_results[name] = future.result()
-            except Exception as exc:
-                parallel_results[name] = (name, None, str(exc))
-
-    # 主线程按顺序更新 tracker + 写 db（SQLite 串行写 + tracker 线程安全）
-    # ---- answers ----
-    if "answers" in parallel_results:
-        _name, answers, answer_error = parallel_results["answers"]
-        tracker.start("answers")
-        if answers:
-            tracker.progress(f"✓ 标准答案提取完成，合并到 scope...")
-            def merge_answers(current):
-                ref = json.loads(json.dumps(questions))
-                before, latest = question_index(ref), question_index(current)
-                for key, values in answers.items():
-                    if key not in before or key not in latest:
-                        continue
-                    old, old_parent = before[key]
-                    item, parent = latest[key]
-                    if context_signature(old, old_parent, "stem") != context_signature(item, parent, "stem"):
-                        continue
-                    if item.get("answer") != old.get("answer"):
-                        continue
-                    for field, value in values.items():
-                        if item.get(field) == old.get(field):
-                            item[field] = value
-                return current, None
-            saved, questions, _ = _exam_update_scope(database, operation, eid, exam_pdf_name, answer_pdf_name, merge_answers)
-            if not saved:
-                _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
-                return
-            tracker.progress(f"✓ 已提取 {len(answers)} 道题的标准答案文字，保留教师修改")
-            tracker.finish("answers")
-        else:
-            tracker.progress(f"⚠ 标准答案提取失败：{(answer_error or '未知错误')[:120]}")
-            tracker.finish("answers", "failed", record=False)
-
-    # ---- stem_images ----
-    image_summary = {}
-    for side, result_key, source, label in [
-        ("stem", "stem_images", exam_path, "试卷"),
-        ("answer", "answer_images", answer_source, "答案"),
-    ]:
-        if result_key not in parallel_results:
-            continue
-        _name, result, image_error = parallel_results[result_key]
-        stage_key = side + "_images"
-        tracker.start(stage_key)
-        if image_error or not result:
-            image_summary[side] = {"error": str(image_error or "配图没有返回结果")[:300]}
-            tracker.progress(f"⚠ {label}自动配图未完成：{image_summary[side]['error']}")
-            tracker.finish(stage_key, "failed", record=False)
-            continue
-        ref = json.loads(json.dumps(questions))
-        def make_merge(s, r, src):
-            def merge_images(current):
-                messages = []
-                checked = dict(r)
-                if not r["candidate_count"] and not r["native_image_count"] and not r["warnings"]:
-                    checked["not_needed_keys"] = [
-                        key for key, (item, _) in question_index(ref).items()
-                        if not item.get("needs_image" if s == "stem" else "answer_needs_image")
-                        and (s == "stem" or not item.get("subquestions"))]
-                summary = apply_image_matches(current, ref, checked, src, _upload_dir(),
-                                              f"course_{exam['course_id']}/exams/exam_{eid}/generated",
-                                              progress_hook=lambda msg, det=None: messages.append(msg))
-                summary.update(ignored_formula_count=r["ignored_formula_count"],
-                               rejected_count=r["rejected_count"], warnings=r["warnings"])
-                return current, (summary, messages)
-            return merge_images
-        saved, questions, applied = _exam_update_scope(
-            database, operation, eid, exam_pdf_name, answer_pdf_name,
-            make_merge(side, result, source))
-        if not saved:
-            _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧配图不再写回")
-            return
-        summary, messages = applied
-        image_summary[side] = summary
-        for message in messages:
-            tracker.progress(message)
-        for warning in result["warnings"]:
-            tracker.progress("⚠ " + warning)
-        tracker.progress(f"✓ {label}附图：自动附加 {summary['attached']} 处，"
-                         f"待人工确认 {summary['pending']} 处，保留手动 {summary['manual_preserved']} 处")
-        tracker.finish(stage_key, record=bool(result.get("request_count")))
-        _log_ai_progress(operation, f"{label}配图阶段已保存", {"image_summary": image_summary})
-
-    analysis_summary = _exam_analyze_ready(database, operation, eid, exam_pdf_name, answer_pdf_name,
-                                          (api_url, api_key, model), subject, tracker,
-                                          max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4),
-                                          auto_answer=(mode == "auto_answer"))
-    if analysis_summary is None or not _exam_source_current(database, operation, eid, exam_pdf_name, answer_pdf_name):
-        _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
-        return
-    database.execute("UPDATE exams SET parse_status='done',parse_error='' WHERE id=?", (eid,))
+    database.execute("UPDATE exams SET parse_status='structure_review',workspace_stage='structure_review',"
+                     "structure_confirmed_signature='' WHERE id=?", (eid,))
     database.commit()
-    duration = _time.time() - started
-    _record_eta_history("exam_scope_images_v1", subject, model, exam_pages + answer_pages, len(all_keys), duration)
-    _log_ai_progress(operation, f"✓ 处理完成：{len(all_keys)} 个批改项；自动配图可手动替换或重新截图",
-                     {"image_summary": image_summary})
-    _finish_ai_operation(operation, "success", result={"questions_count": len(all_keys), "images": image_summary,
-                                                       "analysis": analysis_summary})
-    log.info("考试识别与配图完成 exam=%s items=%s duration=%.1fs", eid, len(all_keys), duration)
+    _log_ai_progress(operation, "结构解构已完成；后续答案提取、配图和资料生成等待教师确认")
+    _finish_ai_operation(operation, "success", result={
+        "questions_count": len(questions), "stage": "structure_review", "deconstructed_only": True})
+    return
+
+
+def _exam_workspace_enrichment_runner(database, operation, eid, exam_pdf_name, answer_pdf_name, ai_endpoint):
+    """Run answer extraction, figure matching and analysis only after structure confirmation."""
+    import time as _time
+    from utilities.exam_analysis import question_index
+    from utilities.exam_eta import ExamStageTracker, STAGES
+    from utilities.exam_images import apply_image_matches, context_signature, locate_question_images
+    from utilities.exam_parse import exam_answer_extract, exam_answer_extract_text
+
+    started = _time.time()
+    exam = database.execute("SELECT e.*,c.name AS course_name,c.subject AS subject,"
+                            "c.workspace_owner_id AS workspace_owner_id FROM exams e "
+                            "JOIN courses c ON c.id=e.course_id WHERE e.id=?", (eid,)).fetchone()
+    if not exam or not exam_workspace.is_workspace_course(exam):
+        _finish_ai_operation(operation, "failed", "草稿不存在或不是工作台资料")
+        return
+    expected = str(exam["structure_confirmed_signature"] or "")
+    candidates = _json_or_none(exam["scope_candidates"] or "[]") or []
+    if (exam["workspace_stage"] != "generating" or not expected
+            or _workspace_structure_signature(exam, candidates) != expected):
+        database.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
+                         "structure_confirmed_signature='' WHERE id=?", (eid,))
+        database.commit()
+        _finish_ai_operation(operation, "failed", "结构在确认后发生变化，请重新核对并确认")
+        return
+    database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
+    database.execute("UPDATE exams SET parse_status='running' WHERE id=?", (eid,))
+    database.commit()
+    api_url, api_key, model = ai_endpoint
+    subject = _exam_subject(exam)
+    storage = _upload_dir()
+    exam_path = os.path.join(storage, exam_pdf_name) if exam_pdf_name else ""
+    answer_path = os.path.join(storage, answer_pdf_name) if answer_pdf_name else ""
+    mode = exam["workspace_mode"] or ("split" if answer_pdf_name else "auto_answer")
+    has_reference = mode == "split" and bool(answer_path) or mode == "combined"
+    answer_source = answer_path if mode == "split" else exam_path if mode == "combined" else ""
+    stages = []
+    if has_reference:
+        stages.append({"key": "answers", "label": STAGES["answers"][0],
+                       "history_type": STAGES["answers"][1], "pages": 1, "status": "pending"})
+    if exam_path.lower().endswith(".pdf"):
+        stages.extend([
+            {"key": "stem_images", "label": STAGES["stem_images"][0],
+             "history_type": STAGES["stem_images"][1], "pages": 1, "status": "pending"},
+            {"key": "answer_images", "label": STAGES["answer_images"][0],
+             "history_type": STAGES["answer_images"][1], "pages": 1, "status": "pending"},
+        ])
+    stages.append({"key": "analysis", "label": STAGES["analysis"][0],
+                   "history_type": STAGES["analysis"][1], "pages": len(_scope_items(candidates)),
+                   "status": "pending"})
+    tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
+    usage_hook = operation.get("usage_hook")
+    try:
+        if answer_source:
+            tracker.start("answers")
+            tracker.progress("正在读取教师参考答案；只补充空白答案，不覆盖教师编辑")
+            try:
+                if answer_source.lower().endswith(".pdf"):
+                    answers, answer_error = exam_answer_extract(
+                        answer_source, candidates, api_url, api_key, model, usage_hook=usage_hook)
+                else:
+                    from utilities import kg_text
+                    answer_text = "\n\n".join(text for _page, text in kg_text.extract_pages(answer_source) if text.strip())
+                    answers, answer_error = exam_answer_extract_text(
+                        answer_text, candidates, api_url, api_key, model, usage_hook=usage_hook)
+            except Exception as exc:
+                log.exception("工作台答案解构异常 exam=%s", eid)
+                answers, answer_error = None, f"答案提取异常：{type(exc).__name__}"
+            if answers:
+                def merge_answers(current):
+                    current_index = question_index(current)
+                    for key, values in answers.items():
+                        target = current_index.get(key)
+                        if not target:
+                            continue
+                        item = target[0]
+                        # Teacher-edited or explicitly supplied answers always win.
+                        if str(item.get("answer") or "").strip():
+                            continue
+                        for field, value in values.items():
+                            if field in ("answer", "answer_confidence") and value:
+                                item[field] = value
+                        if item.get("answer"):
+                            item["answer_source"] = "teacher_reference"
+                    return current, None
+                saved, candidates, _ = _exam_update_scope(
+                    database, operation, eid, exam_pdf_name, answer_pdf_name, merge_answers)
+                if not saved:
+                    raise RuntimeError("试卷或题目已变化，旧答案提取未写回")
+                tracker.progress(f"参考答案提取完成：{sum(bool(v.get('answer')) for v in answers.values())} 项")
+                tracker.finish("answers", record=True)
+            else:
+                tracker.progress(f"参考答案提取未完成：{(answer_error or '没有识别到答案')[:160]}；缺项将标为 AI 独立生成")
+                tracker.finish("answers", "failed", record=False)
+
+        if exam_path.lower().endswith(".pdf"):
+            for side, source in (("stem", exam_path), ("answer", answer_source)):
+                if not source or not source.lower().endswith(".pdf"):
+                    continue
+                key = side + "_images"
+                tracker.start(key)
+                tracker.progress("正在关联" + ("试卷题干" if side == "stem" else "参考答案") + "配图")
+                matches, image_error = locate_question_images(
+                    source, candidates, api_url, api_key, model, side=side, mode=mode,
+                    usage_hook=usage_hook)
+                if image_error or not matches:
+                    tracker.progress("配图未能自动确认；保留解构状态，教师可使用动态截图")
+                    tracker.finish(key, "failed", record=False)
+                    continue
+                def merge_images(current):
+                    current_index = question_index(current)
+                    reference_index = question_index(candidates)
+                    summary = apply_image_matches(
+                        current, candidates, matches, source, storage,
+                        f"course_{exam['course_id']}/exams/exam_{eid}/generated")
+                    return current, summary
+                saved, candidates, image_summary = _exam_update_scope(
+                    database, operation, eid, exam_pdf_name, answer_pdf_name, merge_images)
+                if not saved:
+                    raise RuntimeError("试卷或题目已变化，配图未写回")
+                tracker.progress(f"配图处理完成：自动附加 {image_summary.get('attached', 0)}，待核对 {image_summary.get('pending', 0)}")
+                tracker.finish(key, record=bool(matches.get("request_count")))
+
+        # Mixed answer sources are split into teacher-reference and AI-derived subgroups.
+        analysis_summary = _exam_analyze_ready(
+            database, operation, eid, exam_pdf_name, answer_pdf_name,
+            (api_url, api_key, model), subject, tracker,
+            max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4), auto_answer=True)
+        if analysis_summary is None:
+            raise RuntimeError("题目或来源已变化，分析结果未写回")
+        current_exam = database.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+        latest = _json_or_none(current_exam["scope_candidates"] or "[]") or []
+        signature = _workspace_structure_signature(current_exam, latest)
+        database.execute("UPDATE exams SET workspace_stage='content_review',parse_status='content_review',"
+                         "parse_error='',structure_confirmed_signature=? WHERE id=?",
+                         (signature, eid))
+        database.commit()
+        _record_eta_history("exam_workspace_enrichment", subject, model, len(stages),
+                            len(_scope_items(latest)), _time.time() - started)
+        _finish_ai_operation(operation, "failed" if analysis_summary["failed"] and not analysis_summary["done"]
+                             else "success", result={"stage": "content_review", "analysis": analysis_summary})
+    except Exception as exc:
+        database.rollback()
+        message = str(exc).replace(api_key, "[REDACTED]") if api_key else str(exc)
+        database.execute("UPDATE exams SET workspace_stage='content_review',parse_status='failed',parse_error=? "
+                         "WHERE id=?", (message[:500], eid))
+        database.commit()
+        _finish_ai_operation(operation, "failed", message[:500])
 
 
 def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answer_docx_name, ai_endpoint=None):
@@ -4593,8 +4694,7 @@ def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answ
         _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
         return
     if ai_endpoint is None:
-        key = database.execute("SELECT base_url,api_key,model FROM ai_api_keys WHERE is_active=1 LIMIT 1").fetchone()
-        ai_endpoint = tuple(key) if key else ("", "", "")
+        ai_endpoint = tuple(get_ai_setting(None, key, db=database) for key in AI_SETTING_KEYS)
     api_url, api_key, model = ai_endpoint
     if not api_key:
         database.execute("UPDATE exams SET parse_status='failed',parse_error='未配置 AI API Key' WHERE id=?", (eid,))
@@ -4616,13 +4716,8 @@ def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answ
     elif mode == "split" and answer_path and os.path.isfile(answer_path):
         answer_source = "answer"
 
-    stages = [{"key": "scope", "label": STAGES["scope"][0], "history_type": STAGES["scope"][1],
-               "pages": 1, "status": "pending"}]
-    if answer_source:
-        stages.append({"key": "answers", "label": STAGES["answers"][0],
-                       "history_type": STAGES["answers"][1], "pages": 1, "status": "pending"})
-    stages.append({"key": "analysis", "label": STAGES["analysis"][0],
-                   "history_type": STAGES["analysis"][1], "pages": 1, "status": "pending"})
+    stages = [{"key": "scope", "label": STAGES["scope"][0],
+               "history_type": STAGES["scope"][1], "pages": 1, "status": "pending"}]
     tracker = ExamStageTracker(operation, stages, subject, model, _log_ai_progress, _record_eta_history)
     _log_ai_progress(operation, f"开始处理考试包「{exam['title']}」", {
         "exam_id": eid, "subject": subject, "model": model, "mode": mode,
@@ -4671,66 +4766,13 @@ def _exam_docx_scope_runner(database, operation, eid, mode, exam_docx_name, answ
     except Exception:
         pass
 
-    answer_text = ""
-    if answer_source == "exam":
-        answer_text = exam_text
-    elif answer_source == "answer":
-        try:
-            answer_text = "\n\n".join(text for _no, text in kg_text.extract_pages(answer_path)
-                                      if text.strip())
-        except Exception as exc:
-            log.exception("答案 DOCX 文字提取异常 exam=%s", eid)
-            answer_text = ""
-
-    answers = None
-    if answer_text:
-        tracker.start("answers")
-        tracker.progress("正在从答案文字中提取标准答案...")
-        answers, answer_error = exam_answer_extract_text(answer_text, json.loads(json.dumps(questions)),
-                                                         api_url, api_key, model, usage_hook=usage_hook)
-        if answers:
-            ref = json.loads(json.dumps(questions))
-
-            def merge_answers(current):
-                from utilities.exam_images import question_index, context_signature
-                before, latest = question_index(ref), question_index(current)
-                for key, values in answers.items():
-                    if key not in before or key not in latest:
-                        continue
-                    old, old_parent = before[key]
-                    item, parent = latest[key]
-                    if context_signature(old, old_parent, "stem") != context_signature(item, parent, "stem"):
-                        continue
-                    if item.get("answer") != old.get("answer"):
-                        continue
-                    for field, value in values.items():
-                        if item.get(field) == old.get(field):
-                            item[field] = value
-                return current, None
-
-            saved, questions, _ = _exam_update_scope(database, operation, eid, "", "", merge_answers)
-            if not saved:
-                _finish_ai_operation(operation, "failed", "题目或试卷已更新，旧任务不再写回")
-                return
-            tracker.progress(f"✓ 已合并 {len(answers)} 道题的参考答案")
-            tracker.finish("answers")
-        else:
-            tracker.progress(f"⚠ 答案提取未完成：{(answer_error or '未知错误')[:120]}；将改由 AI 生成")
-            tracker.finish("answers", "failed", record=False)
-
-    analysis_summary = _exam_analyze_ready(
-        database, operation, eid, "", "", (api_url, api_key, model), subject, tracker,
-        max_parallel=cfg.get("EXAM_ANALYSIS_PARALLEL", 4), auto_answer=True)
-    if analysis_summary is None or not _exam_source_current(database, operation, eid, "", ""):
-        _finish_ai_operation(operation, "failed", "试卷已更新，旧任务不再写回")
-        return
-    database.execute("UPDATE exams SET parse_status='done',parse_error='' WHERE id=?", (eid,))
+    database.execute("UPDATE exams SET parse_status='structure_review',workspace_stage='structure_review',"
+                     "structure_confirmed_signature='' WHERE id=?", (eid,))
     database.commit()
-    duration = _time.time() - started
-    _record_eta_history("exam_scope_docx_v1", subject, model, 1, len(all_keys), duration)
-    _finish_ai_operation(operation, "success", result={"questions_count": len(all_keys),
-                                                       "analysis": analysis_summary})
-    log.info("考试包 DOCX 处理完成 exam=%s items=%s duration=%.1fs", eid, len(all_keys), duration)
+    tracker.progress("DOCX 结构解构已完成；等待教师核对题干/题号/答案映射后再启动 AI 资料处理")
+    _finish_ai_operation(operation, "success", result={
+        "questions_count": len(all_keys), "stage": "structure_review", "deconstructed_only": True})
+    return
 
 
 @_routes.route("/exam/<int:eid>/scope/status")
@@ -4805,6 +4847,7 @@ def exam_scope_status(eid):
     
     return jsonify({
         "parse_status": exam["parse_status"] or "",
+        "workspace_stage": exam["workspace_stage"] or "legacy",
         "parse_error": exam["parse_error"] or "",
         "questions_count": len(candidates),
         "exam_pdf": bool(exam["exam_pdf"]),
@@ -4885,16 +4928,10 @@ def exam_detail(eid):
     db = get_db()
     exam = own_exam(eid)
     course = own_course(exam["course_id"])
-    rows = db.execute("""
-        SELECT u.id, u.username, u.display_name, u.student_no,
-           s.score, s.comment, COALESCE(s.status,'pending') AS score_status,
-           s.answer_sheet, s.grading_report, s.grading_status,
-           s.per_question_scores
-        FROM enrollments e
-        JOIN users u ON u.id=e.student_id
-        LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
-        WHERE e.course_id=? AND u.active=1 ORDER BY u.display_name""", (eid, exam["course_id"])).fetchall()
-
+    if not exam_workspace.is_workspace_course(course):
+        candidates = _json_or_none(exam["scope_candidates"] or "[]")
+        return render_template("course_exam.html", exam=exam, course=course,
+                               candidates=candidates if isinstance(candidates, list) else [])
     import json as _json
     try:
         candidates = _json.loads(exam["scope_candidates"] or "[]")
@@ -4927,26 +4964,7 @@ def exam_detail(eid):
         from utilities import system_bank
         bank_subjects, bank_exam_types = system_bank.SUBJECTS, system_bank.EXAM_TYPES
 
-    # 班级逐题分析矩阵（学生 × 题目 × 得分/对错 + 每题班统计）
-    matrix_input = []
-    for r in rows:
-        pqs_raw = r["per_question_scores"]
-        try:
-            pqs = _json.loads(pqs_raw) if pqs_raw else {}
-        except (TypeError, ValueError):
-            pqs = {}
-        matrix_input.append({
-            "student_id": r["id"],
-            "display_name": r["display_name"],
-            "student_no": r["student_no"] or "",
-            "score": r["score"],
-            "status": r["score_status"],
-            "per_question_scores": pqs,
-        })
-    from utilities.exam_wrong import build_exam_score_matrix
-    score_matrix = build_exam_score_matrix(exam, matrix_input, candidates)
-
-    return render_template("exam.html", exam=exam, course=course, rows=rows,
+    return render_template("exam.html", exam=exam, course=course,
                            candidates=candidates, scope_items=scope_items, parse_operation=parse_operation,
                            image_stats=_exam_image_counts(candidates),
                            image_threshold=cfg.get("EXAM_IMAGE_AUTO_ATTACH_CONFIDENCE"),
@@ -4954,80 +4972,8 @@ def exam_detail(eid):
                            ai_vendors=ai_marks.AI_VENDORS,
                            workspace=workspace, workspace_subject=course["subject"],
                            has_docx=has_docx, has_answer_docx=has_answer_docx,
-                           normal_courses=normal_courses, bank_subjects=bank_subjects,
-                           bank_exam_types=bank_exam_types, score_matrix=score_matrix)
-
-
-def _class_report_payload(eid):
-    """汇总一次考试的班级评价报告数据（纯统计，不调 AI）。
-
-    输入数据全部来自系统已落库的原始记录：
-      - exams.scope_candidates（每题 tags / method_tags / full_score / analysis.difficulty）
-      - exam_scores.per_question_scores（每位学生每道题的得分）
-      - enrollments（选课 / 缺考名单）
-    """
-    db = get_db()
-    exam = dict(own_exam(eid))
-    course = dict(own_course(exam["course_id"]))
-    rows = db.execute("""
-        SELECT u.id, u.username, u.display_name, u.student_no,
-           s.score, s.comment, COALESCE(s.status,'pending') AS score_status,
-           s.per_question_scores
-        FROM enrollments e
-        JOIN users u ON u.id=e.student_id
-        LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id
-        WHERE e.course_id=? AND u.active=1 ORDER BY u.display_name""", (eid, exam["course_id"])).fetchall()
-    import json as _json
-    try:
-        candidates = _json.loads(exam["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        candidates = []
-    matrix_input = []
-    for r in rows:
-        try:
-            pqs = _json.loads(r["per_question_scores"]) if r["per_question_scores"] else {}
-        except (TypeError, ValueError):
-            pqs = {}
-        matrix_input.append({
-            "student_id": r["id"],
-            "display_name": r["display_name"],
-            "student_no": r["student_no"] or "",
-            "score": r["score"],
-            "status": r["score_status"],
-            "per_question_scores": pqs,
-        })
-    from utilities.exam_wrong import build_exam_score_matrix
-    from utilities.exam_report import build_report, render_report_markdown
-    score_matrix = build_exam_score_matrix(exam, matrix_input, candidates)
-    exam_with_subject = {**exam, "subject": course.get("subject") or exam.get("subject", "")}
-    report = build_report(exam_with_subject, candidates, score_matrix,
-                          exam_full_score=float(exam.get("full_score") or 100))
-    markdown = render_report_markdown(report)
-    # 用系统的 render_markdown 过一遍——LaTeX $...$ / $$...$$ 会被保护/渲染，
-    # 未装 latex2mathml 时回退为原始 $...$ 文本交给前端 KaTeX。
-    from utilities.report import render_markdown as _render_md
-    markdown_html = _render_md(markdown, server_mathml=False)
-    return {"exam": exam, "course": course, "report": report,
-            "markdown": markdown, "markdown_html": markdown_html}
-
-
-@_routes.route("/exam/<int:eid>/report", methods=["GET"])
-@role_required("teacher")
-def exam_class_report(eid):
-    """返回班级评价报告 JSON：{ report, markdown, markdown_html, ok }。"""
-    payload = _class_report_payload(eid)
-    return jsonify({"ok": True, **payload})
-
-
-@_routes.route("/exam/<int:eid>/report/view", methods=["GET"])
-@role_required("teacher")
-def exam_class_report_view(eid):
-    """班级评价报告独立页面（新标签页打开，便于阅读、打印和导出 PDF）。"""
-    payload = _class_report_payload(eid)
-    return render_template("exam_report_page.html",
-                           exam=payload["exam"], course=payload["course"],
-                           report=payload["report"],
-                           markdown_html=payload["markdown_html"])
+                            normal_courses=normal_courses, bank_subjects=bank_subjects,
+                            bank_exam_types=bank_exam_types)
 
 
 @_routes.route("/exam/<int:eid>/ai-marks", methods=["POST"])
@@ -5055,531 +5001,6 @@ def exam_ai_marks(eid):
     return redirect(url_for("exam_detail", eid=eid))
 
 
-# ---------------------------------------------------------------------------
-# 考试小分表导入（上传 → 预览 → commit）
-# ---------------------------------------------------------------------------
-
-@_routes.route("/exam/<int:eid>/scorecard/upload", methods=["POST"])
-@role_required("teacher")
-def exam_scorecard_upload(eid):
-    """上传小分表文件，解析后返回预览（不写库）。"""
-    db = get_db()
-    exam = dict(own_exam(eid))
-
-    file = request.files.get("file")
-    if not file or not file.filename:
-        return jsonify({"ok": False, "error": "未选择文件"})
-
-    filename, _ = _safe_upload_name(file.filename)
-    allowed_excel = (".xlsx", ".xls", ".csv")
-    allowed_image = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-    is_image = filename.lower().endswith(allowed_image)
-    if not filename.lower().endswith(allowed_excel) and not is_image:
-        return jsonify({"ok": False, "error": f"仅支持 Excel/CSV ({allowed_excel}) 或图片 ({allowed_image})"})
-
-    # 保存到上传目录（临时）
-    file.stream.seek(0, os.SEEK_END)
-    size = file.stream.tell()
-    file.stream.seek(0)
-    if size > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
-        return jsonify({"ok": False, "error": "小分表文件超过上传上限"}), 400
-    safe_name = f"scorecard_{eid}_{secrets.token_hex(8)}_{filename}"
-    save_path = os.path.join(_upload_dir(), safe_name)
-    file.save(save_path)
-
-    # 解析
-    try:
-        from utilities.exam_import import (parse_scorecard, match_or_create_students,
-                                            parse_scorecard_image, check_structure_match,
-                                            scope_question_options, normalize_source_no_map)
-
-        if is_image:
-            from PIL import Image
-            with Image.open(save_path) as image:
-                image.verify()
-            api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-            if err:
-                os.remove(save_path)
-                return jsonify({"ok": False, "error": f"VLM 未配置：{err}"})
-            parsed = parse_scorecard_image(save_path, api_url=api_url, api_key=api_key, model=model)
-        else:
-            parsed = parse_scorecard(save_path)
-        if not parsed.rows:
-            os.remove(save_path)
-            return jsonify({"ok": False, "error": "; ".join(parsed.notes) or "小分表没有有效成绩行"}), 400
-
-        # 学生匹配预览（commit=False）
-        match_result = match_or_create_students(db, exam["course_id"], parsed.rows, commit=False)
-
-        # 读取 source_no_map 和 scope_candidates
-        sn_map = normalize_source_no_map(exam.get("source_no_map"))
-        try:
-            candidates = json.loads(exam.get("scope_candidates") or "[]")
-        except (TypeError, ValueError):
-            candidates = []
-
-        # 结构一致性检查
-        struct_match = check_structure_match(sn_map, parsed.question_columns, candidates)
-
-        # scope 题目下拉（给手动 mapping 用）
-        scope_opts = scope_question_options(candidates)
-
-        return jsonify({
-            "ok": True,
-            "filename": safe_name,
-            "notes": parsed.notes,
-            "question_columns": [{"col": c, "num": n} for c, n in parsed.question_columns],
-            "rows": [
-                {
-                    "name": r.student_name,
-                    "student_no": r.student_no,
-                    "total_score": r.total_score,
-                    "is_absent": r.is_absent,
-                    "per_question": r.per_question,
-                }
-                for r in parsed.rows
-            ],
-            "match": match_result,
-            "source_no_map": sn_map,
-            "structure": {
-                "status": struct_match.status,
-                "coverage": struct_match.coverage,
-                "total_scope_questions": struct_match.total_scope_questions,
-                "total_scorecard_cols": struct_match.total_scorecard_cols,
-                "matched": struct_match.matched,
-                "missing_in_scorecard": struct_match.missing_in_scorecard,
-                "extra_in_scorecard": struct_match.extra_in_scorecard,
-                "manual_mapping_available": struct_match.manual_mapping_available,
-            },
-            "scope_options": scope_opts,
-            "exam": {
-                "id": exam["id"],
-                "title": exam["title"],
-                "course_id": exam["course_id"],
-                "full_score": exam.get("full_score") or 100,
-            },
-        })
-    except Exception as exc:
-        log.exception("小分表解析失败")
-        if os.path.exists(save_path):
-            os.remove(save_path)
-        return jsonify({"ok": False, "error": f"解析失败：{exc}"}), 400
-
-
-@_routes.route("/exam/<int:eid>/scorecard/commit", methods=["POST"])
-@role_required("teacher")
-def exam_scorecard_commit(eid):
-    """确认导入：写 exam_scores + 入班 + 生成错题本。
-
-    前端 POST JSON:
-      {
-        "filename": "scorecard_xxx.xlsx",
-        "rows": [{name, student_no, total_score, is_absent, per_question}],
-        "match_items": [{row_index, status, user_id, new_user_id?, created_username?}]
-      }
-    """
-    db = get_db()
-    exam = dict(own_exam(eid))
-    course = dict(own_course(exam["course_id"]))
-    payload = request.get_json(silent=True)
-    from utilities.exam_import import (ScorecardError, prepare_import_rows, match_or_create_students,
-                                       normalize_source_no_map, question_number, scope_question_options,
-                                       build_source_no_map_from_scope)
-    from utilities.exam_wrong import generate_wrong_points_from_scorecard, emit_scorecard_wrong_question_cards
-    savepoint_active = False
-    try:
-        score_rows, original_indices, choices = prepare_import_rows(payload)
-        candidates = _json_or_none(exam["scope_candidates"]) or []
-        if not isinstance(candidates, list):
-            raise ScorecardError("考试题目结构无效")
-        sn_map = normalize_source_no_map(exam.get("source_no_map"))
-        # 关键兜底：若 exam.source_no_map 缺失（解构时没有持久化题号映射），
-        # 按 scope_candidates 的自然顺序生成一个连续的 1..N 映射。
-        if not sn_map and candidates:
-            sn_map = build_source_no_map_from_scope(candidates)
-        overrides = payload.get("question_mapping_overrides", {})
-        if not isinstance(overrides, dict):
-            raise ScorecardError("题号映射必须是对象")
-        valid_keys = {item["key"] for item in scope_question_options(candidates)}
-        for raw_number, scope_key in overrides.items():
-            number = question_number(raw_number)
-            if number is None or not isinstance(scope_key, str) or (scope_key and scope_key not in valid_keys):
-                raise ScorecardError("题号映射不属于当前考试题目")
-            if not scope_key:
-                sn_map.pop(number, None)
-            else:
-                sn_map[number] = {**sn_map.get(number, {}), "key": scope_key}
-        filename = payload.get("filename", "")
-        if not isinstance(filename, str) or (filename and (not filename.startswith(f"scorecard_{eid}_") or
-                os.path.basename(filename) != filename or "\\" in filename)):
-            raise ScorecardError("小分表来源文件无效")
-        db.execute("SAVEPOINT scorecard_import")
-        savepoint_active = True
-        match_result = match_or_create_students(db, exam["course_id"], score_rows,
-                                               commit=True, student_choices=choices)
-        wrong_points_summary = []
-        wrong_cards_summary = []
-        created_accounts = []
-        subject = course.get("subject") or ""
-        for index, (row, item) in enumerate(zip(score_rows, match_result["items"])):
-            user_id = item["user_id"]
-            status = "absent" if row.is_absent else "recorded"
-            score = format(row.total_score, ".15g") if row.total_score is not None else ""
-            comment = ("小分表导入（缺考）" if row.is_absent else
-                       f"小分表导入: 总分 {score}" if score else "小分表导入")
-            db.execute(
-                "INSERT INTO exam_scores(exam_id,student_id,score,comment,status,per_question_scores,scorecard_file) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(exam_id,student_id) DO UPDATE SET "
-                "score=excluded.score,comment=excluded.comment,status=excluded.status, "
-                "per_question_scores=excluded.per_question_scores,scorecard_file=excluded.scorecard_file, "
-                "updated_at=CURRENT_TIMESTAMP",
-                (eid, user_id, score, comment, status,
-                 json.dumps({"total": row.total_score, "per": row.per_question}, ensure_ascii=False), filename))
-            # 1) 老路径：写 exam_tag_results + student_weak_points（标签薄弱点）
-            wp = generate_wrong_points_from_scorecard(
-                db, eid, exam["course_id"], user_id, row.per_question,
-                sn_map, candidates, exam_full_score=exam.get("full_score") or 100,
-                subject=subject)
-            if wp["wrong"] + wp["partial"]:
-                wrong_points_summary.append({"student_id": user_id, "wrong": wp["wrong"],
-                                             "partial": wp["partial"], "tags": sorted(set(wp["tags_written"]))})
-            # 2) 新路径：写 student_manual_wrong_questions 错题卡，让学生在统一错题本看到
-            cards = emit_scorecard_wrong_question_cards(
-                db, eid, exam["course_id"], user_id, row.per_question,
-                sn_map, candidates, subject=subject,
-                exam_title=exam.get("title") or "",
-                exam_full_score=exam.get("full_score") or 100)
-            if cards["written"]:
-                wrong_cards_summary.append({"student_id": user_id, "cards_written": cards["written"],
-                                            "dismissed": cards["dismissed"]})
-            if item["status"] == "new_created":
-                created_accounts.append({"row_index": original_indices[index], "name": item["name"],
-                                         "username": item["created_username"],
-                                         "temporary_password": item["created_temp_password"]})
-        db.commit()
-        savepoint_active = False
-    except Exception as exc:
-        if savepoint_active and db.in_transaction:
-            db.execute("ROLLBACK TO SAVEPOINT scorecard_import")
-            db.execute("RELEASE SAVEPOINT scorecard_import")
-        if isinstance(exc, (ScorecardError, ValueError)):
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        log.exception("小分表导入失败，写入已回滚")
-        return jsonify({"ok": False, "error": "导入失败，未保存本次学生或成绩，请重试"}), 500
-
-    return jsonify({
-        "ok": True,
-        "written": len(score_rows),
-        "summary": match_result["summary"],
-        "wrong_points": len(wrong_points_summary),
-        "wrong_cards": sum(d["cards_written"] for d in wrong_cards_summary),
-        "details": wrong_points_summary[:50],  # 最多 50 条，避免返回太大
-        "cards_details": wrong_cards_summary[:50],
-        "created_accounts": created_accounts,
-    })
-
-
-@_routes.route("/exam/<int:eid>/scorecard/check", methods=["GET"])
-@role_required("teacher")
-def exam_scorecard_check(eid):
-    """获取当前考试已有的 exam_scores 摘要（用于前端展示哪些学生已有成绩）。"""
-    db = get_db()
-    exam = own_exam(eid)
-
-    rows = db.execute("""
-        SELECT es.student_id, es.score, es.status, es.per_question_scores,
-               u.display_name, u.student_no
-        FROM exam_scores es JOIN users u ON es.student_id = u.id
-        WHERE es.exam_id = ?
-        ORDER BY u.display_name
-    """, (eid,)).fetchall()
-
-    return jsonify({
-        "ok": True,
-        "count": len(rows),
-        "rows": [
-            {
-                "student_id": r["student_id"],
-                "name": r["display_name"],
-                "student_no": r["student_no"],
-                "score": r["score"],
-                "status": r["status"],
-                "per_question_scores": _json_or_none(r["per_question_scores"]) or {},
-            }
-            for r in rows
-        ],
-    })
-
-
-
-@_routes.route("/exam/<int:eid>/scores", methods=["POST"])
-@role_required("teacher")
-def exam_scores_save(eid):
-    db = get_db()
-    exam = own_exam(eid)
-    roster_ids = {str(row[0]) for row in db.execute(
-        "SELECT u.id FROM enrollments e JOIN users u ON u.id=e.student_id "
-        "WHERE e.course_id=? AND u.role='student' AND u.active=1",
-        (exam["course_id"],)).fetchall()}
-    for key in request.form:
-        if not key.startswith("score_"):
-            continue
-        sid = key[len("score_"):]
-        if sid not in roster_ids:
-            continue
-        score = request.form.get(key, "").strip()
-        comment = request.form.get(f"comment_{sid}", "").strip()
-        requested = request.form.get(f"status_{sid}", "")
-        if requested not in {"pending", "absent", "recorded"}:
-            # 兼容旧页面/客户端：有分数或评语视为即时录入；空值仍是待录入。
-            requested = "recorded" if score or comment else "pending"
-        elif requested == "pending" and (score or comment):
-            # 输入内容本身意味着已录入，避免因漏改状态而把成绩误存为待处理。
-            requested = "recorded"
-        if requested == "recorded" and not score and not comment:
-            requested = "pending"
-        if requested == "pending":
-            from utilities.exam_wrong import clear_exam_results
-            clear_exam_results(db, eid, int(sid))
-            db.execute("DELETE FROM exam_scores WHERE exam_id=? AND student_id=?", (eid, sid))
-            continue
-        if requested == "absent":
-            # 缺考不是零分；不保留之前的分数，以免切回已录入时旧成绩意外重现。
-            score = ""
-            from utilities.exam_wrong import clear_exam_results
-            clear_exam_results(db, eid, int(sid))
-            db.execute("UPDATE exam_scores SET per_question_scores='' WHERE exam_id=? AND student_id=?", (eid, sid))
-        db.execute(
-            "INSERT INTO exam_scores(exam_id,student_id,score,comment,status,updated_at) "
-            "VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(exam_id,student_id) DO UPDATE SET score=excluded.score, "
-            "comment=excluded.comment,status=excluded.status,updated_at=CURRENT_TIMESTAMP",
-            (eid, sid, score, comment, requested))
-    db.commit()
-    flash("考试状态已保存；已录入成绩/评语立即对对应学生可见，缺考不会按零分计入。")
-    return redirect(url_for("exam_detail", eid=eid))
-
-
-@_routes.route("/exam/<int:eid>/student/<int:student_id>/upload-answer", methods=["POST"])
-@role_required("teacher")
-def exam_upload_student_answer(eid, student_id):
-    """上传学生答卷/答题卡。"""
-    db = get_db()
-    exam = own_exam(eid)
-    
-    # 验证学生是否在课程中
-    enrolled = db.execute(
-        "SELECT 1 FROM enrollments e JOIN users u ON u.id=e.student_id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
-        (exam["course_id"], student_id)
-    ).fetchone()
-    if not enrolled:
-        return jsonify({"error": "学生不在该课程中"}), 404
-    prior = db.execute("SELECT grading_status FROM exam_scores WHERE exam_id=? AND student_id=?",
-                       (eid, student_id)).fetchone()
-    if prior and prior["grading_status"] in ("queued", "running"):
-        return jsonify({"error": "批改任务尚未结束，请等待完成后更换答卷"}), 400
-    
-    file = request.files.get("answer_sheet")
-    if not file or not file.filename:
-        return jsonify({"error": "请选择文件"}), 400
-    
-    # 验证文件类型
-    ext = os.path.splitext(file.filename)[1].lower()
-    if ext not in (".pdf", ".png", ".jpg", ".jpeg"):
-        return jsonify({"error": "只支持 PDF 或图片格式"}), 400
-    
-    # 保存文件
-    import uuid
-    filename = f"answer_{eid}_{student_id}_{uuid.uuid4().hex[:8]}{ext}"
-    filepath = os.path.join(_upload_dir(), filename)
-    file.save(filepath)
-    
-    # 更新数据库
-    db.execute(
-        "INSERT INTO exam_scores(exam_id,student_id,answer_sheet,updated_at) "
-        "VALUES(?,?,?,CURRENT_TIMESTAMP) "
-        "ON CONFLICT(exam_id,student_id) DO UPDATE SET answer_sheet=excluded.answer_sheet,updated_at=CURRENT_TIMESTAMP",
-        (eid, student_id, filename)
-    )
-    db.commit()
-    
-    return jsonify({"ok": True, "filename": filename})
-
-
-@_routes.route("/exam/<int:eid>/student/<int:student_id>/grade", methods=["POST"])
-@role_required("teacher")
-def exam_grade_student(eid, student_id):
-    """启动 AI 批改学生答卷（后台异步任务）。"""
-    import json as _json
-    db = get_db()
-    exam = own_exam(eid)
-    
-    # 获取学生信息和答卷
-    row = db.execute(
-        "SELECT u.id, u.display_name, s.answer_sheet, s.grading_status "
-        "FROM enrollments e "
-        "JOIN users u ON u.id=e.student_id "
-        "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
-        (eid, exam["course_id"], student_id)
-    ).fetchone()
-    
-    if not row:
-        return jsonify({"error": "学生不在该课程中"}), 404
-    
-    if not row["answer_sheet"]:
-        return jsonify({"error": "请先上传学生答卷"}), 400
-    
-    answer_sheet_path = os.path.join(_upload_dir(), row["answer_sheet"])
-    if not os.path.exists(answer_sheet_path):
-        return jsonify({"error": "答卷文件不存在，请重新上传"}), 400
-    
-    # 检查是否已经在批改中
-    if row["grading_status"] in ("queued", "running"):
-        return jsonify({"error": "批改任务正在进行中"}), 400
-    
-    # 获取题目结构
-    try:
-        candidates = _json.loads(exam["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        return jsonify({"error": "考试题目未解析"}), 400
-    
-    if not candidates:
-        return jsonify({"error": "考试题目为空，请先上传试卷"}), 400
-    
-    # 获取 AI API 配置
-    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
-    if error:
-        return jsonify({"error": error}), 400
-    
-    student_name = row["display_name"]
-    previous_status = row["grading_status"] or ""
-    # 先预留状态，再启动线程；不同教师也不能同时为同一学生重复入队。
-    reserved = db.execute(
-        "UPDATE exam_scores SET grading_status='queued' WHERE exam_id=? AND student_id=? "
-        "AND COALESCE(grading_status,'') NOT IN ('queued','running')",
-        (eid, student_id)).rowcount
-    if not reserved:
-        return jsonify({"error": "批改任务正在进行中"}), 400
-    db.commit()
-    
-    def runner(database, operation):
-        """后台执行批改任务。"""
-        from utilities import exam_grading
-        try:
-            if not database.execute(
-                    "SELECT 1 FROM exam_scores s JOIN exams e ON e.id=s.exam_id "
-                    "JOIN enrollments en ON en.course_id=e.course_id AND en.student_id=s.student_id "
-                    "JOIN users u ON u.id=s.student_id AND u.active=1 AND u.role='student' "
-                    "WHERE s.exam_id=? AND s.student_id=? AND s.answer_sheet=?",
-                    (eid, student_id, row["answer_sheet"])).fetchone():
-                raise ValueError("学生记录、选课或答卷已变化，任务取消")
-            database.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
-            database.execute("UPDATE exam_scores SET grading_status='running' WHERE exam_id=? AND student_id=?",
-                             (eid, student_id))
-            database.commit()
-            _log_ai_progress(operation, f"开始批改学生「{student_name}」的答卷", {
-                "exam_id": eid, "student_id": student_id, "model": model})
-            current = database.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
-            if not current:
-                raise ValueError("考试已删除，任务取消")
-            current_candidates = json.loads(current["scope_candidates"] or "[]")
-            report, grading_error = exam_grading.run_grading_pipeline(
-                dict(current), {"id": student_id, "display_name": student_name}, current_candidates,
-                answer_sheet_path, api_url, api_key, model, usage_hook=operation.get("usage_hook"))
-            if grading_error or not isinstance(report, dict):
-                raise ValueError(grading_error or "批改报告格式无效")
-            from utilities.exam_import import score_value
-            score_total = score_value(report.get("total_score"))
-            score_max = score_value(report.get("total_max"))
-            if score_total is None or score_max is None or score_max <= 0 or score_total > score_max:
-                raise ValueError("批改总分或满分无效，原有成绩未覆盖")
-            report["created_at"] = now_beijing().isoformat()
-            # 新 AI 成绩不能继续沿用旧小分表的逐题统计。
-            from utilities.exam_wrong import clear_exam_results
-            clear_exam_results(database, eid, student_id)
-            changed = database.execute(
-                "UPDATE exam_scores SET grading_report=?,grading_status='done',score=?,status='recorded', "
-                "per_question_scores='',scorecard_file='',updated_at=CURRENT_TIMESTAMP "
-                "WHERE exam_id=? AND student_id=? AND answer_sheet=?",
-                (json.dumps(report, ensure_ascii=False), format(score_total, ".15g"),
-                 eid, student_id, row["answer_sheet"])).rowcount
-            if not changed:
-                raise ValueError("答卷记录已变化，旧任务结果未保存")
-            # _finish_ai_operation 使用同一连接提交业务结果与成功状态。
-            _finish_ai_operation(operation, "success", result={
-                "total_score": report.get("total_score"), "total_max": report.get("total_max")})
-        except Exception as exc:
-            database.rollback()
-            database.execute(
-                "UPDATE exam_scores SET grading_status='failed' WHERE exam_id=? AND student_id=?",
-                (eid, student_id))
-            _finish_ai_operation(operation, "failed", str(exc))
-    
-    # 提交后台任务
-    try:
-        operation, queue_err = _ai_task_queue.submit(
-            g.user["id"], "exam_grading", model=model, runner=runner,
-            course_id=exam["course_id"], resource_key=f"exam_grading:{eid}:{student_id}",
-            dedup_key=f"exam_grading|{eid}|{student_id}")
-    except Exception:
-        log.exception("考试答卷任务入队异常")
-        operation, queue_err = None, "加入后台队列失败，请重试"
-    
-    if queue_err or not operation:
-        db.execute("UPDATE exam_scores SET grading_status=? WHERE exam_id=? AND student_id=? AND grading_status='queued'",
-                   (previous_status, eid, student_id))
-        db.commit()
-        return jsonify({"error": queue_err or "加入后台队列失败"}), 500
-    
-    # 只关联操作，不再写 queued，避免覆盖已完成/失败的 worker。
-    db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
-    db.commit()
-    
-    return jsonify({
-        "queued": True,
-        "operation_id": operation["id"],
-        "message": "批改任务已加入队列"
-    })
-    
-@_routes.route("/exam/<int:eid>/student/<int:student_id>/grading-report")
-@role_required("teacher")
-def exam_grading_report(eid, student_id):
-    """查看学生批改报告。"""
-    import json as _json
-    db = get_db()
-    exam = own_exam(eid)
-    course = db.execute("SELECT * FROM courses WHERE id=?", (exam["course_id"],)).fetchone()
-    
-    # 获取批改报告
-    row = db.execute(
-        "SELECT u.id, u.display_name, u.student_no, s.grading_report, s.score, s.answer_sheet "
-        "FROM enrollments e "
-        "JOIN users u ON u.id=e.student_id "
-        "LEFT JOIN exam_scores s ON s.exam_id=? AND s.student_id=u.id "
-        "WHERE e.course_id=? AND e.student_id=? AND u.active=1 AND u.role='student'",
-        (eid, exam["course_id"], student_id)
-    ).fetchone()
-    
-    if not row:
-        flash("学生不在该课程中")
-        return redirect(url_for("exam_detail", eid=eid))
-    
-    if not row["grading_report"]:
-        flash("该学生还没有批改报告")
-        return redirect(url_for("exam_detail", eid=eid))
-    
-    try:
-        report = _json.loads(row["grading_report"])
-    except (TypeError, ValueError):
-        flash("批改报告数据异常")
-        return redirect(url_for("exam_detail", eid=eid))
-    
-    return render_template("exam_grading_report.html",
-                           exam=exam, course=course, student=row, report=report)
-
-
 @_routes.route("/exam/<int:eid>/scope/edit", methods=["POST"])
 @role_required("teacher")
 def exam_scope_edit(eid):
@@ -5587,6 +5008,10 @@ def exam_scope_edit(eid):
     import json as _json
     db = get_db()
     exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    workspace = exam_workspace.is_workspace_course(course)
+    if workspace and exam["workspace_stage"] == "generating":
+        return jsonify({"error": "AI 资料生成期间不能编辑，请等待任务完成"}), 409
 
     data = request.get_json(silent=True) or {}
     question_key = str(data.get("question_key") or "").strip()
@@ -5595,7 +5020,7 @@ def exam_scope_edit(eid):
 
     # 支持的可编辑字段（文本、数值、数组）
     editable_fields = ("stem", "hint", "answer", "solution", "method", "difficulty", "difficulty_reason",
-                       "tags", "method_tags", "confirmed", "inputs_confirmed")
+                       "tags", "method_tags", "confirmed", "inputs_confirmed", "answer_decision")
     if not question_key or field not in editable_fields:
         return jsonify({"error": "参数错误"}), 400
 
@@ -5614,6 +5039,9 @@ def exam_scope_edit(eid):
     elif field in ("confirmed", "inputs_confirmed"):
         if not isinstance(value, bool):
             return jsonify({"error": "确认字段只接受布尔值"}), 400
+    elif field == "answer_decision":
+        if value not in ("keep_reference", "adopt_suggestion"):
+            return jsonify({"error": "请选择保留参考答案或采用 AI 修订建议"}), 400
     else:
         value = str(value or "").strip()
 
@@ -5632,50 +5060,67 @@ def exam_scope_edit(eid):
         if target.get(field) != value:
             mark_edited(target, field, value)
         target[field] = value
+        if field == "answer_decision":
+            review = target.get("answer_review") or {}
+            suggestion = str(review.get("verified_answer") or "").strip()
+            if value == "adopt_suggestion":
+                if not suggestion:
+                    raise ValueError("AI 没有提供可采用的修订答案")
+                mark_edited(target, "answer", suggestion)
+                target["answer"] = suggestion
+                target["answer_source"] = "ai_revised"
+                target["manual_metadata_fields"] = list(dict.fromkeys(
+                    [*(target.get("manual_metadata_fields") or []), "answer"]))
+                target.update(analysis_status="needs_review", confirmed=False, inputs_confirmed=False,
+                              analysis_reason="已采用 AI 修订答案，请教师确认后发布")
+        if field in ("tags", "method_tags"):
+            resolution = target.get("tag_resolution") or []
+            category = "knowledge" if field == "tags" else "method"
+            others = [item for item in resolution if item.get("category") != category]
+            others.extend({"raw": tag, "label": tag, "category": category, "status": "new",
+                           "confidence": None, "reason": "教师编辑的新标签", "candidates": []}
+                          for tag in (value or []))
+            target["tag_resolution"] = others
         if field == "confirmed" and value is True:
             target["inputs_confirmed"] = True  # 手动确认同时解锁 confidence 豁免
 
-    for parent in candidates:
-        parent_key = str(parent.get("key") or parent.get("no") or "")
-        if parent_key == question_key:
-            _apply(parent)
-            if field == "stem":
-                for part in parent.get("subquestions") or []:
-                    part.update(analysis_status="waiting", analysis_reason="母题条件已修改，请重新核对")
-            found = True
-            parent_obj = parent
-            break
-        for i, part in enumerate(parent.get("subquestions") or []):
-            part_key = str(part.get("key") or f"{parent_key}.{i+1}")
-            if part_key == question_key:
-                _apply(part)
+    try:
+        for parent in candidates:
+            parent_key = str(parent.get("key") or parent.get("no") or "")
+            if parent_key == question_key:
+                _apply(parent)
+                if field == "stem":
+                    for part in parent.get("subquestions") or []:
+                        part.update(analysis_status="waiting", analysis_reason="母题条件已修改，请重新核对")
                 found = True
                 parent_obj = parent
                 break
-        if found:
-            break
+            for i, part in enumerate(parent.get("subquestions") or []):
+                part_key = str(part.get("key") or f"{parent_key}.{i+1}")
+                if part_key == question_key:
+                    _apply(part)
+                    found = True
+                    parent_obj = parent
+                    break
+            if found:
+                break
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     if not found:
         return jsonify({"error": "未找到题目"}), 404
 
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
-    # 手动编辑 tag/method_tags → 同步到 tags 主表 + question_tags + cooccurrence
-    if field in ("tags", "method_tags"):
-        try:
-            from utilities import tags as _tags
-            no = str(parent_obj.get("no") or parent_obj.get("key") or "") if parent_obj else question_key
-            _tags.sync_single_question_tags(
-                db, exam_id=eid,
-                question_key=question_key, question_no=no,
-                tags=parent_obj.get("tags") if parent_obj else None,
-                method_tags=parent_obj.get("method_tags") if parent_obj else None,
-                source_label="manual")
-        except Exception:
-            log.exception("手动编辑 tag 同步失败 exam=%s key=%s", eid, question_key)
+    if workspace and field in ("stem", "answer", "hint", "solution", "method", "difficulty",
+                                "difficulty_reason", "tags", "method_tags", "answer_decision"):
+        stage = "structure_review" if exam["workspace_stage"] == "structure_review" else "content_review"
+        db.execute("UPDATE exams SET workspace_stage=?,parse_status=?,structure_confirmed_signature='' WHERE id=?",
+                   (stage, stage, eid))
     db.commit()
-    # 触发重新分析：编辑题干/答案，或手动确认 inputs_confirmed/confirmed（让 readiness 通过）
-    queued = _queue_exam_analysis(eid) if field in ("stem", "answer", "inputs_confirmed", "confirmed") else {}
+    # The workbench only queues enrichment through the explicit confirmation action.
+    queued = (_queue_exam_analysis(eid) if not workspace and
+              field in ("stem", "answer", "inputs_confirmed", "confirmed") else {})
     return jsonify({"ok": True, "analysis_queued": bool(queued.get("queued")), 
                     "analysis_note": queued.get("error") or queued.get("reason", "")})
 
@@ -5733,6 +5178,15 @@ def exam_scope_confirm(eid):
 
     db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
                (_json.dumps(candidates, ensure_ascii=False), eid))
+    course = own_course(exam["course_id"])
+    if exam_workspace.is_workspace_course(course):
+        # These per-question checkmarks acknowledge OCR inputs only; the separate
+        # top-level confirmation action is the sole gate that enqueues enrichment.
+        db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
+                   "structure_confirmed_signature='' WHERE id=?", (eid,))
+        db.commit()
+        return jsonify({"ok": True, "analysis_queued": False,
+                        "analysis_note": "已记录核对状态；请使用页面顶部的‘确认解构并开始 AI 处理’"})
     db.commit()
     queued = _queue_exam_analysis(eid, force_keys=tuple(targets))
     if not queued.get("queued"):
@@ -5751,6 +5205,10 @@ def exam_scope_regenerate(eid):
     """
     import json as _json
     exam = own_exam(eid)
+    course = own_course(exam["course_id"])
+    if exam_workspace.is_workspace_course(course) and exam["workspace_stage"] in (
+            "uploaded", "deconstructing", "structure_review", "generating"):
+        return jsonify({"error": "请先完成结构解构并确认，再重新生成资料"}), 409
     from utilities.exam_images import question_index
     from utilities import exam_analysis as analysis
     data = request.get_json(silent=True) or {}
@@ -6134,29 +5592,41 @@ def exam_package_payload(eid, operation_index, event_index, kind):
                              "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
-@_routes.route("/course/<oid:cid>/exam/import", methods=["POST"])
+@_routes.route("/exam-workspace/import", methods=["POST"])
 @role_required("teacher")
-def exam_package_import(cid):
-    """导入考试数据包（ZIP）。"""
-    own_course(cid)
-    
+def exam_workspace_import():
+    """ZIP 仅导入教师工作台；普通课程必须从工作台传输。"""
+    from utilities.prompts_subjects import supported_subjects
+    subject = (request.form.get("subject") or "").strip()
+    if subject not in supported_subjects():
+        flash("请选择有效学科")
+        return redirect(url_for("exam_workspace_page"))
     file = request.files.get("package")
     if not file or not file.filename:
         flash("请选择要导入的考试包")
-        return redirect(url_for("course_detail", cid=cid))
+        return redirect(url_for("exam_workspace_page"))
     
     if not file.filename.lower().endswith('.zip'):
         flash("请上传 ZIP 格式的考试包")
-        return redirect(url_for("course_detail", cid=cid))
+        return redirect(url_for("exam_workspace_page"))
     
-    from utilities.exam_package import import_exam_package
-    
-    # 导入
-    exam_id, error = import_exam_package(file.stream, _upload_dir(), cid, get_db(), teacher_id=g.user["id"])
+    from utilities.exam_package import import_exam_package, validate_exam_package
+    valid, error = validate_exam_package(file.stream)
+    if not valid:
+        flash(f"导入失败：{error}")
+        return redirect(url_for("exam_workspace_page"))
+    db = get_db()
+    course = exam_workspace.ensure_course(db, g.user["id"], subject)
+    file.stream.seek(0)
+    exam_id, error = import_exam_package(file.stream, _upload_dir(), course["id"], db, teacher_id=g.user["id"])
     if error:
         flash(f"导入失败：{error}")
-        return redirect(url_for("course_detail", cid=cid))
+        return redirect(url_for("exam_workspace_page"))
     
+    db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
+               "workspace_mode=CASE WHEN COALESCE(answer_pdf,'')<>'' THEN 'split' ELSE 'auto_answer' END,"
+               "structure_confirmed_signature='' WHERE id=?", (exam_id,))
+    db.commit()
     from utilities.exam_ai_history import collect_exam_history
     imported_exam = get_db().execute("SELECT * FROM exams WHERE id=?", (exam_id,)).fetchone()
     history, _ = collect_exam_history(imported_exam, teacher_id=g.user["id"])
@@ -6411,6 +5881,9 @@ def exam_edit(eid):
         full_score = float(request.form.get("full_score") or 100)
     except ValueError:
         full_score = 100.0
+    if not exam_workspace.is_workspace_course(own_course(exam["course_id"])):
+        # Source-paper score metadata is not a student result and is not edited here.
+        full_score = exam["full_score"]
     db.execute(
         "UPDATE exams SET title=?, exam_date=?, full_score=?, description=? WHERE id=?",
         (title, request.form.get("exam_date", ""), full_score,
@@ -7886,41 +7359,19 @@ def exam_paper_preview(eid):
                            paper_html=render_markdown(markdown))
 
 
-# ---------- 老师：我的提示词 ----------
+# ---------- 老师：系统 Prompt 只读目录 ----------
 @_routes.route("/prompts")
 @role_required("teacher")
 def prompts_page():
     from utilities import prompts_catalog
     from utilities.prompts_subjects import supported_subjects, DEFAULT_SUBJECT
-    
-    db = get_db()
-    defaults = db.execute("SELECT * FROM prompts WHERE is_default=1 ORDER BY kind").fetchall()
-    mine = db.execute("SELECT * FROM prompts WHERE teacher_id=? ORDER BY kind, id DESC",
-                      (g.user["id"],)).fetchall()
-    
-    usage = {}
-    course_sql = ("SELECT c.* FROM courses c" if cfg.get(
-        "TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else
-        "SELECT c.* FROM courses c JOIN course_teachers ct "
-        "ON ct.course_id=c.id WHERE ct.teacher_id=?")
-    course_params = () if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True) else (g.user["id"],)
-    for course in db.execute(course_sql, course_params):
-        for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
-            if course[column]:
-                usage.setdefault(course[column], []).append({"id": course["id"], "name": course["name"]})
-    
-    # 从 prompts_catalog 获取所有提示词，按分类分组
     browse_groups = []
     for category in prompts_catalog.get_categories():
         items = prompts_catalog.get_prompts_by_category(category)
         if items:
             browse_groups.append({"category": category, "items": items})
     
-    return render_template("prompts.html", defaults=defaults, mine=mine,
-                           usage=usage,
-                           kind_label=PROMPT_KIND_LABEL,
-                           browse_groups=browse_groups,
-                           placeholder_hints=PROMPT_PLACEHOLDER_HINTS,
+    return render_template("prompts.html", browse_groups=browse_groups,
                            subjects=supported_subjects(),
                            default_subject=DEFAULT_SUBJECT)
 
@@ -7928,92 +7379,25 @@ def prompts_page():
 @_routes.route("/prompts/create", methods=["POST"])
 @role_required("teacher")
 def prompt_create():
-    kind = request.form.get("kind", "")
-    name = request.form.get("name", "").strip()
-    content = request.form.get("content", "").strip()
-    if kind not in PROMPT_KINDS:
-        flash("提示词类型不合法")
-    elif not name or not content:
-        flash("名称和内容都不能为空")
-    else:
-        db = get_db()
-        db.execute("INSERT INTO prompts(teacher_id,kind,name,content) VALUES(?,?,?,?)",
-                   (g.user["id"], kind, name[:60], content))
-        db.commit()
-        log.info("新建提示词 user=%s#%s kind=%s name=%s",
-                 g.user["username"], g.user["id"], kind, name)
-        flash(f"已新建{PROMPT_KIND_LABEL[kind]}提示词「{name}」")
-    return redirect(url_for("prompts_page"))
-
-
-def _editable_prompt(pid):
-    """系统内置提示词不可改；别人的提示词不可改。"""
-    row = get_db().execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
-    if not row:
-        abort(404)
-    if row["is_default"]:
-        flash("系统内置提示词不可修改，请先复制一份再改")
-        return None
-    if row["teacher_id"] != g.user["id"]:
-        abort(403)
-    return row
+    abort(410, description="Prompt 由仓库 prompts/ 文件管理，不支持网页新建或编辑")
 
 
 @_routes.route("/prompts/<oid:pid>/save", methods=["POST"])
 @role_required("teacher")
 def prompt_save(pid):
-    row = _editable_prompt(pid)
-    if row is None:
-        return redirect(url_for("prompts_page"))
-    name = request.form.get("name", "").strip()[:60] or row["name"]
-    content = request.form.get("content", "").strip()
-    if not content:
-        flash("提示词内容不能为空")
-        return redirect(url_for("prompts_page"))
-    db = get_db()
-    db.execute("UPDATE prompts SET name=?, content=?, updated_at=CURRENT_TIMESTAMP "
-               "WHERE id=?", (name, content, pid))
-    db.commit()
-    flash(f"提示词「{name}」已保存")
-    return redirect(url_for("prompts_page") + f"#prompt-{pid}")
+    abort(410, description="Prompt 由仓库 prompts/ 文件管理，不支持网页新建或编辑")
 
 
 @_routes.route("/prompts/<oid:pid>/copy", methods=["POST"])
 @role_required("teacher")
 def prompt_copy(pid):
-    """复制成自己的副本，便于在副本上随意修改、测试。"""
-    db = get_db()
-    row = db.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
-    if not row:
-        abort(404)
-    if not row["is_default"] and row["teacher_id"] != g.user["id"]:
-        abort(403)
-    if row["is_default"] and row["kind"] not in PROMPT_KINDS:
-        flash("该系统提示词仅供浏览，暂不支持复制替换")
-        return redirect(url_for("prompts_page"))
-    name = f"{row['name']}（副本）"[:60]
-    cur = db.execute("INSERT INTO prompts(teacher_id,kind,name,content) VALUES(?,?,?,?)",
-                     (g.user["id"], row["kind"], name, row["content"]))
-    db.commit()
-    flash(f"已复制为「{name}」，可以自由修改")
-    return redirect(url_for("prompts_page") + f"#prompt-{cur.lastrowid}")
+    abort(410, description="Prompt 由仓库 prompts/ 文件管理，不支持网页复制或编辑")
 
 
 @_routes.route("/prompts/<oid:pid>/delete", methods=["POST"])
 @role_required("teacher")
 def prompt_delete(pid):
-    row = _editable_prompt(pid)
-    if row is None:
-        return redirect(url_for("prompts_page"))
-    db = get_db()
-    # 引用了这条提示词的课程回落到系统默认提示词
-    for col in ("grade_prompt_id", "report_prompt_id",
-                "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
-        db.execute(f"UPDATE courses SET {col}=0 WHERE {col}=?", (pid,))
-    db.execute("DELETE FROM prompts WHERE id=?", (pid,))
-    db.commit()
-    flash(f"提示词「{row['name']}」已删除")
-    return redirect(url_for("prompts_page"))
+    abort(410, description="Prompt 由仓库 prompts/ 文件管理；历史数据库记录不会被自动删除")
 
 
 @_routes.route("/prompts/catalog/<key>")
@@ -8042,29 +7426,14 @@ def prompt_catalog_content(key):
 @_routes.route("/course/<oid:cid>/prompts", methods=["POST"])
 @role_required("teacher")
 def course_prompts_save(cid):
-    """为整门课程选定批改 / 报告 / 知识点分析提示词。"""
+    """Save course grading tolerance; prompt bodies are repository-managed."""
     course = own_course(cid)
     db = get_db()
-    picked = {}
-    fields = (("grade_prompt_id", "grade"), ("report_prompt_id", "report"),
-              ("tag_horizontal_prompt_id", "tag_horizontal"),
-              ("tag_vertical_prompt_id", "tag_vertical"))
-    for field, kind in fields:
-        pid = request.form.get(field, type=int) or 0
-        allowed = {r["id"] for r in _prompt_options(cid, kind)}
-        if pid and pid not in allowed:
-            flash("所选提示词不在本课程可用范围内，已保留原设置")
-            pid = course[field] or 0
-        picked[field] = pid
-    db.execute("UPDATE courses SET grade_prompt_id=?, report_prompt_id=?,"
-               " tag_horizontal_prompt_id=?, tag_vertical_prompt_id=?, calc_tolerance=? WHERE id=?",
-               (picked["grade_prompt_id"], picked["report_prompt_id"],
-                picked["tag_horizontal_prompt_id"],
-                picked["tag_vertical_prompt_id"],
-                _parse_calc_tolerance(request.form.get("calc_tolerance"),
+    db.execute("UPDATE courses SET calc_tolerance=? WHERE id=?",
+               (_parse_calc_tolerance(request.form.get("calc_tolerance"),
                                       _row_calc_tolerance(course)), cid))
     db.commit()
-    flash("本课程的提示词配置已更新")
+    flash("本课程设置已更新；Prompt 正文由系统文件统一管理")
     return redirect(url_for("course_detail", cid=cid))
 
 
@@ -8661,18 +8030,17 @@ def start_kg_recovery():
 
 
 def start_exam_recovery():
-    """服务启动后自动恢复中断的考试识别和分析任务。"""
+    """只恢复工作台整理任务，连接使用管理员配置，保留旧任务原始记录。"""
     with _service_app_context():
         try:
             db = get_db()
             # 查找所有被标记为 interrupted 的考试任务
             rows = db.execute("""
                 SELECT o.id, o.operation_type, o.teacher_id, o.exam_id, o.metadata_json,
-                       e.exam_pdf, e.answer_pdf, e.course_id, e.title,
-                       k.base_url, k.api_key, k.model
+                       e.exam_pdf, e.answer_pdf, e.course_id, e.title
                 FROM ai_operations o
                 JOIN exams e ON e.id = o.exam_id
-                LEFT JOIN ai_api_keys k ON k.teacher_id = o.teacher_id AND k.is_active = 1
+                JOIN courses c ON c.id=e.course_id AND COALESCE(c.workspace_owner_id,0)>0
                 WHERE o.status = 'interrupted'
                   AND o.operation_type IN ('exam_scope', 'exam_analysis')
                 ORDER BY o.id
@@ -8685,10 +8053,10 @@ def start_exam_recovery():
                 eid = row["exam_id"]
                 exam_pdf = row["exam_pdf"] or ""
                 answer_pdf = row["answer_pdf"] or ""
-                api_url = row["base_url"] or ""
-                api_key = row["api_key"] or ""
-                model = row["model"] or ""
                 teacher_id = row["teacher_id"]
+                api_url = get_setting(teacher_id, "ai_api_url")
+                api_key = get_setting(teacher_id, "ai_api_key")
+                model = get_setting(teacher_id, "ai_model")
                 op_type = row["operation_type"]
 
                 # 检查是否有更新的任务覆盖了这个任务
@@ -8704,7 +8072,7 @@ def start_exam_recovery():
                     continue
 
                 # 检查 AI 配置是否可用
-                if not api_key:
+                if not (api_url and api_key and model):
                     db.execute("UPDATE ai_operations SET status='failed', "
                                "error='服务重启后 AI 配置不可用，请手动重试' WHERE id=?", (row["id"],))
                     db.execute("UPDATE exams SET parse_status='failed', "
@@ -11051,7 +10419,7 @@ def _probe_ai_config(api_url, api_key, model):
         return "请先填写接口地址、API Key 和模型"
     operation = None
     if (has_request_context() and g.get("user") and
-            g.user["role"] == "teacher"):
+            g.user["role"] == "admin"):
         operation = _start_ai_operation(g.user["id"], "connection_test", model)
     try:
         msg, finish, err = llm.chat_completion(
@@ -11112,8 +10480,8 @@ def _student_overview_stats(db, student_id, lectures):
 
     # 2. 累计薄弱点数：status='weak' 的记录
     weak_count = db.execute(
-        "SELECT COUNT(*) FROM student_weak_points "
-        "WHERE student_id=? AND status='weak'",
+        "SELECT COUNT(*) FROM student_weak_points w "
+        f"WHERE student_id=? AND status='weak' AND {tag_utils.ACTIVE_WEAK_SOURCE_SQL}",
         (student_id,)).fetchone()[0]
 
     # 3. 待复习题目数：合并已发布作业错题与学生主动收录的题目
@@ -12392,13 +11760,12 @@ def student_home():
     } for c in courses]
     due_soon_tasks, overdue_tasks = _student_deadline_tasks(lectures)
     exams = db.execute("""
-        SELECT x.*, c.name AS course_name, s.score, s.comment,
-               COALESCE(s.status,'pending') AS score_status
+        SELECT x.id,x.title,x.exam_date,x.course_id,c.name AS course_name
         FROM exams x
         JOIN courses c ON c.id=x.course_id
         JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
-        LEFT JOIN exam_scores s ON s.exam_id=x.id AND s.student_id=?
-        ORDER BY x.id DESC""", (g.user["id"], g.user["id"])).fetchall()
+        WHERE COALESCE(c.workspace_owner_id,0)=0
+        ORDER BY x.id DESC""", (g.user["id"],)).fetchall()
     # 学习概览统计
     overview = _student_overview_stats(db, g.user["id"], lectures)
     next_action = _student_home_priority_action(overdue_tasks, due_soon_tasks, overview)
@@ -12571,7 +11938,7 @@ def run_grading(teacher_id, file_name, answer_pdf="", scope="", answer_pages=Non
     model = get_setting(teacher_id, "ai_model")
     if not api_url or not api_key or not model:
         return {"questions": [], "summary": {}, "errors": [],
-                "error": "尚未配置 AI 接口。可以先勾选「演示模式」体验完整流程，或到「AI 设置」填写接口地址、密钥与模型。"}
+                "error": "尚未配置 AI 接口，请联系管理员保存统一连接；演示模式也仅由管理员维护。"}
 
     extra = scope or ""
     student_paths = [os.path.join(_upload_dir(), p) for p in
@@ -13721,13 +13088,15 @@ def _weak_point_groups(db, student_id):
         "SELECT w.*, c.name AS course_name FROM student_weak_points w "
         "JOIN courses c ON c.id=w.course_id "
         "JOIN enrollments e ON e.course_id=w.course_id AND e.student_id=w.student_id "
-        "WHERE w.student_id=? AND w.status<>'removed' "
+        f"WHERE w.student_id=? AND w.status<>'removed' AND {tag_utils.ACTIVE_WEAK_SOURCE_SQL} "
         "AND (w.source_submission_id=0 OR EXISTS(SELECT 1 FROM submissions s "
         "  WHERE s.id=w.source_submission_id AND s.report_published=1)) "
         "ORDER BY c.name, w.tag",
         (student_id,)).fetchall()
     groups = {}
     tag_meta = {}
+    retired_tags = {(row["course_id"], row["tag"]) for row in db.execute(
+        "SELECT DISTINCT course_id,tag FROM exam_tag_results WHERE student_id=?", (student_id,))}
     for r in rows:
         key = _weak_group_key(r)
         item = groups.get(key)
@@ -13754,6 +13123,8 @@ def _weak_point_groups(db, student_id):
             item["note_at"] = r["updated_at"] or ""
         stored = (r["right_count"], r["partial_count"],
                   r["wrong_count"], r["total_count"])
+        if (r["course_id"], r["tag"]) in retired_tags:
+            stored = (0, 0, 0, 0)
         if stored[3] > item["stored"][3]:
             item["stored"] = stored
         tag_meta[(r["course_id"], r["tag"])] = key
@@ -13804,7 +13175,7 @@ def _weak_point_groups(db, student_id):
         "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
         "JOIN student_manual_question_nodes n ON n.question_id=q.id "
         "JOIN kg_nodes k ON k.id=n.node_id AND k.graph_id=n.graph_id "
-        "WHERE q.student_id=? AND q.dismissed=0 ORDER BY q.created_at,q.id",
+        f"WHERE q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL} ORDER BY q.created_at,q.id",
         (student_id,)).fetchall()
     for row in manual_rows:
         key = f"n:{row['graph_id']}:{row['node_id']}"
@@ -14336,7 +13707,7 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
 
     manual_sql = ("SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
                   "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
-                  "AND e.student_id=q.student_id WHERE q.student_id=? AND q.dismissed=0")
+                  f"AND e.student_id=q.student_id WHERE q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
     manual_params = [student_id]
     if subject_filter:
         manual_sql += " AND q.subject=?"
@@ -14454,7 +13825,7 @@ def student_wrong_questions():
 
 
 def _student_manual_ai_teacher(db, student_id, course_id):
-    """选取该学生课程的教师 AI 配置，不借用无关课程的 Key。"""
+    """按已选课程确定操作归属；实际连接统一由管理员配置。"""
     rows = db.execute(
         "SELECT u.id FROM courses c JOIN enrollments e ON e.course_id=c.id "
         "JOIN users u ON u.id=c.teacher_id WHERE e.student_id=? AND c.id=? "
@@ -14659,7 +14030,8 @@ def _student_wrong_item_exists(db, student_id, item):
         return db.execute(
             "SELECT r.id FROM student_manual_wrong_questions r "
             "JOIN enrollments e ON e.course_id=r.course_id AND e.student_id=r.student_id "
-            "WHERE r.id=? AND r.student_id=?", (record_id, student_id)).fetchone()
+            "WHERE r.id=? AND r.student_id=? AND r.source_no NOT GLOB 'exam:[0-9]*:[0-9]*'",
+            (record_id, student_id)).fetchone()
     # Only published or the student's own exam snapshots are addressable.
     return db.execute(
         "SELECT r.id FROM student_exam_question_reviews r "
@@ -14744,7 +14116,8 @@ def _sync_manual_weak_point_status(db, student_id, question_id):
             "SELECT COUNT(*) AS total,COALESCE(SUM(q.status='open'),0) AS open_count,"
             "COALESCE(SUM(q.status='reviewed'),0) AS reviewed_count "
             "FROM student_manual_wrong_questions q JOIN student_manual_question_nodes n ON n.question_id=q.id "
-            "WHERE q.student_id=? AND q.course_id=? AND q.dismissed=0 AND n.graph_id=? AND n.node_id=?",
+            f"WHERE q.student_id=? AND q.course_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL} "
+            "AND n.graph_id=? AND n.node_id=?",
             (student_id, course_id, node["graph_id"], node["node_id"])).fetchone()
         point = db.execute("SELECT id,wrong_count,partial_count FROM student_weak_points "
                            "WHERE student_id=? AND course_id=? AND graph_id=? AND node_id=?",
@@ -14835,6 +14208,8 @@ def student_wrong_question_detail(source_type, record_id):
     if error or not questions:
         abort(404)
     question = questions[0]
+    from utilities import variant_service
+    variants_enabled = variant_service.supports_subject(question.get("subject"))
     question["assistant_url"] = url_for(
         "student_wrong_question_detail", source_type=source_type, record_id=record_id)
     corrections = []
@@ -14847,6 +14222,7 @@ def student_wrong_question_detail(source_type, record_id):
             if correction["image_path"]:
                 correction["image_url"] = url_for("uploaded_file", filename=correction["image_path"])
     return render_template("student_wrong_question_detail.html", question=question,
+                           variants_enabled=variants_enabled,
                            corrections=corrections, correction_endpoint=(
                                url_for("student_question_correction_add", qid=record_id)
                                if source_type == "homework" else ""))
@@ -14879,6 +14255,9 @@ def student_wrong_question_variants(source_type, record_id):
     if error or not questions:
         return jsonify(ok=False, error=error or "题目当前不可见"), 404
     question = questions[0]
+    from utilities import variant_service
+    if not variant_service.supports_subject(question.get("subject")):
+        return jsonify(ok=False, error="错题变式题目前仅开放英语学科"), 403
     teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
     if config_error:
         return jsonify(ok=False, error=config_error), 503
@@ -14901,7 +14280,6 @@ def student_wrong_question_variants(source_type, record_id):
     operation = _start_ai_operation(teacher_id, "student_variants", model,
                                     course_id=question.get("course_id") or None,
                                     resource_key=f"wrong-question:{source_type}:{record_id}")
-    from utilities import variant_service
     try:
         variants, generation_error = variant_service.generate_variant_questions(
             question["stem"], question.get("tags") or [], question.get("subject") or "学科",
@@ -14914,8 +14292,45 @@ def student_wrong_question_variants(source_type, record_id):
     if generation_error:
         _finish_ai_operation(operation, "failed", generation_error)
         return jsonify(ok=False, error=generation_error), 502
-    _finish_ai_operation(operation, "success", result={"variant_count": len(variants)})
-    return jsonify(ok=True, variants=variants, count=len(variants))
+    stored = []
+    for variant in variants:
+        cursor = db.execute(
+            "INSERT INTO student_variant_questions(student_id,source_type,source_record_id,subject,title,stem,answer,solution,model) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (g.user["id"], source_type, record_id, "英语", variant["title"], variant["stem"],
+             variant["answer"], variant["solution"], model))
+        row = db.execute("SELECT generated_at FROM student_variant_questions WHERE id=?",
+                         (cursor.lastrowid,)).fetchone()
+        stored.append({**variant, "id": cursor.lastrowid, "model": model,
+                       "generated_at": row["generated_at"]})
+    db.commit()
+    _finish_ai_operation(operation, "success", result={"variant_count": len(stored)})
+    return jsonify(ok=True, variants=stored, count=len(stored))
+
+
+@_routes.route("/student/practice-questions")
+@role_required("student")
+def student_practice_questions():
+    rows = [dict(row) for row in get_db().execute(
+        "SELECT id,subject,title,stem,answer,solution,model,generated_at,saved_at "
+        "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
+        "ORDER BY saved_at DESC,id DESC", (g.user["id"],))]
+    return render_template("student_variant_bank.html", questions=rows)
+
+
+@_routes.route("/student/practice-questions/<int:variant_id>/save", methods=["POST"])
+@role_required("student")
+def student_variant_question_save(variant_id):
+    db = get_db()
+    changed = db.execute(
+        "UPDATE student_variant_questions SET saved_at=COALESCE(NULLIF(saved_at,''),CURRENT_TIMESTAMP) "
+        "WHERE id=? AND student_id=?", (variant_id, g.user["id"])).rowcount
+    if not changed:
+        return jsonify(ok=False, error="练习题不存在或无权访问"), 404
+    db.commit()
+    row = db.execute("SELECT saved_at FROM student_variant_questions WHERE id=? AND student_id=?",
+                     (variant_id, g.user["id"])).fetchone()
+    return jsonify(ok=True, saved_at=row["saved_at"])
 
 
 def _card_suggestion_decks(db, student_id):
@@ -16264,20 +15679,10 @@ def _ai_route_deps():
         "role_required": role_required,
         "get_db": lazy("get_db"),
         "get_setting": lazy("get_setting"),
-        "save_setting": lazy("save_setting"),
         "now_text": lazy("_now_text"),
         "beijing_iso": lazy("_beijing_iso"),
-        "api_key_rows": lazy("_api_key_rows"),
-        "activate_api_key": lazy("_activate_api_key"),
-        "build_model_rows": lazy("build_model_rows"),
-        "sync_models_for_teacher": lazy("sync_models_for_teacher"),
-        "start_ai_operation": lazy("_start_ai_operation"),
-        "finish_ai_operation": lazy("_finish_ai_operation"),
         "probe_ai_config": lazy("_probe_ai_config"),
         "ai_dashboard_data": lazy("_ai_dashboard_data"),
-        "model_catalog": MODEL_CATALOG,
-        "est_tokens_input": EST_TOKENS_INPUT,
-        "est_tokens_output": EST_TOKENS_OUTPUT,
         "env_ai_settings": ENV_AI_SETTINGS,
         "ai_operation_label": AI_OPERATION_LABEL,
         "ai_status_label": AI_STATUS_LABEL,
@@ -16557,7 +15962,7 @@ def create_app(config_overrides=None):
         row = get_db().execute(
             "SELECT id,operation_type,status,model,error,result_json,progress_log,"
             "metadata_json,started_at,finished_at FROM ai_operations "
-            "WHERE id=? AND teacher_id=?", (operation_id, identity[0])).fetchone()
+            "WHERE id=? AND teacher_id=? AND operation_type<>'exam_grading'", (operation_id, identity[0])).fetchone()
         if not row:
             return jsonify(error="未找到任务"), 404
         out = dict(row)
@@ -16574,9 +15979,10 @@ def create_app(config_overrides=None):
 
 def initialize_app(application, start_workers=True):
     """显式运行迁移与后台启动；读取 app 模块不迁移数据库或启动任务。"""
+    application.extensions.setdefault("gradelogy_started_at", now_beijing())
     with application.app_context():
         init_db(recover_interrupted=start_workers)
-        # 首次启动自动灌入 cn-math-taxonomy 11 学科内置知识图谱（幂等）
+        # 离线种子钩子；kg_seed 的自动导入开关当前关闭，默认只记录跳过。
         try:
             from db import get_db
             seed_result = kg_seed.seed_cn_taxonomy_graphs(

@@ -222,18 +222,17 @@ class AssistantToolsTest(unittest.TestCase):
                          ["user", "assistant", "user"])
         self.assertTrue(all("笑话" not in message["content"] for message in history))
 
-    def test_list_exams_counts_scored_and_missing(self):
+    def test_list_exams_only_returns_linked_materials(self):
         out = assistant.list_exams(1, "线性代数")
         self.assertEqual(out["course"], "线性代数")
         self.assertEqual(len(out["exams"]), 1)
-        self.assertEqual(out["exams"][0]["scored"], 1)
-        self.assertEqual(out["exams"][0]["missing"], 1)
+        self.assertNotIn("scored", out["exams"][0])
+        self.assertNotIn("missing", out["exams"][0])
 
-    def test_exam_scores_statistics_ignore_blank(self):
-        out = assistant.exam_scores(1, "线性代数", "期中")
-        self.assertEqual(out["scored"], 1)
-        self.assertEqual(out["average"], 85.0)
-        self.assertEqual(len(out["students"]), 2)
+    def test_exam_scores_tool_is_retired(self):
+        out = json.loads(assistant._call_teacher_tool("exam_scores", {}, 1))
+        self.assertIn("error", out)
+        self.assertFalse(hasattr(assistant, "exam_scores"))
 
     def test_teacher_assistant_lists_courses_outside_membership(self):
         courses = assistant.list_courses(1)["courses"]
@@ -356,50 +355,35 @@ class AssistantToolsTest(unittest.TestCase):
         self.assertFalse(hidden["published"])
         self.assertNotIn("questions", hidden)
 
-    def test_student_exam_scores(self):
-        rows = {x["title"]: x for x in assistant.my_exam_scores(2)["exams"]}
-        self.assertEqual(rows["期中考试"]["score"], "85")
-        self.assertEqual(assistant.my_exam_scores(3)["exams"][0]["score"], "待录入")
+    def test_student_course_papers_replace_exam_scores(self):
+        rows = {x["title"]: x for x in assistant.my_course_papers(2)["papers"]}
+        self.assertNotIn("score", rows["期中考试"])
+        self.assertIn("error", json.loads(assistant._call_student_tool("my_exam_scores", {}, 2)))
 
-    def test_exam_absence_is_separate_from_pending_and_zero_score(self):
+    def test_legacy_absence_and_zero_score_do_not_enter_tools(self):
         with sqlite3.connect(assistant.DB_PATH) as con:
             con.execute("UPDATE exam_scores SET status='absent' WHERE exam_id=40 AND student_id=3")
             con.execute("UPDATE exam_scores SET score='0' WHERE exam_id=40 AND student_id=2")
         overview = assistant.list_exams(1, "线性代数")["exams"][0]
-        self.assertEqual(overview["scored"], 1)
-        self.assertEqual(overview["absent"], 1)
-        self.assertEqual(overview["pending"], 0)
-        scores = assistant.exam_scores(1, "线性代数", "期中")
-        self.assertEqual(scores["scored"], 1)
-        self.assertEqual(scores["average"], 0.0)
-        by_student = {row["student"]: row for row in scores["students"]}
-        self.assertEqual(by_student["李一"]["status"], "已录入")
-        self.assertEqual(by_student["王二"]["status"], "缺考")
-        mine = assistant.my_exam_scores(3)["exams"][0]
-        self.assertEqual(mine["status"], "缺考")
-        self.assertEqual(mine["score"], "—")
+        self.assertTrue({"scored", "absent", "pending"}.isdisjoint(overview))
+        mine = assistant.my_course_papers(3)["papers"][0]
+        self.assertTrue({"status", "score", "comment"}.isdisjoint(mine))
 
-    def test_comment_only_exam_entry_is_recorded_but_not_counted_as_scored(self):
+    def test_legacy_comment_only_entry_is_not_visible(self):
         with sqlite3.connect(assistant.DB_PATH) as con:
             con.execute("UPDATE exam_scores SET status='recorded',comment='说明' "
                          "WHERE exam_id=40 AND student_id=3")
         overview = assistant.list_exams(1, "线性代数")["exams"][0]
-        self.assertEqual(overview["recorded"], 2)
-        self.assertEqual(overview["scored"], 1)
-        self.assertEqual(overview["pending"], 0)
-        score_data = assistant.exam_scores(1, "线性代数", "期中")
-        self.assertEqual(score_data["recorded"], 2)
-        self.assertEqual(score_data["scored"], 1)
-        student_row = assistant.my_exam_scores(3)["exams"][0]
-        self.assertEqual(student_row["status"], "已录入评语")
-        self.assertEqual(student_row["score"], "已录入评语（暂无分数）")
+        self.assertTrue({"recorded", "scored", "pending"}.isdisjoint(overview))
+        student_row = assistant.my_course_papers(3)["papers"][0]
+        self.assertTrue({"status", "score", "comment"}.isdisjoint(student_row))
 
     def test_student_cannot_read_other_course(self):
         self.assertIn("error", assistant.my_lectures(2, "别的课"))
         self.assertIn("error", assistant.my_report(2, "别的课"))
         self.assertIn("error", assistant.my_wrong_questions(2, "别的课"))
 
-    def test_student_wrong_questions_cover_homework_exam_and_notebooks(self):
+    def test_student_wrong_questions_cover_homework_and_notebooks_not_legacy_exam_results(self):
         with sqlite3.connect(assistant.DB_PATH) as con:
             con.execute("INSERT INTO question_tags(lecture_id,question_key,question_no,tag)"
                         " VALUES(20,'k2','2','行列式')")
@@ -423,22 +407,23 @@ class AssistantToolsTest(unittest.TestCase):
 
         out = assistant.my_wrong_questions(2)
         summary = out["summary"]
-        self.assertEqual((summary["total"], summary["homework"], summary["exam"],
-                          summary["notebook"]), (3, 1, 1, 1))
+        self.assertNotIn("exam", summary)
+        self.assertEqual((summary["total"], summary["homework"], summary["notebook"]), (3, 1, 2))
         self.assertEqual((summary["wrong"], summary["partial"], summary["unreviewed"]),
-                         (2, 0, 2))
+                          (1, 0, 2))
 
         by_source = {}
         for item in out["questions"]:
             by_source.setdefault(item["source"], []).append(item)
         self.assertTrue(by_source["homework"][0]["url"].startswith(
             f"/student/lecture/{assistant._signed_id(20)}#question-"))
-        exam = by_source["exam"][0]
-        # 考试小分与校内错题本收录指向同一题：合并为一条，标签取并集
+        self.assertNotIn("exam", by_source)
+        exam = by_source["notebook_school"][0]
+        # 自主收录只使用公开试卷标签，不混入历史考试判定标签。
         self.assertEqual(exam["url"], f"/student/bank/school/papers/"
-                                      f"{assistant._signed_id(80)}/question?key=q1")
-        self.assertEqual(exam["sources"], ["考试批改", "错题本收录"])
-        self.assertEqual(sorted(exam["tags"]), ["矩阵", "行列式"])
+                                      f"{assistant._signed_id(80)}/question?key=q1&review=1")
+        self.assertEqual(exam["sources"], ["真题错题本"])
+        self.assertEqual(sorted(exam["tags"]), ["行列式"])
         self.assertTrue(exam["reviewed"])
         notebook = by_source["notebook_bank"][0]
         self.assertEqual(notebook["url"],
@@ -447,7 +432,7 @@ class AssistantToolsTest(unittest.TestCase):
 
         clusters = {item["tag"]: item for item in out["clusters"]}
         self.assertEqual(clusters["行列式"]["count"], 2)
-        self.assertEqual(clusters["行列式"]["sources"], {"作业批改": 1, "考试批改": 1})
+        self.assertEqual(clusters["行列式"]["sources"], {"作业批改": 1, "真题错题本": 1})
         self.assertTrue(out["analysis"])
 
         only_notebook = assistant.my_wrong_questions(2, source="notebook")

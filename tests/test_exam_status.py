@@ -53,11 +53,11 @@ class ExamStatusTest(unittest.TestCase):
             session["_csrf"] = "exam-status-token"
         return client
 
-    def test_teacher_saves_recorded_absent_and_pending_independently(self):
+    def test_teacher_cannot_save_retired_exam_statuses(self):
         teacher = self.client(2)
         before = teacher.get("/exam/20")
         self.assertEqual(before.status_code, 200)
-        self.assertIn("待录入", before.text)
+        self.assertNotIn("待录入", before.text)
 
         response = teacher.post("/exam/20/scores", data={
             "_csrf": "exam-status-token",
@@ -70,50 +70,38 @@ class ExamStatusTest(unittest.TestCase):
             # An unrostered id in a forged form must not receive a score.
             "status_6": "recorded", "score_6": "99", "comment_6": "不应保存",
         })
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 404)
 
         with self.app.app_context():
             rows = {row["student_id"]: row for row in a.get_db().execute(
                 "SELECT student_id,score,comment,status FROM exam_scores WHERE exam_id=20")}
-        self.assertEqual(rows[3]["status"], "recorded")
-        self.assertEqual(rows[3]["score"], "0")
-        self.assertEqual(rows[4]["status"], "absent")
-        self.assertEqual(rows[4]["score"], "")
-        self.assertEqual(rows[4]["comment"], "缺席记录")
-        self.assertEqual(rows[5]["status"], "recorded")
-        self.assertEqual(rows[5]["score"], "")
-        self.assertNotIn(6, rows)
+        self.assertEqual(rows, {})
 
         student_one = self.client(3).get("/student")
-        self.assertIn("已录入", student_one.text)
-        self.assertIn("零分仍是已录入成绩", student_one.text)
-        self.assertIn(">0</span>", student_one.text)
+        self.assertNotIn("零分仍是已录入成绩", student_one.text)
         self.assertNotIn("缺席记录", student_one.text)
 
         student_two = self.client(4).get("/student")
-        self.assertIn("缺考", student_two.text)
-        self.assertIn("缺席记录", student_two.text)
+        self.assertNotIn("缺席记录", student_two.text)
         self.assertNotIn(">88</span>", student_two.text)
 
         student_three = self.client(5).get("/student")
-        self.assertIn("已录入评语", student_three.text)
-        self.assertIn("已录入评语", student_three.text)
+        self.assertNotIn("已录入评语", student_three.text)
         self.assertNotIn("缺席记录", student_three.text)
 
         outsider = self.client(6).get("/student")
         self.assertNotIn("阶段考试", outsider.text)
 
-    def test_exam_page_navigation_links_to_existing_sections(self):
+    def test_course_exam_page_has_no_grading_navigation(self):
         response = self.client(2).get("/exam/20")
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
-        self.assertIn('aria-label="本页内容"', page)
-        for section_id in ("exam-materials", "scorecard-section", "exam-score-entry"):
+        for section_id in ("scorecard-section", "exam-score-entry", "exam-class-analysis"):
             with self.subTest(section_id=section_id):
-                self.assertIn(f'id="{section_id}"', page)
-                self.assertIn(f'href="#{section_id}"', page)
+                self.assertNotIn(f'id="{section_id}"', page)
+                self.assertNotIn(f'href="#{section_id}"', page)
 
-    def test_pending_save_clears_prior_result_and_absent_is_not_zero(self):
+    def test_retired_pending_save_cannot_clear_legacy_result(self):
         db = self.app.config["DB_PATH"]
         with sqlite3.connect(db) as con:
             con.execute(
@@ -123,11 +111,11 @@ class ExamStatusTest(unittest.TestCase):
             "_csrf": "exam-status-token",
             "status_3": "pending", "score_3": "", "comment_3": "",
         })
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 404)
         with sqlite3.connect(db) as con:
             row = con.execute(
                 "SELECT status FROM exam_scores WHERE exam_id=20 AND student_id=3").fetchone()
-        self.assertIsNone(row)
+        self.assertEqual(row, ("recorded",))
 
     def test_legacy_rows_migrate_idempotently_without_inventing_absence(self):
         legacy_root = self.root / "legacy"

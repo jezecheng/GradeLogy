@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 sys.path.insert(0, str(PROJECT))
-from scripts.exam_toolkit.pdf_ingest import inspect_pdf
+from scripts.exam_toolkit.pdf_ingest import inspect_pdf, render_pdf_page
 from utilities import system_bank as bank
 from utilities.exam_package import validate_exam_package
 
@@ -40,9 +40,12 @@ def parts(questions):
     return [part for mother in questions for part in bank.walk_parts(mother)]
 
 
-def ingest(source, root):
+def ingest(source, root, *, docx_converter="word", soffice="soffice"):
     # Rendering and object inventory are paper-agnostic. Crop boxes and keys
     # must come from this task's inspected pages and model-produced task data.
+    if source.suffix.lower() == ".docx":
+        from scripts.exam_toolkit.docx_ingest import ingest_docx
+        return ingest_docx(source, root / "processing", converter=docx_converter, soffice=soffice)
     return inspect_pdf(source, root / "processing", scale=3.0)
 
 
@@ -182,7 +185,13 @@ def build(root, session=None):
     figure_corrections = load(processing / "figure-corrections.json") if (processing / "figure-corrections.json").exists() else {}
     for original in data["figures"]:
         figure = dict(original, **figure_corrections.get(original["id"], {}))
-        with Image.open(processing / f"pages/page_{figure['page']:02d}.png") as page:
+        if figure.get("asset"):
+            original_asset = (processing / figure["asset"]).resolve(strict=True)
+            if not original_asset.is_relative_to(processing.resolve()):
+                raise ValueError("DOCX figure asset must be inside processing")
+        else:
+            original_asset = render_pdf_page(processing, figure["page"])
+        with Image.open(original_asset) as page:
             x,y,w,h = figure["bbox"]
             crop = page.crop((round(x*page.width),round(y*page.height),round((x+w)*page.width),round((y+h)*page.height)))
             target = processing / "images" / figure["filename"]
@@ -239,20 +248,45 @@ def build(root, session=None):
                 mapping[ref], members[arcname] = arcname, path
             part[field] = [mapping[ref] for ref in refs]
     assert digest(members["exam.pdf"]) == source["sha256"]
+    original_docx = source.get("original_source") if source.get("source_type") == "docx" else None
+    if original_docx:
+        path = (processing / original_docx["preserved_copy"]).resolve(strict=True)
+        assert path.is_relative_to(processing.resolve()) and digest(path) == original_docx["sha256"]
+        members["originals/exam.docx"] = path
     manifest = {"version":"1.1", "exam":data["exam"], "files":{"exam_pdf":"exam.pdf","answer_pdf":None},
                 "questions":questions,"images":sorted(set(mapping.values())),"warnings":data.get("warnings",[])}
     if tokens:
         manifest["external_usage"] = tokens
+    if original_docx:
+        manifest["original_source"] = original_docx
+    pdf_label = "转换预览PDF" if original_docx else "原PDF"
+    reference_note = "参考资料来源与缺失情况见下列说明" if original_docx else "无官方答案"
     readme = (f"# {data['exam']['title']}\n\n{data['exam']['subject']} → {data['exam']['year']} → {data['exam']['exam_type']}。"
               f"满分{data['exam']['full_score']}，{len(questions)}母题，{len(leaves)}最终作答项。\n\n"
-              f"在系统题库导入ZIP，分类表单留空。无官方答案，全部题解及小问评分为{model}参考建议，未教师确认。\n\n"
+               f"在系统题库导入ZIP，分类表单留空。{reference_note}，全部题解及小问评分为{model}参考建议，未教师确认。\n\n"
               + "\n".join("- "+warning for warning in data.get("warnings",[]))
-              + f"\n\n原PDF SHA-256：{source['sha256']}；字节数：{source['size_bytes']}。\n")
-    package = root / (root.name + "-bank.zip")
+               + f"\n\n{pdf_label} SHA-256：{source['sha256']}；字节数：{source['size_bytes']}。\n")
+    if original_docx:
+        readme += (f"\nDOCX原件：originals/exam.docx；SHA-256：{original_docx['sha256']}；"
+                   f"字节数：{original_docx['size_bytes']}。上述PDF为{source['converter']}转换预览，非原始输入文件。\n")
+    package_name = data.get("package_filename") or (root.name + "-bank.zip")
+    bank._safe_member(package_name)
+    if "/" in package_name or not package_name.lower().endswith(".zip"):
+        raise ValueError("package_filename must be a ZIP basename")
+    package = root / package_name
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json",json.dumps(manifest,ensure_ascii=False,indent=2,allow_nan=False))
         archive.writestr("README.md",readme)
         archive.writestr("processing/transcription.json",json.dumps(data.get("transcription",[]),ensure_ascii=False,indent=2))
+        if original_docx:
+            archive.writestr("processing/source-info.json", json.dumps(source, ensure_ascii=False, indent=2))
+            for artifact in ("docx-info.json", "docx-text.txt"):
+                path = processing / artifact
+                if path.is_file():
+                    archive.write(path, "processing/" + artifact)
+            archive.writestr("processing/figure-map.json", json.dumps([
+                dict(original, **figure_corrections.get(original["id"], {})) for original in data["figures"]
+            ], ensure_ascii=False, indent=2))
         for name,path in members.items():
             bank._safe_member(name)
             archive.write(path,name)
@@ -336,14 +370,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root",type=Path)
     parser.add_argument("--ingest",type=Path)
+    parser.add_argument("--docx-converter", choices=("word", "soffice"), default="word")
+    parser.add_argument("--soffice", default="soffice")
+    parser.add_argument("--render-page", type=int, action="append", default=[], help="只渲染指定页，供公式视觉识别或区域定位")
     parser.add_argument("--session")
     parser.add_argument("--bundle",action="store_true")
     args = parser.parse_args()
     args.root.mkdir(parents=True,exist_ok=True)
-    if args.bundle:
+    if args.render_page:
+        paths = [str(render_pdf_page(args.root / "processing", page)) for page in args.render_page]
+        print(json.dumps({"rendered_pages": paths}, ensure_ascii=False, indent=2))
+    elif args.bundle:
         summarize_batch(args.root)
     elif args.ingest:
-        info = ingest(args.ingest,args.root)
+        info = ingest(args.ingest,args.root,docx_converter=args.docx_converter,soffice=args.soffice)
         print(json.dumps({"pages":info["page_count"],"bytes":info["size_bytes"],"sha256":info["sha256"]}))
     else:
         build(args.root,args.session)

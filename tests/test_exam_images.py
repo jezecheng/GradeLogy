@@ -237,7 +237,7 @@ class ExamImageFlowTest(unittest.TestCase):
             db = a.get_db()
             db.execute("INSERT INTO users(id,username,password_hash,display_name,role,active) VALUES(2,'image_teacher','x','配图老师','teacher',1)")
             db.execute("INSERT INTO users(id,username,password_hash,display_name,role,active) VALUES(3,'image_student','x','合成学生','student',1)")
-            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'合成物理课程',2)")
+            db.execute("INSERT INTO courses(id,name,teacher_id,workspace_owner_id,subject) VALUES(10,'合成物理工作台',2,2,'物理')")
             db.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,2)")
             db.execute("INSERT INTO exams(id,course_id,title,exam_pdf,answer_pdf,scope_candidates) VALUES(20,10,'配图测试',?,?,?)",
                        (self.paper_name, self.answer_name, json.dumps(QUESTIONS, ensure_ascii=False)))
@@ -274,29 +274,44 @@ class ExamImageFlowTest(unittest.TestCase):
                                   ai_endpoint=("https://api.test/v1", "test-key", "deepseek-v4.1-flash-1017"))
         return operation
 
-    def test_pipeline_persists_both_sources_and_stage_logs_history(self):
+    def test_deconstruction_stops_for_human_review_before_answer_or_image_ai(self):
         with self.app.app_context():
-            operation = self.run_pipeline()
+            from utilities import exam_parse
+            answer = mock.Mock(return_value=({}, ""))
+            locator = mock.Mock(return_value=(None, "should not be called"))
+            with mock.patch.object(exam_parse, "exam_answer_extract", answer), \
+                    mock.patch.object(images, "locate_question_images", locator):
+                operation = self.run_pipeline(answer_extractor=answer, locator=locator)
             exam = self.exam()
             q = json.loads(exam["scope_candidates"])[0]
-            self.assertEqual(exam["parse_status"], "done")
-            self.assertTrue(q["stem_image"])
-            self.assertTrue(q["subquestions"][0]["answer_image"])
+            self.assertEqual((exam["parse_status"], exam["workspace_stage"]),
+                             ("structure_review", "structure_review"))
+            self.assertNotIn("answer", q["subquestions"][0])
+            answer.assert_not_called()
+            locator.assert_not_called()
             op = dict(a.get_db().execute("SELECT * FROM ai_operations WHERE id=?", (operation["id"],)).fetchone())
             self.assertEqual(op["status"], "success")
-            self.assertIn("自动附加答案图片", op["progress_log"])
-            types = {row[0] for row in a.get_db().execute("SELECT operation_type FROM ai_task_eta")}
-            self.assertTrue({"exam_scope_text", "exam_answer_extract", "exam_images_stem", "exam_images_answer"} <= types)
-            self.assertTrue(all(s["status"] in ("done", "skipped") for s in json.loads(op["metadata_json"])["eta_stages"]))
+            self.assertIn("等待教师确认", op["progress_log"])
+            stages = json.loads(op["metadata_json"])["eta_stages"]
+            self.assertEqual([stage["key"] for stage in stages], ["scope"])
+            self.assertEqual(stages[0]["status"], "done")
 
-    def test_image_provider_failure_does_not_discard_ocr_or_answer(self):
+    def test_image_provider_is_not_called_before_teacher_confirms_structure(self):
         with self.app.app_context():
-            self.run_pipeline(locator=lambda *args, **kwargs: (None, "HTTP 402 test quota"))
+            from utilities import exam_parse
+            answer = mock.Mock(return_value=({"q0.1": {"answer": "should not exist"}}, ""))
+            locator = mock.Mock(return_value=(None, "HTTP 402 synthetic"))
+            with mock.patch.object(exam_parse, "exam_answer_extract", answer), \
+                    mock.patch.object(images, "locate_question_images", locator):
+                self.run_pipeline(locator=locator, answer_extractor=answer)
             exam = self.exam()
-            self.assertEqual(exam["parse_status"], "done")
-            self.assertEqual(json.loads(exam["scope_candidates"])[0]["subquestions"][0]["answer"], "标准答案一")
+            self.assertEqual(exam["parse_status"], "structure_review")
+            self.assertNotIn("answer", json.loads(exam["scope_candidates"])[0]["subquestions"][0])
+            answer.assert_not_called()
+            locator.assert_not_called()
 
-    def test_teacher_answer_edit_during_extraction_is_preserved(self):
+    def test_answer_extraction_cannot_start_before_human_confirmation(self):
+        from utilities import exam_parse
         def extractor(*args, **kwargs):
             current = json.loads(self.exam()["scope_candidates"])
             current[0]["subquestions"][0]["answer"] = "老师即时修改"
@@ -304,12 +319,14 @@ class ExamImageFlowTest(unittest.TestCase):
             a.get_db().commit()
             return {"q0.1": {"answer": "迟到的模型答案", "answer_confidence": 99}}, ""
         with self.app.app_context():
-            self.run_pipeline(answer_extractor=extractor)
+            answer = mock.Mock(side_effect=extractor)
+            with mock.patch.object(exam_parse, "exam_answer_extract", answer):
+                self.run_pipeline(answer_extractor=answer)
             item = json.loads(self.exam()["scope_candidates"])[0]["subquestions"][0]
-            self.assertEqual(item["answer"], "老师即时修改")
-            self.assertNotIn("answer_confidence", item)
+            self.assertNotIn("answer", item)
+            answer.assert_not_called()
 
-    def test_manual_picture_created_while_model_waits_is_not_replaced(self):
+    def test_figure_matching_cannot_start_before_human_confirmation(self):
         def locator(path, questions, *args, side="stem", **kwargs):
             result = match_result(path, questions, side, "q0.1")
             if side == "stem":
@@ -319,8 +336,11 @@ class ExamImageFlowTest(unittest.TestCase):
                 a.get_db().commit()
             return result, ""
         with self.app.app_context():
-            self.run_pipeline(locator=locator)
-            self.assertEqual(json.loads(self.exam()["scope_candidates"])[0]["subquestions"][0]["stem_image"], "teacher-added.jpg")
+            matcher = mock.Mock(side_effect=locator)
+            with mock.patch.object(images, "locate_question_images", matcher):
+                self.run_pipeline(locator=matcher)
+            matcher.assert_not_called()
+            self.assertEqual(self.exam()["workspace_stage"], "structure_review")
 
     def test_optimistic_merge_retries_without_overwriting_concurrent_text(self):
         with self.app.app_context():
@@ -448,7 +468,7 @@ class ExamImageEtaTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "需要 Node.js 验证非破坏式刷新")
 class ExamImageRefreshTest(unittest.TestCase):
-    def run_poll(self, pending_save=False, dirty_score=False):
+    def run_poll(self, pending_save=False, dirty_info=False):
         template = Path(a.__file__).parent / "templates/exam.html"
         text = template.read_text()
         script = re.search(r"// ============ 上传后自动轮询 scope 状态 ============.*?^\}\)\(\);",
@@ -458,7 +478,7 @@ const fs = require('fs'), vm = require('vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const result = {reloads:0, buttons:0, imageEvents:0};
 const plain = () => ({textContent:'', scrollHeight:0, remove(){}});
-const score = input.dirty ? {dataset:{dirty:'1'},addEventListener(){}} : null;
+const info = input.dirty ? {dataset:{dirty:'1'},addEventListener(){}} : null;
 const status = {
   dataset:{examStatus:'20',scopeCount:'1'},classList:{add(){},remove(){}},
   querySelector(selector){return selector === '[data-scope-refresh]' ? null : plain();},
@@ -467,7 +487,7 @@ const status = {
 const document = {
   querySelector(selector){
     if (selector.startsWith('.exam-parse-status')) return status;
-    if (selector === '[data-exam-score-form]') return score;
+    if (selector === '#exam-edit-dialog form') return info;
     if (selector.includes('data-saving') && input.pending) return {};
     return null;
   },
@@ -483,7 +503,7 @@ vm.runInNewContext(input.script, {
 setImmediate(()=>process.stdout.write(JSON.stringify(result)));
 """
         completed = subprocess.run([shutil.which("node"), "-e", runner],
-                                    input=json.dumps({"script": script, "pending": pending_save, "dirty": dirty_score}),
+                                    input=json.dumps({"script": script, "pending": pending_save, "dirty": dirty_info}),
                                     capture_output=True, text=True, check=True, timeout=10)
         return json.loads(completed.stdout)
 
@@ -491,8 +511,8 @@ setImmediate(()=>process.stdout.write(JSON.stringify(result)));
         result = self.run_poll(pending_save=True)
         self.assertEqual(result, {"reloads": 0, "buttons": 1, "imageEvents": 1})
 
-    def test_completed_images_do_not_discard_unsaved_scores(self):
-        result = self.run_poll(dirty_score=True)
+    def test_completed_images_do_not_discard_unsaved_paper_information(self):
+        result = self.run_poll(dirty_info=True)
         self.assertEqual(result["reloads"], 0)
         self.assertEqual(result["buttons"], 1)
 

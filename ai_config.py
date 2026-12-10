@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI 配置解析：环境变量、多套 API Key、旧版 settings 三者的唯一优先级实现。
+"""全系统 AI 配置解析：环境变量与管理员统一配置。
 
 Web 页面（app.get_setting）与命令行/MCP（llm.resolve_config）都走这里，
 避免同一套优先级在两处各写一遍后逐渐漂移。
@@ -18,7 +18,7 @@ ENV_AI_SETTINGS = {
 
 AI_SETTING_KEYS = ("ai_api_url", "ai_api_key", "ai_model")
 
-# 各 AI 场景的输出上限（max_tokens）：老师可在「AI 设置」页按需调整；
+# 各 AI 场景的输出上限（max_tokens）：管理员在统一「AI 配置」页调整；
 # 未设置时回落到 default。default 与 utilities 里的函数默认值保持一致。
 MAX_TOKENS_SETTINGS = {
     "max_tokens_answer_pdf": {"label": "作业范围分析", "default": 32768,
@@ -51,31 +51,31 @@ MAX_TOKENS_SETTINGS = {
                                    "hint": "把生成的试卷整理成草稿包可编辑的结构化题目；按段请求，留足输出余量"},
 }
 MAX_TOKENS_KEYS = tuple(MAX_TOKENS_SETTINGS.keys())
+SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
+                                   "ai_demo", "ai_offpeak_only", "ai_auto_grade_attempts", "ai_prompt"))
+
+
+def get_system_setting(db, key, default=""):
+    try:
+        row = db.execute("SELECT value FROM system_ai_settings WHERE key=?", (key,)).fetchone()
+    except sqlite3.OperationalError:
+        # Old DBs must not silently fall back to a teacher's private credentials.
+        return default
+    return row[0] if row is not None and row[0] is not None else default
+
+
+def save_system_setting(db, key, value, *, updated_by=None):
+    if key not in SYSTEM_AI_SETTING_KEYS:
+        raise ValueError("不支持的系统 AI 配置项")
+    db.execute("INSERT INTO system_ai_settings(key,value,updated_by) VALUES(?,?,?) "
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,"
+               "updated_at=CURRENT_TIMESTAMP", (key, value, updated_by))
 
 
 def _connect():
     con = sqlite3.connect(config.get("DB_PATH"), timeout=10)
     con.row_factory = sqlite3.Row
     return con
-
-
-def _setting_value(db, teacher_id, key, default=""):
-    row = db.execute("SELECT value FROM settings WHERE teacher_id=? AND key=?",
-                     (teacher_id, key)).fetchone()
-    if row is None:
-        return default
-    return row[0] if row[0] is not None else default
-
-
-def _active_key_row(db, teacher_id):
-    """当前启用的一套 API Key；表不存在或查询失败时返回 None。"""
-    try:
-        return db.execute(
-            "SELECT base_url,api_key,model FROM ai_api_keys "
-            "WHERE teacher_id=? AND is_active=1 ORDER BY id DESC LIMIT 1",
-            (teacher_id,)).fetchone()
-    except sqlite3.Error:
-        return None
 
 
 def get_ai_setting(teacher_id, key, default="", db=None):
@@ -89,27 +89,19 @@ def get_ai_setting(teacher_id, key, default="", db=None):
         finally:
             con.close()
 
-    # 环境变量接管了 Key 时，页面保存的多套配置整体让位，避免半套配置混用
+    # 环境变量接管 Key 时，管理员保存的连接整体让位，避免半套配置混用。
     if ENV_AI_SETTINGS.get("ai_api_key"):
         # 环境密钥接管整套配置；缺项留空并由调用方报错，不借用数据库凭据。
         value = ENV_AI_SETTINGS.get(key) or ""
         return value.rstrip("/") if key == "ai_api_url" else value
-    row = _active_key_row(db, teacher_id)
-    if row is not None:
-        value = {"ai_api_url": row[0], "ai_api_key": row[1], "ai_model": row[2]}[key] or ""
-        if key == "ai_api_url":
-            value = value.rstrip("/")
-        if value:
-            return value
-    if ENV_AI_SETTINGS.get(key):
-        return ENV_AI_SETTINGS[key]
-    return _setting_value(db, teacher_id, key, default)
+    value = get_system_setting(db, key) or ENV_AI_SETTINGS.get(key) or default
+    return value.rstrip("/") if key == "ai_api_url" else value
 
 
 def resolve(teacher_id=None, db=None):
     """解析完整的 AI 配置，返回 {api_url, api_key, model, extra}。
 
-    teacher_id 为空时沿用旧行为：取第一个配置过 Key 的老师，方便命令行直接跑。
+    teacher_id 仅保留调用兼容性，不参与连接选择；命令行也读取统一配置。
     """
     if db is None:
         if not os.path.exists(config.get("DB_PATH")):
@@ -121,22 +113,9 @@ def resolve(teacher_id=None, db=None):
         finally:
             con.close()
 
-    if teacher_id is None:
-        row = db.execute(
-            "SELECT teacher_id FROM settings WHERE key='ai_api_key' AND value!='' "
-            "ORDER BY teacher_id LIMIT 1").fetchone()
-        if not row:
-            row = db.execute(
-                "SELECT teacher_id FROM ai_api_keys WHERE is_active=1 "
-                "ORDER BY teacher_id LIMIT 1").fetchone()
-        if not row:
-            return {"api_url": config.AI_API_URL.rstrip("/"), "api_key": config.AI_API_KEY,
-                    "model": config.AI_MODEL, "extra": ""}
-        teacher_id = row[0]
-
     return {
         "api_url": get_ai_setting(teacher_id, "ai_api_url", db=db).rstrip("/"),
         "api_key": get_ai_setting(teacher_id, "ai_api_key", db=db),
         "model": get_ai_setting(teacher_id, "ai_model", db=db),
-        "extra": (_setting_value(db, teacher_id, "ai_prompt") or "").strip(),
+        "extra": (get_system_setting(db, "ai_prompt") or "").strip(),
     }

@@ -39,44 +39,29 @@ class LoginHelpTest(unittest.TestCase):
     def test_anonymous_login_shows_public_help_and_keeps_form_and_csrf(self):
         response = self.client.get("/login")
         self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        for text in ("GradeLogy", "作业与复核", "试卷资料工作台", "个人学习空间",
+                     "快速上手", "系统架构", "系统时间", "本次启动", "系统版本"):
+            with self.subTest(text=text):
+                self.assertIn(text, page)
         with self.client.session_transaction() as session:
             self.assertNotIn("uid", session)
 
         class LoginFormParser(HTMLParser):
             def __init__(self):
                 super().__init__()
-                self.in_help = False
-                self.help_text = []
                 self.form = None
                 self.inputs = []
 
             def handle_starttag(self, tag, attrs):
                 attrs = dict(attrs)
-                if tag == "section" and attrs.get("aria-labelledby") == "login-help-title":
-                    self.in_help = True
                 if tag == "form" and attrs.get("method") == "post":
                     self.form = attrs
                 if tag == "input":
                     self.inputs.append(attrs)
 
-            def handle_endtag(self, tag):
-                if tag == "section" and self.in_help:
-                    self.in_help = False
-
-            def handle_data(self, data):
-                if self.in_help:
-                    self.help_text.append(data)
-
         parser = LoginFormParser()
         parser.feed(response.get_data(as_text=True))
-        help_text = "".join(parser.help_text)
-        for expected in (
-                "登录帮助", "管理员、教师和学生共用当前登录入口",
-                "账号由管理员或教师发放", "忘记密码请联系管理员",
-                "教师也可联系管理员"):
-            with self.subTest(expected=expected):
-                self.assertIn(expected, help_text)
-
         self.assertIsNotNone(parser.form)
         by_name = {field.get("name"): field for field in parser.inputs}
         self.assertIn("required", by_name["username"])
@@ -84,6 +69,19 @@ class LoginHelpTest(unittest.TestCase):
         self.assertIn("required", by_name["password"])
         self.assertEqual(by_name["_csrf"].get("type"), "hidden")
         self.assertTrue(by_name["_csrf"].get("value"))
+
+    def test_login_documentation_links_are_public_and_allowlisted(self):
+        for name in ("quick-start", "architecture"):
+            with self.subTest(name=name):
+                page = self.client.get(f"/login/docs/{name}")
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("GradeLogy", page.get_data(as_text=True))
+        self.assertEqual(self.client.get("/login/docs/admin").status_code, 404)
+
+    def test_start_time_is_set_once_for_each_initialized_app(self):
+        first = self.app.extensions["gradelogy_started_at"]
+        a.initialize_app(self.app, start_workers=False)
+        self.assertEqual(self.app.extensions["gradelogy_started_at"], first)
 
     def test_help_root_redirects_to_the_current_role_manual(self):
         with self.app.app_context():

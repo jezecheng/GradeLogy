@@ -434,7 +434,7 @@ def tokenhub_suitable_model_ids(price_data=None):
 
 def sync_models_for_teacher(teacher_id, force=False, fetch_models=None, fetch_prices=None,
                             usage_hook=None):
-    """把某老师配置入口的可用模型同步进缓存。
+    """同步统一连接的可用模型；teacher_id 仅用于缓存与用量归属。
 
     返回 (模型数, 错误文本)：未到期时模型数为 -1 且无错误。
     fetch_models / fetch_prices 允许调用方注入，便于 app 层保留可替换的 patch 点。
@@ -594,13 +594,13 @@ def build_model_rows(teacher_id, base_url, con=None):
 
 
 def _model_sync_loop():
-    """每小时醒一次，按 MODEL_SYNC_HOURS 节流逐个老师同步可用模型。"""
+    """按 MODEL_SYNC_HOURS 节流同步统一连接，不再逐个教师重复请求。"""
     while True:
         try:
             con = sqlite3.connect(database_path(), timeout=10)
             try:
                 ids = [r[0] for r in con.execute(
-                    "SELECT id FROM users WHERE role='teacher' AND active=1")]
+                    "SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1")]
             finally:
                 con.close()
             for tid in ids:

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import socket
+from unittest import mock
 
 import pytest
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -47,8 +48,56 @@ def test_offline_guard_rejects_unmocked_socket_connections():
             connection.connect(("127.0.0.1", 1))
 
 
+@pytest.mark.parametrize("name", ["getaddrinfo", "gethostbyname", "gethostbyname_ex"])
+def test_offline_guard_blocks_dns_without_contacting_a_resolver(name):
+    with pytest.raises(AssertionError, match="resolve DNS"):
+        if name == "getaddrinfo":
+            socket.getaddrinfo("offline.example", 443)
+        else:
+            getattr(socket, name)("offline.example")
+
+
+def test_offline_guard_blocks_http_before_dns():
+    import urllib.request
+
+    with mock.patch.object(socket, "getaddrinfo") as dns:
+        with pytest.raises(AssertionError, match="Offline tests cannot open sockets"):
+            urllib.request.urlopen("https://offline.example/v1/chat/completions", timeout=1)
+    dns.assert_not_called()
+
+
+def test_bootstrap_blocks_network_before_pytest_fixtures_and_in_worker_threads():
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import sys
+sys.path.insert(0, 'tests')
+import _env_bootstrap
+import socket
+from concurrent.futures import ThreadPoolExecutor
+
+def verify_blocked():
+    for attempt in (lambda: socket.getaddrinfo('offline.example', 443),
+                    lambda: socket.create_connection(('offline.example', 443), timeout=1)):
+        try:
+            attempt()
+        except AssertionError as exc:
+            assert 'Offline tests' in str(exc)
+        else:
+            raise AssertionError('Network guard was not installed')
+
+verify_blocked()
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pool.submit(verify_blocked).result(timeout=2)
+print('network blocked before fixtures and in worker threads')
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=root,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "network blocked before fixtures and in worker threads" in result.stdout
+
+
 @pytest.mark.parametrize("endpoint,values,limit", [
-    ("exam_scorecard_upload", {"eid": 50}, 2),
+    ("exam_upload", {"eid": 50}, 2),
     ("knowledge_graph_import", {}, 3),
     ("knowledge_graph_upload", {"gid": 100}, 4),
     ("system_bank_import", {}, 5),
@@ -68,7 +117,7 @@ def test_endpoint_limits_do_not_enlarge_factory_configuration(tmp_path, endpoint
 
 def test_stream_without_content_length_is_still_limited(isolated_app):
     isolated_app.config["GRADELOGY_SETTINGS"]["MAX_UPLOAD_MB"] = 1
-    with isolated_app.test_request_context("/exam/50/scorecard/upload", method="POST", data=b"x" * (1024 * 1024 + 1),
+    with isolated_app.test_request_context("/exam/50/upload", method="POST", data=b"x" * (1024 * 1024 + 1),
                                             environ_overrides={"HTTP_TRANSFER_ENCODING": "chunked", "wsgi.input_terminated": True}):
         assert a.request.content_length is None
         a.limit_body_size()

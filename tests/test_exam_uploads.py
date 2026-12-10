@@ -40,14 +40,14 @@ class ExamUploadTest(unittest.TestCase):
             db = a.get_db()
             db.execute("INSERT INTO users(id,username,password_hash,display_name,role,active) "
                        "VALUES(2,'upload_teacher','x','上传老师','teacher',1)")
-            db.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'物理课程',2)")
+            db.execute("INSERT INTO courses(id,name,teacher_id,workspace_owner_id,subject) VALUES(10,'物理工作台',2,2,'物理')")
             db.execute("INSERT INTO course_teachers(course_id,teacher_id) VALUES(10,2)")
             db.execute("INSERT INTO exams(id,course_id,title) VALUES(20,10,'阶段考试')")
             db.execute("INSERT INTO lectures(id,course_id,title,answer_pdf) "
                        "VALUES(30,10,'独立作业','lecture-answer.pdf')")
             # 大多数测试需要 AI Key 才能触发后台任务
-            db.execute("INSERT INTO ai_api_keys(teacher_id,base_url,api_key,model,is_active) "
-                       "VALUES(2,'https://api.test/v1','test-key','gpt-test',1)")
+            db.executemany("INSERT INTO system_ai_settings(key,value,updated_by) VALUES(?,?,1)",
+                           [('ai_api_url', 'https://api.test/v1'), ('ai_api_key', 'test-key'), ('ai_model', 'gpt-test')])
             db.commit()
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
@@ -274,7 +274,7 @@ process.stdout.write(JSON.stringify(result));
         # 先删除 setUp 中创建的 AI Key
         with self.app.app_context():
             db = a.get_db()
-            db.execute("DELETE FROM ai_api_keys")
+            db.execute("DELETE FROM system_ai_settings")
             db.commit()
         before = self.exam()
         response = self.client.post(

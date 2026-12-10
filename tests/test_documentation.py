@@ -44,7 +44,7 @@ def test_documentation_local_links_and_markdown_anchors_exist(path):
 
 
 @pytest.mark.parametrize("question,expected", [
-    ("考试答卷可以 AI 批改吗，需要准备什么", "试验"),
+    ("考试答卷可以 AI 批改吗，需要准备什么", "退役"),
     ("小分表导入成绩怎么操作", "小分表"),
     ("内置知识图谱首次启动如何导入", "CN-Math-Taxonomy"),
 ])
@@ -56,9 +56,11 @@ def test_teacher_help_retrieves_updated_feature_boundaries(question, expected):
                for section in result["sections"])
 
 
-def test_student_help_distinguishes_exam_scores_from_homework_publication():
+def test_student_help_explains_retired_scores_and_course_paper_selection():
     result = assistant.ask_help("考试成绩什么时候能看", role="student")
-    assert "立即可见" in "\n".join(section["excerpt"] for section in result["sections"])
+    excerpts = "\n".join(section["excerpt"] for section in result["sections"])
+    assert "移除" in excerpts or "不再" in excerpts
+    assert "自主" in excerpts
     assert all(section["source"] == "docs/student.md" for section in result["sections"])
 
 

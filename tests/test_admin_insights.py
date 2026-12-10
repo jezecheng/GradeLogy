@@ -721,13 +721,13 @@ class TokenHubModelSyncTest(unittest.TestCase):
     def setUp(self):
         app_module.app.config.update(TESTING=True)
         con = sqlite3.connect(app_module.DB_PATH)
-        for table in ("ai_api_keys", "model_sync", "model_sync_state", "model_prices", "settings", "users"):
+        for table in ("ai_api_keys", "model_sync", "model_sync_state", "model_prices", "settings", "system_ai_settings", "users"):
             con.execute(f"DELETE FROM {table}")
         con.execute(
             "INSERT INTO users(id,username,password_hash,display_name,role,active,"
             "must_change_password) VALUES(2,'teacher1','x','老师一','teacher',1,0)")
         con.executemany(
-            "INSERT INTO settings(teacher_id,key,value) VALUES(2,?,?)",
+            "INSERT INTO system_ai_settings(key,value) VALUES(?,?)",
             [("ai_api_url", "https://tokenhub.tencentmaas.com/v1"), ("ai_api_key", "secret")])
         con.commit()
         con.close()
@@ -773,7 +773,7 @@ class TokenHubModelSyncTest(unittest.TestCase):
 
 
 class ApiKeyManagementTest(unittest.TestCase):
-    """老师页面的多组 AI API Key：新增、切换、删除与状态展示。"""
+    """教师连接管理已退役，旧密钥不回显、不被 HTTP 请求改写。"""
 
     def setUp(self):
         app_module.app.config.update(TESTING=True)
@@ -805,82 +805,28 @@ class ApiKeyManagementTest(unittest.TestCase):
         con.close()
         return rows, (setting["value"] if setting else None)
 
-    def test_add_activate_and_delete_keys(self):
-        self.assertEqual(self.client.get("/settings").status_code, 200)
-        self.post("/settings/api-keys/add", name="主账号", base_url="https://ai.one/v1",
-                  api_key="sk-first-123456", use_now="1")
-        rows, active_key = self.keys()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["is_active"], 1)
-        self.assertEqual(active_key, "sk-first-123456")
+    def test_retired_add_activate_and_delete_keys(self):
+        self.assertEqual(self.client.get("/settings").status_code, 404)
+        for path in ("/settings/api-keys/add", "/settings/api-keys/1/activate", "/settings/api-keys/1/delete"):
+            self.assertEqual(self.post(path, api_key="synthetic-key").status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
-        self.post("/settings/api-keys/add", name="备用", base_url="https://ai.two/v1",
-                  api_key="sk-second-654321")
-        rows, active_key = self.keys()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual([r["is_active"] for r in rows], [1, 0])
-        self.assertEqual(active_key, "sk-first-123456")
-
-        self.post(f"/settings/api-keys/{rows[1]['id']}/activate")
-        rows, active_key = self.keys()
-        self.assertEqual([r["is_active"] for r in rows], [0, 1])
-        self.assertEqual(active_key, "sk-second-654321")
-
-        self.post(f"/settings/api-keys/{rows[1]['id']}/delete")
-        rows, active_key = self.keys()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["is_active"], 1)
-        self.assertEqual(active_key, "sk-first-123456")
-
-    def test_settings_page_shows_configured_status_and_masks_key(self):
-        self.post("/settings/api-keys/add", name="主账号", base_url="https://ai.one/v1",
-                  api_key="sk-secret-abcdef", use_now="1")
+    def test_retired_settings_page_does_not_expose_legacy_key(self):
+        with sqlite3.connect(app_module.DB_PATH) as con:
+            con.execute("INSERT INTO ai_api_keys(teacher_id,api_key,is_active) VALUES(2,'legacy-secret',1)")
         html = self.client.get("/settings").get_data(as_text=True)
-        self.assertIn("当前 AI API 已配置", html)
-        self.assertIn("主账号", html)
-        self.assertIn("当前使用", html)
-        self.assertIn("sk-s", html)
-        self.assertNotIn("sk-secret-abcdef", html)
-        self.assertGreater(html.find("AI API 配置"), -1)
-        self.assertLess(html.find("AI API 配置"), html.find("常用批阅设置"))
-        self.assertIn("编辑配置", html)
-        self.assertIn('name="api_key" type="password" autocomplete="new-password"', html)
-        self.assertIn("留空则保留当前 Key", html)
-        self.assertNotIn('name="api_key" type="password" value=', html)
-        # 模型改为在每套 API 配置里单独指定，页面不再保留全局模型选择器
-        self.assertNotIn('name="ai_model_select"', html)
+        self.assertNotIn("legacy-secret", html)
+        self.assertNotIn("编辑配置", html)
+        self.assertEqual(self.keys()[0][0]["api_key"], "legacy-secret")
 
-    def test_edit_config_preserves_key_and_syncs_active_settings(self):
-        self.post("/settings/api-keys/add", name="原配置", base_url="https://ai.one/v1",
-                  api_key="sk-original-secret", model="model-old", use_now="1")
-        rows, _ = self.keys()
+    def test_retired_edit_cannot_create_configuration(self):
+        response = self.post("/settings/api-keys/1/edit", base_url="https://ai.updated/v1", api_key="")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
-        self.post(f"/settings/api-keys/{rows[0]['id']}/edit", name="新名称",
-                  base_url="https://ai.updated/v1", model="model-new", api_key="")
-
-        rows, active_key = self.keys()
-        self.assertEqual(rows[0]["name"], "新名称")
-        self.assertEqual(rows[0]["base_url"], "https://ai.updated/v1")
-        self.assertEqual(rows[0]["model"], "model-new")
-        self.assertEqual(rows[0]["api_key"], "sk-original-secret")
-        self.assertEqual(active_key, "sk-original-secret")
-        with app_module.app.test_request_context("/"):
-            self.assertEqual(app_module.get_setting(2, "ai_api_url"), "https://ai.updated/v1")
-            self.assertEqual(app_module.get_setting(2, "ai_api_key"), "sk-original-secret")
-            self.assertEqual(app_module.get_setting(2, "ai_model"), "model-new")
-
-    def test_edit_config_replaces_key_only_when_new_key_is_provided(self):
-        self.post("/settings/api-keys/add", name="主账号", base_url="https://ai.one/v1",
-                  api_key="sk-original-secret", model="model-old", use_now="1")
-        rows, _ = self.keys()
-
-        self.post(f"/settings/api-keys/{rows[0]['id']}/edit", name="主账号",
-                  base_url="https://ai.one/v1", model="model-new",
-                  api_key="sk-replacement-secret")
-
-        rows, active_key = self.keys()
-        self.assertEqual(rows[0]["api_key"], "sk-replacement-secret")
-        self.assertEqual(active_key, "sk-replacement-secret")
+    def test_retired_edit_cannot_replace_key(self):
+        self.assertEqual(self.post("/settings/api-keys/1/edit", api_key="replacement").status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
     def test_other_teachers_cannot_edit_api_config(self):
         con = sqlite3.connect(app_module.DB_PATH)
@@ -919,72 +865,33 @@ class ApiKeyManagementTest(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertIsNone(active_key)
 
-    def test_url_only_env_still_allows_managing_keys(self):
-        """只注入 AI_API_URL 时不能把 Key 管理整块隐藏，否则老师无法新增第二套配置。"""
+    def test_url_only_env_does_not_restore_teacher_management(self):
+        """环境地址不能重新开放教师配置入口。"""
         with mock.patch.dict(app_module.ENV_AI_SETTINGS, {"ai_api_url": "https://env.example/v1"}):
             html = self.client.get("/settings").get_data(as_text=True)
-            self.assertIn("新增 API Key", html)
-            self.post("/settings/api-keys/add", name="腾讯云", base_url="https://hub.example/v1",
-                      api_key="sk-env-url", model="deepseek-v4.1-flash", use_now="1")
-            with app_module.app.test_request_context("/"):
-                self.assertEqual(app_module.get_setting(2, "ai_api_url"), "https://hub.example/v1")
-                self.assertEqual(app_module.get_setting(2, "ai_model"), "deepseek-v4.1-flash")
+            self.assertNotIn("新增 API Key", html)
+            self.assertEqual(self.post("/settings/api-keys/add", api_key="synthetic-key").status_code, 404)
         rows, _ = self.keys()
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 0)
 
-    def test_each_config_keeps_its_own_url_key_and_model(self):
-        self.post("/settings/api-keys/add", name="阿里云", base_url="https://aliyun.example/v1",
-                  api_key="sk-aliyun", model="qwen-vl-max", use_now="1")
-        self.post("/settings/api-keys/add", name="腾讯云", base_url="https://tencent.example/v1",
-                  api_key="sk-tencent", model="deepseek-v4.1-flash")
-        rows, _ = self.keys()
-        self.assertEqual(len(rows), 2)
+    def test_retired_activation_does_not_create_configuration(self):
+        for key_id in (1, 2):
+            self.assertEqual(self.post(f"/settings/api-keys/{key_id}/activate").status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
-        self.post(f"/settings/api-keys/{rows[1]['id']}/activate")
-        with app_module.app.test_request_context("/"):
-            self.assertEqual(app_module.get_setting(2, "ai_api_url"), "https://tencent.example/v1")
-            self.assertEqual(app_module.get_setting(2, "ai_api_key"), "sk-tencent")
-            self.assertEqual(app_module.get_setting(2, "ai_model"), "deepseek-v4.1-flash")
-
-        self.post(f"/settings/api-keys/{rows[0]['id']}/activate")
-        with app_module.app.test_request_context("/"):
-            self.assertEqual(app_module.get_setting(2, "ai_api_url"), "https://aliyun.example/v1")
-            self.assertEqual(app_module.get_setting(2, "ai_api_key"), "sk-aliyun")
-            self.assertEqual(app_module.get_setting(2, "ai_model"), "qwen-vl-max")
-
-    def test_per_key_connection_test_uses_that_config(self):
-        """每行测试只使用该行的地址、Key 和模型，不受当前选中项影响。"""
-        self.post("/settings/api-keys/add", name="阿里云", base_url="https://aliyun.example/v1",
-                  api_key="sk-aliyun", model="qwen-vl-max", use_now="1")
-        self.post("/settings/api-keys/add", name="腾讯云", base_url="https://tencent.example/v1",
-                  api_key="sk-tencent", model="deepseek-v4.1-flash")
-        rows, _ = self.keys()
+    def test_retired_per_key_test_cannot_probe_connection(self):
+        """旧教师测试连接入口不再触发请求。"""
         with mock.patch.object(app_module, "_probe_ai_config", return_value="连接成功") as probe:
-            self.post(f"/settings/api-keys/{rows[1]['id']}/test")
-        probe.assert_called_once_with("https://tencent.example/v1", "sk-tencent",
-                                      "deepseek-v4.1-flash")
+            self.assertEqual(self.post("/settings/api-keys/1/test").status_code, 404)
+        probe.assert_not_called()
 
-    def test_saving_model_updates_active_config(self):
-        self.post("/settings/api-keys/add", name="阿里云", base_url="https://aliyun.example/v1",
-                  api_key="sk-aliyun", use_now="1")
-        rows, _ = self.keys()
-        self.post(f"/settings/api-keys/{rows[0]['id']}/model", model="qwen-vl-plus")
-        rows, _ = self.keys()
-        self.assertEqual(rows[0]["model"], "qwen-vl-plus")
-        with app_module.app.test_request_context("/"):
-            self.assertEqual(app_module.get_setting(2, "ai_model"), "qwen-vl-plus")
+    def test_retired_model_save_does_not_create_configuration(self):
+        self.assertEqual(self.post("/settings/api-keys/1/model", model="test-model").status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
-    def test_editing_model_of_inactive_config_does_not_change_current(self):
-        self.post("/settings/api-keys/add", name="阿里云", base_url="https://aliyun.example/v1",
-                  api_key="sk-aliyun", model="qwen-vl-max", use_now="1")
-        self.post("/settings/api-keys/add", name="腾讯云", base_url="https://tencent.example/v1",
-                  api_key="sk-tencent", model="deepseek-v4.1-flash")
-        rows, _ = self.keys()
-        self.post(f"/settings/api-keys/{rows[1]['id']}/model", model="glm-5.3-flash")
-        rows, _ = self.keys()
-        self.assertEqual(rows[1]["model"], "glm-5.3-flash")
-        with app_module.app.test_request_context("/"):
-            self.assertEqual(app_module.get_setting(2, "ai_model"), "qwen-vl-max")
+    def test_retired_model_edit_does_not_create_configuration(self):
+        self.assertEqual(self.post("/settings/api-keys/2/model", model="other-model").status_code, 404)
+        self.assertEqual(self.keys(), ([], None))
 
 
 class AsyncGradingTest(unittest.TestCase):
