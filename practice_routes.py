@@ -78,7 +78,9 @@ def register(routes, role_required):
         except RuntimeError as e:
             return jsonify(ok=False, error=str(e)), 503
         except Exception as e:
-            return jsonify(ok=False, error=f"服务器错误: {e}"), 500
+            import traceback
+            tb = traceback.format_exc()
+            return jsonify(ok=False, error=f"服务器错误: {e}", traceback=tb), 500
 
         return jsonify(ok=True, **result)
 
