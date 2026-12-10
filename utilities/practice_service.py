@@ -4,11 +4,11 @@
 所有题库/校内真题访问都走 system_bank 模块的公开接口。
 """
 import json
-import os
 import random
 import re
 
 from utilities import system_bank as bank
+from utilities import student_school_exams as school_exams
 from utilities import variant_service
 
 
@@ -43,7 +43,7 @@ def _edit_distance(a, b):
         curr = [i] + [0] * len(b)
         for j, cb in enumerate(b, 1):
             curr[j] = min(
-                curr[j] + 1,
+                curr[j - 1] + 1,
                 prev[j] + 1,
                 prev[j - 1] + (0 if ca == cb else 1))
         prev = curr
@@ -120,28 +120,29 @@ def _snapshot_variant(variant, idx, tag_list):
 
 def _snapshot_school_question(row):
     """校内真题的快照。从 exam 发布的 question 数据中提取。"""
-    # 校内真题的 question_json 格式和系统题库可能不同，做容错处理
-    data = json.loads(row["question_json"]) if row["question_json"] else {}
-    # 尽量找到 stem/answer/solution
-    stem = (data.get("stem") or "")[:6000]
-    answer = (data.get("answer") or "")[:4000]
-    solution = (data.get("solution") or "")[:8000]
-    # 也尝试从 subquestions 里取
-    if not stem and isinstance(data.get("subquestions"), list):
-        stems = []
-        for sq in data["subquestions"]:
-            if sq.get("stem"):
-                stems.append(str(sq["stem"]))
-        stem = "\n\n".join(stems)[:6000]
+    part = row["part"]
+    stems = []
+    for node in (*row["ancestors"], part):
+        text = str(node.get("stem") or node.get("combined_stem") or "").strip()
+        if text and text not in stems:
+            stems.append(text)
+    publication = row["publication"]
+    source_no = str(part.get("source_no") or part.get("no") or "")
     return {
-        "stem": stem,
-        "answer": answer,
-        "solution": solution,
-        "tags": row["tags"] or [],
-        "source_label": "校内真题",
-        "source_meta": f"{row.get('exam_title','')} · {row.get('exam_type','')}",
-        "source_paper": row.get("exam_title", ""),
-        "exam_title": row.get("exam_title", ""),
+        "stem": "\n\n".join(stems)[:10000],
+        "answer": str(part.get("answer") or "")[:6000],
+        "solution": str(part.get("solution") or "")[:10000],
+        "tags": list(dict.fromkeys(row["tags"]))[:30],
+        "source_label": "校内考试",
+        "source_meta": f"{publication.get('title', '')} · {source_no}",
+        "source_paper": publication.get("title", ""),
+        "practice_source": {
+            "publication_id": publication["id"],
+            "publication_version": publication["version"],
+            "exam_id": publication["exam_id"],
+            "source_key": row["root"]["key"],
+            "selected_parts": [part["key"]],
+        },
     }
 
 
@@ -195,86 +196,120 @@ def _fetch_variant_items(*, seed_stem, tag_list, subject, api_url, api_key, mode
 # ----- 校内真题抽题 -----
 
 def _fetch_school_items(db, student_id, course_id, tag_list, limit):
-    """从校内真题按标签抽题。先尝试 JOIN exam_questions，失败则降级为空列表。
-
-    校内真题数据结构可能随考试类型不同而变化，这里做了容错：
-    找不到可见性相关表时，直接返回空列表，不影响题库+AI变式的正常组装。
-    """
-    if not tag_list:
+    """从学生有权访问且包含参考答案的已发布试卷快照中抽题。"""
+    wanted = {str(tag).strip() for tag in tag_list if str(tag).strip()}
+    if not wanted or limit <= 0:
         return []
-    try:
-        placeholders = ",".join("?" * len(tag_list))
-        like_patterns = [f"%{t}%" for t in tag_list]
-        sql = f"""
-            SELECT eq.id as source_id, eq.question_json,
-                   eq.tags, e.title as exam_title, e.exam_type
-            FROM exam_questions eq
-            JOIN exams e ON e.id = eq.exam_id
-            WHERE eq.course_id = ?
-              AND (
-                (eq.tags IS NOT NULL AND (eq.tags LIKE ? OR EXISTS(
-                  SELECT 1 FROM json_each(eq.tags) WHERE value IN ({placeholders}))))
-                OR EXISTS(SELECT 1 FROM json_each(eq.tags) WHERE value IN ({placeholders}))
-              )
-            ORDER BY RANDOM() LIMIT ?
-        """
-        params = [course_id, f"%{tag_list[0]}%"] + list(tag_list) + [limit]
-        rows = db.execute(sql, *params).fetchall()
-    except Exception:
-        # 表不存在或查询失败 → 降级为空列表，不影响其他来源
-        return []
+    rows = db.execute(
+        "SELECT p.id FROM exam_publications p "
+        "JOIN exams e ON e.id=p.exam_id "
+        "JOIN enrollments n ON n.course_id=e.course_id "
+        "WHERE n.student_id=? AND e.course_id=? AND p.visibility='students' "
+        "AND p.include_answers=1 ORDER BY p.created_at DESC,p.id DESC",
+        (student_id, course_id)).fetchall()
     items = []
-    for row in rows[:limit]:
-        row_dict = dict(row) if hasattr(row, "keys") else {"source_id": row[0], "question_json": row[1], "tags": row[2], "exam_title": row[3], "exam_type": row[4]}
-        try:
-            qj = json.loads(row_dict.get("question_json") or "")
-        except Exception:
-            qj = {}
-        tags_from_col = row_dict.get("tags") or []
-        if isinstance(tags_from_col, str):
-            try:
-                tags_from_col = json.loads(tags_from_col)
-            except Exception:
-                tags_from_col = []
-        items.append({
-            "source": SOURCE_SCHOOL,
-            "source_id": row_dict.get("source_id"),
-            "snapshot": {
-                "stem": (qj.get("stem") or "")[:6000],
-                "answer": (qj.get("answer") or "")[:4000],
-                "solution": (qj.get("solution") or "")[:8000],
-                "tags": tags_from_col[:30],
-                "source_label": "校内真题",
-                "source_meta": row_dict.get("exam_title", ""),
-                "source_paper": row_dict.get("exam_title", ""),
-            },
-        })
-    return items
+
+    def collect(part, root, ancestors, inherited_tags, publication):
+        part_tags = list(dict.fromkeys(inherited_tags + bank.tag_names(part.get("tags"))))
+        children = part.get("subquestions") or []
+        if children:
+            for child in children:
+                collect(child, root, ancestors + [part], part_tags, publication)
+            return
+        if not wanted.intersection(part_tags) or not str(part.get("answer") or "").strip():
+            return
+        row = {"part": part, "root": root, "ancestors": ancestors,
+               "tags": part_tags, "publication": publication}
+        snapshot = _snapshot_school_question(row)
+        if snapshot["stem"].strip():
+            items.append({"source": SOURCE_SCHOOL, "source_id": publication["id"],
+                          "snapshot": snapshot})
+
+    for row in rows:
+        publication = school_exams.get_publication(db, student_id, row["id"])
+        if not publication or not publication.get("include_answers"):
+            continue
+        for root in publication.get("questions") or []:
+            collect(root, root, [], [], publication)
+            if len(items) >= limit:
+                return items[:limit]
+    return items[:limit]
 
 
 # ----- 找 AI 变式种子 -----
 
-def _find_seed_stem(db, student_id, group_key):
-    """找该薄弱点关联的最近一道已发布错题题干作为 AI 变式种子。"""
-    # student_weak_points 是 per tag 的，group_key 里有 node 信息
-    rows = db.execute("""
-        SELECT wp.tag, wp.source_submission_id
-        FROM student_weak_points wp
-        WHERE wp.student_id=? AND (wp.node_id=? OR wp.tag LIKE ?)
-        ORDER BY wp.updated_at DESC LIMIT 1
-    """, (student_id, 0, f"%{group_key}%"))
-    row = rows.fetchone()
-    if not row or not row["source_submission_id"]:
+def find_seed_stem(db, student_id, course_id, group_key, tag_list):
+    """只从学生本人的已发布错题或自主错题中，寻找当前薄弱点的变式题种子。"""
+    if str(group_key or "").startswith("n:"):
+        try:
+            _prefix, graph_id, node_id = str(group_key).split(":", 2)
+            manual = db.execute(
+                "SELECT q.stem FROM student_manual_wrong_questions q "
+                "JOIN student_manual_question_nodes n ON n.question_id=q.id "
+                "WHERE q.student_id=? AND q.course_id=? AND q.dismissed=0 "
+                "AND n.graph_id=? AND n.node_id=? AND TRIM(q.stem)<>'' "
+                "ORDER BY q.updated_at DESC,q.id DESC LIMIT 1",
+                (student_id, course_id, int(graph_id), int(node_id))).fetchone()
+            if manual:
+                return str(manual["stem"])[:8000]
+        except (TypeError, ValueError):
+            return None
+
+    wanted = {str(tag).strip() for tag in tag_list if str(tag).strip()}
+    if not wanted:
         return None
-    # 找最近一次已发布的该 submission 的题干
-    sub_rows = db.execute("""
-        SELECT DISTINCT gr.question_index, gr.stem
-        FROM grading_results gr
-        WHERE gr.submission_id=? AND gr.stem IS NOT NULL AND gr.stem != ''
-        ORDER BY gr.question_index
-    """, (row["source_submission_id"],))
-    stems = [r["stem"] for r in sub_rows.fetchall() if r["stem"]]
-    return "\n\n".join(stems)[:8000] if stems else None
+    placeholders = ",".join("?" for _ in wanted)
+    submissions = db.execute(
+        "SELECT DISTINCT s.id,l.id AS lecture_id,l.scope_candidates "
+        "FROM submissions s JOIN lectures l ON l.id=s.lecture_id "
+        "JOIN questions q ON q.submission_id=s.id "
+        "WHERE s.student_id=? AND l.course_id=? AND s.report_published=1 "
+        "AND q.verdict IN ('错','半对') AND EXISTS ("
+        "SELECT 1 FROM question_tags qt WHERE qt.lecture_id=l.id "
+        f"AND qt.tag IN ({placeholders}) AND qt.question_no=q.no) "
+        "ORDER BY s.updated_at DESC,s.id DESC",
+        (student_id, course_id, *sorted(wanted))).fetchall()
+
+    for submission in submissions:
+        try:
+            candidates = json.loads(submission["scope_candidates"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(candidates, list):
+            continue
+        tagged = db.execute(
+            "SELECT DISTINCT qt.question_key,qt.question_no FROM question_tags qt "
+            "JOIN questions q ON q.submission_id=? AND q.no=qt.question_no "
+            "WHERE qt.lecture_id=? AND q.verdict IN ('错','半对') AND qt.tag IN (" +
+            placeholders + ")",
+            (submission["id"], submission["lecture_id"], *sorted(wanted))).fetchall()
+        keys = {str(row["question_key"]) for row in tagged if row["question_key"]}
+        numbers = {str(row["question_no"]) for row in tagged if row["question_no"]}
+
+        def walk(nodes, parents=()):
+            for node in nodes or []:
+                if not isinstance(node, dict):
+                    continue
+                children = node.get("subquestions") or []
+                if children:
+                    yield from walk(children, parents + (node,))
+                    continue
+                key = str(node.get("key") or "")
+                number = str(node.get("source_no") or node.get("no") or "")
+                if key not in keys and number not in numbers:
+                    continue
+                stems = []
+                for part in (*parents, node):
+                    stem = str(part.get("stem") or part.get("combined_stem") or "").strip()
+                    if stem and stem not in stems:
+                        stems.append(stem)
+                if stems:
+                    yield "\n\n".join(stems)
+
+        seed = next(walk(candidates), None)
+        if seed:
+            return seed[:8000]
+    return None
 
 
 # ----- 限流检查 -----
@@ -303,42 +338,76 @@ def _check_request_rate(db, student_id, group_key):
     return True, ""
 
 
+def reserve_request(db, student_id, group_key):
+    """Atomically reserve a rate-limit slot before any model request starts."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        ok, error = _check_request_rate(db, student_id, group_key)
+        if not ok:
+            raise PermissionError(error)
+        cursor = db.execute(
+            "INSERT INTO student_practice_requests(student_id,weak_point_group) VALUES(?,?)",
+            (student_id, group_key))
+        db.commit()
+        return cursor.lastrowid
+    except Exception:
+        db.rollback()
+        raise
+
+
+def release_request(db, student_id, request_id):
+    """Release a reservation if no practice session was persisted."""
+    if not request_id:
+        return
+    db.execute("DELETE FROM student_practice_requests WHERE id=? AND student_id=?",
+               (request_id, student_id))
+    db.commit()
+
+
 # ----- 公开入口：准备练习包 -----
 
 def prepare_session(db, student_id, course_id, group_key, group_title,
-                    tag_list, subject, *, api_endpoint=None, usage_hook=None):
+                    tag_list, subject, *, api_endpoint=None, usage_hook=None,
+                    seed_stem=None, request_id=None):
     """组装一个薄弱点的针对性练习包。
 
     api_endpoint: (api_url, api_key, model) 三元组，None 表示不生成 AI 变式。
     返回: {"session_id": int, "item_count": int, "sources": dict}
     异常: HTTPException 等价——由调用方转为 Flask 错误响应。
     """
-    ok, err = _check_request_rate(db, student_id, group_key)
-    if not ok:
-        raise PermissionError(err)
+    owns_reservation = request_id is None
+    if owns_reservation:
+        request_id = reserve_request(db, student_id, group_key)
+    else:
+        reserved = db.execute(
+            "SELECT 1 FROM student_practice_requests WHERE id=? AND student_id=? "
+            "AND weak_point_group=?", (request_id, student_id, group_key)).fetchone()
+        if not reserved:
+            raise PermissionError("练习请求已失效，请重新发起")
 
-    bank_items = _fetch_bank_items(db, tag_list, BANK_PER_WEAK)
-    school_items = _fetch_school_items(db, student_id, course_id, tag_list, SCHOOL_PER_WEAK)
-
-    variant_items = []
-    if api_endpoint:
-        seed = _find_seed_stem(db, student_id, group_key)
-        variant_items, _err = _fetch_variant_items(
-            seed_stem=seed, tag_list=tag_list, subject=subject,
-            api_url=api_endpoint[0], api_key=api_endpoint[1], model=api_endpoint[2],
-            usage_hook=usage_hook,
-        )
-
-    all_items = bank_items + school_items + variant_items
-    all_items = _dedupe(all_items)
-    random.shuffle(all_items)
-    all_items = all_items[:MAX_ITEMS_PER_SESSION]
-
-    if not all_items:
-        raise RuntimeError("题库和校内真题都没找到匹配的知识点考题")
-
-    db.execute("BEGIN IMMEDIATE")
     try:
+        bank_items = _fetch_bank_items(db, tag_list, BANK_PER_WEAK)
+        school_items = _fetch_school_items(db, student_id, course_id, tag_list, SCHOOL_PER_WEAK)
+
+        variant_items, variant_error = [], ""
+        if api_endpoint:
+            seed = seed_stem or find_seed_stem(db, student_id, course_id, group_key, tag_list)
+            if seed:
+                variant_items, variant_error = _fetch_variant_items(
+                    seed_stem=seed, tag_list=tag_list, subject=subject,
+                    api_url=api_endpoint[0], api_key=api_endpoint[1], model=api_endpoint[2],
+                    usage_hook=usage_hook,
+                )
+            else:
+                variant_error = "未找到本人已发布错题题干，未生成 AI 变式题"
+
+        all_items = _dedupe(bank_items + school_items + variant_items)
+        random.shuffle(all_items)
+        all_items = all_items[:MAX_ITEMS_PER_SESSION]
+        if not all_items:
+            raise RuntimeError("题库和校内真题都没找到匹配的知识点考题")
+
+        db.execute("BEGIN IMMEDIATE")
         cur = db.execute("""
             INSERT INTO student_practice_sessions
             (student_id, course_id, weak_point_group, weak_point_title, total_count)
@@ -354,14 +423,11 @@ def prepare_session(db, student_id, course_id, group_key, group_title,
             """, (session_id, i, item["source"], item.get("source_id"),
                   json.dumps(item["snapshot"], ensure_ascii=False)))
 
-        db.execute("""
-            INSERT INTO student_practice_requests(student_id, weak_point_group)
-            VALUES (?,?)
-        """, (student_id, group_key))
-
         db.commit()
     except Exception:
         db.rollback()
+        if owns_reservation:
+            release_request(db, student_id, request_id)
         raise
 
     return {
@@ -373,6 +439,7 @@ def prepare_session(db, student_id, course_id, group_key, group_title,
             SOURCE_VARIANT: sum(1 for i in all_items if i["source"] == SOURCE_VARIANT),
         },
         "has_ai": bool(variant_items),
+        "variant_error": variant_error,
         "subject": subject,
     }
 
@@ -484,12 +551,23 @@ def finish_session(db, session_id, *, student_id):
                     (student_id, question_id, status, selected_parts)
                     VALUES (?, ?, 'open', '[]')
                 """, (student_id, item["source_id"]))
-            elif item["source"] == SOURCE_SCHOOL and item["source_id"]:
-                db.execute("""
-                    INSERT OR IGNORE INTO student_bank_question_reviews
-                    (student_id, question_id, status, selected_parts)
-                    VALUES (?, ?, 'open', '[]')
-                """, (student_id, item["source_id"]))
+            elif item["source"] == SOURCE_SCHOOL:
+                snapshot = json.loads(item["source_json"] or "{}")
+                source = snapshot.get("practice_source") or {}
+                publication_id = int(source.get("publication_id") or item["source_id"] or 0)
+                publication = school_exams.get_publication(db, student_id, publication_id)
+                if (not publication or source.get("publication_version") != publication["version"]):
+                    continue
+                question = school_exams.question_view(publication, source.get("source_key", ""))
+                if not question:
+                    continue
+                existing = school_exams.review_for(db, student_id, question)
+                selected = list(existing["keys"]) if existing else []
+                selected.extend(source.get("selected_parts") or [])
+                school_exams.save_selection(
+                    db, student_id, publication, question, selected,
+                    revision=existing["revision"] if existing else 0,
+                    version=publication["version"])
 
         db.commit()
     except Exception:
@@ -513,6 +591,7 @@ def abandon_session(db, session_id, *, student_id):
         SET status='abandoned', finished_at=CURRENT_TIMESTAMP
         WHERE id=? AND status IN ('active','paused')
     """, (session_id,))
+    db.commit()
 
 
 # ----- 公开入口：读取会话详情（给模板用） -----
@@ -596,7 +675,7 @@ def get_session(db, session_id, *, student_id, preferred_item_index=None):
 
 def get_summary(db, session_id, *, student_id):
     """完成练习后的汇总数据。"""
-    detail = get_session(db, session_id, student_id)
+    detail = get_session(db, session_id, student_id=student_id)
     if not detail:
         return None
     session = detail["session"]

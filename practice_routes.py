@@ -11,34 +11,23 @@ endpoint 统一取视图函数名（遵循 AppRoutes.apply 的约定）：
   abandon           → /student/practice/sessions/<sid>/abandon (POST)
   summary_json      → /student/practice/sessions/<sid>/summary (GET)
 """
+import logging
+
 from flask import g, jsonify, render_template, request, abort, url_for
 
 from db import get_db
 from utilities import practice_service as ps
 
+log = logging.getLogger("gradelogy.system")
 
-def _get_ai_endpoint(db, course_id):
-    """复用现有 AI endpoint 查找逻辑。courses.ai_config_id 可能尚未建列。"""
-    try:
-        row = db.execute("""
-            SELECT model_name, api_url, api_key FROM ai_model_configs
-            WHERE id=(SELECT ai_config_id FROM courses WHERE id=?)
-        """, (course_id,)).fetchone()
-    except Exception:
-        return None
-    if row and row["api_url"] and row["api_key"]:
-        return (row["api_url"], row["api_key"], row["model_name"])
-    return None
-
-
-def _get_weak_group(db, student_id, group_key):
-    """查指定 group_key 对应的薄弱点聚合。lazy import 避免循环依赖。"""
-    from app import _weak_point_groups
-    groups = _weak_point_groups(db, student_id)
+def _get_weak_group(db, student_id, group_key, weak_point_groups):
+    """通过显式注入的薄弱点查询读取分组，避免反向导入 app.py。"""
+    groups = weak_point_groups(db, student_id)
     return groups.get(group_key)
 
 
-def register(routes, role_required):
+def register(routes, role_required, *, weak_point_groups, student_ai_teacher,
+             start_ai_operation, finish_ai_operation):
     """注册全部练习相关路由。"""
 
     @routes.route("/student/practice/prepare", methods=["POST"])
@@ -46,25 +35,62 @@ def register(routes, role_required):
     def prepare():
         """准备练习包（AJAX）。"""
         db = get_db()
-        data = request.get_json(force=True, silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(ok=False, error="请求体必须是 JSON 对象"), 400
         course_id = data.get("course_id")
-        group_key = data.get("group")
+        group_key = str(data.get("group") or "").strip()
 
-        if not course_id or not group_key:
+        if type(course_id) is not int or course_id <= 0 or not group_key or len(group_key) > 200:
             return jsonify(ok=False, error="参数不完整"), 400
 
-        group = _get_weak_group(db, g.user["id"], group_key)
+        group = _get_weak_group(db, g.user["id"], group_key, weak_point_groups)
         if not group:
             return jsonify(ok=False, error="该薄弱点不存在或已被移除"), 404
+        if int(group.get("course_id") or 0) != course_id:
+            return jsonify(ok=False, error="该薄弱点不属于所选课程"), 404
 
         course = db.execute(
-            "SELECT subject FROM courses WHERE id=?", (course_id,)
+            "SELECT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+            "WHERE c.id=? AND e.student_id=?", (course_id, g.user["id"])
         ).fetchone()
         if not course:
-            return jsonify(ok=False, error="课程不存在"), 404
+            return jsonify(ok=False, error="课程不存在或你尚未加入该课程"), 404
 
-        tag_list = group["tags"] or [group["title"]]
-        api_endpoint = _get_ai_endpoint(db, course_id)
+        tag_list = list(dict.fromkeys(
+            str(tag).strip() for tag in (group.get("tags") or [group.get("title", "")])
+            if str(tag).strip()))[:30]
+        teacher_id, endpoint, config_error = student_ai_teacher(
+            db, g.user["id"], course_id)
+        api_endpoint, seed_stem, operation, ai_error = None, None, None, config_error
+        endpoint_ready = (not config_error and isinstance(endpoint, (tuple, list))
+                          and len(endpoint) == 3 and all(str(value or "").strip() for value in endpoint))
+        if endpoint_ready and ps.variant_service.supports_subject(course["subject"]):
+            seed_stem = ps.find_seed_stem(
+                db, g.user["id"], course_id, group_key, tag_list)
+            if seed_stem:
+                api_endpoint = endpoint
+                ai_error = ""
+            else:
+                ai_error = "未找到本人已发布错题题干，已跳过 AI 变式题"
+        elif endpoint_ready and not ps.variant_service.supports_subject(course["subject"]):
+            ai_error = "针对性练习的 AI 变式目前仅开放英语；仍可使用题库和校内真题。"
+
+        try:
+            request_id = ps.reserve_request(db, g.user["id"], group_key)
+        except PermissionError as e:
+            return jsonify(ok=False, error=str(e)), 429
+
+        if api_endpoint and seed_stem:
+            try:
+                operation = start_ai_operation(
+                    teacher_id, "student_variants", endpoint[2], course_id=course_id,
+                    resource_key=f"practice:{g.user['id']}:{course_id}:{group_key}")
+            except Exception as e:
+                ps.release_request(db, g.user["id"], request_id)
+                log.exception("记录针对性练习 AI 操作失败 student=%s course=%s",
+                              g.user["id"], course_id)
+                return jsonify(ok=False, error="练习暂时无法启动，请稍后重试"), 503
 
         try:
             result = ps.prepare_session(
@@ -72,13 +98,37 @@ def register(routes, role_required):
                 group_key, group.get("title") or group.get("node_name") or group_key,
                 tag_list, course["subject"],
                 api_endpoint=api_endpoint,
+                seed_stem=seed_stem,
+                request_id=request_id,
+                usage_hook=operation.get("usage_hook") if operation else None,
             )
         except PermissionError as e:
+            ps.release_request(db, g.user["id"], request_id)
+            if operation:
+                finish_ai_operation(operation, "failed", str(e))
             return jsonify(ok=False, error=str(e)), 429
         except RuntimeError as e:
+            ps.release_request(db, g.user["id"], request_id)
+            if operation:
+                finish_ai_operation(operation, "failed", str(e))
             return jsonify(ok=False, error=str(e)), 503
         except Exception as e:
-            return jsonify(ok=False, error=f"服务器错误: {e}"), 500
+            ps.release_request(db, g.user["id"], request_id)
+            if operation:
+                finish_ai_operation(operation, "failed", str(e))
+            log.exception("准备针对性练习失败 student=%s course=%s group=%s",
+                          g.user["id"], course_id, group_key)
+            return jsonify(ok=False, error="准备练习失败，请稍后重试"), 500
+
+        ai_error = result.get("variant_error") or ai_error
+        if operation:
+            if result.get("has_ai"):
+                finish_ai_operation(operation, "success", result={
+                    "variant_count": result["sources"].get(ps.SOURCE_VARIANT, 0)})
+            else:
+                finish_ai_operation(operation, "failed", ai_error or "未生成 AI 变式题")
+        result["ai_operation_id"] = operation.get("id") if operation else None
+        result["ai_error"] = ai_error
 
         return jsonify(ok=True, **result)
 

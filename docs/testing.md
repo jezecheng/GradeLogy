@@ -3,8 +3,8 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1496 passed，172 subtests passed，230.78 秒（3 分 51 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
-- 本轮工作台/标签/英语变式/Prompt/登录专项合跑：**291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
+- 当前完整隔离套件：**1504 passed，172 subtests passed，233.19 秒（3 分 53 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**，覆盖发布快照、统一 AI、用量、限流、作答/完成/放弃及旧快照防护。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 成绩/小分表/答卷批改的旧功能验收已替换为退役契约，验证接口不可调用、模型不入队、历史数据不被修改；不靠 xfail、跳过或恢复旧功能维持绿灯。工作台 fixture 使用隐藏工作台课程和 `system_ai_settings`，不再注入教师密钥。
 
 以上是当前本地工作树的离线验证；未调用真实 AI、未访问真实教学数据库、未部署。完整套件通过不代表生产浏览器、Docker 部署或真实模型质量已验收。

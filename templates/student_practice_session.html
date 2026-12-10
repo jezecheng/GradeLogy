@@ -51,7 +51,7 @@
 
   <!-- 题目卡 -->
   {% set item = detail.current_item %}
-  {% set snapshot = item.source_json|tojson|fromjson %}
+  {% set snapshot = item.source_json|fromjson %}
   {% set idx = item.item_index %}
 
   <article class="pp-question-card">

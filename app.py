@@ -15747,7 +15747,12 @@ def create_app(config_overrides=None):
     system_bank_routes.register(routes, _bank_route_deps())
     student_bank_routes.register(routes, role_required)
     student_school_routes.register(routes, role_required)
-    practice_routes.register(routes, role_required)
+    practice_routes.register(
+        routes, role_required,
+        weak_point_groups=lambda *args, **kwargs: _weak_point_groups(*args, **kwargs),
+        student_ai_teacher=lambda *args, **kwargs: _student_manual_ai_teacher(*args, **kwargs),
+        start_ai_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
+        finish_ai_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
     routes.apply(app)
     app.register_blueprint(anki_routes.create_blueprint(role_required))
     _configure_queues(app)

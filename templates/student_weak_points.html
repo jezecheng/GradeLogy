@@ -289,7 +289,7 @@
     var group = btn.dataset.group;
     var origText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '正在抽题 + 生成 AI 变式…';
+    btn.textContent = '正在准备针对性练习…';
     fetch('/student/practice/prepare', {
       method: 'POST',
       headers: {
@@ -306,6 +306,7 @@
           return;
         }
         if (res.d.session_id) {
+          if (res.d.ai_error) alert('练习已准备，但未加入 AI 变式题：' + res.d.ai_error);
           window.location.href = '/student/practice/sessions/' + res.d.session_id;
         }
       }).catch(function () {
