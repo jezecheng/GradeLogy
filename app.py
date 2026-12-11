@@ -79,6 +79,7 @@ import student_card_suggestion_routes
 import course_routes
 import course_analytics_routes
 import course_tag_routes
+import knowledge_graph_collaboration_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -7833,52 +7834,6 @@ def debug_db_status():
                    note="在 GRADELOGY_SETTINGS 里设 DEBUG_DB_API=True 即可启用")
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/members", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_member_save(gid):
-    """新增或调整协作老师；同一老师在同一图谱只保留一条角色记录。"""
-    graph = _kg_graph(gid, manage=True)
-    db = get_db()
-    try:
-        user_id = int(request.form.get("user_id") or 0)
-    except (TypeError, ValueError):
-        user_id = 0
-    role = request.form.get("role") or "use"
-    if role not in KG_ROLE_LABEL:
-        role = "use"
-    user = db.execute(
-        "SELECT * FROM users WHERE id=? AND role='teacher' AND active=1",
-        (user_id,)).fetchone()
-    if not user:
-        flash("请选择启用状态的老师账号")
-    elif user_id == graph["created_by"]:
-        flash("创建者已拥有管理权限")
-    else:
-        db.execute(
-            "INSERT INTO kg_members(graph_id,user_id,role) VALUES(?,?,?)"
-            " ON CONFLICT(graph_id,user_id) DO UPDATE SET role=excluded.role",
-            (gid, user_id, role))
-        db.commit()
-        kg_log.info("设置知识图谱协作 user=%s#%s graph=%s member=%s role=%s",
-                 g.user["username"], g.user["id"], gid, user_id, role)
-        flash(f"已把「{user['display_name']}」设为{KG_ROLE_LABEL[role]}")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/members/<oid:uid>/remove", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_member_remove(gid, uid):
-    _kg_graph(gid, manage=True)
-    db = get_db()
-    db.execute("DELETE FROM kg_members WHERE graph_id=? AND user_id=?",
-               (gid, uid))
-    db.commit()
-    kg_log.info("移除知识图谱协作 user=%s#%s graph=%s member=%s",
-             g.user["username"], g.user["id"], gid, uid)
-    flash("已移除该老师的协作权限")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/assistant/config")
 @role_required("admin", "teacher", "student")
 def assistant_config():
@@ -12091,6 +12046,10 @@ def _register_application_routes(application):
         routes, role_required, get_db=lambda: get_db(),
         own_course=lambda cid: own_course(cid),
         get_links=lambda *args, **kwargs: _course_tag_links(*args, **kwargs))
+    knowledge_graph_collaboration_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        role_labels=KG_ROLE_LABEL)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),

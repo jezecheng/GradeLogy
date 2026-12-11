@@ -27,6 +27,7 @@
 | `course_analytics_routes.py`、`utilities/course_learning_analytics.py` | 只统计已发布作业的课程正确率趋势查询；趋势计算与SQLite读模型独立于HTTP权限适配 |
 | `course_tag_routes.py`、`utilities/course_tag_links.py` | 课程知识点标签与已关联图谱节点的人工绑定/解绑及薄弱点同步；候选节点按当前课程图谱范围限定 |
 | `utilities/knowledge_graph_tags.py` | 课程标签名归一、图谱节点模糊匹配、歧义拒绝和人工绑定优先规则 |
+| `knowledge_graph_collaboration_routes.py`、`utilities/knowledge_graph_collaboration.py` | 图谱协作教师添加/角色更新/移除；route 仍通过统一 `_kg_graph(..., manage=True)` 做归属与 manage-role 鉴权 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
