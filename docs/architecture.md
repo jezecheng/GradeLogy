@@ -28,6 +28,7 @@
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
 | `report_routes.py`、`utilities/report_publication.py` | 教师单份报告发布/撤回与讲次批量发布适配及事务服务；学生端仍只依据 `report_published` 展示报告和逐题结果 |
 | `submission_review_routes.py`、`utilities/submission_review.py` | 整份人工复核保存及单题复核状态适配/持久化；保留草稿状态、判定汇总、跳过复核清理和已发布结果的弱点同步 |
+| `lecture_batch_review_routes.py`、`utilities/lecture_batch_review.py` | 教师按题查看全班作答、批量确认及受限判定更新；把题号和 question ID 同时限定在 URL 指定讲次 |
 | `grading_routes.py`、`grading_service.py` | 手动批阅与讲次/提交状态轮询路由适配；后台去重、并发、自动扫描与任务生命周期由注入式 `GradingQueue` 承担 |
 | `lecture_assessment_routes.py`、`utilities/lecture_assessments.py` | 讲次题目标签替换和难度人工覆盖；复用当前题目快照校验、标签索引同步与分析锁 |
 | `lecture_scope_routes.py`、`utilities/lecture_scope.py` | 讲次题目范围保存；负责选择规范化、后台任务保护、重置确认、派生结果失效及保存后自动批阅入队 |
