@@ -35,6 +35,7 @@
 | `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有已校验合并簇的分批应用、首次快照和禁止逆序回滚规则 |
 | `utilities/knowledge_graph_audit_runs.py` | 图谱体检建议应用与回滚；原子保存应用快照，并拒绝逆序回滚已被后续体检覆盖的状态 |
 | `utilities/knowledge_graph_relevance_runs.py` | 图谱无关性分析的分批摘除应用与回滚；持久化剩余建议/首次快照并拒绝逆序恢复 |
+| `utilities/knowledge_graph_cycle_runs.py` | 前置关系成环修复建议的分批应用/剩余项和回滚快照事务 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
