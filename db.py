@@ -4,13 +4,10 @@
 app.py 只通过 get_db() 取连接，不再自己持有建表语句；
 后续引入仓储层或切换数据库时，只需改这一个模块。
 """
-import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
-import time
 
 from werkzeug.security import generate_password_hash
 
@@ -21,6 +18,12 @@ from utilities.schema_migrations import (
 )
 from utilities.system_bank_migrations import rebuild_bank_pdf_check
 from utilities.student_exam_review_migrations import migrate_review_mastered_status
+from utilities.flashcard_migrations import (
+    add_card_library_columns as _add_card_library_columns,
+    add_legacy_scheduling_columns as _add_legacy_flashcard_scheduling,
+    flashcard_content_hash as _legacy_flashcard_content_hash,
+    migrate_legacy_flashcards_to_decks as _copy_legacy_flashcards,
+)
 from utilities.anki_migrations import migrate_card_type_check
 
 DB_PATH = cfg.DB_PATH
@@ -1171,132 +1174,23 @@ def _migrate_anki_card_types(con):
 
 
 def _migrate_flashcard_schema(con):
-    """旧版卡片只有 mastery；补齐 Anki 式状态字段并迁移既有进度。"""
-    cols = {row[1] for row in con.execute("PRAGMA table_info(student_flashcards)")}
-    if not cols:
-        return
-    for column, ddl in (("state", "TEXT NOT NULL DEFAULT 'new'"),
-                        ("step", "INTEGER NOT NULL DEFAULT 0"),
-                        ("interval_days", "REAL NOT NULL DEFAULT 0"),
-                        ("ease", "REAL NOT NULL DEFAULT 2.5"),
-                        ("due_at", "INTEGER DEFAULT NULL"),
-                        ("suspended", "INTEGER NOT NULL DEFAULT 0")):
-        if column not in cols:
-            con.execute(f"ALTER TABLE student_flashcards ADD COLUMN {column} {ddl}")
-    if "mastery" in cols:
-        now = int(time.time())
-        con.execute("UPDATE student_flashcards SET state=CASE mastery "
-                    "WHEN 2 THEN 'review' WHEN 1 THEN 'learning' ELSE 'new' END "
-                    "WHERE state='new'")
-        con.execute("UPDATE student_flashcards SET interval_days=21 "
-                    "WHERE state='review' AND interval_days=0")
-        con.execute("UPDATE student_flashcards SET due_at=? "
-                    "WHERE due_at IS NULL AND state='learning'", (now,))
-        con.execute("UPDATE student_flashcards SET due_at=? "
-                    "WHERE due_at IS NULL AND state='review'", (now + 21 * 86400,))
+    """Compatibility entry point for the versioned flashcard state migration."""
+    return _add_legacy_flashcard_scheduling(con)
 
 
 def _flashcard_content_hash(front_html, back_html, template="basic"):
-    """与 utilities.flashcards.content_hash 保持一致的稳定内容指纹。"""
-    text = re.sub(r"<[^>]+>", " ", f"{template} {front_html or ''} {back_html or ''}")
-    import html as _html
-    text = " ".join(_html.unescape(text).split())
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """Compatibility entry point for the stable legacy-card content hash."""
+    return _legacy_flashcard_content_hash(front_html, back_html, template)
 
 
 def _migrate_flashcards_to_decks(con):
-    """把旧 student_flashcards 搬入卡组/笔记/卡片/状态四表，只执行一次。
-
-    旧表的 id 原样保留到 flashcards.id，使 student_flashcard_reviews.card_id
-    的复习日志与统计不断线；旧表本身保留只读，便于回滚。
-    """
-    applied = con.execute(
-        "SELECT 1 FROM flashcard_migrations WHERE name='legacy_v1'").fetchone()
-    if applied:
-        return
-    legacy = con.execute("SELECT * FROM student_flashcards ORDER BY student_id, id").fetchall()
-    deck_cache = {}
-    for row in legacy:
-        student_id = row["student_id"]
-        subject = (row["subject"] or "").strip()
-        key = (student_id, subject)
-        deck_id = deck_cache.get(key)
-        if not deck_id:
-            name = subject or "我的导入"
-            found = con.execute(
-                "SELECT id FROM flashcard_decks WHERE scope='personal' AND owner_id=? AND name=?",
-                (student_id, name)).fetchone()
-            if found:
-                deck_id = found["id"]
-            else:
-                cur = con.execute(
-                    "INSERT INTO flashcard_decks(scope,owner_id,name,description,subject,stage,status) "
-                    "VALUES('personal',?,?,'',?,'','published')",
-                    (student_id, name, subject))
-                deck_id = cur.lastrowid
-            deck_cache[key] = deck_id
-        if con.execute("SELECT 1 FROM flashcards WHERE id=?", (row["id"],)).fetchone():
-            continue
-        note = con.execute(
-            "INSERT INTO flashcard_notes(deck_id,front_html,back_html,tags,source) "
-            "VALUES(?,?,?,?,'import')",
-            (deck_id, row["front_html"], row["back_html"], row["tags"] or ""))
-        con.execute(
-            "INSERT INTO flashcards(id,note_id,deck_id,template,front_html,back_html,"
-            "content_hash,uid,position) VALUES(?,?,?,'basic',?,?,?,?,?)",
-            (row["id"], note.lastrowid, deck_id, row["front_html"], row["back_html"],
-             _flashcard_content_hash(row["front_html"], row["back_html"]),
-             f"legacy-{row['id']}", row["id"]))
-        con.execute(
-            "INSERT INTO student_flashcard_states(student_id,card_id,state,step,interval_days,"
-            "ease,due_at,reps,lapses,suspended,last_reviewed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (student_id, row["id"], row["state"] or "new", row["step"] or 0,
-             row["interval_days"] or 0, row["ease"] or 2.5, row["due_at"],
-             row["reps"] or 0, row["lapses"] or 0, row["suspended"] or 0,
-             row["last_reviewed_at"]))
-    con.execute("INSERT INTO flashcard_migrations(name) VALUES('legacy_v1')")
+    """Compatibility entry point for the versioned legacy-card copy migration."""
+    return _copy_legacy_flashcards(con)
 
 
 def _migrate_card_library_columns(con):
-    """Add the shared catalog metadata/source keys without changing existing cards."""
-    additions = {
-        "flashcard_decks": (
-            ("created_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
-            ("grade_term", "TEXT NOT NULL DEFAULT ''"),
-            ("chapter_path", "TEXT NOT NULL DEFAULT ''"),
-            ("kg_graph_id", "INTEGER REFERENCES knowledge_graphs(id) ON DELETE SET NULL"),
-            ("ai_provider", "TEXT NOT NULL DEFAULT 'manual'"),
-            ("ai_model", "TEXT NOT NULL DEFAULT ''"),
-            ("source_anki_deck_id", "INTEGER DEFAULT NULL"),
-            ("source_anki_snapshot_hash", "TEXT NOT NULL DEFAULT ''"),
-        ),
-        "flashcards": (
-            ("card_type", "TEXT NOT NULL DEFAULT 'basic'"),
-            ("chapter_path", "TEXT NOT NULL DEFAULT ''"),
-            ("keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ("easy_mistake_tip", "TEXT NOT NULL DEFAULT ''"),
-            ("kg_node_id", "INTEGER REFERENCES kg_nodes(id) ON DELETE SET NULL"),
-            ("ai_provider", "TEXT NOT NULL DEFAULT 'manual'"),
-            ("ai_model", "TEXT NOT NULL DEFAULT ''"),
-            ("normalized_front_hash", "TEXT NOT NULL DEFAULT ''"),
-            ("normalized_front_text", "TEXT NOT NULL DEFAULT ''"),
-            ("source_anki_card_id", "INTEGER DEFAULT NULL"),
-            ("source_anki_snapshot_hash", "TEXT NOT NULL DEFAULT ''"),
-        ),
-    }
-    for table, columns in additions.items():
-        existing = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
-        for name, ddl in columns:
-            if name not in existing:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
-                existing.add(name)
-    con.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcard_decks_anki_source "
-        "ON flashcard_decks(source_anki_deck_id) WHERE source_anki_deck_id IS NOT NULL")
-    con.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcards_anki_source "
-        "ON flashcards(source_anki_card_id) WHERE source_anki_card_id IS NOT NULL")
+    """Compatibility entry point for versioned flashcard catalog columns."""
+    return _add_card_library_columns(con)
 
 
 def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), recover_interrupted=False):
@@ -1326,9 +1220,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
-    _migrate_card_library_columns(con)
-    _migrate_flashcard_schema(con)
-    _migrate_flashcards_to_decks(con)
     apply_schema_migrations(con, schema=SCHEMA)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING

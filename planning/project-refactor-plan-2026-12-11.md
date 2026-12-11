@@ -50,7 +50,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 | 3. 先迁移考试工作台垂直切片 | **完成**：`exam_workbench_routes.py` 适配创建、结构确认、资料审批、传输/发布；`utilities.exam_workspace` 承担签名、答案裁定、状态门控、ZIP 传输/发布与标签同步；后台 AI enrichment 暂留兼容层 | 工作台专项 **180 passed、51 subtests passed**；确认/审批使用状态与快照条件更新，新增过期并发提交回归；已有答案冲突、发布/ref_count、任务恢复与 AI mock 回归通过。阶段后全量 **1509 passed、172 subtests passed**；未改 Schema |
 | 4. 迁移讲次批阅与课程/学生学习 | **完成（offline validation）**：七个切片均建立 route/service 边界，覆盖课程/讲次管理、讲次准备、教师队列、人工/批量复核、报告发布、统一错题本及变式/卡片/组卷；course/lecture 页面聚合和部分备份/运维继续作为兼容视图入口，course tag-link/KG 归入阶段 5 | 全量 **1512 passed、172 subtests passed**；课程/讲次、答案源/范围、标签/总结、批阅队列、跨来源错题、变式/卡片、报告权限专项回归通过；无 Schema 变更、无真实 AI/生产库调用 |
 | 5. 迁移系统题库、标签和知识图谱 | **完成（offline validation）**：课程标签/图谱 matcher、题库导入与解析状态机、题目/试卷编辑发布删除、规范标签目录和历史索引、图谱协作/关联/节点边治理、图谱资料构建/查询/恢复、去重/审计/归档及迁移包均具备 route/service 边界，原 URL/权限/事务/状态保持兼容 | 系统题库导入/标签索引 **296 passed**；导入/编辑/选题删除 **256 passed**；整卷删除 **124 passed**；KG 完整路由/治理 **135 passed、3 subtests passed**；课程热力图 **132 passed、3 subtests passed**；阶段全量 **1522 passed、172 subtests passed**；无 Schema 变更、无真实 AI/生产库调用 |
-| 6. 数据库迁移整理 | **进行中（slice 1/2 完成；slice 3/5 部分迁移）**：版本表/runner 已落地；v1 review state、v2 system-bank ZIP CHECK rebuild、v3 system-bank additive、v4 exam-review CHECK rebuild、v5 Anki CHECK rebuild、v6 AI operation/usage、v7 exam score state/backfill、v8 exams/questions/submissions additive 字段均已登记。旧 helper 保留兼容；repair pass 恢复缺列/索引 | 隔离 SQLite schema registry **4 passed**；system-bank/legacy workflow **260 passed**；Anki table rebuild **5 passed**；覆盖 ID/行、摘要、触发器、附件、review 状态、回填和 rollback。仍需迁移剩余 additive/backfill 与支持的 legacy 路径 |
+| 6. 数据库迁移整理 | **进行中（slice 1/2/4 完成；slice 3/5 部分迁移）**：`utilities/schema_migrations.py` 注册表与 savepoint runner 已落地；v1 review state，v2 system-bank ZIP CHECK rebuild，v3 bank additive，v4 exam-review CHECK rebuild，v5 Anki CHECK rebuild，v6 AI diagnostics，v7/v8 exam/question additive，v9 card-library columns，v10 legacy scheduling backfill，v11 legacy cards copy 均纳入有序版本。旧 `db.*` helper 保留兼容包装；repair pass 补回已登记 migration 的缺列 | 注册表内存 SQLite **4 passed**；系统题库/legacy workflow **260 passed**；Anki CHECK rebuild **5 passed**；卡库兼容迁移 **17 passed**；保留旧行/ID/触发器/复习记录且失败原子回滚。仍需迁移剩余 CHECK 表与 backfill |
 | 7. 工具/legacy/文档收尾 | 分类可维护 CLI、历史探针、已退役模块和产物；只对确认无引用且不承担兼容的代码做隔离/删除；同步架构和操作手册 | 每个移除项附静态引用检查、测试和替代入口；不清理 `Papers/`、`outputs/` 或用户数据；`app.py` 只剩装配/兼容入口，或有清晰的剩余理由 |
 
 每一阶段先提交业务切片，再执行专项回归；阶段边界跑完整离线套件、文档链接/锚点、编译与 `git diff --check`。不得通过改变已有断言、删除权限测试或调用真实模型来“通过”验收。
@@ -84,8 +84,8 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 1. **完成**：版本登记表、迁移 runner/savepoint、review state additive 迁移；兼容直接调用入口。
 2. **完成**：系统题库与错题索引 additive 列/索引迁移；旧 ID、来源摘要和复习状态保持。
 3. **进行中**：CHECK/外键等约束变化导致的表重建（已迁 system-bank PDF、exam review、Anki card type）；继续迁剩余受支持表并保留索引、触发器、自增序列和子表引用。
-4. Anki/卡片域旧 Schema 兼容；使用独立快照测试保留用户数据、复习进度和自定义对象。
-5. **进行中**：AI operation/usage v6、exam score 状态/backfill v7、考试/题目/批改列 v8 已纳入版本；继续纳入余下表域/JSON backfill。
+4. **完成**：Anki/卡片域旧 Schema 兼容（v5、v9–v11）；快照测试保留用户数据、ID、复习进度和自定义对象。
+5. **进行中**：AI operation/usage v6、考试成绩/题目 additive v7/v8 已纳入；接续其余 JSON/data backfill。
 6. 旧 homeworks/lectures 等整库兼容路径的版本化与恢复副本升级验证；记录支持的最低 Schema 和运维步骤。
 
 各迁移仅前向、幂等；每个版本使用独立事务/savepoint，失败不得留下半迁移；不删旧列/数据、不在测试外打开正式数据库。

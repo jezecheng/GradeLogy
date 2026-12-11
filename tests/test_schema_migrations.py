@@ -57,7 +57,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         INSERT INTO exam_scores VALUES(91,'','');
     """)
 
-    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert apply_pending(db, schema=SCHEMA, migrations=MIGRATIONS[:8]) == [1, 2, 3, 4, 5, 6, 7, 8]
     paper = db.execute(
         "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
         "FROM system_bank_papers WHERE id=5").fetchone()
@@ -82,7 +82,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     assert usage == (12, 1, 9, "", None)
     assert score_statuses == ["recorded", "pending"]
     assert question_defaults == (1, 0, "", 0)
-    assert apply_pending(db, schema=SCHEMA) == []
+    assert apply_pending(db, schema=SCHEMA, migrations=MIGRATIONS[:8]) == []
     assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
     assert db.execute(
         "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
@@ -90,7 +90,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     # A recorded additive migration also repairs a missing column on next startup.
     db.execute("DROP INDEX idx_system_bank_source_hash")
     db.execute("ALTER TABLE system_bank_papers DROP COLUMN source_content_hash")
-    assert apply_pending(db, schema=SCHEMA) == []
+    assert apply_pending(db, schema=SCHEMA, migrations=MIGRATIONS[:8]) == []
     assert "source_content_hash" in {
         row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
     assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8

@@ -9,6 +9,9 @@ from utilities.anki_migrations import migrate_card_type_check
 from utilities.ai_schema_migrations import add_operation_usage_columns
 from utilities.assessment_schema_migrations import (
     add_exam_scoring_columns, add_question_scoring_columns)
+from utilities.flashcard_migrations import (
+    add_card_library_columns, add_legacy_scheduling_columns,
+    migrate_legacy_flashcards_to_decks)
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,12 @@ MIGRATIONS = (
     Migration(7, "assessment-scoring-columns", add_exam_scoring_columns,
               repair=True),
     Migration(8, "question-scoring-and-source-columns", add_question_scoring_columns,
+              repair=True),
+    Migration(9, "flashcard-library-additive-columns", add_card_library_columns,
+              repair=True),
+    Migration(10, "legacy-flashcard-scheduling-state", add_legacy_scheduling_columns,
+              repair=True),
+    Migration(11, "legacy-flashcards-to-shared-decks", migrate_legacy_flashcards_to_decks,
               repair=True),
 )
 
