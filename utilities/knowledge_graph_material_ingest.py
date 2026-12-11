@@ -65,3 +65,22 @@ def ingest_material(db, graph_id, upload, *, upload_root, max_upload_mb,
     return {"state": "queued", "material_id": material["id"],
             "size": size, "chunks": chunks,
             "message": f"「{filename}」已解析 {chunks} 个文本块，已加入建图队列"}
+
+
+def retry_material(db, material_id, *, failed_status, pending_status,
+                   chunk_pending_status, chunk_running_status, chunk_failed_status,
+                   authorize_graph):
+    """Reset a failed material and unfinished chunks without touching successes."""
+    material = db.execute("SELECT * FROM kg_materials WHERE id=?", (material_id,)).fetchone()
+    if not material:
+        return {"state": "missing"}
+    authorize_graph(material["graph_id"])
+    if material["status"] != failed_status:
+        return {"state": "not_failed", "material": material}
+    db.execute("UPDATE kg_materials SET status=?,error='',finished_at=NULL WHERE id=?",
+               (pending_status, material_id))
+    db.execute("UPDATE kg_chunks SET status=?,error='',started_at=NULL,finished_at=NULL "
+               "WHERE material_id=? AND status IN (?,?)",
+               (chunk_pending_status, material_id, chunk_running_status, chunk_failed_status))
+    db.commit()
+    return {"state": "reset", "material": material}

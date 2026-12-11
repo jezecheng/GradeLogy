@@ -6321,31 +6321,6 @@ def knowledge_graph_status(gid):
     return jsonify(payload)
 
 
-@_routes.route("/knowledge-graphs/materials/<oid:mid>/retry", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_material_retry(mid):
-    """复用成功文本块的抽取结果，只把未完成块重新加入建图队列。"""
-    db = get_db()
-    material = db.execute("SELECT * FROM kg_materials WHERE id=?", (mid,)).fetchone()
-    if not material:
-        abort(404)
-    _kg_graph(material["graph_id"], edit=True)
-    if material["status"] != kg_utils.STATUS_FAILED:
-        flash("只有处理失败的资料可以重试")
-        return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
-    db.execute("UPDATE kg_materials SET status=?,error='',finished_at=NULL WHERE id=?",
-               (kg_utils.STATUS_PENDING, mid))
-    db.execute("UPDATE kg_chunks SET status=?,error='',started_at=NULL,finished_at=NULL "
-               "WHERE material_id=? AND status IN (?,?)",
-               (kg_utils.CHUNK_PENDING, mid, kg_utils.CHUNK_RUNNING, kg_utils.CHUNK_FAILED))
-    db.commit()
-    queued = _kg_start_build(material["graph_id"], mid, g.user["id"])
-    kg_log.info("重试知识图谱资料建图 user=%s#%s graph=%s material=%s queued=%s",
-                g.user["username"], g.user["id"], material["graph_id"], mid, queued)
-    flash("已加入重试队列，将复用已成功的文本块" if queued else "该资料已在建图队列中")
-    return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
-
-
 @_routes.route("/knowledge-graphs/materials/<oid:mid>/delete", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_material_delete(mid):
@@ -11814,7 +11789,11 @@ def _register_application_routes(application):
         allowed_extensions=kg_text.KG_EXTENSIONS, now=now_beijing,
         pending_status=kg_utils.STATUS_PENDING,
         extract_material=kg_utils.extract_material,
-        start_build=lambda *args, **kwargs: _kg_start_build(*args, **kwargs))
+        start_build=lambda *args, **kwargs: _kg_start_build(*args, **kwargs),
+        failed_status=kg_utils.STATUS_FAILED,
+        chunk_pending_status=kg_utils.CHUNK_PENDING,
+        chunk_running_status=kg_utils.CHUNK_RUNNING,
+        chunk_failed_status=kg_utils.CHUNK_FAILED)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),

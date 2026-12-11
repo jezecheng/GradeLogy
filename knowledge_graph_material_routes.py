@@ -2,7 +2,7 @@
 
 import logging
 
-from flask import flash, g, redirect, request, url_for
+from flask import abort, flash, g, redirect, request, url_for
 
 from utilities import knowledge_graph_material_ingest
 
@@ -11,7 +11,8 @@ kg_log = logging.getLogger("gradelogy.kg")
 
 def register(registry, role_required, *, get_db, kg_graph, upload_dir,
              max_upload_mb, allowed_extensions, now, pending_status,
-             extract_material, start_build):
+             extract_material, start_build, failed_status,
+             chunk_pending_status, chunk_running_status, chunk_failed_status):
     @registry.route("/knowledge-graphs/<oid:gid>/materials", methods=["POST"])
     @role_required("teacher", "admin")
     def knowledge_graph_upload(gid):
@@ -45,3 +46,26 @@ def register(registry, role_required, *, get_db, kg_graph, upload_dir,
                        (gid,))
             db.commit()
         return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/materials/<oid:mid>/retry", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_material_retry(mid):
+        db = get_db()
+        result = knowledge_graph_material_ingest.retry_material(
+            db, mid, failed_status=failed_status, pending_status=pending_status,
+            chunk_pending_status=chunk_pending_status,
+            chunk_running_status=chunk_running_status,
+            chunk_failed_status=chunk_failed_status,
+            authorize_graph=lambda gid: kg_graph(gid, edit=True))
+        if result["state"] == "missing":
+            abort(404)
+        material = result["material"]
+        if result["state"] == "not_failed":
+            flash("只有处理失败的资料可以重试")
+            return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
+        queued = start_build(material["graph_id"], mid, g.user["id"])
+        kg_log.info("重试知识图谱资料建图 user=%s#%s graph=%s material=%s queued=%s",
+                    g.user["username"], g.user["id"], material["graph_id"], mid, queued)
+        flash("已加入重试队列，将复用已成功的文本块" if queued
+              else "该资料已在建图队列中")
+        return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
