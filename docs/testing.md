@@ -3,7 +3,8 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1519 passed，172 subtests passed，240.36 秒（4 分 00 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 当前完整隔离套件：**1522 passed，172 subtests passed，242.58 秒（4 分 02 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 针对性练习发布快照回归 **3 passed**；覆盖教师草稿不可见、已发布真题写入考试错题表以及页面脚本/汇总修复。
 - 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**；应用装配/会话/安全/API 专项 **194 passed、39 subtests passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 阶段 3 工作台迁移专项 **180 passed、51 subtests passed**，覆盖两阶段确认、答案裁定、发布与标签引用计数、过期/并发状态保护以及相关恢复路径；执行全量套件时仍使用合成数据与 mock。
 - 阶段 4 报告发布子切片专项 **106 passed、3 subtests passed**；单份发布/撤回、讲次批量筛选、跳过不完整复核和学生端可见性回归通过。

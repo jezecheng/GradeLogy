@@ -136,6 +136,9 @@ def _snapshot_school_question(row):
         "source_label": "校内考试",
         "source_meta": f"{publication.get('title', '')} · {source_no}",
         "source_paper": publication.get("title", ""),
+        "exam_id": publication["exam_id"],
+        "publication_id": publication["id"],
+        "source_key": row["root"]["key"],
         "practice_source": {
             "publication_id": publication["id"],
             "publication_version": publication["version"],
