@@ -49,3 +49,23 @@ def update_lecture(db, lecture_id, title, description, deadline):
                (title, description, deadline, lecture_id))
     db.commit()
     return True
+
+
+def add_course_teacher(db, course_id, teacher_id):
+    target = db.execute("SELECT id,display_name FROM users WHERE id=? AND role='teacher'",
+                        (teacher_id,)).fetchone()
+    if not target:
+        return None
+    db.execute("INSERT OR IGNORE INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
+               (course_id, target["id"]))
+    db.commit()
+    return target
+
+
+def remove_course_teacher(db, course_id, teacher_id, owner_id):
+    if int(teacher_id) == owner_id:
+        return False
+    db.execute("DELETE FROM course_teachers WHERE course_id=? AND teacher_id=?",
+               (course_id, teacher_id))
+    db.commit()
+    return True

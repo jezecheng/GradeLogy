@@ -147,6 +147,25 @@ class CourseEnrollmentBatchTest(unittest.TestCase):
         self.assertIn("新增 1 人", allowed.text)
         self.assertEqual(self.enrollment_rows(10), [4, 5])
 
+    def test_only_course_owner_can_manage_teacher_memberships(self):
+        add_url = self.url("course_teacher_add", cid=10)
+        remove_url = self.url("course_teacher_remove", cid=10, tid=3)
+        added = self.client(2).post(add_url, data={"_csrf": "test-token", "teacher_id": "3"})
+        self.assertEqual(added.status_code, 302)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM course_teachers WHERE course_id=10 AND teacher_id=3").fetchone()[0], 1)
+        self.assertEqual(self.client(3).post(add_url, data={
+            "_csrf": "test-token", "teacher_id": "1"}).status_code, 403)
+
+        removed = self.client(2).post(remove_url, data={"_csrf": "test-token"})
+        self.assertEqual(removed.status_code, 302)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM course_teachers WHERE course_id=10 AND teacher_id=3").fetchone()[0], 0)
+        owner_url = self.url("course_teacher_remove", cid=10, tid=2)
+        self.client(2).post(owner_url, data={"_csrf": "test-token"})
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM course_teachers WHERE course_id=10 AND teacher_id=2").fetchone()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

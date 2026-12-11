@@ -1,8 +1,12 @@
 """Teacher HTTP adapters for course and lecture creation/editing."""
 
+import logging
+
 from flask import abort, flash, g, redirect, request, url_for
 
 from utilities import course_management
+
+log = logging.getLogger("gradelogy.system")
 
 
 def register(registry, role_required, *, get_db, own_course, is_course_owner,
@@ -78,3 +82,34 @@ def register(registry, role_required, *, get_db, own_course, is_course_owner,
             request.form.get("description", "").strip(),
             deadline_storage(request.form.get("deadline", "")))
         return redirect(url_for("lecture_detail", hid=hid))
+
+    @registry.route("/course/<oid:cid>/teachers", methods=["POST"])
+    @role_required("teacher")
+    def course_teacher_add(cid):
+        course = own_course(cid)
+        if not is_course_owner(course):
+            abort(403)
+        db = get_db()
+        target = course_management.add_course_teacher(
+            db, cid, request.form.get("teacher_id", ""))
+        if not target:
+            flash("请选择有效的老师账号")
+        else:
+            log.info("课程加老师 operator=%s#%s course=%s teacher=%s#%s",
+                     g.user["username"], g.user["id"], cid,
+                     target["display_name"], target["id"])
+            flash(f"已把 {target['display_name']} 加入课程共同管理")
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/teachers/<oid:tid>/delete", methods=["POST"])
+    @role_required("teacher")
+    def course_teacher_remove(cid, tid):
+        course = own_course(cid)
+        if not is_course_owner(course):
+            abort(403)
+        if not course_management.remove_course_teacher(
+                get_db(), cid, tid, course["teacher_id"]):
+            flash("不能移除课程创建者")
+            return redirect(url_for("course_detail", cid=cid))
+        flash("已移除该共同管理老师")
+        return redirect(url_for("course_detail", cid=cid))
