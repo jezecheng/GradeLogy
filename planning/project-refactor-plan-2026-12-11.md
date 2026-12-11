@@ -48,7 +48,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 | 1. 先修 correctness 与测试缺口 | 针对性练习改用当前统一 AI 配置和发布快照；去掉路由对 `app.py` 私有函数的反向导入；原子预留限流名额；AI usage hook 与失败状态入账；完成/放弃按当前错题本和校内考试表写回 | 完成；针对性练习专项 **105 passed**，全量 **1504 passed、172 subtests passed** |
 | 2. 应用装配与共享基础 | 抽出 `application.factory`、通用请求类/路由注册器、认证/角色装饰器、CSRF、安全头、错误页、每实例队列和模板扩展；MCP/草稿 API 拆成 Blueprint；学生题库共享过滤器脱离路由私有导入。知识图谱忙碌策略与主业务路由声明仍作为兼容层，随领域垂直迁移 | 完成；独立 app、按 app DB 解析 MCP 身份、create_app 不建目录/密钥文件、会话/CSRF/上传/API 回归通过；全量 **1508 passed、172 subtests passed** |
 | 3. 先迁移考试工作台垂直切片 | **完成**：`exam_workbench_routes.py` 适配创建、结构确认、资料审批、传输/发布；`utilities.exam_workspace` 承担签名、答案裁定、状态门控、ZIP 传输/发布与标签同步；后台 AI enrichment 暂留兼容层 | 工作台专项 **180 passed、51 subtests passed**；确认/审批使用状态与快照条件更新，新增过期并发提交回归；已有答案冲突、发布/ref_count、任务恢复与 AI mock 回归通过。阶段后全量 **1509 passed、172 subtests passed**；未改 Schema |
-| 4. 迁移讲次批阅与课程/学生学习 | **进行中**：手动批阅/状态轮询拆至 `grading_routes.py` 并复用 `GradingQueue`；人工复核/报告发布分别拆至 review/report route-service；讲次范围/评估分别拆至 `lecture_scope_routes.py` / `utilities/lecture_scope.py`、`lecture_assessment_routes.py` / `utilities/lecture_assessments.py`；统一错题本查询、页面/打印和状态/答案/订正拆至 `homework_wrong_questions.py`、`student_wrong_question_cards.py`、`student_wrong_question_routes.py` / `student_wrong_question_state.py`；变式生成/保存拆至 `student_variant_routes.py` / `utilities/student_wrong_question_variants.py`。课程管理端点及卡片建议流程仍待迁移 | 批阅/复核专项 **144 passed、20 subtests**；人工复核 **127 passed、3 subtests**；报告发布 **106 passed、3 subtests**；讲次范围联合专项 **132 passed、7 subtests**；学生错题/订正专项 **82 passed、16 subtests**；跨来源卡片/页面/打印专项 **123 passed**；变式专项 **76 passed**；详情/变式/卡片建议专项 **56 passed**。查询权限、来源筛选、答案补录、5 秒撤回与学生可见性回归通过；阶段完整验收仍需覆盖队列 UI、课程管理及卡片建议链路 |
+| 4. 迁移讲次批阅与课程/学生学习 | **进行中**：手动批阅/状态轮询拆至 `grading_routes.py` 并复用 `GradingQueue`；人工复核/报告发布分别拆至 review/report route-service；讲次范围/评估拆至 lecture scope/assessment route-service；统一错题本查询、页面/打印、状态/答案/订正拆至 student wrong-question route/service 与跨来源读模型；变式生成/保存拆至 `student_variant_routes.py` / `utilities/student_wrong_question_variants.py`；卡片查重/缺口生成/采用拆至 `student_card_suggestion_routes.py`。课程管理端点、通用队列页和组卷适配仍待迁移 | 批阅/复核专项 **144 passed、20 subtests**；人工复核 **127 passed、3 subtests**；报告发布 **106 passed、3 subtests**；讲次范围联合专项 **132 passed、7 subtests**；学生错题/订正专项 **82 passed、16 subtests**；跨来源卡片/页面/打印专项 **123 passed**；变式/卡片建议专项分别 **76 passed**、**56 passed**。查询权限、来源筛选、答案补录、5 秒撤回、候选指纹与去重回归通过；完整阶段验收仍需覆盖队列 UI、课程管理和组卷适配 |
 | 5. 迁移系统题库、标签和知识图谱 | 以系统题库、规范标签、图谱为独立 domain；拆分解析、状态机、索引同步和路由；避免 route 模块互相导入私有函数 | 导入/编辑/发布/删除事务与索引对账通过；知识图谱治理的并发/恢复/回滚测试通过；AI mock 和附件权限维持 |
 | 6. 数据库迁移整理 | 从 `db.py` 的启动期散落 `ALTER TABLE` 迁移到有序迁移版本；连接与 Schema 分离。仅增加前向、幂等迁移，不删历史列和数据 | 空库、当前正式支持的旧 Schema、备份恢复副本可逐版升级；失败不留下半迁移状态；快照测试和迁移说明齐全 |
 | 7. 工具/legacy/文档收尾 | 分类可维护 CLI、历史探针、已退役模块和产物；只对确认无引用且不承担兼容的代码做隔离/删除；同步架构和操作手册 | 每个移除项附静态引用检查、测试和替代入口；不清理 `Papers/`、`outputs/` 或用户数据；`app.py` 只剩装配/兼容入口，或有清晰的剩余理由 |
@@ -74,6 +74,6 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 
 ## 7. 当前执行状态
 
-- 阶段 0–3 已完成；阶段 4 正在迁移讲次批阅与课程/学生学习，已抽离批阅、人工复核/发布、讲次评估/范围、错题状态/撤回/答案/订正、错题页/打印和变式生成/保存适配及跨来源读模型/卡片组装服务，尚不代表整个阶段验收完成。
+- 阶段 0–3 已完成；阶段 4 正在迁移讲次批阅与课程/学生学习，已抽离批阅、人工复核/发布、讲次评估/范围、错题状态/答案/订正、页面/读模型、变式和卡片建议流程，尚不代表整个阶段验收完成。
 - 阶段 1–4 当前切片未修改数据库 Schema；所有模型回归均使用 mock，未读取生产数据库。考试工作台 AI enrichment 执行器、KG busy 策略和其余主业务路由声明仍留在兼容层，后续按垂直领域迁移。
 - 工作区仍有独立的未提交知识图谱/卡片相关修改及 `Papers/`、`outputs/` 等本地内容；后续阶段必须保持这些边界，不得自动带入重构提交。
