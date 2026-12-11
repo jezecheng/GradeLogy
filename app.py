@@ -67,6 +67,7 @@ import report_routes
 import submission_review_routes
 import grading_routes
 import lecture_assessment_routes
+import lecture_scope_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -2781,60 +2782,6 @@ def lecture_student_pdf(hid):
         db.execute("UPDATE lectures SET student_pdf=? WHERE id=?", (name, hid))
         db.commit()
         flash("学生版讲义已更新，学生端可预览")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/scope/save", methods=["POST"])
-@role_required("teacher")
-def lecture_scope_save(hid):
-    """保存勾选的作业范围；至少勾选一道题，AI 批阅只处理勾选的题目。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    raw_keys = [k.strip() for k in request.form.getlist("no") if k.strip()]
-    tolerance = _parse_calc_tolerance(request.form.get("calc_tolerance"),
-                                      _row_calc_tolerance(hw))
-    try:
-        candidates = json.loads(hw["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        candidates = []
-    keys = _normalize_scope_selection(candidates, raw_keys)
-    if not keys:
-        db.execute("UPDATE lectures SET calc_tolerance=? WHERE id=?", (tolerance, hid))
-        db.commit()
-        flash("请至少勾选一道题再保存；未划定作业范围时 AI 批阅不会执行。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    selected_json = json.dumps(keys, ensure_ascii=False)
-    with _scope_analysis_lock:
-        current = db.execute("SELECT scope_selected FROM lectures WHERE id=?", (hid,)).fetchone()
-        try:
-            old_keys = json.loads(current["scope_selected"] or "[]") if current else []
-        except (TypeError, ValueError):
-            old_keys = []
-        changed = set(map(str, old_keys)) != set(keys)
-        if changed and _lecture_scope_reset_busy(db, hid, hw["course_id"]):
-            flash("本讲仍有批阅、报告或知识点分析任务在后台运行；等待任务完成后再改作业范围。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        impact = _lecture_scope_reset_impact(db, hid)
-        if changed and impact["has_derived"] and request.form.get("confirm_scope_reset") != "1":
-            flash(f"修改作业范围将清除本讲 {impact['graded'] or 0} 份旧批阅（"
-                  f"{impact['questions']} 道逐题结果）、{impact['tags']} 个旧标签及相关分析，"
-                  "并重算相关错题/薄弱点。"
-                  "学生原始提交文件会保留；请再次保存并确认。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        if changed:
-            _advance_scope_analysis_generation(hid)
-            _invalidate_lecture_scope_results(db, hid, hw["course_id"])
-        db.execute("UPDATE lectures SET scope_selected=?, calc_tolerance=? WHERE id=?",
-                   (selected_json, tolerance, hid))
-        db.commit()
-    # 范围补齐后，已提交但尚未批改的作业可以立即进入自动批改队列。
-    queued = _grading_queue.auto_enqueue_lecture(hid)
-    selected_count = len(_scope_items(candidates, keys))
-    flash(f"已保存作业范围：{selected_count} 个独立批改项。" +
-          (f" 已自动加入批改队列 {queued} 份。" if queued else ""))
     return redirect(url_for("lecture_detail", hid=hid))
 
 
@@ -14758,6 +14705,22 @@ def _register_application_routes(application):
         own_course=lambda cid: own_course(cid), scope_items=_scope_items,
         replace_question_tags=tag_utils.replace_question_tags,
         analysis_lock=_scope_analysis_lock)
+    lecture_scope_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid),
+        service_dependencies=lambda: {
+            "analysis_lock": _scope_analysis_lock,
+            "parse_tolerance": _parse_calc_tolerance,
+            "row_tolerance": _row_calc_tolerance,
+            "normalize_selection": _normalize_scope_selection,
+            "scope_items": _scope_items,
+            "reset_busy": _lecture_scope_reset_busy,
+            "reset_impact": _lecture_scope_reset_impact,
+            "advance_generation": _advance_scope_analysis_generation,
+            "invalidate_results": _invalidate_lecture_scope_results,
+            "auto_enqueue": lambda lecture_id: _grading_queue.auto_enqueue_lecture(
+                lecture_id),
+        })
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))
