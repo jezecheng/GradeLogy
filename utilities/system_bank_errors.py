@@ -9,3 +9,7 @@ class PackageSafetyError(PackageError):
     """Container/security error that must reject a package before any writes."""
 
     code = "unsafe_package"
+
+
+class EditConflict(ValueError):
+    """The caller's edit version is stale or conflicts with an active workflow."""

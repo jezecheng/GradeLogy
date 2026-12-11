@@ -24,7 +24,7 @@ import config as cfg
 from utilities import ai_marks
 from utilities.uploads import MAGIC_HEADS
 from utilities.exam_analysis import confidence
-from utilities.system_bank_errors import PackageError, PackageSafetyError
+from utilities.system_bank_errors import EditConflict, PackageError, PackageSafetyError
 from utilities import system_bank_zip_safety as _zip_safety
 from utilities.system_bank_zip_safety import (
     MANIFEST_VERSIONS, MAX_MANIFEST_BYTES, MAX_MEMBERS,
@@ -33,6 +33,7 @@ from utilities.system_bank_zip_safety import (
 )
 from utilities.system_bank_import_storage import ImportResult
 from utilities import system_bank_import_storage as _import_storage
+from utilities import system_bank_paper_deletion as _paper_deletion
 
 MAX_MOTHERS = 1000
 MAX_PARTS = 5000
@@ -64,10 +65,6 @@ COMPLETENESS_CHECKS = (
      math.isfinite(p["difficulty"]) and 1 <= p["difficulty"] <= 5, "难度评级"),
 )
 log = logging.getLogger("gradelogy.system")
-
-
-class EditConflict(ValueError):
-    """编辑版本已过期，不能静默覆盖其他教师的修改。"""
 
 
 def _require_editor(db, user_id):
@@ -1222,73 +1219,11 @@ def edit_question(db, upload_dir, question_id, changes, *, edited_by, expected_v
 
 
 def delete_paper(db, upload_dir, paper_id, *, deleted_by, confirmed_title):
-    """管理员确认后删除一整卷；活动工作流拒绝删除，附件与数据库保持回滚保护。"""
-    if db.in_transaction:
-        raise RuntimeError("删除题库试卷前必须先提交已有事务")
-    _require_editor(db, deleted_by)
-    actor = db.execute("SELECT role FROM users WHERE id=? AND active=1", (deleted_by,)).fetchone()
-    if not actor or actor["role"] != "admin":
-        raise PackageError("只有管理员可以删除系统题库整卷")
-    paper = get_paper(db, paper_id)
-    if paper is None:
-        raise LookupError("试卷不存在")
-    if not isinstance(confirmed_title, str) or confirmed_title != paper["title"]:
-        raise PackageError("请输入与试卷标题完全一致的文字以确认删除")
-
-    root = os.path.abspath(os.path.join(upload_dir, "system_bank"))
-    if os.path.islink(root):
-        raise PackageError("题库附件根目录无效，拒绝删除")
-    if not re.fullmatch(r"paper_[0-9a-f]{32}", paper["storage_key"]):
-        raise PackageError("题库附件目录无效，拒绝删除")
-    directory = os.path.join(root, paper["storage_key"])
-    if os.path.islink(directory) or (os.path.lexists(directory) and
-                                     (not os.path.isdir(directory) or os.path.realpath(directory) != directory)):
-        raise PackageError("题库附件目录无效，拒绝删除")
-    if os.path.commonpath((root, directory)) != root:
-        raise PackageError("题库附件目录越界，拒绝删除")
-
-    quarantined = None
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        _require_editor(db, deleted_by)
-        current = get_paper(db, paper_id)
-        if current is None:
-            raise LookupError("试卷不存在")
-        if current["title"] != confirmed_title:
-            raise EditConflict("试卷标题已变化，请刷新后重新确认删除")
-        if current["workflow_status"] in {"parse_queued", "parsing", "generation_queued", "generating"}:
-            raise EditConflict("试卷正在解构或生成资料；请等待任务结束后再删除")
-        if os.path.lexists(directory):
-            quarantine = os.path.join(root, ".delete_" + secrets.token_hex(16))
-            os.rename(directory, quarantine)
-            quarantined = quarantine
-        # Explicitly remove dependants as a compatibility safeguard: some
-        # deployed SQLite connections may not have foreign_keys enabled.
-        db.execute("DELETE FROM student_bank_question_reviews WHERE question_id IN "
-                   "(SELECT id FROM system_bank_questions WHERE paper_id=?)", (paper_id,))
-        db.execute("DELETE FROM system_bank_question_tags WHERE question_id IN "
-                   "(SELECT id FROM system_bank_questions WHERE paper_id=?)", (paper_id,))
-        db.execute("DELETE FROM system_bank_questions WHERE paper_id=?", (paper_id,))
-        cursor = db.execute("DELETE FROM system_bank_papers WHERE id=?", (paper_id,))
-        if cursor.rowcount != 1:
-            raise LookupError("试卷不存在")
-        _reconcile_tag_index(db)
-        db.commit()
-    except BaseException:
-        db.rollback()
-        if quarantined and os.path.lexists(quarantined):
-            os.rename(quarantined, directory)
-        raise
-
-    if quarantined:
-        try:
-            shutil.rmtree(quarantined)
-        except OSError:
-            # The database record is gone and quarantined files are no longer
-            # addressable through the application. Keep a clear operational log.
-            log.exception("系统题库附件清理失败 paper=%s path=%s", paper_id, quarantined)
-            return False
-    return True
+    """Compatibility entry point for transactional whole-paper deletion."""
+    return _paper_deletion.delete_paper(
+        db, upload_dir, paper_id, deleted_by=deleted_by,
+        confirmed_title=confirmed_title, require_editor=_require_editor,
+        get_paper=get_paper, reconcile_tag_index=_reconcile_tag_index)
 
 
 def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expected_version,
