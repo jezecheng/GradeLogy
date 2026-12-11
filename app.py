@@ -114,6 +114,7 @@ from utilities import knowledge_graph as kg_utils
 from utilities import knowledge_graph_audit_runs
 from utilities import knowledge_graph_relevance_runs
 from utilities import knowledge_graph_cycle_runs
+from utilities import knowledge_graph_category_runs
 from utilities import kg_text
 from utilities import exam_workspace
 from utilities import lecture_sources
@@ -7286,18 +7287,9 @@ def knowledge_graph_category_apply(gid, mid):
     skipped = [{"text": items[index].get("label") or items[index].get("from") or "",
                 "reason": "本次未勾选，未应用"}
                for index in range(len(items)) if index not in picked]
-    try:
-        rejected = json.loads(record["rejected"] or "[]")
-    except (TypeError, ValueError):
-        rejected = []
-    snapshot = kg_utils.apply_category_map(db, gid, chosen, commit=False)
-    db.execute(
-        "UPDATE kg_category_maps SET status=?, snapshot=?, mappings=?, rejected=?, "
-        "applied_at=CURRENT_TIMESTAMP WHERE id=?",
-        (kg_utils.CATEGORY_APPLIED, json.dumps(snapshot, ensure_ascii=False),
-         json.dumps(chosen, ensure_ascii=False),
-         json.dumps(rejected + skipped, ensure_ascii=False), mid))
-    db.commit()
+    knowledge_graph_category_runs.apply_category_map(
+        db, gid, record, chosen, skipped, apply_mappings=kg_utils.apply_category_map,
+        applied_status=kg_utils.CATEGORY_APPLIED)
     kg_log.info("应用知识图谱分类重构 user=%s#%s graph=%s map=%s 选中=%s 跳过=%s",
                 g.user["username"], g.user["id"], gid, mid, len(chosen), len(skipped))
     flash(f"已应用选中的 {len(chosen)} 条分类映射"
@@ -7313,28 +7305,19 @@ def knowledge_graph_category_rollback(gid, mid):
     _kg_graph(gid, edit=True)
     db = get_db()
     record = _kg_category_map(gid, mid)
-    if record["status"] != kg_utils.CATEGORY_APPLIED or not record["snapshot"]:
+    result = knowledge_graph_category_runs.rollback_category_map(
+        db, gid, mid, record, restore_snapshot=kg_utils.restore_snapshot,
+        applied_status=kg_utils.CATEGORY_APPLIED,
+        rolled_back_status=kg_utils.CATEGORY_ROLLED_BACK)
+    if result["state"] == "no_snapshot":
         flash("这条分类重构没有可回滚的快照")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    later = db.execute(
-        "SELECT id FROM kg_category_maps WHERE graph_id=? AND id>? AND status=? LIMIT 1",
-        (gid, mid, kg_utils.CATEGORY_APPLIED)).fetchone()
-    if later:
+    if result["state"] == "superseded":
         flash("之后已有新的分类重构被应用，请先回滚最新的那条")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        snapshot = json.loads(record["snapshot"])
-    except (TypeError, ValueError):
-        snapshot = {}
-    try:
-        kg_utils.restore_snapshot(db, gid, snapshot, commit=False)
-    except ValueError as exc:
-        db.rollback()
-        flash(str(exc))
+    if result["state"] == "rejected":
+        flash(result["error"])
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_category_maps SET status=? WHERE id=?",
-               (kg_utils.CATEGORY_ROLLED_BACK, mid))
-    db.commit()
     kg_log.info("回滚知识图谱分类重构 user=%s#%s graph=%s map=%s",
                 g.user["username"], g.user["id"], gid, mid)
     flash("已回滚到分类重构前的图谱状态")
