@@ -171,10 +171,16 @@ class LoginHelpTest(unittest.TestCase):
         })
         self.assertEqual(unknown.status_code, 200)
         self.assertEqual(wrong_password.status_code, 200)
-        self.assertEqual(unknown.get_data(as_text=True), wrong_password.get_data(as_text=True))
-        self.assertIn("用户名或密码错误", unknown.get_data(as_text=True))
+        unknown_page = unknown.get_data(as_text=True)
+        password_page = wrong_password.get_data(as_text=True)
+        # The page clock changes on every request; compare all other rendered content.
+        normalize_clock = lambda page: re.sub(
+            r'<time id="system-clock"[^>]*>.*?</time>',
+            '<time id="system-clock">[clock]</time>', page, flags=re.DOTALL)
+        self.assertEqual(normalize_clock(unknown_page), normalize_clock(password_page))
+        self.assertIn("用户名或密码错误", unknown_page)
         for disclosure in ("用户不存在", "账号不存在", "未注册", "missing-user", "known-user"):
-            self.assertNotIn(disclosure, unknown.get_data(as_text=True))
+            self.assertNotIn(disclosure, unknown_page)
 
     def test_system_initial_passwords_remain_usable_for_legacy_accounts(self):
         initial_passwords = ("admin123", "123456")
