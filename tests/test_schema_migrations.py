@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from utilities.schema_migrations import Migration, apply_pending
+from utilities.schema_migrations import MIGRATIONS, Migration, apply_pending
 
 
 def test_registry_adopts_legacy_review_table_and_is_idempotent():
@@ -16,14 +16,52 @@ def test_registry_adopts_legacy_review_table_and_is_idempotent():
     db.execute(
         "INSERT INTO student_question_reviews VALUES(1,3,40,'2026-01-01')")
 
-    assert apply_pending(db) == [1]
+    assert apply_pending(db, (MIGRATIONS[0],)) == [1]
     row = db.execute(
         "SELECT student_id,question_id,updated_at,status,dismissed,mastered_at "
         "FROM student_question_reviews WHERE id=1").fetchone()
     assert row == (3, 40, "2026-01-01", "open", 0, None)
-    assert apply_pending(db) == []
+    assert apply_pending(db, (MIGRATIONS[0],)) == []
     assert db.execute("SELECT version,name FROM schema_migrations").fetchall() == [
         (1, "student-question-review-state")]
+    db.close()
+
+
+def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE student_question_reviews(
+            id INTEGER PRIMARY KEY,student_id INTEGER,question_id INTEGER);
+        INSERT INTO student_question_reviews VALUES(1,3,40);
+        CREATE TABLE exam_publications(id INTEGER PRIMARY KEY);
+        CREATE TABLE student_bank_question_reviews(id INTEGER PRIMARY KEY);
+        CREATE TABLE system_bank_papers(
+            id INTEGER PRIMARY KEY,source_type TEXT,content_hash TEXT,created_at TEXT);
+        INSERT INTO system_bank_papers VALUES(5,'zip','abc','created');
+        CREATE TABLE system_bank_questions(id INTEGER PRIMARY KEY,created_at TEXT);
+        INSERT INTO system_bank_questions VALUES(8,'question-created');
+    """)
+
+    assert apply_pending(db) == [1, 2]
+    paper = db.execute(
+        "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
+        "FROM system_bank_papers WHERE id=5").fetchone()
+    question = db.execute(
+        "SELECT updated_at,ai_marks FROM system_bank_questions WHERE id=8").fetchone()
+    assert paper == ("abc", "ready", "created", "[]")
+    assert question == ("question-created", "[]")
+    assert apply_pending(db) == []
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+    assert db.execute(
+        "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
+    ).fetchone() == (3, 40, "open", 0)
+    # A recorded additive migration also repairs a missing column on next startup.
+    db.execute("DROP INDEX idx_system_bank_source_hash")
+    db.execute("ALTER TABLE system_bank_papers DROP COLUMN source_content_hash")
+    assert apply_pending(db) == []
+    assert "source_content_hash" in {
+        row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
     db.close()
 
 

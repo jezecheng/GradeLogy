@@ -1429,7 +1429,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     con.executescript(SCHEMA)
     _migrate_anki_card_types(con)
     _migrate_card_library_columns(con)
-    apply_schema_migrations(con)
     _migrate_student_exam_review_status(con)
     _migrate_flashcard_schema(con)
     _migrate_flashcards_to_decks(con)
@@ -1438,43 +1437,11 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     if "ai_marks" not in sub_cols:
         con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
     _migrate_bank_pdf_schema(con)
-    publication_cols = {r[1] for r in con.execute("PRAGMA table_info(exam_publications)")}
-    if "questions_json" not in publication_cols:
-        # 不用教师当前草稿补旧快照，以免泄露未发布题目 / 答案。
-        con.execute("ALTER TABLE exam_publications ADD COLUMN questions_json TEXT NOT NULL DEFAULT '[]'")
-    review_cols = {r[1] for r in con.execute("PRAGMA table_info(student_bank_question_reviews)")}
-    if "selected_parts" not in review_cols:
-        con.execute("ALTER TABLE student_bank_question_reviews ADD COLUMN selected_parts TEXT NOT NULL DEFAULT '[]'")
-    if "revision" not in review_cols:
-        con.execute("ALTER TABLE student_bank_question_reviews ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+    apply_schema_migrations(con)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
                 (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
-    # 系统题库可编辑后，原始导入摘要与当前版本分开；旧索引与学生收录不重建。
-    bank_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_papers)")}
-    if "source_content_hash" not in bank_cols:
-        con.execute("ALTER TABLE system_bank_papers ADD COLUMN source_content_hash TEXT NOT NULL DEFAULT ''")
-    con.execute("UPDATE system_bank_papers SET source_content_hash=content_hash WHERE source_content_hash='' AND source_type='zip'")
-    for column, ddl in (("workflow_status", "TEXT NOT NULL DEFAULT 'ready'"),
-                        ("workflow_token", "TEXT NOT NULL DEFAULT ''"),
-                        ("workflow_error", "TEXT NOT NULL DEFAULT ''"),
-                        ("workflow_operation_id", "INTEGER NOT NULL DEFAULT 0"),
-                        ("workflow_selected", "TEXT NOT NULL DEFAULT '[]'"),
-                        ("generation_started", "INTEGER NOT NULL DEFAULT 0"),
-                        ("pdf_pages", "INTEGER NOT NULL DEFAULT 0")):
-        if column not in {row[1] for row in con.execute("PRAGMA table_info(system_bank_papers)")}:
-            con.execute(f"ALTER TABLE system_bank_papers ADD COLUMN {column} {ddl}")
-    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_system_bank_source_hash "
-                "ON system_bank_papers(source_content_hash) WHERE source_content_hash<>''")
-    for table in ("system_bank_papers", "system_bank_questions"):
-        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
-        if "updated_at" not in cols:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
-        # AI 厂商/模型校验标记：JSON 列表，允许多个模型同时标记同一份试卷或母题。
-        if "ai_marks" not in cols:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
-        con.execute(f"UPDATE {table} SET updated_at=created_at WHERE updated_at=''")
     # 轻量迁移：AI 调试日志只保存原始载荷索引，历史记录不回填虚假载荷。
     operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
     for col in ("result_json", "debug_error"):

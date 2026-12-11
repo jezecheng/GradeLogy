@@ -58,7 +58,7 @@
 - 阶段 5 整卷删除服务专项 **124 passed**；管理员/标题确认、活动任务拒绝、显式级联、标签计数、附件恢复与 HTTP/CSRF 边界通过。
 - 阶段 5 题库编辑事务迁移专项（系统题库完整回归）**256 passed**；过期版本、并发重验、重复内容、索引保持、图片写入/提交失败回滚和学生收录稳定性通过。
 - 阶段 5 题库母题/小问删除迁移专项（系统题库完整回归）**256 passed**；当前页面题目范围校验、至少留一道母题、子题树删除、学生选题快照清理和新版本/标签索引通过。
-- 阶段 6 迁移注册表切片：in-memory SQLite **5 passed**；旧 review 行/状态保留、重复运行幂等、版本名冲突检测及 synthetic DDL failure rollback 通过。
+- 阶段 6 review/系统题库迁移注册表切片：in-memory SQLite 与 legacy schema 专项 **7 passed**；旧 review/试卷数据和摘要保留、重复启动幂等、已登记 additive 列 repair、版本名冲突检测及 synthetic DDL failure rollback 通过。
 - 阶段 4 课程导出、队列及管理端点专项 **80 passed、17 subtests passed**；归档失败清理、保留下载权限和历史任务可见性回归通过。
 - 阶段 4 课程趋势/雷达分析专项 **96 passed、17 subtests passed**；只统计已发布报告的数据并保留课程访问控制。
 - 阶段 4 讲次标签生成入队/状态轮询专项 **92 passed、4 subtests passed**；现有标签生成、忙碌与权限回归通过。

@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass
 
+from utilities.system_bank_migrations import add_import_workflow_columns
+
 
 @dataclass(frozen=True)
 class Migration:
     version: int
     name: str
     apply: object
+    repair: bool = False
 
 
 def _add_student_review_state(db):
@@ -24,7 +27,9 @@ def _add_student_review_state(db):
 
 
 MIGRATIONS = (
-    Migration(1, "student-question-review-state", _add_student_review_state),
+    Migration(1, "student-question-review-state", _add_student_review_state, repair=True),
+    Migration(2, "system-bank-import-workflow-columns", add_import_workflow_columns,
+              repair=True),
 )
 
 
@@ -49,6 +54,17 @@ def apply_pending(db, migrations=MIGRATIONS):
                 raise RuntimeError(
                     f"数据库迁移版本 {migration.version} 名称不匹配："
                     f"{existing_name!r} != {migration.name!r}")
+            if not migration.repair:
+                continue
+            savepoint = f"schema_repair_{migration.version}"
+            db.execute(f"SAVEPOINT {savepoint}")
+            try:
+                migration.apply(db)
+                db.execute(f"RELEASE {savepoint}")
+            except BaseException:
+                db.execute(f"ROLLBACK TO {savepoint}")
+                db.execute(f"RELEASE {savepoint}")
+                raise
             continue
         savepoint = f"schema_migration_{migration.version}"
         db.execute(f"SAVEPOINT {savepoint}")
