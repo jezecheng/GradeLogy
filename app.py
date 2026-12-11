@@ -78,6 +78,7 @@ import student_variant_routes
 import student_card_suggestion_routes
 import course_routes
 import course_analytics_routes
+import course_tag_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -101,6 +102,7 @@ from utilities import ai_marks
 from utilities import anki as anki_utils
 from utilities import anki_dedup
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
+from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
@@ -5237,117 +5239,21 @@ def prompt_catalog_content(key):
 
 
 def _course_graph_ids(db, cid):
-    return [r["graph_id"] for r in db.execute(
-        "SELECT graph_id FROM course_knowledge_graphs WHERE course_id=?", (cid,))]
+    return course_tag_links_service.course_graph_ids(db, cid)
 
 
 def _course_kg_nodes(db, cid):
     """本课程关联图谱下的全部节点（含定义），用于标签绑定与匹配展示。"""
-    graph_ids = _course_graph_ids(db, cid)
-    if not graph_ids:
-        return []
-    ph = ",".join("?" * len(graph_ids))
-    return db.execute(
-        f"SELECT id,graph_id,name,definition FROM kg_nodes WHERE graph_id IN ({ph})"
-        f" ORDER BY name", graph_ids).fetchall()
+    return course_tag_links_service.course_nodes(db, cid)
 
 
 def _course_tags(db, cid):
-    return db.execute(
-        "SELECT qt.tag, COUNT(*) AS n_questions, COUNT(DISTINCT l.id) AS n_lectures"
-        " FROM question_tags qt JOIN lectures l ON l.id=qt.lecture_id"
-        " WHERE l.course_id=? GROUP BY qt.tag"
-        " ORDER BY n_questions DESC, qt.tag", (cid,)).fetchall()
+    return course_tag_links_service.course_tags(db, cid)
 
 
 def _sync_tag_link_to_weak_points(db, cid, tag, node):
     """老师绑定后立即刷新已有薄弱点记录，避免历史数据等下一轮复核才生效。"""
-    db.execute(
-        "UPDATE student_weak_points SET graph_id=?, node_id=?, node_name=?, definition=?"
-        " WHERE course_id=? AND tag=?",
-        (node["graph_id"], node["id"], node["name"], node["definition"] or "", cid, tag))
-
-
-@_routes.route("/course/<oid:cid>/tag-links")
-@role_required("teacher", "admin")
-def course_tag_links(cid):
-    """教师端：把课程里出现过的知识点标签手工绑定到图谱节点。"""
-    course = own_course(cid)
-    db = get_db()
-    graphs = db.execute(
-        "SELECT id,name,subject FROM knowledge_graphs WHERE id IN"
-        " (SELECT graph_id FROM course_knowledge_graphs WHERE course_id=?)"
-        " ORDER BY subject, name COLLATE NOCASE", (cid,)).fetchall()
-    nodes = _course_kg_nodes(db, cid)
-    name_to_node = {n["name"]: n for n in nodes}
-    node_by_id = {n["id"]: n for n in nodes}
-    links = _course_tag_links(db, cid)
-    rows = []
-    for r in _course_tags(db, cid):
-        auto_node, auto_type = _kg_match_node(nodes, name_to_node, r["tag"])
-        link = links.get(r["tag"])
-        bound = node_by_id.get(link["node_id"]) if link else None
-        rows.append({
-            "tag": r["tag"],
-            "n_questions": r["n_questions"],
-            "n_lectures": r["n_lectures"],
-            "auto_node": auto_node,
-            "auto_type": auto_type,
-            "bound_node_id": bound["id"] if bound else 0,
-            "effective_node": bound or auto_node,
-            "effective_is_manual": bool(bound),
-        })
-    nodes_by_graph = {}
-    for n in nodes:
-        nodes_by_graph.setdefault(n["graph_id"], []).append(n)
-    return render_template("course_tag_links.html", course=course, graphs=graphs,
-                           nodes_by_graph=nodes_by_graph, rows=rows,
-                           unmatched=sum(1 for r in rows if not r["effective_node"]))
-
-
-@_routes.route("/course/<oid:cid>/tag-links/save", methods=["POST"])
-@role_required("teacher", "admin")
-def course_tag_links_save(cid):
-    own_course(cid)
-    db = get_db()
-    node_by_id = {n["id"]: n for n in _course_kg_nodes(db, cid)}
-    valid_tags = {r["tag"] for r in _course_tags(db, cid)}
-    saved = removed = skipped = 0
-    for tag, raw in zip(request.form.getlist("tag"), request.form.getlist("node")):
-        tag = (tag or "").strip()
-        if tag not in valid_tags:
-            continue
-        try:
-            nid = int(raw)
-        except (TypeError, ValueError):
-            nid = 0
-        if not nid:
-            removed += db.execute(
-                "DELETE FROM tag_node_links WHERE course_id=? AND tag=?",
-                (cid, tag)).rowcount
-            continue
-        node = node_by_id.get(nid)
-        if not node:
-            skipped += 1
-            continue
-        db.execute(
-            "INSERT INTO tag_node_links(course_id,tag,graph_id,node_id,created_by)"
-            " VALUES(?,?,?,?,?) ON CONFLICT(course_id,tag) DO UPDATE SET"
-            " graph_id=excluded.graph_id, node_id=excluded.node_id,"
-            " created_by=excluded.created_by",
-            (cid, tag, node["graph_id"], node["id"], g.user["id"]))
-        _sync_tag_link_to_weak_points(db, cid, tag, node)
-        saved += 1
-    db.commit()
-    kg_log.info("课程标签绑定 user=%s#%s course=%s saved=%s removed=%s skipped=%s",
-                g.user["username"], g.user["id"], cid, saved, removed, skipped)
-    parts = []
-    if saved:
-        parts.append(f"已绑定 {saved} 个")
-    if removed:
-        parts.append(f"已解除 {removed} 个")
-    flash("、".join(parts) + "知识点标签" if parts else "标签绑定未发生变化")
-    return redirect(url_for("course_tag_links", cid=cid))
+    return course_tag_links_service.sync_weak_points(db, cid, tag, node)
 
 
 # ---------- 老师：学科知识图谱 ----------
@@ -12231,6 +12137,11 @@ def _register_application_routes(application):
     course_analytics_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         own_course=lambda cid: own_course(cid))
+    course_tag_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid),
+        match_node=lambda *args, **kwargs: _kg_match_node(*args, **kwargs),
+        get_links=lambda *args, **kwargs: _course_tag_links(*args, **kwargs))
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
