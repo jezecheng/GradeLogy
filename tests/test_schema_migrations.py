@@ -41,18 +41,31 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         INSERT INTO system_bank_papers VALUES(5,'zip','abc','created');
         CREATE TABLE system_bank_questions(id INTEGER PRIMARY KEY,created_at TEXT);
         INSERT INTO system_bank_questions VALUES(8,'question-created');
+        CREATE TABLE ai_operations(id INTEGER PRIMARY KEY,material_id INTEGER);
+        INSERT INTO ai_operations VALUES(12,7);
+        CREATE TABLE ai_usage_events(id INTEGER PRIMARY KEY,operation_id INTEGER,
+            attempt INTEGER,chunk_id INTEGER);
+        INSERT INTO ai_usage_events VALUES(13,12,1,9);
     """)
 
-    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5]
+    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5, 6]
     paper = db.execute(
         "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
         "FROM system_bank_papers WHERE id=5").fetchone()
     question = db.execute(
         "SELECT updated_at,ai_marks FROM system_bank_questions WHERE id=8").fetchone()
+    operation = db.execute(
+        "SELECT material_id,result_json,progress_log,exam_id FROM ai_operations WHERE id=12"
+    ).fetchone()
+    usage = db.execute(
+        "SELECT operation_id,attempt,chunk_id,request_kind,call_index "
+        "FROM ai_usage_events WHERE id=13").fetchone()
     assert paper == ("abc", "ready", "created", "[]")
     assert question == ("question-created", "[]")
+    assert operation == (7, "", "", None)
+    assert usage == (12, 1, 9, "", None)
     assert apply_pending(db, schema=SCHEMA) == []
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 6
     assert db.execute(
         "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
     ).fetchone() == (3, 40, "open", 0)
@@ -62,7 +75,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     assert apply_pending(db, schema=SCHEMA) == []
     assert "source_content_hash" in {
         row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 6
     db.close()
 
 

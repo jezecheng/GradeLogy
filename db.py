@@ -1338,23 +1338,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
                 (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
-    # 轻量迁移：AI 调试日志只保存原始载荷索引，历史记录不回填虚假载荷。
-    operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
-    for col in ("result_json", "debug_error"):
-        if col not in operation_cols:
-            con.execute(f"ALTER TABLE ai_operations ADD COLUMN {col} TEXT DEFAULT ''")
-    usage_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_usage_events)")}
-    for col, ddl in (
-            ("request_kind", "TEXT DEFAULT ''"), ("stage", "TEXT DEFAULT ''"),
-            ("call_index", "INTEGER"), ("http_status", "INTEGER"),
-            ("request_path", "TEXT DEFAULT ''"), ("response_path", "TEXT DEFAULT ''"),
-            ("request_size", "INTEGER"), ("response_size", "INTEGER"),
-            ("request_sha256", "TEXT DEFAULT ''"), ("response_sha256", "TEXT DEFAULT ''"),
-            ("debug_json", "TEXT DEFAULT ''"), ("debug_error", "TEXT DEFAULT ''")):
-        if col not in usage_cols:
-            con.execute(f"ALTER TABLE ai_usage_events ADD COLUMN {col} {ddl}")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_call "
-                "ON ai_usage_events(operation_id,call_index,attempt)")
     # 轻量迁移：考试分数明确区分待录入、缺考与已录入。
     # 历史分数/评语保留原有即时可见性；空行与无记录均为待录入，不推断缺考。
     exam_score_cols = {r[1] for r in con.execute("PRAGMA table_info(exam_scores)")}
@@ -1568,15 +1551,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 "ON ai_operations(material_id, id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_chunk "
                 "ON ai_usage_events(chunk_id, id)")
-    # 轻量迁移：AI 任务进度日志和元数据
-    operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
-    for col, ddl in (("progress_log", "TEXT DEFAULT ''"),
-                     ("metadata_json", "TEXT DEFAULT ''"),
-                     ("exam_id", "INTEGER")):
-        if col not in operation_cols:
-            con.execute(f"ALTER TABLE ai_operations ADD COLUMN {col} {ddl}")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_operations_exam "
-                "ON ai_operations(exam_id)")
     # ETA 预估历史表：记录成功完成的任务执行时间，用于预估类似任务
     con.execute("""
         CREATE TABLE IF NOT EXISTS ai_task_eta(

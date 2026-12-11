@@ -6,6 +6,7 @@ from utilities.system_bank_migrations import (
     add_import_workflow_columns, rebuild_bank_pdf_check)
 from utilities.student_exam_review_migrations import migrate_review_mastered_status
 from utilities.anki_migrations import migrate_card_type_check
+from utilities.ai_schema_migrations import add_operation_usage_columns
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,8 @@ MIGRATIONS = (
               repair=True),
     Migration(5, "anki-card-type-check", migrate_card_type_check,
               repair=True, requires_schema=True),
+    Migration(6, "ai-operation-usage-columns", add_operation_usage_columns,
+              repair=True),
 )
 
 
