@@ -23,6 +23,7 @@
 | `app.py` | 兼容入口、主业务路由与装配回调；考试工作台 HTTP 流程已拆出，课程/作业/其余考试/图谱/学生/维护编排仍待按领域逐步迁移 |
 | `course_routes.py`、`utilities/course_management.py` | 课程/讲次创建编辑、共同教师、批量选课、退课/删除、容差设置和知识图谱关联；数据库清理复用 `deletion` 服务 |
 | `ai_queue_routes.py`、`grading_service.py` | 教师共享 AI 队列概览、取消和历史清理适配；作业自动/手动批阅调度由注入式 `GradingQueue` 承担 |
+| `course_analytics_routes.py`、`utilities/course_learning_analytics.py` | 只统计已发布作业的课程正确率趋势查询；趋势计算与SQLite读模型独立于HTTP权限适配 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |

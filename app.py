@@ -77,6 +77,7 @@ import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
 import course_routes
+import course_analytics_routes
 import ai_queue_routes
 import config as cfg
 import db as database
@@ -4393,6 +4394,12 @@ def _submission_grade_active(db, sid):
     return bool(row and row["status"] in ("queued", "running"))
 
 
+def _calculate_trend(values):
+    """Compatibility helper for existing callers; implementation lives in analytics service."""
+    from utilities.course_learning_analytics import _calculate_trend as calculate
+    return calculate(values)
+
+
 @_routes.route("/lecture/<oid:hid>/mini-graph.json")
 @role_required("teacher")
 def lecture_mini_graph(hid):
@@ -5374,144 +5381,6 @@ def prompt_catalog_content(key):
         "subject": subject,
         "content": content
     })
-
-
-@_routes.route("/course/<oid:cid>/trend.json")
-@role_required("teacher", "admin")
-def course_trend(cid):
-    """返回课程各作业的正确率趋势数据，支持班级整体和单个学生。
-
-    查询参数:
-        student_id: 可选，不传返回班级平均，传则同时返回该学生数据
-
-    返回 JSON:
-        {
-          "lectures": ["第1讲", "第2讲", ...],
-          "class_avg": [0.72, 0.68, ...],
-          "student": [0.65, 0.70, ...] | null,
-          "trend": "up" | "down" | "flat"
-        }
-    """
-    own_course(cid)
-    db = get_db()
-    student_id = request.args.get("student_id", type=int)
-
-    # 只统计已发布报告的作业（report_published=1 的提交）
-    lectures = db.execute("""
-        SELECT h.id, h.title FROM lectures h
-        WHERE h.course_id=? AND EXISTS (
-            SELECT 1 FROM submissions s
-            WHERE s.lecture_id=h.id AND s.report_published=1
-        )
-        ORDER BY h.title COLLATE NOCASE, h.id""", (cid,)).fetchall()
-
-    if not lectures:
-        return jsonify({
-            "lectures": [],
-            "class_avg": [],
-            "student": None,
-            "trend": "flat"
-        })
-
-    lecture_ids = [lec["id"] for lec in lectures]
-    lecture_titles = [lec["title"] for lec in lectures]
-
-    # 计算每讲的班级平均正确率
-    class_avg = []
-    for lid in lecture_ids:
-        row = db.execute("""
-            SELECT
-                SUM(CASE WHEN q.verdict='对' THEN 1 ELSE 0 END) AS n_right,
-                COUNT(*) AS n_total
-            FROM questions q
-            JOIN submissions s ON s.id=q.submission_id
-            WHERE s.lecture_id=? AND s.report_published=1
-        """, (lid,)).fetchone()
-        if row and row["n_total"] and row["n_total"] > 0:
-            class_avg.append(round(row["n_right"] / row["n_total"], 4))
-        else:
-            class_avg.append(None)
-
-    # 过滤掉无数据的作业
-    valid_indices = [i for i, v in enumerate(class_avg) if v is not None]
-    if not valid_indices:
-        return jsonify({
-            "lectures": [],
-            "class_avg": [],
-            "student": None,
-            "trend": "flat"
-        })
-
-    filtered_titles = [lecture_titles[i] for i in valid_indices]
-    filtered_class_avg = [class_avg[i] for i in valid_indices]
-    filtered_lecture_ids = [lecture_ids[i] for i in valid_indices]
-
-    # 计算单个学生的正确率（如果指定）
-    student_data = None
-    if student_id:
-        student_rates = []
-        for lid in filtered_lecture_ids:
-            row = db.execute("""
-                SELECT
-                    SUM(CASE WHEN q.verdict='对' THEN 1 ELSE 0 END) AS n_right,
-                    COUNT(*) AS n_total
-                FROM questions q
-                JOIN submissions s ON s.id=q.submission_id
-                WHERE s.lecture_id=? AND s.student_id=? AND s.report_published=1
-            """, (lid, student_id)).fetchone()
-            if row and row["n_total"] and row["n_total"] > 0:
-                student_rates.append(round(row["n_right"] / row["n_total"], 4))
-            else:
-                student_rates.append(None)
-        student_data = student_rates
-
-    # 计算趋势：比较最近 3 讲的斜率
-    trend = _calculate_trend(filtered_class_avg)
-
-    return jsonify({
-        "lectures": filtered_titles,
-        "class_avg": filtered_class_avg,
-        "student": student_data,
-        "trend": trend
-    })
-
-
-def _calculate_trend(values):
-    """根据最近 3 个有效数据点计算趋势。
-
-    返回: "up"（上升）、"down"（下降）或 "flat"（平稳）
-    """
-    # 过滤掉 None 值
-    valid = [v for v in values if v is not None]
-    if len(valid) < 2:
-        return "flat"
-
-    # 取最近 3 个数据点
-    recent = valid[-3:] if len(valid) >= 3 else valid
-
-    # 简单线性回归计算斜率
-    n = len(recent)
-    if n < 2:
-        return "flat"
-
-    x_mean = (n - 1) / 2
-    y_mean = sum(recent) / n
-
-    numerator = sum((i - x_mean) * (recent[i] - y_mean) for i in range(n))
-    denominator = sum((i - x_mean) ** 2 for i in range(n))
-
-    if denominator == 0:
-        return "flat"
-
-    slope = numerator / denominator
-
-    # 阈值判定：斜率绝对值超过 0.03（3%）视为有变化
-    if slope > 0.03:
-        return "up"
-    elif slope < -0.03:
-        return "down"
-    else:
-        return "flat"
 
 
 def _course_graph_ids(db, cid):
@@ -12506,6 +12375,9 @@ def _register_application_routes(application):
         parse_tolerance=_parse_calc_tolerance, row_tolerance=_row_calc_tolerance,
         accessible_graph_ids=lambda db: _kg_accessible_ids(db, g.user),
         graph_logger=kg_log)
+    course_analytics_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid))
     ai_queue_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_teacher_id=lambda: g.user["id"], operation_labels=AI_OPERATION_LABEL,
