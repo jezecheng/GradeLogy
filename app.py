@@ -66,6 +66,7 @@ import exam_workbench_routes
 import report_routes
 import submission_review_routes
 import grading_routes
+import lecture_assessment_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -2835,86 +2836,6 @@ def lecture_scope_save(hid):
     flash(f"已保存作业范围：{selected_count} 个独立批改项。" +
           (f" 已自动加入批改队列 {queued} 份。" if queued else ""))
     return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/tags/save", methods=["POST"])
-@role_required("teacher")
-def lecture_tag_save(hid):
-    """按题整体替换知识点标签：新增、改名、删除都在同一张表单里提交。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    try:
-        candidates = json.loads(hw["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        candidates = []
-    valid = {str(item["key"]): str(item["no"])
-             for item in _scope_items(candidates)}
-    key = (request.form.get("question_key") or "").strip()
-    if key not in valid:
-        flash("题目不在当前题目清单中，请刷新页面后重试。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    saved, err = tag_utils.replace_question_tags(
-        db, hid, key, valid[key] or request.form.get("question_no"), request.form.get("tags"))
-    if err:
-        db.rollback()
-        flash(f"标签未保存：{err}")
-    else:
-        db.commit()
-        flash(f"第 {valid[key]} 题已保存 {len(saved)} 个知识点标签"
-              if saved else f"第 {valid[key]} 题的标签已清空")
-    return redirect(url_for("lecture_detail", hid=hid) + "#scope")
-
-
-@_routes.route("/lecture/<oid:hid>/difficulty/save", methods=["POST"])
-@role_required("teacher")
-def lecture_difficulty_save(hid):
-    """Manually override/restore a question's AI difficulty assessment."""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    try:
-        candidates = json.loads(hw["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        candidates = []
-    valid = {str(item["key"]): str(item["no"])
-             for item in _scope_items(candidates)}
-    key = (request.form.get("question_key") or "").strip()
-    if key not in valid:
-        abort(404)
-    raw = (request.form.get("difficulty") or "").strip()
-    manual_difficulty = None
-    if raw:
-        try:
-            manual_difficulty = float(raw)
-        except (TypeError, ValueError):
-            return jsonify(ok=False, error="难度必须为 1 至 5 星，每半星一个档位。"), 400
-        if (not 1 <= manual_difficulty <= 5
-                or abs(manual_difficulty * 2 - round(manual_difficulty * 2)) > 1e-8):
-            return jsonify(ok=False, error="难度必须为 1 至 5 星，每半星一个档位。"), 400
-    with _scope_analysis_lock:
-        db.execute(
-            "INSERT INTO question_assessments(lecture_id,question_key,question_no,manual_difficulty) "
-            "VALUES(?,?,?,?) ON CONFLICT(lecture_id,question_key) DO UPDATE SET "
-            "question_no=excluded.question_no,manual_difficulty=excluded.manual_difficulty,"
-            "updated_at=CURRENT_TIMESTAMP",
-            (hid, key, valid[key], manual_difficulty))
-        db.execute("DELETE FROM question_assessments WHERE lecture_id=? AND question_key=? "
-                   "AND difficulty IS NULL AND manual_difficulty IS NULL", (hid, key))
-        db.commit()
-        row = db.execute(
-            "SELECT difficulty,manual_difficulty FROM question_assessments "
-            "WHERE lecture_id=? AND question_key=?", (hid, key)).fetchone()
-    rating = (row["manual_difficulty"] if row and row["manual_difficulty"] is not None
-              else row["difficulty"] if row else None)
-    response = jsonify(ok=True, rating=rating,
-                       manual=bool(row and row["manual_difficulty"] is not None))
-    response.headers["Cache-Control"] = "no-store"
-    return response
 
 
 @_routes.route("/lecture/<oid:hid>/tags/generate", methods=["POST"])
@@ -14832,6 +14753,11 @@ def _register_application_routes(application):
         enqueue_grading=lambda *args, **kwargs: _enqueue_grading(*args, **kwargs),
         run_demo_grading=lambda *args, **kwargs: _run_demo_submission_grading(
             *args, **kwargs))
+    lecture_assessment_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid), scope_items=_scope_items,
+        replace_question_tags=tag_utils.replace_question_tags,
+        analysis_lock=_scope_analysis_lock)
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))
