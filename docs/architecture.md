@@ -71,7 +71,7 @@
 | `utilities/system_bank_editing.py` | 试卷元数据/母题编辑事务协调；乐观版本二次校验、忙碌状态门槛、重复摘要拒绝、标签对账和新附件移动回滚均在一个服务操作内完成 |
 | `utilities/system_bank_question_deletion.py` | 明确选择母题/小问的删除事务；同步修剪学生选题快照，重算试卷内容版本与题库标签索引，拒绝删空整卷 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
-| `utilities/schema_migrations.py`、`utilities/system_bank_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1 review state、v2 题库 PDF CHECK 表重建、v3 题库 additive 字段、v6 AI diagnostics 列及兼容性 repair pass |
+| `utilities/schema_migrations.py`、各 `utilities/*_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1–v8 覆盖 review state、system-bank/Anki 表重建与 additive 列、AI diagnostics、考试分数/题目字段；兼容性 repair pass 保留旧 helper 入口 |
 | `utilities/student_exam_review_migrations.py`、`utilities/anki_migrations.py` | v4 校内考试错题状态 CHECK 表重建、v5 Anki 卡型 CHECK 表重建；兼容入口保留以支持历史工具/测试 |
 | `ai_routes.py`、`ai_config.py`、`ai_usage.py`、`model_catalog.py` | AI 设置、连接、模型清单、操作/请求/计价记录 |
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |

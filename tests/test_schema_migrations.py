@@ -46,9 +46,18 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         CREATE TABLE ai_usage_events(id INTEGER PRIMARY KEY,operation_id INTEGER,
             attempt INTEGER,chunk_id INTEGER);
         INSERT INTO ai_usage_events VALUES(13,12,1,9);
+        CREATE TABLE exams(id INTEGER PRIMARY KEY);
+        INSERT INTO exams VALUES(50);
+        CREATE TABLE questions(id INTEGER PRIMARY KEY);
+        INSERT INTO questions VALUES(70);
+        CREATE TABLE submissions(id INTEGER PRIMARY KEY);
+        INSERT INTO submissions VALUES(80);
+        CREATE TABLE exam_scores(id INTEGER PRIMARY KEY,score TEXT,comment TEXT);
+        INSERT INTO exam_scores VALUES(90,'88','');
+        INSERT INTO exam_scores VALUES(91,'','');
     """)
 
-    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5, 6]
+    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5, 6, 7, 8]
     paper = db.execute(
         "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
         "FROM system_bank_papers WHERE id=5").fetchone()
@@ -60,12 +69,21 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     usage = db.execute(
         "SELECT operation_id,attempt,chunk_id,request_kind,call_index "
         "FROM ai_usage_events WHERE id=13").fetchone()
+    score_statuses = [row[0] for row in db.execute(
+        "SELECT status FROM exam_scores ORDER BY id")]
+    question_defaults = db.execute(
+        "SELECT page_no,max_score,ai_comment,calc_in_range FROM questions WHERE id=70"
+    ).fetchone()
+    assert db.execute("SELECT source_no_map FROM exams WHERE id=50").fetchone()[0] == ""
+    assert db.execute("SELECT ai_marks FROM submissions WHERE id=80").fetchone()[0] == "[]"
     assert paper == ("abc", "ready", "created", "[]")
     assert question == ("question-created", "[]")
     assert operation == (7, "", "", None)
     assert usage == (12, 1, 9, "", None)
+    assert score_statuses == ["recorded", "pending"]
+    assert question_defaults == (1, 0, "", 0)
     assert apply_pending(db, schema=SCHEMA) == []
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 6
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
     assert db.execute(
         "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
     ).fetchone() == (3, 40, "open", 0)
@@ -75,7 +93,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     assert apply_pending(db, schema=SCHEMA) == []
     assert "source_content_hash" in {
         row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 6
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
     db.close()
 
 

@@ -1329,66 +1329,13 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     _migrate_card_library_columns(con)
     _migrate_flashcard_schema(con)
     _migrate_flashcards_to_decks(con)
-    # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。
-    sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
-    if "ai_marks" not in sub_cols:
-        con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
     apply_schema_migrations(con, schema=SCHEMA)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
                 (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
-    # 轻量迁移：考试分数明确区分待录入、缺考与已录入。
-    # 历史分数/评语保留原有即时可见性；空行与无记录均为待录入，不推断缺考。
-    exam_score_cols = {r[1] for r in con.execute("PRAGMA table_info(exam_scores)")}
-    if "status" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
-        con.execute(
-            "UPDATE exam_scores SET status=CASE "
-            "WHEN TRIM(COALESCE(score,''))<>'' OR TRIM(COALESCE(comment,''))<>'' "
-            "THEN 'recorded' ELSE 'pending' END")
-    # 轻量迁移：学生答卷上传与 AI 批改
-    if "answer_sheet" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN answer_sheet TEXT DEFAULT ''")
-    if "grading_report" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN grading_report TEXT DEFAULT ''")
-    if "grading_status" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN grading_status TEXT DEFAULT ''")
-    # 轻量迁移：考试题目 scope 结构里的题号映射（source_no → key），用于小分表导入
-    exam_cols = {r[1] for r in con.execute("PRAGMA table_info(exams)")}
-    if "source_no_map" not in exam_cols:
-        con.execute("ALTER TABLE exams ADD COLUMN source_no_map TEXT DEFAULT ''")
-    # 轻量迁移：考试级逐题小分（小分表导入后写入，JSON：{"total":134, "per":{"1":1, "2":1, ...}}）
-    if "per_question_scores" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN per_question_scores TEXT DEFAULT ''")
-    # 轻量迁移：小分表文件名，记录这次导入的来源，方便追溯
-    if "scorecard_file" not in exam_score_cols:
-        con.execute("ALTER TABLE exam_scores ADD COLUMN scorecard_file TEXT DEFAULT ''")
-    # 轻量迁移：早期版本没有 page_no 列
-    qcols = {r[1] for r in con.execute("PRAGMA table_info(questions)")}
-    if "page_no" not in qcols:
-        con.execute("ALTER TABLE questions ADD COLUMN page_no INTEGER DEFAULT 1")
-    # 轻量迁移：接入逐题 AI 批改后新增的字段
-    for col, ddl in (("max_score", "REAL DEFAULT 0"),
-                     ("verdict", "TEXT DEFAULT ''"),
-                     ("ai_comment", "TEXT DEFAULT ''"),
-                     ("confidence", "REAL DEFAULT NULL"),
-                     ("reviewed", "INTEGER DEFAULT 0"),
-                     # 人工复核：计算类答案落在合理误差内视为可接受
-                     ("calc_in_range", "INTEGER NOT NULL DEFAULT 0")):
-        if col not in qcols:
-            con.execute(f"ALTER TABLE questions ADD COLUMN {col} {ddl}")
-    # 轻量迁移：逐题图片锚点（学生答案页/标准答案页 + 可选裁剪区域）
-    for col, ddl in (("answer_page", "INTEGER DEFAULT 0"),
-                     ("page_match", "TEXT DEFAULT ''"),
-                     ("student_box", "TEXT DEFAULT ''"),
-                     ("answer_box", "TEXT DEFAULT ''")):
-        if col not in qcols:
-            con.execute(f"ALTER TABLE questions ADD COLUMN {col} {ddl}")
-    scols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
-    if "ai_summary" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN ai_summary TEXT DEFAULT ''")
     # 轻量迁移：批改报告（Markdown）与发布状态
+    scols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
     if "report_md" not in scols:
         con.execute("ALTER TABLE submissions ADD COLUMN report_md TEXT DEFAULT ''")
     if "report_detail" not in scols:
