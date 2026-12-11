@@ -112,6 +112,7 @@ from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import knowledge_graph_audit_runs
+from utilities import knowledge_graph_relevance_runs
 from utilities import kg_text
 from utilities import exam_workspace
 from utilities import lecture_sources
@@ -6975,17 +6976,11 @@ def knowledge_graph_relevance_apply(gid, rid):
         flash("这些摘除建议未通过校验，请重新分析" + (
             f"（{rejected[0]['reason']}）" if rejected else ""))
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    snapshot = kg_utils.apply_audit(db, gid, valid, commit=False)
-    applied_ids = {item["node_id"] for item in valid}
-    remaining = [item for item in items if item.get("node_id") not in applied_ids]
-    status = (kg_relevance_utils.RELEVANCE_APPLIED if not remaining
-              else kg_relevance_utils.RELEVANCE_PENDING)
-    saved_snapshot = run["snapshot"] or json.dumps(snapshot, ensure_ascii=False)
-    db.execute(
-        "UPDATE kg_relevance_runs SET status=?,suggestions=?,snapshot=?,"
-        "applied_at=CURRENT_TIMESTAMP WHERE id=?",
-        (status, json.dumps(remaining, ensure_ascii=False), saved_snapshot, rid))
-    db.commit()
+    applied = knowledge_graph_relevance_runs.apply_relevance_batch(
+        db, gid, run, items, valid, rejected, apply_suggestions=kg_utils.apply_audit,
+        pending_status=kg_relevance_utils.RELEVANCE_PENDING,
+        applied_status=kg_relevance_utils.RELEVANCE_APPLIED)
+    remaining = applied["remaining"]
     kg_log.info("应用知识图谱无关性分析 user=%s#%s graph=%s run=%s 摘除=%s 剩余=%s",
                 g.user["username"], g.user["id"], gid, rid, len(valid), len(remaining))
     message = [f"已摘除 {len(valid)} 个无关概念及其关系"]
@@ -7023,28 +7018,19 @@ def knowledge_graph_relevance_rollback(gid, rid):
     _kg_graph(gid, edit=True)
     db = get_db()
     run = _kg_relevance(gid, rid)
-    if run["status"] != kg_relevance_utils.RELEVANCE_APPLIED or not run["snapshot"]:
+    result = knowledge_graph_relevance_runs.rollback_relevance_run(
+        db, gid, rid, run, restore_snapshot=kg_utils.restore_snapshot,
+        applied_status=kg_relevance_utils.RELEVANCE_APPLIED,
+        rolled_back_status=kg_relevance_utils.RELEVANCE_ROLLED_BACK)
+    if result["state"] == "no_snapshot":
         flash("这条分析结果没有可回滚的快照")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    later = db.execute(
-        "SELECT id FROM kg_relevance_runs WHERE graph_id=? AND id>? AND status=? LIMIT 1",
-        (gid, rid, kg_relevance_utils.RELEVANCE_APPLIED)).fetchone()
-    if later:
+    if result["state"] == "superseded":
         flash("之后已有新的分析结果被应用，请先回滚最新的那条")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        snapshot = json.loads(run["snapshot"])
-    except (TypeError, ValueError):
-        snapshot = {}
-    try:
-        kg_utils.restore_snapshot(db, gid, snapshot, commit=False)
-    except ValueError as exc:
-        db.rollback()
-        flash(str(exc))
+    if result["state"] == "rejected":
+        flash(result["error"])
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_relevance_runs SET status=? WHERE id=?",
-               (kg_relevance_utils.RELEVANCE_ROLLED_BACK, rid))
-    db.commit()
     flash("已回滚到无关性分析应用前的图谱状态")
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
