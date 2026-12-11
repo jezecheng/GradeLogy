@@ -6778,22 +6778,9 @@ def knowledge_graph_dedup_apply(gid, did):
         flash("这些合并簇未通过校验，请重新去重" + (
             f"（{rejected[0]['reason']}）" if rejected else ""))
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    snapshot = kg_utils.apply_audit(db, gid, valid, commit=False)
-    applied_keep_ids = {item["keep_id"] for item in valid}
-    remaining = [item for item in groups
-                 if item.get("keep_id") not in applied_keep_ids]
-    status = (kg_dedup_utils.DEDUP_APPLIED if not remaining
-              else kg_dedup_utils.DEDUP_PENDING)
-    # 快照只在第一次应用时保存，多次分批应用仍能回滚到全部应用前的状态。
-    saved_snapshot = dedup["snapshot"] or json.dumps(snapshot, ensure_ascii=False)
-    db.execute(
-        "UPDATE kg_dedup_runs SET status=?,groups=?,suggestions=?,snapshot=?,"
-        "applied_at=CURRENT_TIMESTAMP WHERE id=?",
-        (status, json.dumps(remaining, ensure_ascii=False),
-         json.dumps(kg_dedup_utils.flatten_dedup_suggestions(remaining),
-                    ensure_ascii=False),
-         saved_snapshot, did))
-    db.commit()
+    applied = kg_dedup_utils.apply_dedup_batch(
+        db, gid, dedup, groups, valid, rejected, apply_audit=kg_utils.apply_audit)
+    remaining = applied["remaining"]
     kg_log.info("应用知识图谱去重 user=%s#%s graph=%s dedup=%s 簇=%s 剩余=%s",
                 g.user["username"], g.user["id"], gid, did, len(valid), len(remaining))
     message = [f"已应用 {len(valid)} 簇合并"]

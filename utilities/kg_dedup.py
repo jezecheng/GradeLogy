@@ -372,6 +372,25 @@ def flatten_dedup_suggestions(valid_groups):
     return result
 
 
+def apply_dedup_batch(db, graph_id, dedup, groups, valid, rejected, *, apply_audit):
+    """Apply validated merge clusters and persist a reversible, batch-aware run."""
+    snapshot = apply_audit(db, graph_id, valid, commit=False)
+    applied_keep_ids = {item["keep_id"] for item in valid}
+    remaining = [item for item in groups if item.get("keep_id") not in applied_keep_ids]
+    status = DEDUP_APPLIED if not remaining else DEDUP_PENDING
+    # Keep only the initial snapshot across multi-batch application.
+    saved_snapshot = dedup["snapshot"] or json.dumps(snapshot, ensure_ascii=False)
+    db.execute(
+        "UPDATE kg_dedup_runs SET status=?,groups=?,suggestions=?,snapshot=?,"
+        "applied_at=CURRENT_TIMESTAMP WHERE id=?",
+        (status, json.dumps(remaining, ensure_ascii=False),
+         json.dumps(flatten_dedup_suggestions(remaining), ensure_ascii=False),
+         saved_snapshot, dedup["id"]))
+    db.commit()
+    return {"status": status, "remaining": remaining,
+            "applied_count": len(valid), "rejected_count": len(rejected)}
+
+
 # ---------- 并发执行、进度与断点 ----------
 
 def _resolve_concurrency(value):
