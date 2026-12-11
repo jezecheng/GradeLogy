@@ -32,6 +32,7 @@
 | `knowledge_graph_edge_routes.py`、`utilities/knowledge_graph_edges.py` | 图谱关系删除与前置关系反转；校验目标图谱边、拒绝成环、合并反向重复边并更新图谱时间戳 |
 | `knowledge_graph_transfer_routes.py`、`utilities/kg_transfer.py` | 图谱/完整迁移包导出与新图谱导入 HTTP 适配；负责上传限额、临时文件清理、下载生命周期和图谱访问权限 |
 | `knowledge_graph_material_routes.py`、`utilities/knowledge_graph_material_ingest.py` | 图谱资料轮询、上传/删除、单条与批量归档/还原及失败重试；处理扩展名/大小校验、内容去重、抽取落库、失败 chunk 重置和建图入队，查询/存储由 app 注入 |
+| `utilities/knowledge_graph_build_runtime.py` | 图谱建图任务的去重入队、AI/图谱全局串行 worker、失败写回、执行槽释放和启动恢复；应用上下文/队列/模型操作通过 app 注入 |
 | `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有已校验合并簇的分批应用、首次快照和禁止逆序回滚规则 |
 | `utilities/knowledge_graph_audit_runs.py` | 图谱体检建议应用与回滚；原子保存应用快照，并拒绝逆序回滚已被后续体检覆盖的状态 |
 | `utilities/knowledge_graph_relevance_runs.py` | 图谱无关性分析的分批摘除应用与回滚；持久化剩余建议/首次快照并拒绝逆序恢复 |

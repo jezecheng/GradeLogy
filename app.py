@@ -115,6 +115,7 @@ from utilities import knowledge_graph_audit_runs
 from utilities import knowledge_graph_relevance_runs
 from utilities import knowledge_graph_cycle_runs
 from utilities import knowledge_graph_category_runs
+from utilities import knowledge_graph_build_runtime
 from utilities import kg_text
 from utilities import exam_workspace
 from utilities import lecture_sources
@@ -5489,21 +5490,13 @@ _kg_enqueued = LocalProxy(lambda: _instance_service("kg_state")["enqueued"])
 
 
 def _kg_start_build(graph_id, material_id, teacher_id):
-    """后台构建图谱：请求返回后继续跑，资料状态可刷新查看。"""
-    with _kg_schedule_lock:
-        if material_id in _kg_enqueued:
-            return False
-        _kg_enqueued.add(material_id)
-    try:
-        threading.Thread(target=_kg_build_worker,
-                         args=(graph_id, material_id, teacher_id),
-                         kwargs={"application": current_app._get_current_object() if has_app_context() else app},
-                         daemon=True).start()
-    except Exception:
-        with _kg_schedule_lock:
-            _kg_enqueued.discard(material_id)
-        raise
-    return True
+    """Compatibility scheduler entry point for a graph-material build."""
+    return knowledge_graph_build_runtime.start_build(
+        graph_id, material_id, teacher_id,
+        schedule_lock=_kg_schedule_lock, enqueued=_kg_enqueued,
+        worker=_kg_build_worker,
+        application=lambda: current_app._get_current_object() if has_app_context() else app,
+        thread_factory=threading.Thread)
 
 
 def _kg_build_worker(graph_id, material_id, teacher_id, application=None):
@@ -5513,71 +5506,26 @@ def _kg_build_worker(graph_id, material_id, teacher_id, application=None):
 
 
 def _kg_build_worker_in_context(graph_id, material_id, teacher_id):
-    try:
-        # Graph building also uses PDFium and the AI API; serialize it with
-        # grading and all other queued AI operations, not just other graph builds.
-        with AI_EXECUTION_LOCK:
-            with _kg_build_lock:
-                with _service_app_context():
-                    db = get_db()
-                    try:
-                        material = db.execute(
-                            "SELECT status FROM kg_materials WHERE id=? AND graph_id=?",
-                            (material_id, graph_id)).fetchone()
-                        if not material or material["status"] not in (
-                                kg_utils.STATUS_PENDING, kg_utils.STATUS_BUILDING):
-                            return
-                        api_url, api_key, model, err = _ai_endpoint(teacher_id)
-                        if err:
-                            db.execute("UPDATE kg_materials SET status=?, error=?,"
-                                       "finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                                       (kg_utils.STATUS_FAILED, err, material_id))
-                            db.commit()
-                            return
-                        operation = _start_ai_operation(
-                            teacher_id, "kg_build", model, material_id=material_id,
-                            resource_key=f"knowledge_graph:{graph_id}")
-                        try:
-                            result = kg_utils.build_material(
-                                db, material_id, api_url, api_key, model,
-                                usage_hook=operation["usage_hook"],
-                                max_tokens=_get_max_tokens(teacher_id, "max_tokens_kg_build"))
-                        except Exception as e:  # noqa: BLE001 后台任务失败写入资料状态
-                            _finish_ai_operation(operation, "failed", str(e))
-                            db.execute("UPDATE kg_materials SET status=?, error=?,"
-                                       "finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                                       (kg_utils.STATUS_FAILED, str(e)[:500], material_id))
-                            db.commit()
-                            kg_log.exception("知识图谱构建失败 material=%s", material_id)
-                            return
-                        if result:
-                            _finish_ai_operation(operation, "success", "")
-                        else:
-                            row = db.execute("SELECT error FROM kg_materials WHERE id=?",
-                                             (material_id,)).fetchone()
-                            _finish_ai_operation(operation, "failed", row["error"] if row else "")
-                    finally:
-                        close_db()
-    finally:
-        with _kg_schedule_lock:
-            _kg_enqueued.discard(material_id)
+    return knowledge_graph_build_runtime.run_build_worker(
+        graph_id, material_id, teacher_id,
+        execution_lock=AI_EXECUTION_LOCK, build_lock=_kg_build_lock,
+        schedule_lock=_kg_schedule_lock, enqueued=_kg_enqueued,
+        service_app_context=_service_app_context, get_db=get_db, close_db=close_db,
+        ai_endpoint=_ai_endpoint, start_operation=_start_ai_operation,
+        build_material=kg_utils.build_material, max_tokens=_get_max_tokens,
+        finish_operation=_finish_ai_operation,
+        pending_status=kg_utils.STATUS_PENDING,
+        building_status=kg_utils.STATUS_BUILDING,
+        failed_status=kg_utils.STATUS_FAILED)
 
 
 def start_kg_recovery():
-    """服务启动后按上传顺序恢复中断及等待中的资料，成功块由建图逻辑直接复用。"""
-    with _service_app_context():
-        try:
-            rows = get_db().execute(
-                "SELECT id,graph_id,uploaded_by FROM kg_materials "
-                "WHERE status IN (?,?) ORDER BY id",
-                (kg_utils.STATUS_PENDING, kg_utils.STATUS_BUILDING)).fetchall()
-        finally:
-            close_db()
-    for row in rows:
-        _kg_start_build(row["graph_id"], row["id"], row["uploaded_by"])
-    if rows:
-        kg_log.info("已恢复 %s 份知识图谱资料的建图队列", len(rows))
-    return len(rows)
+    """Compatibility startup hook for pending/in-progress graph materials."""
+    return knowledge_graph_build_runtime.recover_active_materials(
+        service_app_context=_service_app_context, get_db=get_db, close_db=close_db,
+        pending_status=kg_utils.STATUS_PENDING,
+        building_status=kg_utils.STATUS_BUILDING,
+        start_build=lambda *args, **kwargs: _kg_start_build(*args, **kwargs))
 
 
 def start_exam_recovery():
