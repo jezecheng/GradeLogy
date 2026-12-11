@@ -6800,28 +6800,17 @@ def knowledge_graph_dedup_rollback(gid, did):
     _kg_graph(gid, edit=True)
     db = get_db()
     dedup = _kg_dedup(gid, did)
-    if dedup["status"] != kg_dedup_utils.DEDUP_APPLIED or not dedup["snapshot"]:
+    result = kg_dedup_utils.rollback_dedup_run(
+        db, gid, did, dedup, restore_snapshot=kg_utils.restore_snapshot)
+    if result["state"] == "no_snapshot":
         flash("这条去重结果没有可回滚的快照")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    later = db.execute(
-        "SELECT id FROM kg_dedup_runs WHERE graph_id=? AND id>? AND status=? LIMIT 1",
-        (gid, did, kg_dedup_utils.DEDUP_APPLIED)).fetchone()
-    if later:
+    if result["state"] == "superseded":
         flash("之后已有新的去重结果被应用，请先回滚最新的那条")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        snapshot = json.loads(dedup["snapshot"])
-    except (TypeError, ValueError):
-        snapshot = {}
-    try:
-        kg_utils.restore_snapshot(db, gid, snapshot, commit=False)
-    except ValueError as exc:
-        db.rollback()
-        flash(str(exc))
+    if result["state"] == "rejected":
+        flash(result["error"])
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_dedup_runs SET status=? WHERE id=?",
-               (kg_dedup_utils.DEDUP_ROLLED_BACK, did))
-    db.commit()
     kg_log.info("回滚知识图谱去重 user=%s#%s graph=%s dedup=%s",
                 g.user["username"], g.user["id"], gid, did)
     flash("已回滚到去重应用前的图谱状态")

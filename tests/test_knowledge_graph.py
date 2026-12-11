@@ -1340,6 +1340,33 @@ class KGRouteTest(unittest.TestCase):
         self.assertEqual(json.loads(row["groups"]), [])
         self.assertEqual(node_count, 45)
 
+    def test_dedup_rollback_restores_graph_from_first_batch_snapshot(self):
+        graph = self._create_graph()
+        left = self._concept(graph["id"], "合并前甲")
+        right = self._concept(graph["id"], "合并前乙")
+        run_id = self._create_dedup_run(
+            graph["id"], [self._merge_group(left, right)])
+        before = {left, right}
+
+        self._post("knowledge_graph_dedup_apply", {"keep_ids": str(left)},
+                   gid=graph["id"], did=run_id)
+        con = self._db()
+        self.assertEqual(con.execute(
+            "SELECT COUNT(*) FROM kg_nodes WHERE graph_id=?", (graph["id"],)
+        ).fetchone()[0], 1)
+        con.close()
+
+        self._post("knowledge_graph_dedup_rollback", gid=graph["id"], did=run_id)
+        con = self._db()
+        ids = {row["id"] for row in con.execute(
+            "SELECT id FROM kg_nodes WHERE graph_id=?", (graph["id"],))}
+        status = con.execute(
+            "SELECT status FROM kg_dedup_runs WHERE id=?", (run_id,)
+        ).fetchone()["status"]
+        con.close()
+        self.assertEqual(ids, before)
+        self.assertEqual(status, "已回滚")
+
     def _create_dedup_run(self, graph_id, groups):
         con = self._db()
         con.execute(

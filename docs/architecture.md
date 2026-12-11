@@ -32,7 +32,7 @@
 | `knowledge_graph_edge_routes.py`、`utilities/knowledge_graph_edges.py` | 图谱关系删除与前置关系反转；校验目标图谱边、拒绝成环、合并反向重复边并更新图谱时间戳 |
 | `knowledge_graph_transfer_routes.py`、`utilities/kg_transfer.py` | 图谱/完整迁移包导出与新图谱导入 HTTP 适配；负责上传限额、临时文件清理、下载生命周期和图谱访问权限 |
 | `knowledge_graph_material_routes.py`、`utilities/knowledge_graph_material_ingest.py` | 图谱资料上传及失败资料重试；处理扩展名/大小校验、内容去重、抽取落库、失败 chunk 重置和建图入队，权限与抽取/队列实现由 app 注入 |
-| `utilities/kg_dedup.py` | 智能去重运行与断点续跑；也持有已校验合并簇的分批应用/剩余簇状态及首次回滚快照持久化 |
+| `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有已校验合并簇的分批应用、首次快照和禁止逆序回滚规则 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |

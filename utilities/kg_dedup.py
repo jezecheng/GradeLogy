@@ -391,6 +391,30 @@ def apply_dedup_batch(db, graph_id, dedup, groups, valid, rejected, *, apply_aud
             "applied_count": len(valid), "rejected_count": len(rejected)}
 
 
+def rollback_dedup_run(db, graph_id, run_id, dedup, *, restore_snapshot):
+    """Restore the first-apply snapshot only when no later run supersedes it."""
+    if dedup["status"] != DEDUP_APPLIED or not dedup["snapshot"]:
+        return {"state": "no_snapshot"}
+    later = db.execute(
+        "SELECT id FROM kg_dedup_runs WHERE graph_id=? AND id>? AND status=? LIMIT 1",
+        (graph_id, run_id, DEDUP_APPLIED)).fetchone()
+    if later:
+        return {"state": "superseded"}
+    try:
+        snapshot = json.loads(dedup["snapshot"])
+    except (TypeError, ValueError):
+        snapshot = {}
+    try:
+        restore_snapshot(db, graph_id, snapshot, commit=False)
+    except ValueError as exc:
+        db.rollback()
+        return {"state": "rejected", "error": str(exc)}
+    db.execute("UPDATE kg_dedup_runs SET status=? WHERE id=?",
+               (DEDUP_ROLLED_BACK, run_id))
+    db.commit()
+    return {"state": "restored"}
+
+
 # ---------- 并发执行、进度与断点 ----------
 
 def _resolve_concurrency(value):
