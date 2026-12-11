@@ -30,6 +30,7 @@
 | `knowledge_graph_collaboration_routes.py`、`utilities/knowledge_graph_collaboration.py` | 图谱协作教师添加/角色更新/移除；route 仍通过统一 `_kg_graph(..., manage=True)` 做归属与 manage-role 鉴权 |
 | `knowledge_graph_admin_routes.py`、`utilities/knowledge_graph_admin.py` | 图谱名称/说明编辑与图谱级联删除；保留临时全局教师编辑策略，删除时先提交图谱关联数据事务，再清理图谱文件目录 |
 | `knowledge_graph_edge_routes.py`、`utilities/knowledge_graph_edges.py` | 图谱关系删除与前置关系反转；校验目标图谱边、拒绝成环、合并反向重复边并更新图谱时间戳 |
+| `knowledge_graph_transfer_routes.py`、`utilities/kg_transfer.py` | 图谱/完整迁移包导出与新图谱导入 HTTP 适配；负责上传限额、临时文件清理、下载生命周期和图谱访问权限 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |

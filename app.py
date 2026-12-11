@@ -82,6 +82,7 @@ import course_tag_routes
 import knowledge_graph_collaboration_routes
 import knowledge_graph_admin_routes
 import knowledge_graph_edge_routes
+import knowledge_graph_transfer_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -5715,93 +5716,6 @@ def knowledge_graph_create():
              g.user["username"], g.user["id"], subject, name)
     flash(f"已创建知识图谱「{name}」，接下来上传教材、考纲或讲义来构建它")
     return redirect(url_for("knowledge_graph_detail", gid=cur.lastrowid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/export")
-@role_required("teacher", "admin")
-def knowledge_graph_export(gid):
-    """导出迁移包；scope=graph 时仅导出图谱结构，不含原始资料文件。"""
-    if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True):
-        graph = _kg_graph(gid, edit=True)
-    else:
-        graph = _kg_graph(gid, manage=True)
-    scope = "graph" if request.args.get("scope") == "graph" else "full"
-    os.makedirs(cfg.get("EXPORT_DIR"), exist_ok=True)
-    fd, path = tempfile.mkstemp(prefix=f"kg_{gid}_", suffix=".zip", dir=cfg.get("EXPORT_DIR"))
-    os.close(fd)
-    try:
-        kg_transfer.export_graph(get_db(), gid, _upload_dir(), path, scope=scope,
-                                 archive_dir=cfg.get("ARCHIVE_DIR"))
-    except Exception:  # noqa: BLE001 半截导出文件不能留在服务器
-        kg_log.exception("知识图谱迁移包导出失败 user=%s#%s graph=%s scope=%s",
-                         g.user["username"], g.user["id"], gid, scope)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        flash("知识图谱导出失败，请查看知识图谱日志")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    kg_log.info("导出知识图谱迁移包 user=%s#%s graph=%s scope=%s package=%s",
-                g.user["username"], g.user["id"], gid, scope, os.path.basename(path))
-    suffix = "_知识图谱.zip" if scope == "graph" else "_完整迁移包.zip"
-    download = (f"{course_export.safe_component(graph['subject'], '知识图谱')}"
-                f"{suffix}")
-    response = send_file(path, as_attachment=True, download_name=download)
-    response.call_on_close(lambda: os.remove(path) if os.path.exists(path) else None)
-    return response
-
-
-@_routes.route("/knowledge-graphs/import", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_import():
-    """导入完整迁移包；始终新建图谱，不覆盖同名的既有图谱。"""
-    name = request.form.get("name", "").strip()[:80]
-    if not name:
-        flash("请为新导入的知识图谱命名")
-        return redirect(url_for("knowledge_graphs"))
-    package = request.files.get("package")
-    if not package or not package.filename:
-        flash("请选择知识图谱迁移包")
-        return redirect(url_for("knowledge_graphs"))
-    if not package.filename.lower().endswith(".zip"):
-        flash("迁移包必须是 ZIP 文件")
-        return redirect(url_for("knowledge_graphs"))
-    tmp = tempfile.NamedTemporaryFile(
-        prefix=".kg_import_", suffix=".zip", dir=cfg.get("DATA_DIR"), delete=False)
-    package_path = tmp.name
-    try:
-        size = 0
-        with tmp:
-            while True:
-                chunk = package.stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > cfg.get("MAX_RESTORE_MB") * 1024 * 1024:
-                    raise ValueError(f"迁移包超过 {cfg.get('MAX_RESTORE_MB')}MB 限制")
-                tmp.write(chunk)
-        result = kg_transfer.import_graph(
-            get_db(), package_path, _upload_dir(), g.user["id"], name=name)
-    except (ValueError, zipfile.BadZipFile) as e:
-        kg_log.warning("知识图谱迁移包导入被拒绝 user=%s#%s file=%s error=%s",
-                       g.user["username"], g.user["id"], package.filename, e)
-        flash(f"知识图谱导入失败：{e}")
-        return redirect(url_for("knowledge_graphs"))
-    except Exception:  # noqa: BLE001 页面不暴露内部路径，详细信息留在 KG 日志
-        kg_log.exception("知识图谱迁移包导入异常 user=%s#%s file=%s",
-                         g.user["username"], g.user["id"], package.filename)
-        flash("知识图谱导入失败，请检查迁移包或查看知识图谱日志")
-        return redirect(url_for("knowledge_graphs"))
-    finally:
-        try:
-            os.remove(package_path)
-        except OSError:
-            pass
-    graph = _kg_graph(result["graph_id"])
-    kg_log.info("导入知识图谱迁移包 user=%s#%s new_graph=%s file=%s",
-                g.user["username"], g.user["id"], graph["id"], package.filename)
-    flash(f"已导入知识图谱「{graph['name']}」，未自动调用 AI")
-    return redirect(url_for("knowledge_graph_detail", gid=graph["id"]))
 
 
 def _kg_status_view(status):
@@ -11955,6 +11869,16 @@ def _register_application_routes(application):
         kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
         prerequisite_reachable=kg_utils.prerequisite_reachable,
         reverse_edge=kg_utils.reverse_edge)
+    knowledge_graph_transfer_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        kg_transfer=kg_transfer, upload_dir=lambda: _upload_dir(),
+        archive_dir=lambda: cfg.get("ARCHIVE_DIR"),
+        export_dir=lambda: cfg.get("EXPORT_DIR"),
+        data_dir=lambda: cfg.get("DATA_DIR"),
+        max_restore_mb=lambda: cfg.get("MAX_RESTORE_MB"),
+        temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
+        safe_component=course_export.safe_component)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
