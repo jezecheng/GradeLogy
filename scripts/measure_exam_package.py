@@ -36,7 +36,7 @@ def measure(request_count=100, image_kib=128):
                 CREATE TABLE exams(id INTEGER PRIMARY KEY AUTOINCREMENT,course_id INTEGER,
                     title TEXT,description TEXT,exam_date TEXT,full_score REAL,exam_pdf TEXT,
                     answer_pdf TEXT,scope_candidates TEXT,scope_selected TEXT,parse_status TEXT,
-                    ai_history TEXT DEFAULT '');
+                    ai_history TEXT DEFAULT '',ai_marks TEXT NOT NULL DEFAULT '[]');
                 CREATE TABLE ai_operations(id INTEGER PRIMARY KEY,teacher_id INTEGER,exam_id INTEGER,
                     resource_key TEXT,operation_type TEXT,model TEXT,status TEXT,started_at TEXT,
                     finished_at TEXT,error TEXT);

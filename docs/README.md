@@ -17,7 +17,7 @@
 | [管理员手册](admin.md) | 账号、系统维护、备份恢复和日志 | 系统助手检索 |
 | [知识图谱模块说明](knowledge_graph.md) | 图谱形成、组织、治理接口，以及标签匹配在报告/横向/纵向/薄弱点中的消费链路 | 教师助手检索 |
 | [卡片学习设计与使用](flashcards.md) · [公共 Anki 兼容说明](anki.md) | 统一卡片入口、系统/个人卡组、Anki 来源路由及尚未获批的真实数据迁移边界 | 学生/管理员按需查阅；操作/设计说明 |
-| [系统题库](system-question-bank.md) | ZIP 格式、科目/年份/考试性质目录、母题索引及后续学生能力边界 | 操作步骤分别同步在管理员/教师/学生手册 |
+| [系统题库](system-question-bank.md) | ZIP 格式、科目/年份/考试性质目录、母题索引、只读 coverage CLI 及后续学生能力边界 | 操作步骤分别同步在管理员/教师/学生手册 |
 | [新手上手指南](quick-start.md) | 文字流程与经筛选、不含学生身份/作答/成绩的界面示例 | 不作为助手检索源；Markdown 与教师流程表为可维护的当前说明 |
 
 助手的角色文档清单在 `utilities/assistant.py:HELP_DOCS_BY_ROLE`。教师检索顺序是 `teacher-workflows.md`、`teacher.md`、`knowledge_graph.md`；学生和管理员分别只检索各自角色手册。`ask_help` 会附带回答约束及命中的当前手册章节。改动操作步骤时同步更新对应手册、助手检索和测试；不要让助手检索 README 摘要、历史维护记录或设计草案回答当前流程。
@@ -37,6 +37,7 @@
 - [配置参考](configuration.md)：Python 环境变量与 Compose 传入范围
 - [考试资料包格式](exam-package.md)：AI 来源履历、可选私有载荷、导入边界与体积估算
 - [离线考试处理工具](../scripts/exam_toolkit/README.md)：PDF/DOCX 盘点、按需渲染、实际裁剪核验及单卷/集合打包；不负责模型识题或解题
+- [Legacy exam grading inventory](../planning/legacy-exam-grading-inventory-2026-12-11.md)：停用手工探针、保留中的提示词/数据兼容引用及后续需负责人决定的清理项
 - [Trae 试卷处理 Prompt](prompts/trae-deepseek41flash-exam-processing.md)：Trae + DeepSeek 4.1 Flash / 火山 Token 配置及共享工作区安全边界；须按当前模型能力和费率核实
 - [测试流程与补测指南](testing.md)：pytest 全量入口、数据/网络隔离、正常审计回归与发布验收
 

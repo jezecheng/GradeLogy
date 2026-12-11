@@ -1,6 +1,6 @@
 # GradeLogy 项目模块化重构计划
 
-状态：**阶段 0–6 完成并已推送（offline validation）**。阶段 6 建立有序、幂等的 SQLite 迁移注册表并收纳历史 Schema/data migration。仅在隔离数据库验证前向迁移，不连接/修改生产库，不删除历史列或数据。
+状态：**阶段 0–7 完成（offline validation；阶段 0–6 已推送）**。阶段 6 建立有序、幂等的 SQLite 迁移注册表并收纳历史 Schema/data migration；阶段 7 收尾工具/legacy 文档与安全边界。仅在隔离数据库验证前向迁移，不连接/修改生产库，不删除历史列或数据。
 
 ## 1. 当前基线
 
@@ -51,7 +51,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 | 4. 迁移讲次批阅与课程/学生学习 | **完成（offline validation）**：七个切片均建立 route/service 边界，覆盖课程/讲次管理、讲次准备、教师队列、人工/批量复核、报告发布、统一错题本及变式/卡片/组卷；course/lecture 页面聚合和部分备份/运维继续作为兼容视图入口，course tag-link/KG 归入阶段 5 | 全量 **1512 passed、172 subtests passed**；课程/讲次、答案源/范围、标签/总结、批阅队列、跨来源错题、变式/卡片、报告权限专项回归通过；无 Schema 变更、无真实 AI/生产库调用 |
 | 5. 迁移系统题库、标签和知识图谱 | **完成（offline validation）**：课程标签/图谱 matcher、题库导入与解析状态机、题目/试卷编辑发布删除、规范标签目录和历史索引、图谱协作/关联/节点边治理、图谱资料构建/查询/恢复、去重/审计/归档及迁移包均具备 route/service 边界，原 URL/权限/事务/状态保持兼容 | 系统题库导入/标签索引 **296 passed**；导入/编辑/选题删除 **256 passed**；整卷删除 **124 passed**；KG 完整路由/治理 **135 passed、3 subtests passed**；课程热力图 **132 passed、3 subtests passed**；阶段全量 **1522 passed、172 subtests passed**；无 Schema 变更、无真实 AI/生产库调用 |
 | 6. 数据库迁移整理 | **完成（offline validation）**：v1–v18 有序收纳旧 Schema/data migration；`db.py` 不再含散落 `ALTER TABLE` 或 tag schema DDL；v13 在当前 DDL 前预处理旧表名，v16 保留 prompts 行/索引/触发器/序列，v17 修复 tag 表/列/索引，v18 一次性导入旧教师关联与 AI 配置。兼容 helper 保留 | Registry/repair/rollback/legacy restore-copy **14 passed**；全量隔离测试 **1536 passed、172 subtests passed**；未触生产数据库，备份副本升级后原备份保持不变 |
-| 7. 工具/legacy/文档收尾 | 分类可维护 CLI、历史探针、已退役模块和产物；只对确认无引用且不承担兼容的代码做隔离/删除；同步架构和操作手册 | 每个移除项附静态引用检查、测试和替代入口；不清理 `Papers/`、`outputs/` 或用户数据；`app.py` 只剩装配/兼容入口，或有清晰的剩余理由 |
+| 7. 工具/legacy/文档收尾 | **完成（offline validation）**：禁用旧 VLM 探针 CLI；盘点退役评分/成绩 helper 的实际引用和保留理由；加固只读 coverage CLI、修正 synthetic package measurement Schema，并补充报告路径说明。未擅自移动/删除 legacy source 或任务产物 | CLI/批处理专项 **52 passed**；坏库/缺表/缺列、只读、输出冲突、HTML escaping、零真实模型调用和 probe guard 通过；legacy inventory 标出需负责人决定的事项；未改动 `Papers/`、`outputs/` 或用户数据 |
 
 每一阶段先提交业务切片，再执行专项回归；阶段边界跑完整离线套件、文档链接/锚点、编译与 `git diff --check`。不得通过改变已有断言、删除权限测试或调用真实模型来“通过”验收。
 
@@ -110,5 +110,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 ## 7. 当前执行状态
 
 - 阶段 0–6 已通过离线验收并推送；阶段 6 的 v1–v18 已合并推送。未在 `db.py` 留散落 `ALTER TABLE`。工作区其他用户修改和 Papers/、outputs/ 产物保持不变。
+- 阶段 7 已完成并通过离线验收；危险手工探针入口已禁用，coverage CLI 只读/输入输出校验已补，待 owner 决定的 legacy 项目保留并记录。阶段 7 变更仅本地，未推送。
+- 阶段 7 全量 **1541 passed、172 subtests passed**；legacy inventory 和 CLI 操作说明已更新。
 - 阶段 1–5 当前切片未修改数据库 Schema；所有模型回归均使用 mock，未读取生产数据库。考试工作台 AI enrichment 执行器、KG busy 策略和其余主业务路由声明仍按后续边界治理。
 - 工作区仍有独立的未提交知识图谱/卡片相关修改及 `Papers/`、`outputs/` 等本地内容；后续阶段必须保持这些边界，不得自动带入重构提交。

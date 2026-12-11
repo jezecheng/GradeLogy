@@ -80,14 +80,15 @@
 | `utilities/assessment_schema_migrations.py` | v7/v8 分数/题目字段；v15 考试工作台 additive 列及旧 scope JSON 的嵌套 `ai_marks` backfill |
 | `utilities/prompt_schema_migrations.py` | v16 移除旧 prompt kind CHECK，重建时保留行、ID、索引、触发器和自增序列 |
 | `utilities/tag_schema_migrations.py`、`utilities/legacy_data_migrations.py` | v17 tag catalog/source-link 表列与索引；v18 一次性迁移课程教师关联及旧 AI settings 到 API key 表 |
+| `tools/check_system_bank_coverage.py` | 只读题库覆盖率审计 CLI；先校验输入 Schema，HTML 报告转义并原子写出，不调用模型 |
 | `ai_routes.py`、`ai_config.py`、`ai_usage.py`、`model_catalog.py` | AI 设置、连接、模型清单、操作/请求/计价记录 |
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |
 | `utilities/ai_task_queue.py`、`ai_task_runtime.py` | 通用后台 AI 队列、共享顶层执行锁 |
 | `utilities/pdfgrade.py`、`pdfium_runtime.py` | 讲次整页批阅、范围/标签/报告评价、PDFium 渲染锁 |
 | `utilities/exam_parse.py`、`exam_images.py`、`exam_analysis.py`、`exam_eta.py` | 考试题目/答案识别、原生或扫描配图、单题/母题批量教学分析与耗时预估；prompt 选择和标签规范化见[考试分析说明](exam-analysis.md) |
 | `scripts/exam_toolkit/`、`scripts/build_exam_batch.py` | 离线 PDF/DOCX 盘点、按需页面渲染、裁剪/参考作图与单卷/集合 ZIP 机械处理；不承担 AI 识题/解题，也不属于 Web 运行时 |
-| `utilities/exam_grading.py`、`exam_import.py`、`exam_report.py` | 退役功能的遗留辅助代码，不再由 Web/助手/MCP 调用；历史原始数据保留 |
-| `utilities/exam_wrong.py`、`tags.py` | 历史来源清理兼容与当前作业标签统计；考试判定不再进入学习统计 |
+| `utilities/exam_grading.py`、`exam_report.py` | 退役评分管线/报告代码；评分 prompt 目录仍读取历史定义，报告模块目前仅有离线回归引用，进一步清理见 [legacy inventory](../planning/legacy-exam-grading-inventory-2026-12-11.md) |
+| `utilities/exam_wrong.py`、`exam_import.py`、`tags.py` | 旧逐题分数 helper 与删除清理兼容；`app.py` 删除考试时仍调用历史错题清理，不能按退役路由直接删除 |
 | `utilities/exam_export.py`、`exam_package.py`、`exam_ai_history.py` | 试卷 Markdown/HTML/发布快照、考试资料 ZIP 与独立 AI 来源履历 |
 | `utilities/knowledge_graph.py`、`kg_text.py` | 资料文字抽取、分块、增量建图、防环和查询 |
 | `utilities/kg_transfer.py`、`kg_archive.py`、`kg_dedup.py`、`kg_relevance.py` | 图谱迁移、归档、智能去重和无关性治理 |

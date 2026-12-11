@@ -13,20 +13,26 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 from collections import defaultdict
+from pathlib import Path
 
 
 # ---------- 数据提取 ----------
+def _text(value):
+    return str(value or "").strip()
+
+
 def extract_part_audit(part, idx):
     """审查单个小问的 AI 生成字段，返回 {has, details, reasons}。"""
     info = {"part_key": part.get("key") or part.get("part_key") or f"p{idx}",
             "ordinal": part.get("ordinal") or idx}
-    info["has_stem"] = bool((part.get("stem") or part.get("question") or "").strip())
-    info["has_answer_text"] = bool((part.get("answer") or part.get("answer_text") or "").strip())
+    info["has_stem"] = bool(_text(part.get("stem") or part.get("question")))
+    info["has_answer_text"] = bool(_text(part.get("answer") or part.get("answer_text")))
     info["has_solution"] = bool(
-        (part.get("solution") or part.get("analysis") or part.get("解析") or "").strip())
+        _text(part.get("solution") or part.get("analysis") or part.get("解析")))
     info["has_steps"] = bool(
-        (part.get("steps") or part.get("solution_steps") or part.get("步骤") or "").strip())
+        _text(part.get("steps") or part.get("solution_steps") or part.get("步骤")))
     info["has_tags"] = bool(part.get("tags") or [])
     info["has_difficulty"] = part.get("difficulty") is not None
     info["has_part_ai_marks"] = bool(part.get("ai_marks") or [])
@@ -56,16 +62,20 @@ def audit_question(row):
         question_json = json.loads(row["question_json"] or "{}")
     except (TypeError, ValueError):
         pass
+    if not isinstance(question_json, dict):
+        question_json = {}
     ai_marks = []
     try:
         ai_marks = json.loads(row["ai_marks"] or "[]")
     except (TypeError, ValueError):
         pass
+    if not isinstance(ai_marks, list):
+        ai_marks = []
 
     # 顶层字段
-    top_answer = (row["answer"] or "").strip()
+    top_answer = _text(row["answer"])
     top_difficulty = row["difficulty"]
-    top_search_text = (row["search_text"] or "").strip()
+    top_search_text = _text(row["search_text"])
     top_search_text_len = len(top_search_text)
 
     # 小问
@@ -73,7 +83,10 @@ def audit_question(row):
                  or question_json.get("subquestions")
                  or question_json.get("subs")
                  or [])
-    parts = [extract_part_audit(p, i) for i, p in enumerate(parts_raw)]
+    if not isinstance(parts_raw, list):
+        parts_raw = []
+    parts = [extract_part_audit(part, index) for index, part in enumerate(parts_raw)
+             if isinstance(part, dict)]
 
     # 汇总
     has_any_answer = any(p["has_answer_text"] for p in parts) or bool(top_answer)
@@ -120,44 +133,62 @@ def audit_question(row):
 
 
 def audit(db_path):
-    con = sqlite3.connect(db_path)
-    con.row_factory = sqlite3.Row
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        return {"error": f"数据库文件不存在：{path}"}
+    try:
+        con = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        con.row_factory = sqlite3.Row
+        try:
+            tables = {row[0] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            required_tables = {"system_bank_papers", "system_bank_questions"}
+            missing_tables = sorted(required_tables - tables)
+            if missing_tables:
+                return {"error": "数据库缺少题库表：" + ", ".join(missing_tables)}
 
-    # 表是否存在
-    tables = {t[0] for t in con.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "system_bank_questions" not in tables:
-        return {"error": "DB 中无 system_bank_questions 表，不是 GradeLogy 题库库。"
-                        f" 现有表: {sorted(tables)}"}
+            required_columns = {
+                "system_bank_papers": {"id", "title", "subject", "year", "exam_type",
+                                        "question_count", "created_at"},
+                "system_bank_questions": {"id", "paper_id", "question_no", "source_key",
+                                          "question_json", "answer", "difficulty", "ai_marks",
+                                          "search_text"},
+            }
+            for table, expected in required_columns.items():
+                actual = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+                missing_columns = sorted(expected - actual)
+                if missing_columns:
+                    return {"error": f"表 {table} 缺少所需列：{', '.join(missing_columns)}"}
 
-    papers = [dict(r) for r in con.execute(
-        "SELECT id, title, subject, year, exam_type, question_count, created_at "
-        "FROM system_bank_papers ORDER BY id").fetchall()]
-    paper_meta = {p["id"]: p for p in papers}
+            papers = [dict(row) for row in con.execute(
+                "SELECT id,title,subject,year,exam_type,question_count,created_at "
+                "FROM system_bank_papers ORDER BY id")]
+            paper_meta = {paper["id"]: paper for paper in papers}
+            rows = con.execute(
+                "SELECT id,paper_id,question_no,source_key,question_json,answer,"
+                "difficulty,ai_marks,search_text FROM system_bank_questions ORDER BY id"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return {"error": f"无法读取 SQLite 题库：{exc}"}
 
-    rows = con.execute(
-        "SELECT id, paper_id, question_no, source_key, question_json, answer, "
-        "difficulty, ai_marks, search_text FROM system_bank_questions ORDER BY id"
-    ).fetchall()
-
-    audits = [audit_question(r) for r in rows]
-
-    # 按试卷聚合
+    audits = [audit_question(row) for row in rows]
     by_paper = defaultdict(list)
-    for a in audits:
-        by_paper[a["paper_id"]].append(a)
+    for item in audits:
+        by_paper[item["paper_id"]].append(item)
 
     paper_summary = []
-    for pid, items in by_paper.items():
-        meta = paper_meta.get(pid, {})
-        coverage = sum(i["coverage"] for i in items) / len(items)
+    for paper_id, items in by_paper.items():
+        meta = paper_meta.get(paper_id, {})
+        coverage = sum(item["coverage"] for item in items) / len(items)
         all_missing = defaultdict(int)
-        for it in items:
-            for m in it["missing"]:
-                all_missing[m] += 1
+        for item in items:
+            for missing in item["missing"]:
+                all_missing[missing] += 1
         paper_summary.append({
-            "paper_id": pid,
-            "title": meta.get("title", f"<unknown #{pid}>"),
+            "paper_id": paper_id,
+            "title": meta.get("title", f"<unknown #{paper_id}>"),
             "subject": meta.get("subject", ""),
             "year": meta.get("year", ""),
             "exam_type": meta.get("exam_type", ""),
@@ -167,24 +198,19 @@ def audit(db_path):
             "missing": dict(all_missing),
             "items": items,
         })
-    paper_summary.sort(key=lambda p: (-p["coverage"], p["title"]))
+    paper_summary.sort(key=lambda paper: (-paper["coverage"], paper["title"]))
 
-    # 全局概览
     total = len(audits)
-    total_papers = len(paper_summary)
     field_totals = defaultdict(int)
-    for it in audits:
-        for m in it["missing"]:
-            field_totals[m] += 1
-    avg_cov = (sum(i["coverage"] for i in audits) / total) if total else 0.0
-    fully_covered = sum(1 for i in audits if not i["missing"])
-
+    for item in audits:
+        for missing in item["missing"]:
+            field_totals[missing] += 1
     return {
         "total": total,
-        "total_papers": total_papers,
+        "total_papers": len(paper_summary),
         "field_missing": dict(field_totals),
-        "avg_coverage": avg_cov,
-        "fully_covered": fully_covered,
+        "avg_coverage": sum(item["coverage"] for item in audits) / total if total else 0.0,
+        "fully_covered": sum(1 for item in audits if not item["missing"]),
         "paper_summary": paper_summary,
         "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -218,6 +244,7 @@ tr:hover { background: #fbfbfb; }
                border: 1px solid #eee; border-radius: 8px; }
 .paper-meta { color: #666; font-size: 12px; margin-bottom: 10px; }
 """
+OK_BADGE = '<span class="badge ok">齐全</span>'
 
 
 def cov_class(v):
@@ -267,12 +294,14 @@ def render_report(result, db_path):
             for k, v in sorted(p["missing"].items(), key=lambda x: -x[1])
         )
         paper_rows.append(
-            f'<tr><td>{p["paper_id"]}</td>'
-            f'<td><a href="#paper-{p["paper_id"]}">{html.escape(p["title"])}</a>'
-            f'<div class="paper-meta">{html.escape(p["subject"])} · {p["year"]} · '
-            f'{html.escape(p["exam_type"])} · {p["question_count"]}题</div></td>'
+            f'<tr><td>{html.escape(str(p["paper_id"]))}</td>'
+            f'<td><a href="#paper-{html.escape(str(p["paper_id"]), quote=True)}">'
+            f'{html.escape(str(p["title"]))}</a>'
+            f'<div class="paper-meta">{html.escape(str(p["subject"] or ""))} · '
+            f'{html.escape(str(p["year"] or ""))} · '
+            f'{html.escape(str(p["exam_type"] or ""))} · {p["question_count"]}题</div></td>'
             f'<td class="{cov_class(p["coverage"])}">{p["coverage"]*100:.1f}%</td>'
-            f'<td>{missing_badges or "<span class=\"badge ok\">齐全</span>"}</td></tr>'
+            f'<td>{missing_badges or OK_BADGE}</td></tr>'
         )
 
     # 试卷详情（只给覆盖度 < 90% 的展开逐题明细，其余只给概览）
@@ -289,10 +318,10 @@ def render_report(result, db_path):
                 for pt in it["parts"]
             )
             items_html.append(
-                f'<tr><td>Q{it["question_no"]}</td>'
-                f'<td>{html.escape(it["source_key"])}</td>'
+                f'<tr><td>Q{html.escape(str(it["question_no"] or ""))}</td>'
+                f'<td>{html.escape(str(it["source_key"] or ""))}</td>'
                 f'<td class="{cov_class(it["coverage"])}">{it["coverage"]*100:.0f}%</td>'
-                f'<td>{badge_str or "<span class=\"badge ok\">齐全</span>"}</td>'
+                f'<td>{badge_str or OK_BADGE}</td>'
                 f'<td><details><summary>小问明细 ({it["part_count"]})</summary>'
                 f'<table><tr><th></th><th>part</th><th>字段</th></tr>{part_rows}</table>'
                 f'</details></td></tr>'
@@ -302,12 +331,13 @@ def render_report(result, db_path):
             '<th>缺失</th><th>小问</th></tr>' + "".join(items_html) + '</table>'
         )
         paper_details.append(
-            f'<div class="paper-block" id="paper-{p["paper_id"]}">'
-            f'<h3>{html.escape(p["title"])} '
+            f'<div class="paper-block" id="paper-{html.escape(str(p["paper_id"]), quote=True)}">'
+            f'<h3>{html.escape(str(p["title"]))} '
             f'<small class="{cov_class(p["coverage"])}">覆盖度 {p["coverage"]*100:.1f}%</small></h3>'
-            f'<div class="paper-meta">{html.escape(p["subject"])} · {p["year"]} · '
-            f'{html.escape(p["exam_type"])} · {p["question_count"]}题 · '
-            f'created {html.escape(p["created_at"])}</div>'
+            f'<div class="paper-meta">{html.escape(str(p["subject"] or ""))} · '
+            f'{html.escape(str(p["year"] or ""))} · '
+            f'{html.escape(str(p["exam_type"] or ""))} · {p["question_count"]}题 · '
+            f'created {html.escape(str(p["created_at"] or ""))}</div>'
             f'{items_table}</div>'
         )
 
@@ -330,35 +360,48 @@ def render_report(result, db_path):
     )
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="GradeLogy 系统题库 AI 覆盖度检查")
-    parser.add_argument("--db", required=True, help="SQLite DB 文件路径")
-    parser.add_argument("--out", default=None, help="输出 HTML 路径；默认在 DB 旁生成")
-    args = parser.parse_args()
+    parser.add_argument("--db", required=True, help="SQLite 题库数据库文件（只读打开）")
+    parser.add_argument("--out", default=None,
+                        help="HTML 报告文件；默认写到数据库同目录，已存在目标会被原子替换")
+    args = parser.parse_args(argv)
 
-    db_path = os.path.abspath(args.db)
-    if not os.path.exists(db_path):
-        print(f"错误：DB 不存在 {db_path}", file=sys.stderr)
-        sys.exit(1)
+    db_path = Path(args.db).expanduser().resolve()
+    if not db_path.is_file():
+        parser.exit(1, f"错误：DB 不存在或不是普通文件：{db_path}\n")
+    out = (Path(args.out).expanduser().resolve() if args.out else
+           db_path.parent / f"system-bank-coverage-{dt.date.today().isoformat()}.html")
+    if os.path.realpath(out) == os.path.realpath(db_path):
+        parser.error("--out 不可指向数据库文件")
+    if not out.parent.is_dir():
+        parser.error(f"输出目录不存在：{out.parent}")
+    if out.exists() and not out.is_file():
+        parser.error(f"输出目标不是普通文件：{out}")
 
-    out = args.out or os.path.join(
-        os.path.dirname(db_path),
-        f"system-bank-coverage-{dt.date.today().isoformat()}.html")
-
-    print(f"审计 {db_path} ...")
+    print(f"审计（只读）{db_path} ...")
     result = audit(db_path)
     if "error" in result:
-        print("错误：", result["error"], file=sys.stderr)
-        sys.exit(2)
-    html_text = render_report(result, db_path)
-    with open(out, "w", encoding="utf-8") as f:
-        f.write(html_text)
+        parser.exit(2, f"错误：{result['error']}\n")
+    html_text = render_report(result, str(db_path))
+    temporary = None
+    try:
+        fd, temporary = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp",
+                                         dir=out.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(html_text)
+        os.replace(temporary, out)
+    except OSError as exc:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+        parser.exit(1, f"报告写入失败：{exc}\n")
     print(f"完成：母题 {result['total']}，试卷 {result['total_papers']}，"
           f"平均覆盖度 {result['avg_coverage']*100:.1f}%，"
           f"完全达标 {result['fully_covered']}")
-    for k, v in sorted(result["field_missing"].items(), key=lambda x: -x[1]):
-        print(f"  缺 {k}: {v}")
+    for key, value in sorted(result["field_missing"].items(), key=lambda item: -item[1]):
+        print(f"  缺 {key}: {value}")
     print(f"HTML 报告 → {out}")
+    return 0
 
 
 if __name__ == "__main__":

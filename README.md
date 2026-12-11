@@ -138,6 +138,7 @@ GradeLogy/
 ├── tests/               # unittest + pytest + Node 脚本回归
 ├── scripts/run_tests.py # 临时数据/空 AI 配置的完整测试入口
 ├── scripts/exam_toolkit/ # 离线考试 PDF/DOCX 盘点、按需渲染、裁剪/作图与打包工具
+├── tools/check_system_bank_coverage.py # 只读系统题库覆盖率审计 CLI
 ├── requirements-dev.txt # 运行依赖 + pytest
 ├── third_party/         # 内置知识图谱快照与独立授权
 ├── Dockerfile           # 单进程 gunicorn 多线程镜像，数据卷 /data

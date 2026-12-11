@@ -157,6 +157,16 @@ physics-batch.zip
 - 列表显示试卷标题、分类、母题数 / 完整母题数、AI 标记、导入来源和时间，以及学生收录记录数 / 学生人数。无法解析的资料或缺少配图摘要会提示无法完整比对，不把缺失数据当作重复证据。
 - **不自动删除或合并。** 从「打开试卷」核对，或进入「前往删除确认」后按原有完整标题确认流程手动清理。后台处理中不提供删除入口。删除会清理该卷学生收录与附件，应优先核对有学生收录的版本；清理后重新扫描，旧结果仅代表扫描时快照。
 
+离线覆盖率审计 CLI 只读打开指定 SQLite 文件，不调用 AI，也不改库：
+
+```bash
+.venv/bin/python tools/check_system_bank_coverage.py \
+  --db /path/to/selected-gradelogy.sqlite \
+  --out /path/to/reports/system-bank-coverage.html
+```
+
+`--db` 必须是包含当前 `system_bank_papers` / `system_bank_questions` 表与所需字段的文件；工具会拒绝不兼容输入。省略 `--out` 时在数据库旁生成 `system-bank-coverage-YYYY-MM-DD.html`；输出目录须已存在，目标报告（无论显式或默认）如已存在会被原子替换。输出路径不能指向数据库文件。
+
 ### 教师共享编辑
 
 1. 试卷页点「编辑试卷信息」，修改标题、科目、年份、考试性质、考试日期、满分或说明；保存后分类树和试卷搜索同步更新。
