@@ -2242,6 +2242,21 @@ class KGRouteTest(unittest.TestCase):
         self.assertEqual(audit["status"], kg.AUDIT_FAILED)
         self.assertIn("未配置 AI", audit["error"])
 
+    def test_audit_run_route_submits_scoped_background_task(self):
+        graph = self._create_graph()
+        queue = mock.MagicMock()
+        queue.submit.return_value = ({"id": 850}, "")
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=4096), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_audit_run", gid=graph["id"])
+        self.assertEqual(response.status_code, 302)
+        queue.submit.assert_called_once()
+        self.assertEqual(queue.submit.call_args.args[1], "kg_audit")
+        self.assertEqual(queue.submit.call_args.kwargs["dedup_key"],
+                         f"kg_audit|{graph['id']}")
+
     def test_cycle_run_without_ai_config_records_failure(self):
         graph = self._create_graph()
         ids = self._add_graph_nodes(graph["id"], "A", "B")

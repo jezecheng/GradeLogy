@@ -38,6 +38,7 @@
 | `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有后台任务失败写回、分批应用、首次快照和禁止逆序回滚规则 |
 | `knowledge_graph_dedup_routes.py` | 图谱智能去重启动/断点续跑 HTTP 适配；入队 operation ID 与 run 状态通过队列服务持久化，worker 保持 app 兼容适配 |
 | `knowledge_graph_relevance_routes.py` | 图谱无关性分析启动/断点续跑 HTTP 适配；为后台 run 写回 operation ID 并恢复失败批次 |
+| `knowledge_graph_audit_routes.py` | 图谱体检启动、建议应用/忽略和快照回滚 HTTP 适配；后台失败状态和回滚前后序保护委托服务 |
 | `knowledge_graph_cycle_routes.py`、`knowledge_graph_category_routes.py` | 前置环分析与分类重构的 HTTP/后台队列适配；按 AI 配置/执行结果写入失败、待确认或 clean 状态 |
 | `knowledge_graph_cycle_routes.py` | 前置关系成环分析的权限、AI 配置和后台任务适配；服务回调写入建议/拒绝项及 operation 记录 |
 | `knowledge_graph_dedup_routes.py` | 图谱智能去重启动/断点续跑 HTTP 适配；入队 operation ID 与 run 状态通过队列服务持久化，worker 保持 app 兼容适配 |

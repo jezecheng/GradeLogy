@@ -89,6 +89,7 @@ import knowledge_graph_dedup_routes
 import knowledge_graph_relevance_routes
 import knowledge_graph_cycle_routes
 import knowledge_graph_category_routes
+import knowledge_graph_audit_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -116,7 +117,6 @@ from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
-from utilities import knowledge_graph_audit_runs
 from utilities import knowledge_graph_relevance_runs
 from utilities import knowledge_graph_cycle_runs
 from utilities import knowledge_graph_category_runs
@@ -6020,137 +6020,6 @@ def knowledge_graph_detail(gid):
             "TEMPORARY_GLOBAL_TEACHER_ACCESS", True)))
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/audit", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_audit_run(gid):
-    """让模型给出结构化治理建议：异步执行，结果保存在 kg_audits。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        db.execute(
-            "INSERT INTO kg_audits(graph_id,status,model,error,created_by)"
-            " VALUES(?,?,?,?,?)",
-            (gid, kg_utils.AUDIT_FAILED, "", err, g.user["id"]))
-        db.commit()
-        flash(f"图谱体检未执行：{err}")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_kg_audit")
-    created_by = g.user["id"]
-
-    def runner(database, operation):
-        try:
-            suggestions, rejected, run_err = kg_utils.analyze_graph(
-                database, gid, api_url, api_key, model,
-                usage_hook=operation["usage_hook"], max_tokens=max_tokens)
-        except Exception as e:  # noqa: BLE001
-            run_err = str(e)
-            kg_log.exception("知识图谱体检失败 graph=%s", gid)
-            suggestions, rejected = [], []
-        if run_err:
-            status = kg_utils.AUDIT_FAILED
-        elif suggestions:
-            status = kg_utils.AUDIT_PENDING
-        elif rejected:
-            status = kg_utils.AUDIT_CLEAN
-        else:
-            status = kg_utils.AUDIT_CLEAN
-        database.execute(
-            "INSERT INTO kg_audits(graph_id,status,model,error,suggestions,"
-            "rejected,operation_id,created_by) VALUES(?,?,?,?,?,?,?,?)",
-            (gid, status, model, (run_err or "")[:500],
-             json.dumps(suggestions, ensure_ascii=False),
-             json.dumps(rejected, ensure_ascii=False), operation["id"],
-             created_by))
-        database.commit()
-        kg_log.info("知识图谱体检 user=#%s graph=%s status=%s 建议=%s 拦截=%s",
-                    created_by, gid, status, len(suggestions), len(rejected))
-        _finish_ai_operation(operation, "failed" if run_err else "success", run_err)
-
-    operation, queue_err = _ai_task_queue.submit(
-        g.user["id"], "kg_audit", model=model, runner=runner,
-        resource_key=f"knowledge_graph:{gid}",
-        dedup_key=f"kg_audit|{gid}")
-    if queue_err:
-        flash(queue_err)
-    else:
-        flash("图谱体检已加入后台队列，可离开当前页面。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-def _kg_audit(gid, aid):
-    row = get_db().execute("SELECT * FROM kg_audits WHERE id=? AND graph_id=?",
-                           (aid, gid)).fetchone()
-    if not row:
-        abort(404)
-    return row
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/audit/<oid:aid>/apply", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_audit_apply(gid, aid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    audit = _kg_audit(gid, aid)
-    result = knowledge_graph_audit_runs.apply_audit_run(
-        db, gid, audit, apply_suggestions=kg_utils.apply_audit,
-        pending_status=kg_utils.AUDIT_PENDING,
-        applied_status=kg_utils.AUDIT_APPLIED)
-    if result["state"] == "processed":
-        flash("该体检结果已处理，不能重复应用")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "empty":
-        flash("没有可应用的建议")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    kg_log.info("应用知识图谱体检 user=%s#%s graph=%s audit=%s 建议=%s",
-             g.user["username"], g.user["id"], gid, aid, result["count"])
-    flash(f"已应用 {result['count']} 条体检建议；后续没有建图或编辑时可回滚。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/audit/<oid:aid>/rollback", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_audit_rollback(gid, aid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    audit = _kg_audit(gid, aid)
-    result = knowledge_graph_audit_runs.rollback_audit_run(
-        db, gid, aid, audit, restore_snapshot=kg_utils.restore_snapshot,
-        applied_status=kg_utils.AUDIT_APPLIED,
-        rolled_back_status=kg_utils.AUDIT_ROLLED_BACK)
-    if result["state"] == "no_snapshot":
-        flash("这条体检结果没有可回滚的快照")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "superseded":
-        flash("之后已有新的体检结果被应用，请先回滚最新的那条")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "rejected":
-        flash(result["error"])
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    kg_log.info("回滚知识图谱体检 user=%s#%s graph=%s audit=%s",
-             g.user["username"], g.user["id"], gid, aid)
-    flash("已回滚到体检应用前的图谱状态")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/audit/<oid:aid>/discard", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_audit_discard(gid, aid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    audit = _kg_audit(gid, aid)
-    if audit["status"] != kg_utils.AUDIT_PENDING:
-        flash("该体检结果已处理")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_audits SET status=? WHERE id=?",
-               (kg_utils.AUDIT_DISCARDED, aid))
-    db.commit()
-    kg_log.info("忽略知识图谱体检 user=%s#%s graph=%s audit=%s",
-                g.user["username"], g.user["id"], gid, aid)
-    flash("已忽略这次体检建议")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 def _run_dedup_job(database, operation, gid, run_id, api_url, api_key, model,
                    max_tokens, created_by, application):
     """后台执行一条去重记录：并发判定、逐组落进度、失败可断点续跑。"""
@@ -11036,6 +10905,18 @@ def _register_application_routes(application):
         failed_status=kg_utils.CATEGORY_FAILED,
         pending_status=kg_utils.CATEGORY_PENDING,
         clean_status=kg_utils.AUDIT_CLEAN)
+    knowledge_graph_audit_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        ai_endpoint=lambda uid: _ai_endpoint(uid),
+        max_tokens=lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
+        analyze_graph=kg_utils.analyze_graph,
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        apply_audit=kg_utils.apply_audit, restore_snapshot=kg_utils.restore_snapshot,
+        pending_status=kg_utils.AUDIT_PENDING, applied_status=kg_utils.AUDIT_APPLIED,
+        discarded_status=kg_utils.AUDIT_DISCARDED, failed_status=kg_utils.AUDIT_FAILED,
+        rolled_back_status=kg_utils.AUDIT_ROLLED_BACK, clean_status=kg_utils.AUDIT_CLEAN)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
