@@ -18,7 +18,7 @@ Do not mark a plan completed merely because code changes are present. Update the
 | --- | --- | --- |
 | [课程试卷关联与管理员统一 AI 配置](course-exam-materials-and-central-ai-2026-12-10.md) | completed (offline validation) | 课程成绩/批改/报告退役，工作台传输与学生勾选保留；1476 项与 162 子测试通过，未提交或部署。 |
 | [考试工作台人工确认、标签语义归一与 Prompt 文件化](exam-workbench-tag-library-prompt-registry-2026-12-10.md) | completed (offline validation) | 1496 passed、172 subtests passed；八阶段本地提交完成，尚未推送。 |
-| [项目模块化重构计划](project-refactor-plan-2026-12-11.md) | in progress | 阶段 0–5 已验收并推送；阶段 6 migration registry v1–v15 已纳入 review、题库、Anki/卡库、AI、考试与 KG recovery migrations，继续清理旧 `db.py` 迁移。 |
+| [项目模块化重构计划](project-refactor-plan-2026-12-11.md) | completed (offline validation; pending push) | 阶段 0–6 已验收；阶段 6 migration registry v1–v18 纳入旧 Schema/data migration，`db.py` 散落迁移收敛完毕；待统一推送。 |
 | [UX improvement plan](ux-improvement-plan.md) | analysis | Uploaded source copied verbatim; validate every claim against the current checkout before implementation. |
 | [Code and UX assessment](ux-improvement-assessment.md) | completed | Current-code audit, local/preproduction reproduction notes, sub-agent review, and implementation status. |
 | [Implementation plan](implementation-plan-2026-11-22.md) | completed | Workstreams, parallel sub-agent integration, test results, and delivery record. |

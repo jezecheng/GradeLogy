@@ -1201,27 +1201,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
                 (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
-    # 轻量迁移：提示词类型从「批改/报告」扩展到知识点分析，移除旧 CHECK 约束
-    prompt_sql = con.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompts'").fetchone()
-    if prompt_sql and "CHECK(kind" in (prompt_sql[0] or ""):
-        con.executescript("""
-            ALTER TABLE prompts RENAME TO prompts_old;
-            CREATE TABLE prompts(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              teacher_id INTEGER NOT NULL DEFAULT 0,
-              kind TEXT NOT NULL,
-              name TEXT NOT NULL,
-              content TEXT DEFAULT '',
-              is_default INTEGER DEFAULT 0,
-              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-              updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-            INSERT INTO prompts(id,teacher_id,kind,name,content,is_default,
-                                created_at,updated_at)
-              SELECT id,teacher_id,kind,name,content,is_default,
-                     created_at,updated_at FROM prompts_old;
-            DROP TABLE prompts_old;
-        """)
     # 系统内置提示词：全局可用、不可删除，代码升级时内容随之更新
     for kind, name, content in default_prompts:
         row = con.execute("SELECT id FROM prompts WHERE is_default=1 AND kind=?",
@@ -1232,27 +1211,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         else:
             con.execute("INSERT INTO prompts(teacher_id,kind,name,content,is_default) "
                         "VALUES(0,?,?,?,1)", (kind, name, content))
-    # 课程可多名老师共同管理：把每门课的原创建者补进 course_teachers
-    con.execute("INSERT OR IGNORE INTO course_teachers(course_id, teacher_id) "
-                "SELECT id, teacher_id FROM courses")
-    # 轻量迁移：旧的单条 AI 配置导入多 Key 列表，页面改为在 ai_api_keys 中管理
-    legacy = con.execute(
-        "SELECT teacher_id, "
-        "MAX(CASE WHEN key='ai_api_url' THEN value END), "
-        "MAX(CASE WHEN key='ai_api_key' THEN value END) "
-        "FROM settings WHERE key IN ('ai_api_url','ai_api_key') GROUP BY teacher_id").fetchall()
-    for teacher_id, base_url, api_key in legacy:
-        has_key = con.execute("SELECT 1 FROM ai_api_keys WHERE teacher_id=? LIMIT 1",
-                              (teacher_id,)).fetchone()
-        if not has_key and (api_key or "").strip():
-            model_row = con.execute(
-                "SELECT value FROM settings WHERE teacher_id=? AND key='ai_model'",
-                (teacher_id,)).fetchone()
-            con.execute(
-                "INSERT INTO ai_api_keys(teacher_id,name,base_url,api_key,model,is_active) "
-                "VALUES(?,?,?,?,?,1)",
-                (teacher_id, "默认配置", base_url or "", api_key,
-                 model_row[0] if model_row else ""))
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         con.execute("INSERT INTO users(username,password_hash,display_name,role,must_change_password) "
                     "VALUES(?,?,?,?,0)",
@@ -1317,57 +1275,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
               latency_ms=MAX(0, CAST(ROUND(
                 (julianday(CURRENT_TIMESTAMP)-julianday(created_at))*86400000) AS INTEGER))
             WHERE status='running'""")
-    # --- tag 同步链路 ---
-    # tags 主表：所有唯一标签文本，ref_count 记录被多少个题目引用
-    con.execute("""CREATE TABLE IF NOT EXISTS tags(
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      tag TEXT NOT NULL UNIQUE,
-      category TEXT NOT NULL DEFAULT '',
-      ref_count INTEGER NOT NULL DEFAULT 0,
-      graph_node_id INTEGER DEFAULT 0,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-    con.execute("""CREATE INDEX IF NOT EXISTS idx_tags_refcount
-                  ON tags(ref_count DESC)""")
-    # Explicit aliases are lookup aids, never independent canonical tags/references.
-    con.execute("""CREATE TABLE IF NOT EXISTS tag_aliases(
-      alias TEXT NOT NULL,
-      tag_id INTEGER NOT NULL,
-      category TEXT NOT NULL DEFAULT '',
-      subject TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY(alias,tag_id,category,subject))""")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_tag_alias_lookup ON tag_aliases(alias,category,subject)")
-    # tag_cooccurrence：所有来源（题库+课程考试）的标签共现对，用于 Lift/PMI 效应与出题推荐
-    con.execute("""CREATE TABLE IF NOT EXISTS tag_cooccurrence(
-      tag_a TEXT NOT NULL,
-      tag_b TEXT NOT NULL,
-      co_count INTEGER NOT NULL DEFAULT 0,
-      tag_a_freq INTEGER NOT NULL DEFAULT 0,
-      tag_b_freq INTEGER NOT NULL DEFAULT 0,
-      source_count INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY(tag_a, tag_b))""")
-    con.execute("""CREATE INDEX IF NOT EXISTS idx_tag_cooccurrence_a
-                  ON tag_cooccurrence(tag_a, co_count DESC)""")
-    con.execute("""CREATE INDEX IF NOT EXISTS idx_tag_cooccurrence_b
-                  ON tag_cooccurrence(tag_b, co_count DESC)""")
-    # question_tags 扩展：支持 exam_id 来源 + tag_id 外键
-    qt_cols = {r[1] for r in con.execute("PRAGMA table_info(question_tags)")}
-    if "exam_id" not in qt_cols:
-        con.execute("ALTER TABLE question_tags ADD COLUMN exam_id INTEGER DEFAULT 0")
-        con.execute("CREATE INDEX IF NOT EXISTS idx_question_tags_exam ON question_tags(exam_id) WHERE exam_id<>0")
-    if "tag_id" not in qt_cols:
-        con.execute("ALTER TABLE question_tags ADD COLUMN tag_id INTEGER DEFAULT 0")
-        con.execute("CREATE INDEX IF NOT EXISTS idx_question_tags_tag_id ON question_tags(tag_id) WHERE tag_id>0")
-    # system_bank_question_tags 扩展：加 tag_id
-    try:
-        sbt_cols = {r[1] for r in con.execute("PRAGMA table_info(system_bank_question_tags)")}
-        if "tag_id" not in sbt_cols:
-            con.execute("ALTER TABLE system_bank_question_tags ADD COLUMN tag_id INTEGER DEFAULT 0")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_system_bank_tags_tag_id ON system_bank_question_tags(tag_id) WHERE tag_id>0")
-    except sqlite3.OperationalError:
-        pass  # 老库可能没这张表，忽略
     con.commit()
     con.close()
     try:

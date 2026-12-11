@@ -209,36 +209,63 @@ def test_graph_build_recovery_columns_and_eta_table_migrate_idempotently():
     db.close()
 
 
-def test_init_runs_legacy_homework_rename_before_current_schema(isolated_app):
-    database_path = isolated_app.config["DB_PATH"]
-    db = sqlite3.connect(database_path)
-    db.executescript(SCHEMA)
-    db.execute("ALTER TABLE lectures RENAME TO homeworks")
-    db.execute("ALTER TABLE submissions RENAME COLUMN lecture_id TO homework_id")
-    db.execute("INSERT INTO homeworks(id,course_id,title) VALUES(55,10,'旧作业')")
-    db.execute(
-        "INSERT INTO submissions(id,homework_id,student_id,file_path) "
+def test_restored_legacy_database_copy_migrates_without_mutating_backup(
+        isolated_app, tmp_path):
+    source_path = str(tmp_path / "legacy-backup.sqlite")
+    restored_path = str(tmp_path / "restored-copy.sqlite")
+    source = sqlite3.connect(source_path)
+    source.executescript(SCHEMA)
+    source.execute("INSERT INTO courses(id,name,teacher_id) VALUES(10,'课程',1)")
+    source.execute("INSERT INTO lectures(id,course_id,title) VALUES(55,10,'旧作业')")
+    source.execute(
+        "INSERT INTO submissions(id,lecture_id,student_id,file_path) "
         "VALUES(77,55,99,'legacy.pdf')")
-    db.commit()
-    db.close()
+    source.execute("INSERT INTO prompts(id,teacher_id,kind,name,content) "
+                    "VALUES(8,1,'report','旧报告','保留提示')")
+    source.execute("ALTER TABLE prompts RENAME TO prompts_unconstrained")
+    source.execute("""CREATE TABLE prompts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,teacher_id INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL CHECK(kind IN ('grade','report')),name TEXT NOT NULL,
+        content TEXT DEFAULT '',is_default INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    source.execute("INSERT INTO prompts SELECT * FROM prompts_unconstrained")
+    source.execute("DROP TABLE prompts_unconstrained")
+    source.execute("ALTER TABLE lectures RENAME TO homeworks")
+    source.execute("ALTER TABLE submissions RENAME COLUMN lecture_id TO homework_id")
+    source.commit()
+    restored = sqlite3.connect(restored_path)
+    source.backup(restored)
+    restored.close()
+    source.close()
 
+    isolated_app.config["DB_PATH"] = restored_path
     with isolated_app.app_context():
         db_module.init_db()
         db_module.init_db()
-        db = db_module.get_db()
-        lecture = db.execute("SELECT id,title FROM lectures WHERE id=55").fetchone()
-        submission = db.execute(
-            "SELECT id,lecture_id,file_path FROM submissions WHERE id=77").fetchone()
-        names = {row[0] for row in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        migration = db.execute(
-            "SELECT name FROM schema_migrations WHERE version=13").fetchone()
-        applied_versions = [row[0] for row in db.execute(
-            "SELECT version FROM schema_migrations ORDER BY version")]
+    restored = sqlite3.connect(restored_path)
+    lecture = restored.execute("SELECT id,title FROM lectures WHERE id=55").fetchone()
+    submission = restored.execute(
+        "SELECT id,lecture_id,file_path FROM submissions WHERE id=77").fetchone()
+    prompt = restored.execute("SELECT id,kind,name,content FROM prompts WHERE id=8").fetchone()
+    names = {row[0] for row in restored.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    applied_versions = [row[0] for row in restored.execute(
+        "SELECT version FROM schema_migrations ORDER BY version")]
+    restored.close()
+
+    backup = sqlite3.connect(source_path)
+    backup_names = {row[0] for row in backup.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    backup_prompt_sql = backup.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompts'").fetchone()[0]
+    backup.close()
     assert tuple(lecture) == (55, "旧作业")
     assert tuple(submission) == (77, 55, "legacy.pdf")
-    assert "homeworks" not in names and migration[0] == "rename-homework-schema-before-current-ddl"
-    assert applied_versions == list(range(1, 16))
+    assert prompt == (8, "report", "旧报告", "保留提示")
+    assert "homeworks" not in names and "schema_migrations" in names
+    assert applied_versions == list(range(1, 19))
+    assert "homeworks" in backup_names and "schema_migrations" not in backup_names
+    assert "CHECK" in backup_prompt_sql.upper()
 
 
 def test_pre_schema_legacy_normalizer_is_atomic_and_does_not_record_out_of_order():
@@ -249,6 +276,25 @@ def test_pre_schema_legacy_normalizer_is_atomic_and_does_not_record_out_of_order
     assert db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
     ).fetchone() is None
+    db.close()
+
+
+def test_pre_schema_migration_failure_rolls_back_its_ddl():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
+
+    def fail_after_ddl(connection):
+        connection.execute("ALTER TABLE sample ADD COLUMN transient TEXT")
+        raise RuntimeError("pre-schema failure")
+
+    migration = Migration(99, "pre-schema-failure", fail_after_ddl, before_schema=True)
+    with pytest.raises(RuntimeError, match="pre-schema failure"):
+        apply_before_schema(db, (migration,))
+    assert {row[1] for row in db.execute("PRAGMA table_info(sample)")} == {"id"}
+    assert db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone() is None
+    db.close()
 
 
 def test_core_legacy_additive_columns_and_weak_point_backfill_are_versioned():
@@ -311,4 +357,100 @@ def test_exam_workspace_migration_preserves_scope_json_and_backfills_nested_mark
     db.execute("UPDATE exams SET ai_marks='[1]'")
     assert apply_pending(db, (migration,)) == []
     assert db.execute("SELECT ai_marks FROM exams WHERE id=5").fetchone()[0] == "[1]"
+    db.close()
+
+
+def test_prompt_check_rebuild_preserves_rows_indexes_triggers_and_sequence():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE prompt_audit(prompt_id INTEGER, content TEXT);
+        CREATE TABLE prompts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,teacher_id INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL CHECK(kind IN ('grade','report')),name TEXT NOT NULL,
+            content TEXT DEFAULT '',is_default INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX idx_prompt_teacher_kind ON prompts(teacher_id,kind);
+        CREATE TRIGGER prompt_audit_update AFTER UPDATE OF content ON prompts
+          BEGIN INSERT INTO prompt_audit VALUES(NEW.id,NEW.content); END;
+        INSERT INTO prompts(id,teacher_id,kind,name,content) VALUES(90,3,'grade','旧提示','原文');
+        DELETE FROM prompts WHERE id=90;
+        INSERT INTO prompts(id,teacher_id,kind,name,content) VALUES(4,3,'report','报告','保留');
+    """)
+    migration = MIGRATIONS[15]
+
+    assert apply_pending(db, (migration,)) == [16]
+    sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompts'").fetchone()[0]
+    assert "CHECK" not in sql.upper()
+    assert db.execute("SELECT id,teacher_id,kind,name,content FROM prompts").fetchone() == (
+        4, 3, "report", "报告", "保留")
+    assert db.execute(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_prompt_teacher_kind'"
+    ).fetchone()
+    assert db.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name='prompt_audit_update'"
+    ).fetchone()
+    db.execute("INSERT INTO prompts(kind,name) VALUES('knowledge','新类型')")
+    db.execute("UPDATE prompts SET content='updated' WHERE id=4")
+    assert db.execute("SELECT id FROM prompts WHERE kind='knowledge'").fetchone()[0] > 90
+    assert db.execute("SELECT prompt_id,content FROM prompt_audit").fetchone() == (4, "updated")
+    assert apply_pending(db, (migration,)) == []
+    db.close()
+
+
+def test_tag_schema_migration_preserves_legacy_links_and_repairs_indexes():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE question_tags(id INTEGER PRIMARY KEY,lecture_id INTEGER,
+            question_no TEXT,tag TEXT);
+        INSERT INTO question_tags VALUES(5,2,'1','math');
+        CREATE TABLE system_bank_question_tags(id INTEGER PRIMARY KEY,question_id INTEGER,tag TEXT);
+        INSERT INTO system_bank_question_tags VALUES(8,7,'math');
+    """)
+    migration = MIGRATIONS[16]
+
+    assert apply_pending(db, (migration,)) == [17]
+    assert db.execute("SELECT id,lecture_id,tag,exam_id,tag_id FROM question_tags").fetchone() == (
+        5, 2, "math", 0, 0)
+    assert db.execute(
+        "SELECT id,question_id,tag,tag_id FROM system_bank_question_tags").fetchone() == (
+        8, 7, "math", 0)
+    for name in ("idx_tags_refcount", "idx_tag_alias_lookup",
+                 "idx_tag_cooccurrence_a", "idx_tag_cooccurrence_b",
+                 "idx_question_tags_exam", "idx_question_tags_tag_id",
+                 "idx_system_bank_tags_tag_id"):
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (name,)).fetchone()
+    db.execute("DROP INDEX idx_question_tags_exam")
+    assert apply_pending(db, (migration,)) == []
+    assert db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_question_tags_exam'"
+    ).fetchone()
+    db.close()
+
+
+def test_legacy_settings_and_course_teacher_import_are_one_time():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE courses(id INTEGER PRIMARY KEY,teacher_id INTEGER);
+        INSERT INTO courses VALUES(10,3);
+        CREATE TABLE course_teachers(course_id INTEGER,teacher_id INTEGER,
+            PRIMARY KEY(course_id,teacher_id));
+        CREATE TABLE settings(teacher_id INTEGER,key TEXT,value TEXT);
+        INSERT INTO settings VALUES(3,'ai_api_url','https://legacy.example/v1');
+        INSERT INTO settings VALUES(3,'ai_api_key','keep-me');
+        INSERT INTO settings VALUES(3,'ai_model','old-model');
+        CREATE TABLE ai_api_keys(id INTEGER PRIMARY KEY,teacher_id INTEGER,
+            name TEXT,base_url TEXT,api_key TEXT,model TEXT,is_active INTEGER);
+    """)
+    migration = MIGRATIONS[17]
+
+    assert apply_pending(db, (migration,)) == [18]
+    assert db.execute("SELECT course_id,teacher_id FROM course_teachers").fetchall() == [(10, 3)]
+    assert db.execute(
+        "SELECT base_url,api_key,model,is_active FROM ai_api_keys WHERE teacher_id=3"
+    ).fetchone() == ("https://legacy.example/v1", "keep-me", "old-model", 1)
+    db.execute("DELETE FROM ai_api_keys WHERE teacher_id=3")
+    assert apply_pending(db, (migration,)) == []
+    assert db.execute("SELECT COUNT(*) FROM ai_api_keys").fetchone()[0] == 0
     db.close()

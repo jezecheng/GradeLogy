@@ -71,13 +71,15 @@
 | `utilities/system_bank_editing.py` | 试卷元数据/母题编辑事务协调；乐观版本二次校验、忙碌状态门槛、重复摘要拒绝、标签对账和新附件移动回滚均在一个服务操作内完成 |
 | `utilities/system_bank_question_deletion.py` | 明确选择母题/小问的删除事务；同步修剪学生选题快照，重算试卷内容版本与题库标签索引，拒绝删空整卷 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
-| `utilities/schema_migrations.py`、各 `utilities/*_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1–v15 覆盖 review 状态、题库/卡库/Anki、AI/考试/KG 字段、legacy 表名及业务表 additive/backfill；兼容性 repair pass 保留旧 helper 入口 |
+| `utilities/schema_migrations.py`、各 `utilities/*_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1–v18 覆盖 review 状态、题库/卡库/Anki、AI/考试/KG/tag 字段、legacy 表名及业务 data backfill；兼容性 repair pass 保留旧 helper 入口 |
 | `utilities/student_exam_review_migrations.py`、`utilities/anki_migrations.py` | v4 校内考试错题状态 CHECK 表重建、v5 Anki 卡型 CHECK 表重建；兼容入口保留以支持历史工具/测试 |
 | `utilities/flashcard_migrations.py` | v9 卡库 additive 列、v10 旧调度状态 backfill、v11 legacy 卡片迁入共享卡组；保留原卡片 ID/复习进度，db.py helper 保留兼容委托 |
 | `utilities/knowledge_graph_schema_migrations.py` | v12 图谱资料/分块/审计/去重运行态 additive 字段与 ETA 表/索引 |
 | `utilities/legacy_schema_migrations.py` | v13 在 current SCHEMA DDL 前规范化旧 `homeworks` 表名与 `submissions.homework_id`，保留行 ID/内容 |
 | `utilities/legacy_additive_migrations.py` | v14 为 submissions/lectures/courses/users/weak points/API keys 补齐旧 additive 列并回填弱点来源讲次 |
 | `utilities/assessment_schema_migrations.py` | v7/v8 分数/题目字段；v15 考试工作台 additive 列及旧 scope JSON 的嵌套 `ai_marks` backfill |
+| `utilities/prompt_schema_migrations.py` | v16 移除旧 prompt kind CHECK，重建时保留行、ID、索引、触发器和自增序列 |
+| `utilities/tag_schema_migrations.py`、`utilities/legacy_data_migrations.py` | v17 tag catalog/source-link 表列与索引；v18 一次性迁移课程教师关联及旧 AI settings 到 API key 表 |
 | `ai_routes.py`、`ai_config.py`、`ai_usage.py`、`model_catalog.py` | AI 设置、连接、模型清单、操作/请求/计价记录 |
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |
 | `utilities/ai_task_queue.py`、`ai_task_runtime.py` | 通用后台 AI 队列、共享顶层执行锁 |

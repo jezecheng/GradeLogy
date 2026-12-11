@@ -16,6 +16,9 @@ from utilities.flashcard_migrations import (
 from utilities.legacy_schema_migrations import rename_homeworks_to_lectures
 from utilities.legacy_additive_migrations import add_core_application_columns
 from utilities.knowledge_graph_schema_migrations import add_build_recovery_state
+from utilities.prompt_schema_migrations import remove_prompt_kind_check
+from utilities.tag_schema_migrations import ensure_tag_sync_schema
+from utilities.legacy_data_migrations import import_legacy_teacher_memberships_and_ai_keys
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,12 @@ MIGRATIONS = (
               add_core_application_columns, repair=True),
     Migration(15, "exam-workspace-additive-columns-and-marks-backfill",
               add_exam_workspace_columns, repair=True),
+    Migration(16, "remove-legacy-prompt-kind-check", remove_prompt_kind_check,
+              repair=True),
+    Migration(17, "tag-catalog-and-source-link-schema", ensure_tag_sync_schema,
+              repair=True),
+    Migration(18, "legacy-teacher-membership-and-ai-key-import",
+              import_legacy_teacher_memberships_and_ai_keys),
 )
 
 
