@@ -11,7 +11,7 @@ log = logging.getLogger("gradelogy.system")
 
 def register(registry, role_required, *, get_db, own_course, is_course_owner,
              temporary_global_access, deadline_storage, allowed_file,
-             validate_upload, save_upload):
+             validate_upload, save_upload, delete_course, unenroll_student):
     @registry.route("/course/create", methods=["POST"])
     @role_required("teacher")
     def course_create():
@@ -129,4 +129,34 @@ def register(registry, role_required, *, get_db, own_course, is_course_owner,
         if not student_ids:
             summary += "请选择至少一名学生后重试。"
         flash(summary)
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/delete", methods=["POST"])
+    @role_required("teacher")
+    def course_delete(cid):
+        course = own_course(cid)
+        if not is_course_owner(course):
+            flash("只有课程创建者可以删除课程")
+            return redirect(url_for("course_detail", cid=cid))
+        db = get_db()
+        delete_course(db, cid)
+        db.commit()
+        return redirect(url_for("courses"))
+
+    @registry.route("/course/<oid:cid>/unenroll/<oid:sid>", methods=["POST"])
+    @role_required("teacher")
+    def course_unenroll(cid, sid):
+        """Remove the student's records within this course, using the existing cascade service."""
+        own_course(cid)
+        db = get_db()
+        student = db.execute("SELECT username,display_name FROM users WHERE id=?", (sid,)).fetchone()
+        if not student:
+            abort(404)
+        counts = unenroll_student(db, cid, sid)
+        db.commit()
+        log.info("移出学生 course=%s operator=%s#%s student=%s#%s 提交=%s 题目=%s 成绩=%s",
+                 cid, g.user["username"], g.user["id"], student["username"], sid,
+                 *counts)
+        flash(f"已把 {student['display_name']} 移出课程，"
+              f"并删除其在本课程的 {counts[0]} 份提交、{counts[2]} 条考试成绩（不可恢复）")
         return redirect(url_for("course_detail", cid=cid))

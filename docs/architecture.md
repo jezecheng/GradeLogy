@@ -21,7 +21,7 @@
 | `application/factory.py`、`application/route_registry.py` | Flask 实例/初始化生命周期和通用延迟路由注册；应用配置、路由策略由兼容入口注入 |
 | `application/security.py`、`application/http_errors.py`、`application/queue_setup.py`、`application/template_setup.py` | 通用登录/角色装饰器、CSRF、安全响应头/错误页、每实例任务队列与 Jinja 扩展装配；业务策略由 app 注入 |
 | `app.py` | 兼容入口、主业务路由与装配回调；考试工作台 HTTP 流程已拆出，课程/作业/其余考试/图谱/学生/维护编排仍待按领域逐步迁移 |
-| `course_routes.py`、`utilities/course_management.py` | 课程/讲次基础创建、编辑及教师共同管理适配和持久化；学生批量选课/退课等仍在兼容入口 |
+| `course_routes.py`、`utilities/course_management.py` | 课程/讲次创建编辑、共同教师、批量选课、退课和删除路由适配；数据库清理复用 `deletion` 服务 |
 | `ai_queue_routes.py`、`grading_service.py` | 教师共享 AI 队列概览、取消和历史清理适配；作业自动/手动批阅调度由注入式 `GradingQueue` 承担 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
@@ -31,6 +31,7 @@
 | `grading_routes.py`、`grading_service.py` | 手动批阅与讲次/提交状态轮询路由适配；后台去重、并发、自动扫描与任务生命周期由注入式 `GradingQueue` 承担 |
 | `lecture_assessment_routes.py`、`utilities/lecture_assessments.py` | 讲次题目标签替换和难度人工覆盖；复用当前题目快照校验、标签索引同步与分析锁 |
 | `lecture_scope_routes.py`、`utilities/lecture_scope.py` | 讲次题目范围保存；负责选择规范化、后台任务保护、重置确认、派生结果失效及保存后自动批阅入队 |
+| `lecture_source_routes.py`、`utilities/lecture_sources.py` | 教师答案 PDF 替换与指定页码重提取适配；用任务忙碌锁、重置确认和 generation 防止过期抽取写回 |
 | `student_wrong_question_routes.py`、`utilities/student_wrong_question_state.py` | 学生统一错题本的页面/打印、掌握状态、移出/限时恢复、答案回忆、订正和旧复习入口；保持四类来源归属、答案补录门槛与掌握状态同步 |
 | `utilities/homework_wrong_questions.py`、`utilities/student_wrong_question_cards.py` | 已发布作业来源可见性查询与作业/题库/校内真题/自主录题四来源卡片组装；页面 HTTP 适配仍在兼容入口 |
 | `student_variant_routes.py`、`utilities/student_wrong_question_variants.py` | 学生错题变式生成、每题/每日限流、结果落库及个人练习题保存；AI 配置/操作记录由 app 注入 |

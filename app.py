@@ -68,6 +68,7 @@ import submission_review_routes
 import grading_routes
 import lecture_assessment_routes
 import lecture_scope_routes
+import lecture_source_routes
 import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
@@ -99,6 +100,7 @@ from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
 from utilities import exam_workspace
+from utilities import lecture_sources
 from utilities import flashcards as flashcard_utils
 from utilities import card_decks
 from utilities import article_search
@@ -1575,38 +1577,6 @@ def course_export_file(cid, name):
     return send_file(path, as_attachment=True, download_name=download)
 
 
-@_routes.route("/course/<oid:cid>/delete", methods=["POST"])
-@role_required("teacher")
-def course_delete(cid):
-    course = own_course(cid)
-    if not is_course_owner(course):
-        flash("只有课程创建者可以删除课程")
-        return redirect(url_for("course_detail", cid=cid))
-    db = get_db()
-    deletion.delete_course(db, cid)
-    db.commit()
-    return redirect(url_for("courses"))
-
-
-@_routes.route("/course/<oid:cid>/unenroll/<oid:sid>", methods=["POST"])
-@role_required("teacher")
-def course_unenroll(cid, sid):
-    """把学生移出课程：数据库层面删除该生在本课程内的全部记录（不可恢复）。"""
-    own_course(cid)
-    db = get_db()
-    student = db.execute("SELECT username, display_name FROM users WHERE id=?", (sid,)).fetchone()
-    if not student:
-        abort(404)
-    n_subs, n_questions, n_scores = deletion.unenroll(db, cid, sid)
-    db.commit()
-    log.info("移出学生 course=%s operator=%s#%s student=%s#%s 提交=%s 题目=%s 成绩=%s",
-             cid, g.user["username"], g.user["id"], student["username"], sid,
-             n_subs, n_questions, n_scores)
-    flash(f"已把 {student['display_name']} 移出课程，"
-          f"并删除其在本课程的 {n_subs} 份提交、{n_scores} 条考试成绩（不可恢复）")
-    return redirect(url_for("course_detail", cid=cid))
-
-
 # ---------- 老师：作业 ----------
 def _page_list(value):
     """把 "1,3,5-7" 形式的页码串解析成升序页码列表；空值返回 []（表示整份文件）。"""
@@ -2041,50 +2011,6 @@ def lecture_upload_for(hid):
 
 
 
-@_routes.route("/lecture/<oid:hid>/answer", methods=["POST"])
-@role_required("teacher")
-def lecture_answer(hid):
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    f = request.files.get("answer_pdf")
-    if f and f.filename and allowed_file(f.filename):
-        if _lecture_scope_reset_busy(db, hid, hw["course_id"]):
-            flash("本讲仍有批阅、报告或知识点分析任务在后台运行；等待任务完成后再更换教师版答案。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        impact = _lecture_scope_reset_impact(db, hid)
-        if impact["has_derived"] and request.form.get("confirm_scope_reset") != "1":
-            flash(f"更换教师版答案将清除本讲 {impact['graded'] or 0} 份旧批阅（"
-                  f"{impact['questions']} 道逐题结果）、{impact['tags']} 个旧标签及相关分析，"
-                  "并重算相关错题/薄弱点。"
-                  "学生原始提交文件会保留；请重新选择文件并确认。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        try:
-            name = save_upload(f, hw["course_id"], hid)
-        except ValueError as e:
-            flash(str(e))
-            return redirect(url_for("lecture_detail", hid=hid))
-        with _scope_analysis_lock:
-            _advance_scope_analysis_generation(hid)
-            _invalidate_lecture_scope_results(db, hid, hw["course_id"])
-            db.execute("UPDATE lectures SET answer_pdf=?, answer_pages='', "
-                        "scope_candidates='', scope_selected='' WHERE id=?", (name, hid))
-            db.commit()
-        flash("教师版答案已更新；旧题目范围与批阅结果已作废，请重新生成题目清单。")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-def _answer_pages_note(picked, total):
-    """页码保存结果的提示文案，成功生成题目清单后会拼在前面。"""
-    if not picked:
-        return f"已清除页码限制：将发送教师版 PDF 的全部 {total} 页。"
-    if len(picked) == total:
-        return f"已保存页码：全部 {total} 页（与不限制相同）。"
-    return f"已保存页码：{len(picked)}/{total} 页，只发送这些页。"
-
-
 def _candidate_parts(candidate):
     parts = candidate.get("subquestions") or []
     return [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
@@ -2433,107 +2359,6 @@ def _generate_question_tags(hw, keys):
     if queue_err:
         return 0, queue_err
     return None, None
-
-
-@_routes.route("/lecture/<oid:hid>/answer/pages", methods=["POST"])
-@role_required("teacher")
-def lecture_answer_pages(hid):
-    """保存教师版页码并重提题目清单；确认后先作废该讲旧批阅。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    total = pdf_page_count(os.path.join(_upload_dir(), hw["answer_pdf"])) if hw["answer_pdf"] else 0
-    if not total:
-        flash("暂时无法读取教师版 PDF 页数，请刷新页面后重试；若持续失败，请联系管理员查看服务日志。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    picked = sorted({int(v) for v in request.form.getlist("page")
-                     if v.isdigit() and 1 <= int(v) <= total})
-    stored_pages = ",".join(str(p) for p in picked)
-    with _scope_analysis_lock:
-        current = db.execute(
-            "SELECT answer_pdf,answer_pages,scope_candidates FROM lectures WHERE id=?",
-            (hid,)).fetchone()
-        if not current or current["answer_pdf"] != hw["answer_pdf"]:
-            flash("教师版答案已更新，请重新选择页码。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        impact = _lecture_scope_reset_impact(db, hid)
-        if _lecture_scope_reset_busy(db, hid, hw["course_id"]):
-            flash("本讲仍有批阅、报告或知识点分析任务在后台运行；等待任务完成后再重设范围。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        if impact["has_derived"] and request.form.get("confirm_scope_reset") != "1":
-            flash(f"重新提取题目清单将清除本讲 {impact['graded'] or 0} 份旧批阅（"
-                  f"{impact['questions']} 道逐题结果）、{impact['tags']} 个旧标签及相关分析，"
-                  "并重算相关错题/薄弱点。"
-                  "学生原始提交文件会保留；请回到本页再次操作并确认。")
-            return redirect(url_for("lecture_detail", hid=hid))
-        # 每次重提清单都推进代次，晚到的抽取/标签任务不得写回旧结构。
-        generation = _advance_scope_analysis_generation(hid)
-        _invalidate_lecture_scope_results(db, hid, hw["course_id"])
-        db.execute("UPDATE lectures SET answer_pages=?,scope_candidates='',scope_selected='' "
-                   "WHERE id=?", (stored_pages, hid))
-        db.commit()
-    note = _answer_pages_note(picked, total)
-    note += " 旧题目范围和批阅结果已作废，待新清单生成后重新选择。"
-    teacher_id = g.user["id"]
-    if get_setting(teacher_id, "ai_demo") == "1":
-        flash(f"{note} 演示模式不会调用 AI，无法生成题目清单。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    block = _offpeak_block_if_enabled(teacher_id)
-    if block:
-        flash(f"{note} {block}")
-        return redirect(url_for("lecture_detail", hid=hid))
-    api_url = get_setting(teacher_id, "ai_api_url").rstrip("/")
-    api_key = get_setting(teacher_id, "ai_api_key")
-    model = get_setting(teacher_id, "ai_model")
-    if not api_url or not api_key or not model:
-        flash(f"{note} 尚未配置 AI 接口，无法生成题目清单。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    max_tokens = _get_max_tokens(teacher_id, "max_tokens_answer_pdf")
-    answer_pdf = hw["answer_pdf"]
-    course_id = hw["course_id"]
-
-    def runner(database, operation):
-        try:
-            questions, err = analyze_answer_pdf(
-                os.path.join(_upload_dir(), answer_pdf), api_url, api_key, model,
-                pages=picked, usage_hook=operation["usage_hook"], max_tokens=max_tokens)
-        except Exception as e:  # noqa: BLE001
-            _finish_ai_operation(operation, "failed", str(e))
-            log.exception("生成题目清单失败 lecture=%s", hid)
-            return
-        if err:
-            _finish_ai_operation(operation, "failed", err)
-            return
-        if not err:
-            with _scope_analysis_lock:
-                current_generation = _scope_analysis_generations.get(hid, 0)
-                cursor = None
-                if current_generation == generation:
-                    cursor = database.execute(
-                        "UPDATE lectures SET scope_candidates=?, scope_selected='' "
-                        "WHERE id=? AND COALESCE(answer_pdf,'')=? "
-                        "AND COALESCE(answer_pages,'')=?",
-                        (json.dumps(questions, ensure_ascii=False), hid,
-                         answer_pdf or "", stored_pages))
-                if cursor is None or cursor.rowcount != 1:
-                    _finish_ai_operation(
-                        operation, "failed", "答案文件或页码已更改，已忽略过期题目清单")
-                    return
-                _finish_ai_operation(operation, "success")
-            log.info("作业范围题目清单生成成功 lecture=%s 题目=%s", hid, len(questions))
-
-    log.info("分析作业范围 lecture=%s answer_pdf=%s pages=%s", hid, answer_pdf, picked)
-    operation, queue_err = _ai_task_queue.submit(
-        teacher_id, "scope_analyze", model=model, runner=runner,
-        course_id=course_id, lecture_id=hid,
-        dedup_key=f"scope_analyze|{hid}|{generation}")
-    if queue_err:
-        flash(f"{note} {queue_err}")
-    else:
-        flash(f"{note} 题目清单生成已加入后台队列，可离开当前页面。")
-    return redirect(url_for("lecture_detail", hid=hid))
 
 
 @_routes.route("/lecture/<oid:hid>/scope/status")
@@ -13239,6 +13064,27 @@ def _register_application_routes(application):
             "auto_enqueue": lambda lecture_id: _grading_queue.auto_enqueue_lecture(
                 lecture_id),
         })
+    lecture_source_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid), allowed_file=allowed_file,
+        save_upload=lambda *args, **kwargs: save_upload(*args, **kwargs),
+        upload_dir=lambda: _upload_dir(),
+        pdf_page_count=lambda *args, **kwargs: pdf_page_count(*args, **kwargs),
+        service_dependencies=lambda: {
+            "analysis_lock": _scope_analysis_lock,
+            "reset_busy": _lecture_scope_reset_busy,
+            "reset_impact": _lecture_scope_reset_impact,
+            "advance_generation": _advance_scope_analysis_generation,
+            "invalidate_results": _invalidate_lecture_scope_results,
+            "current_generation": lambda lecture_id: _scope_analysis_generations.get(
+                lecture_id, 0),
+        },
+        get_setting=lambda *args, **kwargs: get_setting(*args, **kwargs),
+        offpeak_block=lambda teacher_id: _offpeak_block_if_enabled(teacher_id),
+        get_max_tokens=lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
+        analyze_answer_pdf=lambda *args, **kwargs: analyze_answer_pdf(*args, **kwargs),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
     student_wrong_question_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_student_id=lambda: g.user["id"], payload=_wrong_question_payload,
@@ -13293,7 +13139,8 @@ def _register_application_routes(application):
         own_course=lambda cid: own_course(cid), is_course_owner=is_course_owner,
         temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
         deadline_storage=_deadline_storage, allowed_file=allowed_file,
-        validate_upload=_validate_upload, save_upload=save_upload)
+        validate_upload=_validate_upload, save_upload=save_upload,
+        delete_course=deletion.delete_course, unenroll_student=deletion.unenroll)
     ai_queue_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_teacher_id=lambda: g.user["id"], operation_labels=AI_OPERATION_LABEL,
