@@ -6178,28 +6178,10 @@ def _submit_dedup_job(gid, run_id, api_url, api_key, model, max_tokens, created_
 def _run_dedup_job(database, operation, gid, run_id, api_url, api_key, model,
                    max_tokens, created_by, application):
     """后台执行一条去重记录：并发判定、逐组落进度、失败可断点续跑。"""
-    try:
-        valid, rejected, run_err, status = kg_dedup_utils.run_dedup_run(
-            database, gid, run_id, api_url, api_key, model,
-            usage_hook=operation["usage_hook"], max_tokens=max_tokens,
-            task_context=application.app_context)
-    except Exception as e:  # noqa: BLE001 后台任务失败写入记录，绝不让线程静默崩溃
-        run_err = str(e)
-        status = kg_dedup_utils.DEDUP_FAILED
-        valid, rejected = [], []
-        kg_log.exception("知识图谱去重失败 graph=%s run=%s", gid, run_id)
-        try:
-            database.execute(
-                "UPDATE kg_dedup_runs SET status=?,error=?,finished_at=CURRENT_TIMESTAMP"
-                " WHERE id=?", (status, run_err[:500], run_id))
-            database.commit()
-        except Exception:
-            database.rollback()
-    kg_log.info("知识图谱去重 user=#%s graph=%s run=%s status=%s 可应用簇=%s 拦截簇=%s",
-                created_by, gid, run_id, status, len(valid), len(rejected))
-    _finish_ai_operation(
-        operation, "failed" if status == kg_dedup_utils.DEDUP_FAILED else "success",
-        run_err)
+    return kg_dedup_utils.execute_dedup_job(
+        database, operation, gid, run_id, api_url, api_key, model,
+        max_tokens, created_by, application,
+        finish_operation=_finish_ai_operation, logger=kg_log)
 
 
 @_routes.route("/knowledge-graphs/<oid:gid>/dedup", methods=["POST"])

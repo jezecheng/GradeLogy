@@ -35,7 +35,7 @@
 | `utilities/knowledge_graph_build_runtime.py` | 图谱建图任务的去重入队、AI/图谱全局串行 worker、失败写回、执行槽释放和启动恢复；应用上下文/队列/模型操作通过 app 注入 |
 | `knowledge_graph_query_routes.py` | 图谱星图/概念详情与邻居/下钻范围查询；保留图谱访问、链接和编辑能力标记，查询实现通过 service 回调注入 |
 | `utilities/knowledge_graph_heatmap.py` | 图谱×课程学习热力图只读统计；仅汇总已发布的判定并保留课程访问/图谱关联校验 |
-| `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有已校验合并簇的分批应用、首次快照和禁止逆序回滚规则 |
+| `utilities/kg_dedup.py` | 智能去重运行与断点续跑；持有后台任务失败写回、分批应用、首次快照和禁止逆序回滚规则 |
 | `utilities/knowledge_graph_audit_runs.py` | 图谱体检建议应用与回滚；原子保存应用快照，并拒绝逆序回滚已被后续体检覆盖的状态 |
 | `utilities/knowledge_graph_relevance_runs.py` | 图谱无关性分析的分批摘除应用与回滚；持久化剩余建议/首次快照并拒绝逆序恢复 |
 | `utilities/knowledge_graph_cycle_runs.py` | 前置关系成环修复建议的分批应用/剩余项和回滚快照事务 |

@@ -903,3 +903,30 @@ def run_dedup_run(db, graph_id, run_id, api_url, api_key, model, usage_hook=None
     status = DEDUP_PENDING if valid else (DEDUP_FAILED if errors else DEDUP_CLEAN)
     _finish_run(db, run_id, status, valid, rejected, error)
     return valid, rejected, error, status
+
+
+def execute_dedup_job(database, operation, graph_id, run_id, api_url, api_key,
+                      model, max_tokens, created_by, application, *,
+                      finish_operation, logger):
+    """Execute one queued run and finalize both run and AI-operation state."""
+    try:
+        valid, rejected, run_error, status = run_dedup_run(
+            database, graph_id, run_id, api_url, api_key, model,
+            usage_hook=operation["usage_hook"], max_tokens=max_tokens,
+            task_context=application.app_context)
+    except Exception as exc:  # noqa: BLE001 persist worker failure instead of silent exit
+        run_error = str(exc)
+        status = DEDUP_FAILED
+        valid, rejected = [], []
+        logger.exception("知识图谱去重失败 graph=%s run=%s", graph_id, run_id)
+        try:
+            database.execute(
+                "UPDATE kg_dedup_runs SET status=?,error=?,finished_at=CURRENT_TIMESTAMP "
+                "WHERE id=?", (status, run_error[:500], run_id))
+            database.commit()
+        except Exception:
+            database.rollback()
+    logger.info("知识图谱去重 user=#%s graph=%s run=%s status=%s 可应用簇=%s 拦截簇=%s",
+                created_by, graph_id, run_id, status, len(valid), len(rejected))
+    finish_operation(
+        operation, "failed" if status == DEDUP_FAILED else "success", run_error)
