@@ -2260,6 +2260,24 @@ class KGRouteTest(unittest.TestCase):
         self.assertEqual(run["status"], kg.AUDIT_FAILED)
         self.assertIn("未配置 AI", run["error"])
 
+    def test_cycle_analysis_route_queues_only_when_cycle_exists(self):
+        graph = self._create_graph()
+        ids = self._add_graph_nodes(graph["id"], "循环甲", "循环乙")
+        self._add_graph_edge(graph["id"], ids["循环甲"], ids["循环乙"])
+        self._add_graph_edge(graph["id"], ids["循环乙"], ids["循环甲"])
+        queue = mock.MagicMock()
+        queue.submit.return_value = ({"id": 830}, "")
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=1024), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_cycle_run", gid=graph["id"])
+        self.assertEqual(response.status_code, 302)
+        queue.submit.assert_called_once()
+        self.assertEqual(queue.submit.call_args.args[1], "kg_cycle")
+        self.assertEqual(queue.submit.call_args.kwargs["dedup_key"],
+                         f"kg_cycle|{graph['id']}")
+
     def test_cycle_apply_reverse_breaks_cycle_and_rollback(self):
         graph = self._create_graph()
         ids = self._add_graph_nodes(graph["id"], "A", "B", "C")
@@ -2310,6 +2328,21 @@ class KGRouteTest(unittest.TestCase):
         con.close()
         self.assertEqual(record["status"], kg.CATEGORY_FAILED)
         self.assertIn("未配置 AI", record["error"])
+
+    def test_category_analysis_route_queues_without_running_model_inline(self):
+        graph = self._create_graph()
+        queue = mock.MagicMock()
+        queue.submit.return_value = ({"id": 840}, "")
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=1024), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_category_run", gid=graph["id"])
+        self.assertEqual(response.status_code, 302)
+        queue.submit.assert_called_once()
+        self.assertEqual(queue.submit.call_args.args[1], "kg_category")
+        self.assertEqual(queue.submit.call_args.kwargs["resource_key"],
+                         f"knowledge_graph:{graph['id']}")
 
     def test_category_apply_and_rollback_restores_categories(self):
         graph = self._create_graph()
