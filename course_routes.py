@@ -113,3 +113,20 @@ def register(registry, role_required, *, get_db, own_course, is_course_owner,
             return redirect(url_for("course_detail", cid=cid))
         flash("已移除该共同管理老师")
         return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/enroll", methods=["POST"])
+    @role_required("teacher")
+    def course_enroll(cid):
+        db = get_db()
+        student_ids = request.form.getlist("student_ids")
+        # Preserve the older single-value form for bookmarks and legacy clients.
+        if "student_ids" not in request.form:
+            student_ids = request.form.getlist("student_id")
+        result = course_management.batch_enroll_students(
+            db, cid, student_ids, authorize_course=own_course)
+        summary = (f"批量加入结果：新增 {result['added']} 人，已在课程中 "
+                   f"{result['already_enrolled']} 人，不可用 {result['unavailable']} 项。")
+        if not student_ids:
+            summary += "请选择至少一名学生后重试。"
+        flash(summary)
+        return redirect(url_for("course_detail", cid=cid))

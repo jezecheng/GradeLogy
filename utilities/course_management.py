@@ -69,3 +69,36 @@ def remove_course_teacher(db, course_id, teacher_id, owner_id):
                (course_id, teacher_id))
     db.commit()
     return True
+
+
+def batch_enroll_students(db, course_id, student_ids, authorize_course):
+    """Revalidate every active student and update membership as one serialized batch."""
+    added = already_enrolled = unavailable = 0
+    db.execute("BEGIN IMMEDIATE")
+    authorize_course(course_id)
+    for raw_id in student_ids:
+        try:
+            student_id = int(raw_id)
+        except (TypeError, ValueError):
+            unavailable += 1
+            continue
+        target = db.execute(
+            "SELECT 1 FROM users WHERE id=? AND role='student' AND active=1",
+            (student_id,)).fetchone()
+        if not target:
+            unavailable += 1
+            continue
+        if db.execute("SELECT 1 FROM enrollments WHERE course_id=? AND student_id=?",
+                      (course_id, student_id)).fetchone():
+            already_enrolled += 1
+            continue
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO enrollments(course_id,student_id) VALUES(?,?)",
+            (course_id, student_id)).rowcount
+        if inserted:
+            added += 1
+        else:
+            already_enrolled += 1
+    db.commit()
+    return {"added": added, "already_enrolled": already_enrolled,
+            "unavailable": unavailable}
