@@ -20,6 +20,7 @@ body.sap-login-shell { min-height: 100vh; margin: 0; color: var(--login-ink); ba
 .sap-feature-icon { flex: 0 0 auto; color: #8ccfff; font: 700 11px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .sap-feature-list h2 { margin: 0 0 7px; color: #fff; font-size: 14px; font-weight: 650; }
 .sap-feature-list p { margin: 0; color: #c3d5e4; font-size: 12px; line-height: 1.75; }
+.sap-feature-list .sap-feature-status { display: inline-block; margin-top: 7px; padding: 2px 7px; color: #d4e3ef; background: rgba(133,207,255,.1); border: 1px solid rgba(133,207,255,.25); border-radius: 3px; font-size: 11px; line-height: 1.5; }
 .sap-overview-footer { position: relative; z-index: 1; }
 .sap-doc-links { display: flex; align-items: center; gap: 18px; margin-bottom: 22px; font-size: 12px; }
 .sap-doc-links span { color: #9db5c9; }
