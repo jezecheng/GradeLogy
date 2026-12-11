@@ -1,0 +1,80 @@
+"""Teacher HTTP adapters for course and lecture creation/editing."""
+
+from flask import abort, flash, g, redirect, request, url_for
+
+from utilities import course_management
+
+
+def register(registry, role_required, *, get_db, own_course, is_course_owner,
+             temporary_global_access, deadline_storage, allowed_file,
+             validate_upload, save_upload):
+    @registry.route("/course/create", methods=["POST"])
+    @role_required("teacher")
+    def course_create():
+        name = request.form.get("name", "").strip()
+        subject = request.form.get("subject", "").strip()
+        if not name:
+            flash("课程名称不能为空")
+            return redirect(url_for("courses"))
+        if not subject:
+            flash("请选择学科")
+            return redirect(url_for("courses"))
+        course_management.create_course(
+            get_db(), g.user["id"], name, subject,
+            request.form.get("description", "").strip())
+        return redirect(url_for("courses"))
+
+    @registry.route("/course/<oid:cid>/edit", methods=["POST"])
+    @role_required("teacher", "admin")
+    def course_edit(cid):
+        course = own_course(cid)
+        if not is_course_owner(course) and not temporary_global_access():
+            abort(403)
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("课程名称不能为空")
+            return redirect(url_for("course_detail", cid=cid))
+        subject = request.form.get("subject", "").strip() or course["subject"]
+        old_subject, changed = course_management.update_course(
+            get_db(), course, name, request.form.get("description", "").strip(), subject)
+        if changed:
+            flash(f"课程信息已更新（科目已由「{old_subject}」改为「{subject}」，"
+                  "不匹配的知识图谱关联已自动清理）")
+        else:
+            flash("课程信息已更新")
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/lecture/create", methods=["POST"])
+    @role_required("teacher")
+    def lecture_create(cid):
+        own_course(cid)
+        title = request.form.get("title", "").strip()
+        if not title:
+            return redirect(url_for("course_detail", cid=cid))
+        pending = {}
+        try:
+            for field in ("answer_pdf", "student_pdf"):
+                upload = request.files.get(field)
+                if upload and upload.filename and allowed_file(upload.filename):
+                    pending[field] = (upload, validate_upload(upload))
+        except ValueError as exc:
+            flash(str(exc))
+            return redirect(url_for("course_detail", cid=cid))
+        course_management.create_lecture(
+            get_db(), cid, title, request.form.get("description", "").strip(),
+            deadline_storage(request.form.get("deadline", "")), pending, save_upload)
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/lecture/<oid:hid>/edit", methods=["POST"])
+    @role_required("teacher")
+    def lecture_edit(hid):
+        db = get_db()
+        lecture = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+        if not lecture:
+            abort(404)
+        own_course(lecture["course_id"])
+        course_management.update_lecture(
+            db, hid, request.form.get("title", "").strip(),
+            request.form.get("description", "").strip(),
+            deadline_storage(request.form.get("deadline", "")))
+        return redirect(url_for("lecture_detail", hid=hid))

@@ -71,6 +71,7 @@ import lecture_scope_routes
 import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
+import course_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -1304,58 +1305,6 @@ def courses():
                            available_subjects=supported_subjects())
 
 
-@_routes.route("/course/create", methods=["POST"])
-@role_required("teacher")
-def course_create():
-    name = request.form.get("name", "").strip()
-    subject = request.form.get("subject", "").strip()
-    if not name:
-        flash("课程名称不能为空")
-        return redirect(url_for("courses"))
-    if not subject:
-        flash("请选择学科")
-        return redirect(url_for("courses"))
-    db = get_db()
-    cid = db.execute("INSERT INTO courses(name,subject,description,teacher_id) VALUES(?,?,?,?)",
-                     (name, subject, request.form.get("description", "").strip(),
-                      g.user["id"])).lastrowid
-    db.execute("INSERT OR IGNORE INTO course_teachers(course_id,teacher_id) VALUES(?,?)",
-               (cid, g.user["id"]))
-    db.commit()
-    return redirect(url_for("courses"))
-
-
-@_routes.route("/course/<oid:cid>/edit", methods=["POST"])
-@role_required("teacher", "admin")
-def course_edit(cid):
-    course = own_course(cid)
-    if (not is_course_owner(course)
-            and not cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True)):
-        abort(403)
-    name = request.form.get("name", "").strip()
-    if not name:
-        flash("课程名称不能为空")
-        return redirect(url_for("course_detail", cid=cid))
-    subject = request.form.get("subject", "").strip() or course["subject"]
-    db = get_db()
-    db.execute("UPDATE courses SET name=?, description=?, subject=? WHERE id=?",
-               (name, request.form.get("description", "").strip(), subject, cid))
-    # 科目变更：清理不再匹配新科目的知识图谱关联
-    if subject != course["subject"]:
-        db.execute("""
-            DELETE FROM course_knowledge_graphs WHERE course_id=? AND graph_id IN (
-              SELECT g.id FROM knowledge_graphs g
-              WHERE g.id IN (SELECT graph_id FROM course_knowledge_graphs WHERE course_id=?)
-                AND g.subject != ?)""",
-                   (cid, cid, subject))
-        flash(f"课程信息已更新（科目已由「{course['subject']}」改为「{subject}」，"
-              f"不匹配的知识图谱关联已自动清理）")
-    else:
-        flash("课程信息已更新")
-    db.commit()
-    return redirect(url_for("course_detail", cid=cid))
-
-
 def _prune_course_exports():
     """清理超过 24 小时的课程备份包。"""
     if not os.path.isdir(cfg.get("EXPORT_DIR")):
@@ -1745,38 +1694,6 @@ def course_unenroll(cid, sid):
 
 
 # ---------- 老师：作业 ----------
-@_routes.route("/course/<oid:cid>/lecture/create", methods=["POST"])
-@role_required("teacher")
-def lecture_create(cid):
-    own_course(cid)
-    title = request.form.get("title", "").strip()
-    if not title:
-        return redirect(url_for("course_detail", cid=cid))
-    # 作业 id 决定附件目录，先校验文件，建好作业后再落盘
-    pending = {}
-    try:
-        for field in ("answer_pdf", "student_pdf"):
-            f = request.files.get(field)
-            if f and f.filename and allowed_file(f.filename):
-                pending[field] = (f, _validate_upload(f))
-    except ValueError as e:
-        flash(str(e))
-        return redirect(url_for("course_detail", cid=cid))
-
-    db = get_db()
-    hid = db.execute("INSERT INTO lectures(course_id,title,description,deadline) "
-                     "VALUES(?,?,?,?)",
-                     (cid, title, request.form.get("description", "").strip(),
-                      _deadline_storage(request.form.get("deadline", "")))).lastrowid
-    paths = {"answer_pdf": "", "student_pdf": ""}
-    for field, (f, fname) in pending.items():
-        paths[field] = save_upload(f, cid, hid, filename=fname)
-    db.execute("UPDATE lectures SET answer_pdf=?, student_pdf=? WHERE id=?",
-               (paths["answer_pdf"], paths["student_pdf"], hid))
-    db.commit()
-    return redirect(url_for("course_detail", cid=cid))
-
-
 def _page_list(value):
     """把 "1,3,5-7" 形式的页码串解析成升序页码列表；空值返回 []（表示整份文件）。"""
     out = set()
@@ -2208,23 +2125,6 @@ def lecture_upload_for(hid):
         flash(f"已替 {student['display_name']} 上传 {len(names)} 个文件{replaced}，可点「AI 批阅」开始批改")
     return redirect(url_for("lecture_detail", hid=hid))
 
-
-
-@_routes.route("/lecture/<oid:hid>/edit", methods=["POST"])
-@role_required("teacher")
-def lecture_edit(hid):
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    title = request.form.get("title", "").strip()
-    if title:
-        db.execute("UPDATE lectures SET title=?, description=?, deadline=? WHERE id=?",
-                   (title, request.form.get("description", "").strip(),
-                    _deadline_storage(request.form.get("deadline", "")), hid))
-        db.commit()
-    return redirect(url_for("lecture_detail", hid=hid))
 
 
 @_routes.route("/lecture/<oid:hid>/answer", methods=["POST"])
@@ -13636,6 +13536,12 @@ def _register_application_routes(application):
         can_access_card=_student_can_access_card,
         start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
         finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+    course_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid), is_course_owner=is_course_owner,
+        temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
+        deadline_storage=_deadline_storage, allowed_file=allowed_file,
+        validate_upload=_validate_upload, save_upload=save_upload)
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))

@@ -21,6 +21,7 @@
 | `application/factory.py`、`application/route_registry.py` | Flask 实例/初始化生命周期和通用延迟路由注册；应用配置、路由策略由兼容入口注入 |
 | `application/security.py`、`application/http_errors.py`、`application/queue_setup.py`、`application/template_setup.py` | 通用登录/角色装饰器、CSRF、安全响应头/错误页、每实例任务队列与 Jinja 扩展装配；业务策略由 app 注入 |
 | `app.py` | 兼容入口、主业务路由与装配回调；考试工作台 HTTP 流程已拆出，课程/作业/其余考试/图谱/学生/维护编排仍待按领域逐步迁移 |
+| `course_routes.py`、`utilities/course_management.py` | 课程/讲次基础创建与编辑适配和持久化；课程成员及其它管理操作仍在兼容入口 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
