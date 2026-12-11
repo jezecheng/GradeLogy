@@ -6325,107 +6325,6 @@ def knowledge_graph_status(gid):
     return jsonify(payload)
 
 
-@_routes.route("/knowledge-graphs/materials/<oid:mid>/delete", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_material_delete(mid):
-    db = get_db()
-    material = db.execute("SELECT * FROM kg_materials WHERE id=?", (mid,)).fetchone()
-    if not material:
-        abort(404)
-    _kg_graph(material["graph_id"], edit=True)
-    try:
-        # 资料可能已归档，源文件在 archives/ 下；按当前实际路径删除，避免归档文件残留。
-        os.remove(kg_archive.material_file_path(
-            material, archive_root=cfg.get("ARCHIVE_DIR"), upload_root=_upload_dir()))
-    except OSError:
-        pass
-    kg_utils.delete_material(db, material)
-    kg_log.info("删除知识图谱资料 user=%s#%s graph=%s material=%s file=%s",
-                g.user["username"], g.user["id"], material["graph_id"], mid,
-                material["filename"])
-    flash(f"已删除资料「{material['filename']}」及其独有节点")
-    return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
-
-
-@_routes.route("/knowledge-graphs/materials/<oid:mid>/archive", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_material_archive(mid):
-    """单条归档：把源文件移出 uploads，仅保留图谱与抽取历史。"""
-    db = get_db()
-    material = db.execute("SELECT * FROM kg_materials WHERE id=?", (mid,)).fetchone()
-    if not material:
-        abort(404)
-    _kg_graph(material["graph_id"], edit=True)
-    ok, err = kg_archive.archive_material(
-        db, material, archive_root=cfg.get("ARCHIVE_DIR"), upload_root=_upload_dir())
-    if ok:
-        kg_log.info("归档知识图谱资料 user=%s#%s graph=%s material=%s",
-                    g.user["username"], g.user["id"], material["graph_id"], mid)
-        flash(f"已归档资料「{material['filename']}」，源文件已移出备份目录，可随时还原")
-    else:
-        flash(err)
-    return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
-
-
-@_routes.route("/knowledge-graphs/materials/<oid:mid>/restore", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_material_restore(mid):
-    """单条还原：把归档文件移回 uploads。"""
-    db = get_db()
-    material = db.execute("SELECT * FROM kg_materials WHERE id=?", (mid,)).fetchone()
-    if not material:
-        abort(404)
-    _kg_graph(material["graph_id"], edit=True)
-    ok, err = kg_archive.restore_material_archive(
-        db, material, archive_root=cfg.get("ARCHIVE_DIR"), upload_root=_upload_dir())
-    if ok:
-        kg_log.info("还原知识图谱归档资料 user=%s#%s graph=%s material=%s",
-                    g.user["username"], g.user["id"], material["graph_id"], mid)
-        flash(f"已还原资料「{material['filename']}」的源文件")
-    else:
-        flash(err)
-    return redirect(url_for("knowledge_graph_detail", gid=material["graph_id"]))
-
-
-def _bulk_material_ids():
-    ids = request.form.getlist("material_ids")
-    if not ids:
-        ids = [p for p in str(request.form.get("material_ids", "")).split(",") if p.strip()]
-    return ids
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/materials/bulk-archive", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_materials_bulk_archive(gid):
-    _kg_graph(gid, edit=True)
-    success, failures = kg_archive.bulk_archive_materials(
-        get_db(), gid, _bulk_material_ids(),
-        archive_root=cfg.get("ARCHIVE_DIR"), upload_root=_upload_dir())
-    if failures:
-        flash("；".join(failures))
-    if success:
-        flash(f"已归档 {success} 份资料，源文件已移出备份目录，可随时还原")
-    elif not failures:
-        flash("未选择任何资料")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/materials/bulk-restore", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_materials_bulk_restore(gid):
-    _kg_graph(gid, edit=True)
-    success, failures = kg_archive.bulk_archive_materials(
-        get_db(), gid, _bulk_material_ids(), restore=True,
-        archive_root=cfg.get("ARCHIVE_DIR"), upload_root=_upload_dir())
-    if failures:
-        flash("；".join(failures))
-    if success:
-        flash(f"已还原 {success} 份资料的源文件")
-    elif not failures:
-        flash("未选择任何资料")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/audit", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_audit_run(gid):
@@ -11710,7 +11609,13 @@ def _register_application_routes(application):
         failed_status=kg_utils.STATUS_FAILED,
         chunk_pending_status=kg_utils.CHUNK_PENDING,
         chunk_running_status=kg_utils.CHUNK_RUNNING,
-        chunk_failed_status=kg_utils.CHUNK_FAILED)
+        chunk_failed_status=kg_utils.CHUNK_FAILED,
+        archive_root=lambda: cfg.get("ARCHIVE_DIR"),
+        material_file_path=kg_archive.material_file_path,
+        delete_material=kg_utils.delete_material,
+        archive_material=kg_archive.archive_material,
+        restore_material_archive=kg_archive.restore_material_archive,
+        bulk_archive_materials=kg_archive.bulk_archive_materials)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
