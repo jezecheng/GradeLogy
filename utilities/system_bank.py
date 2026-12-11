@@ -18,7 +18,6 @@ import tempfile
 import zipfile
 import zlib
 from contextlib import nullcontext
-from dataclasses import dataclass
 
 import config as cfg
 from utilities import ai_marks
@@ -34,6 +33,8 @@ from utilities.system_bank_zip_safety import (
 from utilities.system_bank_import_storage import ImportResult
 from utilities import system_bank_import_storage as _import_storage
 from utilities import system_bank_paper_deletion as _paper_deletion
+from utilities import system_bank_batch_import as _batch_import
+from utilities.system_bank_batch_import import BATCH_FORMAT, ZipImportItem, ZipImportResult
 
 MAX_MOTHERS = 1000
 MAX_PARTS = 5000
@@ -478,160 +479,34 @@ def import_package(db, upload_dir, package, *, package_name, imported_by, metada
         raise PackageError("无效或损坏的 ZIP 文件，请重新导出试卷包") from None
 
 
-BATCH_FORMAT = "gradelogy-exam-batch"
+class _BatchBudget(_batch_import.BatchBudget):
+    """Compatibility budget that honors the legacy module-level limit knobs."""
 
-
-@dataclass(frozen=True)
-class ZipImportItem:
-    source_path: str
-    title: str
-    status: str
-    paper_id: int = None
-    question_count: int = 0
-    subject: str = ""
-    year: object = ""
-    exam_type: str = ""
-    error_code: str = ""
-    error: str = ""
-
-
-@dataclass(frozen=True)
-class ZipImportResult:
-    mode: str
-    items: tuple
-
-    @property
-    def total(self):
-        return len(self.items)
-
-    @property
-    def imported(self):
-        return sum(item.status == "imported" for item in self.items)
-
-    @property
-    def duplicates(self):
-        return sum(item.status == "duplicate" for item in self.items)
-
-    @property
-    def failed(self):
-        return sum(item.status == "failed" for item in self.items)
-
-    @property
-    def question_count(self):
-        return sum(item.question_count for item in self.items if item.status == "imported")
-
-
-@dataclass
-class _BatchBudget:
-    limit: int
-    declared: int = 0
-    actual: int = 0
-    members: int = 0
-    mothers: int = 0
-    parts: int = 0
-
-    def add_manifest(self, manifest):
-        # 原始结构也计数，业务坏卷不能绕过资源预算或隐藏危险引用。
-        raw = manifest.get("questions")
-        if isinstance(raw, list):
-            self.mothers += len(raw)
-            stack = [(q, 1) for q in raw]
-            while stack:
-                q, depth = stack.pop()
-                self.parts += 1
-                if depth > MAX_DEPTH or self.parts > MAX_PARTS:
-                    raise PackageSafetyError("整批题目节点数量或层级超过限制")
-                if isinstance(q, dict):
-                    for field in ("stem_images", "answer_images", "stem_image", "answer_image"):
-                        refs = q.get(field)
-                        for ref in refs if isinstance(refs, list) else [refs]:
-                            if isinstance(ref, str) and ref:
-                                _safe_member(ref)
-                    children = q.get("subquestions")
-                    if isinstance(children, list):
-                        stack.extend((child, depth + 1) for child in children)
-        if self.mothers > MAX_MOTHERS:
-            raise PackageSafetyError("整批母题数量超过限制")
-        files = manifest.get("files")
-        if isinstance(files, dict):
-            for field in ("exam_pdf", "answer_pdf"):
-                if isinstance(files.get(field), str) and files[field]:
-                    _safe_member(files[field])
-        images = manifest.get("images")
-        if isinstance(images, list):
-            for ref in images:
-                if isinstance(ref, str):
-                    _safe_member(ref)
+    def __init__(self, limit, declared=0, actual=0, members=0, mothers=0, parts=0):
+        super().__init__(limit, declared, actual, members, mothers, parts,
+                         MAX_MEMBERS, MAX_MOTHERS, MAX_PARTS, MAX_DEPTH)
 
 
 def _scan_archive(archive, members, budget, targets=None):
-    budget.members += len(members)
-    budget.declared += sum(info.file_size for info in members.values())
-    if budget.members > MAX_MEMBERS or budget.declared > budget.limit:
-        raise PackageSafetyError("整批 ZIP 文件数或解压总大小超过限制")
-    for name, info in members.items():
-        # 包括未引用资料：读至 EOF 验证 CRC，实际流大小同样受共同预算限制。
-        target_path = (targets or {}).get(name)
-        context = open(target_path, "xb") if target_path else nullcontext(None)
-        with context as target, archive.open(info) as source:
-            size = 0
-            while chunk := source.read(1024 * 1024):
-                size += len(chunk)
-                budget.actual += len(chunk)
-                if budget.actual > budget.limit or size > info.file_size:
-                    raise PackageSafetyError("整批 ZIP 实际解压大小超过限制")
-                if target is not None:
-                    target.write(chunk)
-            if size != info.file_size:
-                raise PackageSafetyError("ZIP 声明大小与实际内容不符")
+    return _batch_import.scan_archive(archive, members, budget, targets)
 
 
 def _batch_entries(manifest, members, max_papers):
-    if manifest.get("format") != BATCH_FORMAT or manifest.get("version") != "1.0":
-        raise PackageSafetyError("仅支持 gradelogy-exam-batch 1.0 集合格式")
-    entries = manifest.get("papers")
-    if not isinstance(entries, list) or not 1 <= len(entries) <= max_papers:
-        raise PackageSafetyError(f"集合 papers 必须包含 1～{max_papers} 卷")
-    seen = set()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise PackageSafetyError("集合 papers 每项必须是对象")
-        path = _safe_member(entry.get("path"))
-        if path in seen or not path.lower().endswith(".zip") or path not in members or members[path].is_dir():
-            raise PackageSafetyError("集合包含重复路径、缺失文件或非普通 ZIP 文件")
-        seen.add(path)
-        if "sha256" in entry and (not isinstance(entry["sha256"], str) or
-                                  not re.fullmatch(r"[0-9a-fA-F]{64}", entry["sha256"])):
-            raise PackageSafetyError("集合 sha256 必须是 64 位十六进制摘要")
-        if "size_bytes" in entry and (type(entry["size_bytes"]) is not int or
-                                      entry["size_bytes"] != members[path].file_size):
-            raise PackageSafetyError("集合 size_bytes 与文件大小不符")
-    return entries
+    return _batch_import.batch_entries(manifest, members, max_papers)
 
 
 def validate_single_package(source, *, max_package_bytes, max_extract_bytes, budget=None):
-    """无数据库、无 AI 的共享预检接口；供集合导入与离线打包复用。"""
-    source.seek(0)
-    digest = _copy_and_hash(source, limit=max_package_bytes)
-    source.seek(0)
-    budget = budget or _BatchBudget(max_extract_bytes)
-    with zipfile.ZipFile(source) as archive:
-        members = _members(archive, max_extract_bytes)
-        _scan_archive(archive, members, budget)
-        manifest = _manifest(archive, members)
-        budget.add_manifest(manifest)
-        _check_asset_types(archive, members)
-        return digest, manifest, members
+    """Compatibility wrapper for shared offline package preflight."""
+    return _batch_import.validate_single_package(
+        source, max_package_bytes=max_package_bytes, max_extract_bytes=max_extract_bytes,
+        budget=budget, copy_and_hash=_copy_and_hash, members=_members,
+        scan=_scan_archive, parse_manifest=_manifest,
+        budget_factory=_BatchBudget, check_assets=_check_asset_types)
 
 
 def _check_asset_types(archive, members):
-    for info in members.values():
-        ext = info.filename.rsplit(".", 1)[-1].lower()
-        if not info.is_dir() and ext in (*IMAGE_EXTENSIONS, "pdf"):
-            with archive.open(info) as stream:
-                head = stream.read(16)
-            if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or (ext == "webp" and head[8:12] != b"WEBP"):
-                raise PackageSafetyError(f"附件内容与文件类型不符：{info.filename}")
+    return _batch_import.check_asset_types(
+        archive, members, image_extensions=IMAGE_EXTENSIONS, magic_heads=MAGIC_HEADS)
 
 
 def import_zip_package(db, upload_dir, package, *, package_name, imported_by, metadata=None,

@@ -51,6 +51,7 @@
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
 | `utilities/system_bank_zip_safety.py`、`utilities/system_bank_errors.py` | 纯 ZIP 路径/容器/manifest 安全预检及共享导入异常；不依赖数据库或模型，`system_bank` 保留旧 helper/错误名兼容入口 |
+| `utilities/system_bank_batch_import.py` | 集合导入结果 DTO、累计解压预算、CRC 扫描、内层 ZIP/条目/附件类型预检；遗留预算常量通过 `system_bank` 兼容包装动态注入 |
 | `utilities/system_bank_import_storage.py` | 系统题库导入的单卷原子持久化、摘要去重、标签引用同步、附件 staging 改名与失败回滚；由原 `system_bank` 兼容入口注入索引对账 |
 | `utilities/system_bank_tag_index.py` | 从已发布系统题目标签关联回填规范 tag ID，并重算引用计数与共现索引；旧 `system_bank._reconcile_tag_index` 委托包装供工作流兼容 |
 | `utilities/system_bank_paper_deletion.py` | 管理员整卷删除规则、DB 事务和附件目录隔离/回滚；角色检查、paper 读取与标签对账由 `system_bank` 兼容边界注入 |
