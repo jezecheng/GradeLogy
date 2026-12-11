@@ -65,6 +65,7 @@ import mcp_http_routes
 import exam_workbench_routes
 import report_routes
 import submission_review_routes
+import grading_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -5448,6 +5449,19 @@ def _enqueue_grading(teacher_id, sid, course_id, lecture_id):
     return _grading_queue.enqueue(teacher_id, sid, course_id, lecture_id)
 
 
+def _run_demo_submission_grading(db, sid, teacher_id, submission, lecture, course):
+    """Generate local demo results using the same prepared scope as queued grading."""
+    result = run_grading(
+        teacher_id, file_list(submission["file_path"]), lecture["answer_pdf"],
+        scope=_scope_instruction(lecture, _effective_calc_tolerance(course, lecture)),
+        scope_items=_scope_items(json.loads(lecture["scope_candidates"] or "[]"),
+                                 json.loads(lecture["scope_selected"] or "[]")),
+        answer_pages=_page_list(lecture["answer_pages"]),
+        prompt=_prompt_content("grade", course["grade_prompt_id"]))
+    _save_grading_result(db, sid, result, answer_pages=_page_list(lecture["answer_pages"]))
+    return result
+
+
 def _auto_enqueue_submission(sid):
     """上传后立即尝试自动批改，返回是否已进入队列。"""
     queued, reason = _grading_queue.auto_enqueue(sid)
@@ -5462,86 +5476,6 @@ def _submission_grade_active(db, sid):
     """这份作业最近的批阅任务是否仍在排队/执行中。"""
     row = latest_operation(db, sid)
     return bool(row and row["status"] in ("queued", "running"))
-
-
-@_routes.route("/submission/<oid:sid>/grade", methods=["POST"])
-@role_required("teacher")
-def submission_grade(sid):
-    """提交批阅任务：真实批阅在后台队列执行，提交后即可离开页面。"""
-    db = get_db()
-    sub = db.execute("SELECT * FROM submissions WHERE id=?", (sid,)).fetchone()
-    if not sub:
-        abort(404)
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (sub["lecture_id"],)).fetchone()
-    course = own_course(hw["course_id"])
-    back = "review" if request.form.get("back") == "review" else "lecture"
-
-    def _back_to_page():
-        if back == "review":
-            return redirect(url_for("submission_review", sid=sid))
-        return redirect(url_for("lecture_detail", hid=hw["id"]))
-
-    if not hw["answer_pdf"]:
-        flash("请先上传教师版标准答案 PDF，再开始批阅。")
-        return _back_to_page()
-    if not (hw["scope_candidates"] or "").strip() or not (hw["scope_selected"] or "").strip():
-        flash("请先在「作业范围」选择教师版页码并保存，生成题目清单并勾选本讲题目，再开始批阅。")
-        return _back_to_page()
-
-    block = _offpeak_block_if_enabled(g.user["id"])
-    if block:
-        flash(block)
-        return _back_to_page()
-
-    if get_setting(g.user["id"], "ai_demo") == "1":
-        # 演示模式是本地占位数据，不需要排队，直接生成
-        try:
-            gen = run_grading(g.user["id"], file_list(sub["file_path"]), hw["answer_pdf"],
-                              scope=_scope_instruction(hw, _effective_calc_tolerance(course, hw)),
-                              scope_items=_scope_items(
-                                  json.loads(hw["scope_candidates"] or "[]"),
-                                  json.loads(hw["scope_selected"] or "[]")),
-                              answer_pages=_page_list(hw["answer_pages"]),
-                              prompt=_prompt_content("grade", course["grade_prompt_id"]))
-        except Exception as e:
-            log.exception("演示批阅失败 submission=%s", sid)
-            flash(str(e))
-            return _back_to_page()
-        _save_grading_result(db, sid, gen, answer_pages=_page_list(hw["answer_pages"]))
-        flash(f"演示模式：未调用 AI，已生成 {len(gen['questions'])} 道题，请完成人工复核后手动生成报告")
-        return _back_to_page()
-
-    _, err = _enqueue_grading(g.user["id"], sid, hw["course_id"], hw["id"])
-    if err:
-        flash(err)
-        return _back_to_page()
-
-    grading_log.info("已加入批阅队列 submission=%s lecture=%s file=%s answer=%s pages=%s",
-             sid, hw["id"], sub["file_path"], hw["answer_pdf"], hw["answer_pages"])
-    flash("已加入批阅队列，可以离开本页；完成后回到作业页或核对页查看结果。")
-    return _back_to_page()
-
-
-@_routes.route("/lecture/<oid:hid>/grading-status")
-@role_required("teacher")
-def lecture_grading_status(hid):
-    """作业页轮询：返回本讲每份作业最近的批阅状态。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    rows = db.execute(
-        "SELECT o.submission_id,o.status,o.error FROM ai_operations o "
-        "JOIN (SELECT submission_id,MAX(id) AS max_id FROM ai_operations "
-        "WHERE operation_type='grade' GROUP BY submission_id) m ON m.max_id=o.id "
-        "JOIN submissions s ON s.id=o.submission_id WHERE s.lecture_id=?", (hid,)).fetchall()
-    jobs = {str(r["submission_id"]): {"status": r["status"], "error": r["error"] or ""}
-            for r in rows}
-    return jsonify({
-        "jobs": jobs,
-        "active": any(j["status"] in ("queued", "running") for j in jobs.values()),
-    })
 
 
 @_routes.route("/lecture/<oid:hid>/mini-graph.json")
@@ -5834,26 +5768,6 @@ def student_lecture_mini_graph(hid):
         "truncated": truncated,
         "full_count": len(lecture_node_ids | neighbor_ids),
         "has_student_data": bool(student_verdicts),
-    })
-
-
-@_routes.route("/submission/<oid:sid>/grading-status")
-@role_required("teacher")
-def submission_grading_status(sid):
-    """核对页轮询：返回这一份作业最近的批阅状态。"""
-    db = get_db()
-    sub = db.execute("SELECT lecture_id FROM submissions WHERE id=?", (sid,)).fetchone()
-    if not sub:
-        abort(404)
-    hw = db.execute("SELECT course_id FROM lectures WHERE id=?",
-                    (sub["lecture_id"],)).fetchone()
-    own_course(hw["course_id"])
-    row = latest_operation(db, sid)
-    status = row["status"] if row else ""
-    return jsonify({
-        "status": status,
-        "error": (row["error"] if row else "") or "",
-        "active": status in ("queued", "running"),
     })
 
 
@@ -14909,6 +14823,14 @@ def _register_application_routes(application):
         routes, role_required, get_db=lambda: get_db(),
         own_course=lambda cid: own_course(cid), build_summary=_build_summary,
         update_student_weak_points=lambda *args, **kwargs: _update_student_weak_points(
+            *args, **kwargs))
+    grading_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid),
+        offpeak_block=lambda uid: _offpeak_block_if_enabled(uid),
+        get_setting=lambda *args, **kwargs: get_setting(*args, **kwargs),
+        enqueue_grading=lambda *args, **kwargs: _enqueue_grading(*args, **kwargs),
+        run_demo_grading=lambda *args, **kwargs: _run_demo_submission_grading(
             *args, **kwargs))
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)

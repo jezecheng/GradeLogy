@@ -26,6 +26,7 @@
 | `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
 | `report_routes.py`、`utilities/report_publication.py` | 教师单份报告发布/撤回与讲次批量发布适配及事务服务；学生端仍只依据 `report_published` 展示报告和逐题结果 |
 | `submission_review_routes.py`、`utilities/submission_review.py` | 整份人工复核保存及单题复核状态适配/持久化；保留草稿状态、判定汇总、跳过复核清理和已发布结果的弱点同步 |
+| `grading_routes.py`、`grading_service.py` | 手动批阅与讲次/提交状态轮询路由适配；后台去重、并发、自动扫描与任务生命周期由注入式 `GradingQueue` 承担 |
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
