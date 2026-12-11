@@ -12461,48 +12461,6 @@ def _student_wrong_question_cards(student_id, by_course, *, source_filter="all",
         course_filter=course_filter, subject_filter=subject_filter, search=search)
 
 
-@_routes.route("/student/wrong-questions")
-@role_required("student")
-def student_wrong_questions():
-    """学生统一错题卡片流：聚合已发布作业、主动收录题库与校内真题。"""
-    course_filter = request.args.get("course", type=int) or 0
-    tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
-                  if t.strip()]
-    verdict_filter = (request.args.get("verdict") or "").strip()
-    review_filter = (request.args.get("review") or "").strip()
-    source_filter = (request.args.get("source") or "all").strip()
-    subject_filter = (request.args.get("subject") or "").strip()
-    search = (request.args.get("q") or "").strip()
-    if source_filter not in ("all", "homework", "bank", "school", "manual"):
-        abort(400)
-    if len(subject_filter) > 40 or len(search) > 200 or "\x00" in subject_filter + search:
-        abort(400)
-    by_course, courses, counts, filters, _ = _get_wrong_questions_data(
-        g.user["id"], course_filter, tag_filter, verdict_filter, "")
-    notebook_cards, counts, source_counts = _student_wrong_question_cards(
-        g.user["id"], by_course, source_filter=source_filter, review_filter=review_filter,
-        tag_filter=tag_filter, verdict_filter=verdict_filter, course_filter=course_filter,
-        subject_filter=subject_filter, search=search)
-    db = get_db()
-    manual_courses = [dict(row) for row in db.execute(
-        "SELECT DISTINCT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
-        "WHERE e.student_id=? ORDER BY c.name", (g.user["id"],))]
-    subjects = {row[0] for row in db.execute(
-        "SELECT DISTINCT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
-        "WHERE e.student_id=?", (g.user["id"],)) if row[0]}
-    subjects.update(row[0] for row in db.execute(
-        "SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
-        "JOIN system_bank_questions q ON q.id=r.question_id "
-        "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?", (g.user["id"],)) if row[0])
-    return render_template(
-        "student_wrong_questions.html", by_course=by_course, notebook_cards=notebook_cards,
-        courses=courses, counts=counts, filters=filters,
-        tag_filter=tag_filter, verdict_filter=verdict_filter,
-        review_filter=review_filter, source_filter=source_filter,
-        source_counts=source_counts, subject_filter=subject_filter, search=search,
-        subjects=sorted(subjects), manual_courses=manual_courses)
-
-
 def _student_manual_ai_teacher(db, student_id, course_id):
     """按已选课程确定操作归属；实际连接统一由管理员配置。"""
     rows = db.execute(
@@ -13377,64 +13335,6 @@ def student_paper_compose_preview():
     return render_template("wrong_questions_print.html", **context)
 
 
-@_routes.route("/student/wrong-questions/print")
-@role_required("student")
-def student_wrong_questions_print():
-    """错题本打印/导出 PDF 页面：渲染打印友好的 HTML，用户可用浏览器打印到 PDF。"""
-    course_filter = request.args.get("course", type=int) or 0
-    tag_filter = [t.strip() for t in (request.args.get("tags") or "").split(",")
-                  if t.strip()]
-    verdict_filter = (request.args.get("verdict") or "").strip()
-    review_filter = (request.args.get("review") or "").strip()
-    compose_mode = any(key in request.args for key in
-                       ("items", "include_answers", "answer_pos", "columns", "answer_space"))
-    if compose_mode:
-        if request.args.get("items"):
-            try:
-                raw_items = json.loads(request.args["items"])
-            except (TypeError, ValueError):
-                raw_items = None
-            items = _wrong_question_items(raw_items)
-            if not items:
-                flash("请至少选择 1 道错题后再组卷")
-                return redirect(url_for("student_wrong_questions"))
-            questions, error = _selected_wrong_question_cards(g.user["id"], items)
-            if error:
-                abort(404, description=error)
-        else:
-            by_course, _, _, _, _ = _get_wrong_questions_data(
-                g.user["id"], course_filter, tag_filter, verdict_filter, review_filter)
-            questions, _, _ = _student_wrong_question_cards(
-                g.user["id"], by_course, source_filter="homework", review_filter=review_filter,
-                tag_filter=tag_filter, verdict_filter=verdict_filter, course_filter=course_filter)
-            questions = [{**question, "image_url": ""} for question in questions]
-        if not questions:
-            flash("当前筛选条件下暂无题目可组卷")
-            return redirect(url_for("student_wrong_questions"))
-        context, error = _paper_preview_context(questions, request.args)
-        if error:
-            abort(400, description=error)
-        return render_template("wrong_questions_print.html", **context)
-
-    by_course, _, _, filters, course_name = _get_wrong_questions_data(
-        g.user["id"], course_filter, tag_filter, verdict_filter, review_filter,
-        include_source=False)
-    total_count = sum(c["count"] for c in by_course)
-    if not by_course:
-        flash("当前筛选条件下暂无错题可导出")
-        return redirect(url_for("student_wrong_questions", **filters))
-    return render_template(
-        "wrong_questions_print.html",
-        by_course=by_course,
-        filters=filters,
-        tag_filter=tag_filter,
-        verdict_filter=verdict_filter,
-        review_filter=review_filter,
-        course_name=course_name,
-        total_count=total_count,
-        export_time=now_beijing().strftime("%Y-%m-%d %H:%M"))
-
-
 def _consistency_issues():
     """扫描数据库记录与磁盘文件的偏差。fixable=True 的项可在页面上安全自动修复。"""
     db = get_db()
@@ -14114,6 +14014,15 @@ def _register_application_routes(application):
         save_correction_image=save_correction_image,
         ajax_request=lambda: _ajax_request(),
         format_display_time=_format_display_time,
+        wrong_questions_data=lambda *args, **kwargs: _get_wrong_questions_data(
+            *args, **kwargs),
+        wrong_question_cards=lambda *args, **kwargs: _student_wrong_question_cards(
+            *args, **kwargs),
+        selected_cards=lambda *args, **kwargs: _selected_wrong_question_cards(
+            *args, **kwargs),
+        paper_preview_context=lambda *args, **kwargs: _paper_preview_context(
+            *args, **kwargs),
+        current_time=now_beijing,
         response=_wrong_question_response)
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)

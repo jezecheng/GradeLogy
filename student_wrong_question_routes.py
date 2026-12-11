@@ -1,6 +1,8 @@
-"""HTTP adapters for changing review state in the unified student notebook."""
+"""HTTP adapters for the unified student wrong-question notebook."""
 
-from flask import abort, flash, jsonify, redirect, request, url_for
+import json
+
+from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
 from utilities import student_wrong_question_state
 
@@ -9,7 +11,9 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
              normalize_items, item_exists, question_id, get_note,
              sync_manual_status, undo_payload, note_key, note_payload,
              save_answer_image, owned_question, save_correction_image,
-             ajax_request, format_display_time, response):
+             ajax_request, format_display_time, response,
+             wrong_questions_data, wrong_question_cards, selected_cards,
+             paper_preview_context, current_time):
     dependencies = {
         "item_exists": item_exists,
         "question_id": question_id,
@@ -155,3 +159,100 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             return jsonify(ok=True, message="已标记为已掌握")
         flash("已标记为已掌握")
         return redirect(url_for("student_wrong_questions"))
+
+    @registry.route("/student/wrong-questions")
+    @role_required("student")
+    def student_wrong_questions():
+        course_filter = request.args.get("course", type=int) or 0
+        tag_filter = [tag.strip() for tag in (request.args.get("tags") or "").split(",")
+                      if tag.strip()]
+        verdict_filter = (request.args.get("verdict") or "").strip()
+        review_filter = (request.args.get("review") or "").strip()
+        source_filter = (request.args.get("source") or "all").strip()
+        subject_filter = (request.args.get("subject") or "").strip()
+        search = (request.args.get("q") or "").strip()
+        if source_filter not in ("all", "homework", "bank", "school", "manual"):
+            abort(400)
+        if len(subject_filter) > 40 or len(search) > 200 or "\x00" in subject_filter + search:
+            abort(400)
+        student_id = get_student_id()
+        by_course, courses, counts, filters, _ = wrong_questions_data(
+            student_id, course_filter, tag_filter, verdict_filter, "")
+        cards, counts, source_counts = wrong_question_cards(
+            student_id, by_course, source_filter=source_filter, review_filter=review_filter,
+            tag_filter=tag_filter, verdict_filter=verdict_filter,
+            course_filter=course_filter, subject_filter=subject_filter, search=search)
+        db = get_db()
+        manual_courses = [dict(row) for row in db.execute(
+            "SELECT DISTINCT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+            "WHERE e.student_id=? ORDER BY c.name", (student_id,))]
+        subjects = {row[0] for row in db.execute(
+            "SELECT DISTINCT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+            "WHERE e.student_id=?", (student_id,)) if row[0]}
+        subjects.update(row[0] for row in db.execute(
+            "SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
+            "JOIN system_bank_questions q ON q.id=r.question_id "
+            "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?",
+            (student_id,)) if row[0])
+        return render_template(
+            "student_wrong_questions.html", by_course=by_course, notebook_cards=cards,
+            courses=courses, counts=counts, filters=filters,
+            tag_filter=tag_filter, verdict_filter=verdict_filter,
+            review_filter=review_filter, source_filter=source_filter,
+            source_counts=source_counts, subject_filter=subject_filter, search=search,
+            subjects=sorted(subjects), manual_courses=manual_courses)
+
+    @registry.route("/student/wrong-questions/print")
+    @role_required("student")
+    def student_wrong_questions_print():
+        """Render the printable view or the selected-card practice-paper preview."""
+        course_filter = request.args.get("course", type=int) or 0
+        tag_filter = [tag.strip() for tag in (request.args.get("tags") or "").split(",")
+                      if tag.strip()]
+        verdict_filter = (request.args.get("verdict") or "").strip()
+        review_filter = (request.args.get("review") or "").strip()
+        compose_mode = any(key in request.args for key in
+                           ("items", "include_answers", "answer_pos", "columns", "answer_space"))
+        student_id = get_student_id()
+        if compose_mode:
+            if request.args.get("items"):
+                try:
+                    raw_items = json.loads(request.args["items"])
+                except (TypeError, ValueError):
+                    raw_items = None
+                items = normalize_items(raw_items)
+                if not items:
+                    flash("请至少选择 1 道错题后再组卷")
+                    return redirect(url_for("student_wrong_questions"))
+                questions, error = selected_cards(student_id, items)
+                if error:
+                    abort(404, description=error)
+            else:
+                by_course, _, _, _, _ = wrong_questions_data(
+                    student_id, course_filter, tag_filter, verdict_filter, review_filter)
+                questions, _, _ = wrong_question_cards(
+                    student_id, by_course, source_filter="homework", review_filter=review_filter,
+                    tag_filter=tag_filter, verdict_filter=verdict_filter,
+                    course_filter=course_filter)
+                questions = [{**question, "image_url": ""} for question in questions]
+            if not questions:
+                flash("当前筛选条件下暂无题目可组卷")
+                return redirect(url_for("student_wrong_questions"))
+            context, error = paper_preview_context(questions, request.args)
+            if error:
+                abort(400, description=error)
+            return render_template("wrong_questions_print.html", **context)
+
+        by_course, _, _, filters, course_name = wrong_questions_data(
+            student_id, course_filter, tag_filter, verdict_filter, review_filter,
+            include_source=False)
+        total_count = sum(course["count"] for course in by_course)
+        if not by_course:
+            flash("当前筛选条件下暂无错题可导出")
+            return redirect(url_for("student_wrong_questions", **filters))
+        return render_template(
+            "wrong_questions_print.html", by_course=by_course, filters=filters,
+            tag_filter=tag_filter, verdict_filter=verdict_filter,
+            review_filter=review_filter, course_name=course_name,
+            total_count=total_count,
+            export_time=current_time().strftime("%Y-%m-%d %H:%M"))

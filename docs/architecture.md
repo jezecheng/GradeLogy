@@ -29,7 +29,7 @@
 | `grading_routes.py`、`grading_service.py` | 手动批阅与讲次/提交状态轮询路由适配；后台去重、并发、自动扫描与任务生命周期由注入式 `GradingQueue` 承担 |
 | `lecture_assessment_routes.py`、`utilities/lecture_assessments.py` | 讲次题目标签替换和难度人工覆盖；复用当前题目快照校验、标签索引同步与分析锁 |
 | `lecture_scope_routes.py`、`utilities/lecture_scope.py` | 讲次题目范围保存；负责选择规范化、后台任务保护、重置确认、派生结果失效及保存后自动批阅入队 |
-| `student_wrong_question_routes.py`、`utilities/student_wrong_question_state.py` | 学生统一错题本的掌握状态、移出/限时恢复、答案回忆、订正和旧复习入口；保持四类来源归属、答案补录门槛与掌握状态同步 |
+| `student_wrong_question_routes.py`、`utilities/student_wrong_question_state.py` | 学生统一错题本的页面/打印、掌握状态、移出/限时恢复、答案回忆、订正和旧复习入口；保持四类来源归属、答案补录门槛与掌握状态同步 |
 | `utilities/homework_wrong_questions.py`、`utilities/student_wrong_question_cards.py` | 已发布作业来源可见性查询与作业/题库/校内真题/自主录题四来源卡片组装；页面 HTTP 适配仍在兼容入口 |
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
