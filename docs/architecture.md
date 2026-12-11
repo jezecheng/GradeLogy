@@ -33,6 +33,7 @@
 | `lecture_scope_routes.py`、`utilities/lecture_scope.py` | 讲次题目范围保存；负责选择规范化、后台任务保护、重置确认、派生结果失效及保存后自动批阅入队 |
 | `lecture_source_routes.py`、`utilities/lecture_sources.py` | 教师答案 PDF 替换与指定页码重提取适配；用任务忙碌锁、重置确认和 generation 防止过期抽取写回 |
 | `lecture_tag_routes.py` | 讲次知识点标签生成入队和状态轮询适配；生成器及异步写回仍由 app 注入 |
+| `lecture_insight_routes.py` | 讲次横向标签分析和全班作业总结 HTTP/异步适配；模型、提示词和领域统计服务通过 app 回调注入 |
 | `student_wrong_question_routes.py`、`utilities/student_wrong_question_state.py` | 学生统一错题本的页面/打印、掌握状态、移出/限时恢复、答案回忆、订正和旧复习入口；保持四类来源归属、答案补录门槛与掌握状态同步 |
 | `utilities/homework_wrong_questions.py`、`utilities/student_wrong_question_cards.py` | 已发布作业来源可见性查询与作业/题库/校内真题/自主录题四来源卡片组装；页面 HTTP 适配仍在兼容入口 |
 | `student_variant_routes.py`、`utilities/student_wrong_question_variants.py` | 学生错题变式生成、每题/每日限流、结果落库及个人练习题保存；AI 配置/操作记录由 app 注入 |

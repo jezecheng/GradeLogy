@@ -70,6 +70,8 @@ import lecture_assessment_routes
 import lecture_scope_routes
 import lecture_source_routes
 import lecture_tag_routes
+import lecture_insight_routes
+import lecture_insight_routes
 import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
@@ -2425,185 +2427,6 @@ def lecture_student_pdf(hid):
         db.execute("UPDATE lectures SET student_pdf=? WHERE id=?", (name, hid))
         db.commit()
         flash("学生版讲义已更新，学生端可预览")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/tag-analysis", methods=["POST"])
-@role_required("teacher")
-def lecture_tag_analysis(hid):
-    """横向分析：把本讲各知识点标签与全班逐题判定结合，找共性问题。异步执行。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    course = own_course(hw["course_id"])
-    stats = tag_utils.lecture_stats(db, hid)
-    if not stats:
-        flash("本讲还没有知识点标签；请先在「作业范围」保存一次，系统会自动调用 AI 标注。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    question_stats = tag_utils.lecture_question_stats(db, hid)
-    if not question_stats:
-        flash("本讲还没有批改完成的作业，暂时无法做知识点分析。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    total_students = db.execute(
-        "SELECT COUNT(DISTINCT q.submission_id) FROM questions q "
-        "JOIN submissions s ON s.id=q.submission_id "
-        "WHERE s.lecture_id=? AND q.verdict<>''", (hid,)).fetchone()[0]
-    weak_tag_names = [s["tag"] for s in stats if s["n_wrong"] or s["n_partial"]]
-    kg_chains = _kg_weakness_chains(db, hw["course_id"], weak_tag_names)
-    context = {
-        "subject_and_course": _course_label(course),
-        "lecture_name": hw["title"],
-        "total_students": total_students,
-        "aggregated_question_stats": question_stats,
-        "kg_weakness_chains": kg_chains or "本课程未挂载知识图谱，或薄弱标签未能匹配图谱节点。",
-    }
-    prompt = _prompt_content("tag_horizontal", course["tag_horizontal_prompt_id"])
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        flash(f"知识点分析未生成：{err}")
-        return redirect(url_for("lecture_detail", hid=hid))
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_horizontal")
-    teacher_id = g.user["id"]
-    course_id = hw["course_id"]
-    question_stats_json = json.dumps(question_stats, ensure_ascii=False)
-
-    def runner(database, operation):
-        try:
-            result = ai_horizontal_analysis(context, api_url, api_key, model,
-                                            prompt=prompt,
-                                            usage_hook=operation["usage_hook"],
-                                            max_tokens=max_tokens)
-        except Exception as e:  # noqa: BLE001
-            _finish_ai_operation(operation, "failed", str(e))
-            log.exception("横向知识点分析异常 lecture=%s", hid)
-            return
-        error = "" if result else "AI 未返回可用的分析结果，请稍后重试"
-        if not result:
-            _finish_ai_operation(operation, "failed", error)
-            return
-        md = tag_utils.render_horizontal_md(result, question_stats)
-        database.execute("DELETE FROM tag_analyses WHERE kind='horizontal' AND lecture_id=?",
-                         (hid,))
-        database.execute("INSERT INTO tag_analyses(teacher_id,course_id,lecture_id,kind,"
-                         "content_md,stats_json) VALUES(?,?,?,'horizontal',?,?)",
-                         (teacher_id, course_id, hid, md, question_stats_json))
-        database.commit()
-        _finish_ai_operation(operation, "success")
-        log.info("横向知识点分析完成 lecture=%s", hid)
-
-    operation, queue_err = _ai_task_queue.submit(
-        g.user["id"], "tag_horizontal", model=model, runner=runner,
-        course_id=course_id, lecture_id=hid,
-        dedup_key=f"tag_horizontal|{hid}")
-    if queue_err:
-        flash(queue_err)
-    else:
-        flash("全班知识点分析已加入后台队列，可离开当前页面。")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/summary/generate", methods=["POST"])
-@role_required("teacher")
-def lecture_summary_generate(hid):
-    """AI 聚合全班逐题判定与评语，生成作业 summary（每题要点 + 整体总结）。异步执行。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    qcheck = db.execute("""
-        SELECT COUNT(*) FROM questions q
-        JOIN submissions s ON s.id=q.submission_id
-        WHERE s.lecture_id=? AND s.status='已批改' AND q.verdict != ''""", (hid,)).fetchone()[0]
-    if qcheck == 0:
-        flash("还没有批改完成的作业，无法生成作业汇总")
-        return redirect(url_for("lecture_detail", hid=hid))
-    qstats = db.execute("""
-        SELECT q.no,
-          SUM(CASE WHEN q.verdict='对' THEN 1 ELSE 0 END) AS n_right,
-          SUM(CASE WHEN q.verdict='半对' THEN 1 ELSE 0 END) AS n_partial,
-          SUM(CASE WHEN q.verdict='错' THEN 1 ELSE 0 END) AS n_wrong,
-          SUM(CASE WHEN q.verdict='无法判定' THEN 1 ELSE 0 END) AS n_unknown,
-          GROUP_CONCAT(CASE WHEN q.ai_comment THEN q.ai_comment ELSE NULL END, '||SPLIT||') AS all_comments
-        FROM questions q
-        JOIN submissions s ON s.id=q.submission_id
-        WHERE s.lecture_id=?
-         GROUP BY q.no""", (hid,)).fetchall()
-    qstats.sort(key=lambda row: _question_no_key(row["no"]))
-    difficulty_by_no = tag_utils.question_difficulty_map(db, hid)["by_no"]
-    qstats = [{**dict(row), "difficulty": (difficulty_by_no.get(str(row["no"] or "")) or {}).get("rating")}
-              for row in qstats]
-    # 序列化成普通 dict 列表，供后台线程使用
-    qstats_plain = [dict(r) for r in qstats]
-
-    if get_setting(g.user["id"], "ai_demo") == "1":
-        flash("演示模式不会调用 AI，无法生成作业汇总。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    block = _offpeak_block_if_enabled(g.user["id"])
-    if block:
-        flash(block)
-        return redirect(url_for("lecture_detail", hid=hid))
-
-    api_url = get_setting(g.user["id"], "ai_api_url")
-    api_key = get_setting(g.user["id"], "ai_api_key")
-    model = get_setting(g.user["id"], "ai_model")
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_summary")
-    lec_stats = tag_utils.lecture_stats(db, hid)
-    weak_tag_names = [s["tag"] for s in lec_stats if s["n_wrong"] or s["n_partial"]]
-    kg_chains = _kg_weakness_chains(db, hw["course_id"], weak_tag_names)
-    course_id = hw["course_id"]
-
-    def runner(database, operation):
-        try:
-            result = ai_lecture_summary(qstats_plain, api_url, api_key, model,
-                                        max_tokens=max_tokens, kg_chains=kg_chains,
-                                        usage_hook=operation["usage_hook"])
-        except Exception as e:  # noqa: BLE001
-            _finish_ai_operation(operation, "failed", f"生成异常：{e}")
-            log.exception("作业汇总异常 lecture=%s", hid)
-            return
-        ai_error = result.get("error", "") if result else ""
-        if ai_error:
-            error_type = result.get("error_type", "")
-            hint = ""
-            if error_type == "truncated":
-                hint = "请联系管理员调大统一 AI 配置的「作业汇总」输出上限后重试"
-            elif error_type == "network":
-                hint = "请联系管理员检查统一 AI 接口地址、密钥和网络"
-            else:
-                hint = "请重试，或联系管理员检查统一 AI 配置"
-            _finish_ai_operation(operation, "failed", f"{ai_error}。{hint}")
-            return
-        if not result or not result.get("overall"):
-            _finish_ai_operation(operation, "failed", "AI 返回内容为空")
-            return
-        per_q = result.get("per_question") or {}
-        lines = ["## 每题要点\n"]
-        for no in sorted(per_q.keys(), key=lambda x: (0 if str(x).replace(".", "").isdigit() else 1, str(x))):
-            lines.append(f"- **第 {no} 题**：{per_q[no]}")
-        lines.append("\n## 整体总结\n")
-        lines.append(result.get("overall", ""))
-        md = "\n".join(lines)
-        now = now_beijing().isoformat(sep=" ", timespec="minutes")
-        database.execute("UPDATE lectures SET summary_md=?, summary_at=? WHERE id=?",
-                         (md, now, hid))
-        database.commit()
-        _finish_ai_operation(operation, "success")
-        log.info("作业 summary 生成成功 lecture=%s", hid)
-
-    operation, queue_err = _ai_task_queue.submit(
-        g.user["id"], "lecture_summary", model=model, runner=runner,
-        course_id=course_id, lecture_id=hid,
-        dedup_key=f"lecture_summary|{hid}")
-    if queue_err:
-        if request.headers.get("Accept") == "application/json":
-            return jsonify(ok=False, error=queue_err)
-        flash(queue_err)
-    else:
-        if request.headers.get("Accept") == "application/json":
-            return jsonify(ok=True, queued=True)
-        flash("作业汇总已加入后台队列，可离开当前页面。")
     return redirect(url_for("lecture_detail", hid=hid))
 
 
@@ -13002,6 +12825,31 @@ def _register_application_routes(application):
         own_course=lambda cid: own_course(cid),
         generate_question_tags=lambda *args, **kwargs: _generate_question_tags(
             *args, **kwargs))
+    lecture_insight_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid),
+        services=lambda: {
+            "lecture_stats": lambda *args, **kwargs: tag_utils.lecture_stats(*args, **kwargs),
+            "lecture_question_stats": lambda *args, **kwargs: tag_utils.lecture_question_stats(
+                *args, **kwargs),
+            "question_difficulty_map": lambda *args, **kwargs: tag_utils.question_difficulty_map(
+                *args, **kwargs),
+            "kg_weakness_chains": lambda *args, **kwargs: _kg_weakness_chains(*args, **kwargs),
+            "course_label": lambda *args, **kwargs: _course_label(*args, **kwargs),
+            "prompt_content": lambda *args, **kwargs: _prompt_content(*args, **kwargs),
+            "ai_endpoint": lambda *args, **kwargs: _ai_endpoint(*args, **kwargs),
+            "get_max_tokens": lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
+            "get_setting": lambda *args, **kwargs: get_setting(*args, **kwargs),
+            "offpeak_block": lambda *args, **kwargs: _offpeak_block_if_enabled(*args, **kwargs),
+            "ai_horizontal_analysis": lambda *args, **kwargs: ai_horizontal_analysis(*args, **kwargs),
+            "render_horizontal_md": lambda *args, **kwargs: tag_utils.render_horizontal_md(
+                *args, **kwargs),
+            "ai_lecture_summary": lambda *args, **kwargs: ai_lecture_summary(*args, **kwargs),
+            "question_no_key": lambda *args, **kwargs: _question_no_key(*args, **kwargs),
+            "now": lambda: now_beijing(),
+            "submit_task": lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+            "finish_operation": lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        })
     student_wrong_question_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_student_id=lambda: g.user["id"], payload=_wrong_question_payload,

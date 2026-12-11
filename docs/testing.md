@@ -3,7 +3,7 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1510 passed，172 subtests passed，238.88 秒（3 分 59 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 当前完整隔离套件：**1511 passed，172 subtests passed，237.44 秒（3 分 57 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
 - 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**；应用装配/会话/安全/API 专项 **194 passed、39 subtests passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 阶段 3 工作台迁移专项 **180 passed、51 subtests passed**，覆盖两阶段确认、答案裁定、发布与标签引用计数、过期/并发状态保护以及相关恢复路径；执行全量套件时仍使用合成数据与 mock。
 - 阶段 4 报告发布子切片专项 **106 passed、3 subtests passed**；单份发布/撤回、讲次批量筛选、跳过不完整复核和学生端可见性回归通过。
@@ -21,6 +21,7 @@
 - 阶段 4 批量选课、退课/删除事务与共同教师保护专项另 **95 passed、3 subtests passed**；批量入选逐项重验和幂等回归通过。
 - 阶段 4 教师共享队列概览/取消专项 **5 passed**；活动任务权限、历史展示和工作流取消通过。
 - 阶段 4 教师答案/页码解构、范围重置和批阅复核联合专项 **211 passed、41 subtests passed**；附件预校验、确认门槛、忙碌任务保护和过期 generation 回归通过。
+- 阶段 4 讲次标签/横向分析/总结 HTTP 适配专项 **72 passed、4 subtests passed**；包含 mock 总结队列执行与数据库写回。
 - 阶段 4 教师 AI 队列页/取消专项 **5 passed**；活动任务范围、历史/完成项展示和系统题库工作流取消回归通过。
 - 阶段 4 讲次标签生成入队/状态轮询专项 **92 passed、4 subtests passed**；现有标签生成、忙碌与权限回归通过。
 - 阶段 4 课程/讲次 CRUD 与教师协作专项 **112 passed、21 subtests passed**；共同教师权限、创建者保护、课程科目关联清理和上传预校验回归通过。

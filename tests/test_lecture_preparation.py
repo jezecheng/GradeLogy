@@ -410,6 +410,38 @@ class LecturePreparationTest(unittest.TestCase):
         con.close()
         self.assertEqual(tags, [])
 
+    def test_lecture_summary_route_queues_and_persists_mocked_result(self):
+        con = self._db()
+        con.execute("INSERT INTO submissions(id,lecture_id,student_id,file_path,status) "
+                    "VALUES(30,20,4,'student.pdf','已批改')")
+        con.execute("INSERT INTO questions(submission_id,no,verdict,ai_comment) "
+                    "VALUES(30,'3','错','合成评语')")
+        con.commit()
+        con.close()
+        queue = DeferredQueue()
+        settings = {"ai_demo": "0", "ai_api_url": "https://offline.example/v1",
+                    "ai_api_key": "synthetic", "ai_model": "mock-model"}
+
+        with mock.patch.object(app_module, "_ai_task_queue", queue), \
+                mock.patch.object(app_module, "get_setting",
+                                  side_effect=lambda _uid, key, default="": settings.get(key, default)), \
+                mock.patch.object(app_module, "_offpeak_block_if_enabled", return_value=""), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=256), \
+                mock.patch.object(app_module, "ai_lecture_summary", return_value={
+                    "per_question": {"3": "核对反应条件"}, "overall": "合成整体总结"}) as summarize:
+            response = self._post("lecture_summary_generate", hid=20)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(len(queue.pending), 1)
+            DeferredQueue.run(queue.pending[0])
+
+        summarize.assert_called_once()
+        con = self._db()
+        saved = con.execute("SELECT summary_md,summary_at FROM lectures WHERE id=20").fetchone()
+        con.close()
+        self.assertIn("核对反应条件", saved["summary_md"])
+        self.assertIn("合成整体总结", saved["summary_md"])
+        self.assertTrue(saved["summary_at"])
+
     def test_lecture_page_shows_stem_and_manual_tag_editor(self):
         page = self.client.get(self._url("lecture_detail", hid=20)).get_data(as_text=True)
         self.assertIn("查看题干", page)
