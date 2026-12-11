@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 
-from utilities.system_bank_migrations import add_import_workflow_columns
+from utilities.system_bank_migrations import (
+    add_import_workflow_columns, rebuild_bank_pdf_check)
 
 
 @dataclass(frozen=True)
@@ -11,6 +12,7 @@ class Migration:
     name: str
     apply: object
     repair: bool = False
+    requires_schema: bool = False
 
 
 def _add_student_review_state(db):
@@ -28,12 +30,14 @@ def _add_student_review_state(db):
 
 MIGRATIONS = (
     Migration(1, "student-question-review-state", _add_student_review_state, repair=True),
-    Migration(2, "system-bank-import-workflow-columns", add_import_workflow_columns,
+    Migration(2, "system-bank-pdf-check-rebuild", rebuild_bank_pdf_check,
+              repair=True, requires_schema=True),
+    Migration(3, "system-bank-import-workflow-columns", add_import_workflow_columns,
               repair=True),
 )
 
 
-def apply_pending(db, migrations=MIGRATIONS):
+def apply_pending(db, migrations=MIGRATIONS, *, schema=None):
     """Apply unapplied migrations in version order, recording each atomically.
 
     Existing databases without a history table are adopted in-place: every
@@ -47,6 +51,16 @@ def apply_pending(db, migrations=MIGRATIONS):
     applied = {row[0]: row[1] for row in db.execute(
         "SELECT version,name FROM schema_migrations")}
     completed = []
+
+    def apply_migration(migration):
+        if migration.requires_schema:
+            if schema is None:
+                raise RuntimeError(
+                    f"迁移 {migration.name} 需要显式传入目标 Schema")
+            migration.apply(db, schema)
+        else:
+            migration.apply(db)
+
     for migration in sorted(migrations, key=lambda item: item.version):
         existing_name = applied.get(migration.version)
         if existing_name is not None:
@@ -59,7 +73,7 @@ def apply_pending(db, migrations=MIGRATIONS):
             savepoint = f"schema_repair_{migration.version}"
             db.execute(f"SAVEPOINT {savepoint}")
             try:
-                migration.apply(db)
+                apply_migration(migration)
                 db.execute(f"RELEASE {savepoint}")
             except BaseException:
                 db.execute(f"ROLLBACK TO {savepoint}")
@@ -69,7 +83,7 @@ def apply_pending(db, migrations=MIGRATIONS):
         savepoint = f"schema_migration_{migration.version}"
         db.execute(f"SAVEPOINT {savepoint}")
         try:
-            migration.apply(db)
+            apply_migration(migration)
             db.execute("INSERT INTO schema_migrations(version,name) VALUES(?,?)",
                        (migration.version, migration.name))
             db.execute(f"RELEASE {savepoint}")

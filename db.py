@@ -19,6 +19,7 @@ from utilities.schema_migrations import (
     apply_pending as apply_schema_migrations,
     migrate_student_reviews_schema,
 )
+from utilities.system_bank_migrations import rebuild_bank_pdf_check
 
 DB_PATH = cfg.DB_PATH
 
@@ -1125,29 +1126,8 @@ def database_path():
 
 
 def _migrate_bank_pdf_schema(con):
-    """放宽旧 ZIP-only CHECK；同名父表、原 ID 与所有子表引用保持不变。"""
-    sql = con.execute("SELECT sql FROM sqlite_master WHERE name='system_bank_papers'").fetchone()[0]
-    compact = re.sub(r"\s+", "", sql).lower()
-    if "check(source_type='zip')" not in compact and "check(question_count>0)" not in compact:
-        return
-    ddl = re.search(r"CREATE TABLE IF NOT EXISTS system_bank_papers\((.*?)\);", SCHEMA, re.S).group(1)
-    old_cols = [row[1] for row in con.execute("PRAGMA table_info(system_bank_papers)")]
-    known = set(re.findall(r"^\s+(\w+)\s+", ddl, re.M))
-    if set(old_cols) - known:
-        raise RuntimeError("系统题库包含未知字段，已保留原表；请先核对数据库迁移")
-    con.execute("SAVEPOINT bank_pdf_schema")
-    try:
-        con.execute(f"CREATE TABLE system_bank_papers_pdf_migration({ddl})")
-        columns = ",".join(f'"{name}"' for name in old_cols)
-        con.execute(f"INSERT INTO system_bank_papers_pdf_migration({columns}) SELECT {columns} FROM system_bank_papers")
-        con.execute("DROP TABLE system_bank_papers")
-        con.execute("ALTER TABLE system_bank_papers_pdf_migration RENAME TO system_bank_papers")
-        con.execute("CREATE INDEX idx_system_bank_tree ON system_bank_papers(subject,year,exam_type)")
-        con.execute("RELEASE bank_pdf_schema")
-    except BaseException:
-        con.execute("ROLLBACK TO bank_pdf_schema")
-        con.execute("RELEASE bank_pdf_schema")
-        raise
+    """Compatibility entry point for the versioned system-bank table migration."""
+    return rebuild_bank_pdf_check(con, SCHEMA)
 
 
 def _backfill_exam_ai_marks(con):
@@ -1436,8 +1416,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     sub_cols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
     if "ai_marks" not in sub_cols:
         con.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
-    _migrate_bank_pdf_schema(con)
-    apply_schema_migrations(con)
+    apply_schema_migrations(con, schema=SCHEMA)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",

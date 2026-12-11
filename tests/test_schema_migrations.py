@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from db import SCHEMA
 from utilities.schema_migrations import MIGRATIONS, Migration, apply_pending
 
 
@@ -42,7 +43,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         INSERT INTO system_bank_questions VALUES(8,'question-created');
     """)
 
-    assert apply_pending(db) == [1, 2]
+    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3]
     paper = db.execute(
         "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
         "FROM system_bank_papers WHERE id=5").fetchone()
@@ -50,18 +51,18 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         "SELECT updated_at,ai_marks FROM system_bank_questions WHERE id=8").fetchone()
     assert paper == ("abc", "ready", "created", "[]")
     assert question == ("question-created", "[]")
-    assert apply_pending(db) == []
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+    assert apply_pending(db, schema=SCHEMA) == []
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
     assert db.execute(
         "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
     ).fetchone() == (3, 40, "open", 0)
     # A recorded additive migration also repairs a missing column on next startup.
     db.execute("DROP INDEX idx_system_bank_source_hash")
     db.execute("ALTER TABLE system_bank_papers DROP COLUMN source_content_hash")
-    assert apply_pending(db) == []
+    assert apply_pending(db, schema=SCHEMA) == []
     assert "source_content_hash" in {
         row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
     db.close()
 
 

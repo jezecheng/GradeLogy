@@ -1,5 +1,42 @@
 """Forward-only additive system-bank schema migrations."""
 
+import re
+
+
+def rebuild_bank_pdf_check(db, schema):
+    """Replace the legacy ZIP-only paper CHECK while preserving IDs/children."""
+    row = db.execute(
+        "SELECT sql FROM sqlite_master WHERE name='system_bank_papers'").fetchone()
+    if not row:
+        return
+    sql = row[0]
+    compact = re.sub(r"\s+", "", sql).lower()
+    if "check(source_type='zip')" not in compact and "check(question_count>0)" not in compact:
+        return
+    ddl = re.search(
+        r"CREATE TABLE IF NOT EXISTS system_bank_papers\((.*?)\);", schema, re.S).group(1)
+    old_cols = [info[1] for info in db.execute("PRAGMA table_info(system_bank_papers)")]
+    known = set(re.findall(r"^\s+(\w+)\s+", ddl, re.M))
+    if set(old_cols) - known:
+        raise RuntimeError("系统题库包含未知字段，已保留原表；请先核对数据库迁移")
+    db.execute("SAVEPOINT bank_pdf_schema")
+    try:
+        db.execute(f"CREATE TABLE system_bank_papers_pdf_migration({ddl})")
+        columns = ",".join(f'"{name}"' for name in old_cols)
+        db.execute(
+            f"INSERT INTO system_bank_papers_pdf_migration({columns}) "
+            f"SELECT {columns} FROM system_bank_papers")
+        db.execute("DROP TABLE system_bank_papers")
+        db.execute("ALTER TABLE system_bank_papers_pdf_migration "
+                   "RENAME TO system_bank_papers")
+        db.execute("CREATE INDEX idx_system_bank_tree "
+                   "ON system_bank_papers(subject,year,exam_type)")
+        db.execute("RELEASE bank_pdf_schema")
+    except BaseException:
+        db.execute("ROLLBACK TO bank_pdf_schema")
+        db.execute("RELEASE bank_pdf_schema")
+        raise
+
 
 def add_import_workflow_columns(db):
     publication_columns = {row[1] for row in db.execute(
