@@ -80,6 +80,7 @@ import course_routes
 import course_analytics_routes
 import course_tag_routes
 import knowledge_graph_collaboration_routes
+import knowledge_graph_admin_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -6604,30 +6605,6 @@ def knowledge_graph_materials_bulk_restore(gid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/edit", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_edit(gid):
-    """修改图谱名称与说明；学科与资料范围保持不变。"""
-    if cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True):
-        _kg_graph(gid, edit=True)
-    else:
-        _kg_graph(gid, manage=True)
-    name = request.form.get("name", "").strip()[:80]
-    if not name:
-        flash("图谱名称不能为空")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    description = request.form.get("description", "").strip()[:300]
-    db = get_db()
-    db.execute("UPDATE knowledge_graphs SET name=?, description=?,"
-               " updated_at=CURRENT_TIMESTAMP WHERE id=?",
-               (name, description, gid))
-    db.commit()
-    kg_log.info("编辑知识图谱 user=%s#%s id=%s name=%s",
-             g.user["username"], g.user["id"], gid, name)
-    flash("已更新图谱信息")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/edges/<oid:eid>/delete", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_edge_delete(gid, eid):
@@ -7687,32 +7664,6 @@ def knowledge_graph_category_discard(gid, mid):
                 g.user["username"], g.user["id"], gid, mid)
     flash("已忽略这次分类重构建议")
     return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/delete", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_delete(gid):
-    graph = _kg_graph(gid, manage=True)
-    db = get_db()
-    db.execute("DELETE FROM kg_audits WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_category_maps WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_relevance_runs WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_cycle_runs WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_members WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_chunks WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_edges WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM student_manual_question_nodes WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM student_weak_points WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_nodes WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM kg_materials WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM course_knowledge_graphs WHERE graph_id=?", (gid,))
-    db.execute("DELETE FROM knowledge_graphs WHERE id=?", (gid,))
-    db.commit()
-    shutil.rmtree(os.path.join(_upload_dir(), "kg", str(gid)), ignore_errors=True)
-    kg_log.info("删除知识图谱 user=%s#%s id=%s name=%s",
-             g.user["username"], g.user["id"], gid, graph["name"])
-    flash(f"已删除知识图谱「{graph['name']}」")
-    return redirect(url_for("knowledge_graphs"))
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -12050,6 +12001,11 @@ def _register_application_routes(application):
         routes, role_required, get_db=lambda: get_db(),
         kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
         role_labels=KG_ROLE_LABEL)
+    knowledge_graph_admin_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        upload_dir=lambda: _upload_dir(),
+        temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True))
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
