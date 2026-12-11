@@ -6016,20 +6016,6 @@ def knowledge_graph_detail(gid):
             "TEMPORARY_GLOBAL_TEACHER_ACCESS", True)))
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/concepts/<oid:nid>")
-@role_required("teacher", "admin")
-def knowledge_graph_concept(gid, nid):
-    """单个概念的上下游邻域，服务讲评时的根因追问。"""
-    graph = _kg_graph(gid)
-    db = get_db()
-    detail = kg_utils.concept_neighbors(db, gid, nid)
-    if not detail:
-        abort(404)
-    return render_template(
-        "knowledge_graph_concept.html", graph=graph, detail=detail,
-        relation_label=kg_utils.RELATION_LABEL)
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/audit", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_audit_run(gid):

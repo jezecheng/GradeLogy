@@ -2,7 +2,7 @@
 
 import json
 
-from flask import abort, jsonify, request, url_for
+from flask import abort, jsonify, render_template, request, url_for
 
 
 def register(registry, role_required, *, get_db, kg_graph, graph_payload,
@@ -121,3 +121,14 @@ def register(registry, role_required, *, get_db, kg_graph, graph_payload,
             "csrf": csrf_token(), "node_total": len(node_payload),
             "edge_total": edge_total,
         })
+
+    @registry.route("/knowledge-graphs/<oid:gid>/concepts/<oid:nid>")
+    @role_required("teacher", "admin")
+    def knowledge_graph_concept(gid, nid):
+        """Render one concept and its upstream/downstream neighborhood."""
+        graph = kg_graph(gid)
+        detail = concept_neighbors(get_db(), gid, nid)
+        if not detail:
+            abort(404)
+        return render_template("knowledge_graph_concept.html", graph=graph,
+                               detail=detail, relation_label=relation_labels)
