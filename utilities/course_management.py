@@ -102,3 +102,17 @@ def batch_enroll_students(db, course_id, student_ids, authorize_course):
     db.commit()
     return {"added": added, "already_enrolled": already_enrolled,
             "unavailable": unavailable}
+
+
+def update_tolerance(db, course_id, tolerance):
+    db.execute("UPDATE courses SET calc_tolerance=? WHERE id=?", (tolerance, course_id))
+    db.commit()
+
+
+def replace_course_graphs(db, course_id, graph_ids):
+    chosen = sorted(set(graph_ids))
+    db.execute("DELETE FROM course_knowledge_graphs WHERE course_id=?", (course_id,))
+    db.executemany("INSERT INTO course_knowledge_graphs(course_id,graph_id) VALUES(?,?)",
+                   [(course_id, graph_id) for graph_id in chosen])
+    db.commit()
+    return chosen

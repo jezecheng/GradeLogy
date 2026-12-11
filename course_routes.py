@@ -11,7 +11,8 @@ log = logging.getLogger("gradelogy.system")
 
 def register(registry, role_required, *, get_db, own_course, is_course_owner,
              temporary_global_access, deadline_storage, allowed_file,
-             validate_upload, save_upload, delete_course, unenroll_student):
+             validate_upload, save_upload, delete_course, unenroll_student,
+             parse_tolerance, row_tolerance, accessible_graph_ids, graph_logger):
     @registry.route("/course/create", methods=["POST"])
     @role_required("teacher")
     def course_create():
@@ -159,4 +160,34 @@ def register(registry, role_required, *, get_db, own_course, is_course_owner,
                  *counts)
         flash(f"已把 {student['display_name']} 移出课程，"
               f"并删除其在本课程的 {counts[0]} 份提交、{counts[2]} 条考试成绩（不可恢复）")
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/prompts", methods=["POST"])
+    @role_required("teacher")
+    def course_prompts_save(cid):
+        course = own_course(cid)
+        tolerance = parse_tolerance(
+            request.form.get("calc_tolerance"), row_tolerance(course))
+        course_management.update_tolerance(get_db(), cid, tolerance)
+        flash("本课程设置已更新；Prompt 正文由系统文件统一管理")
+        return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/course/<oid:cid>/knowledge-graphs", methods=["POST"])
+    @role_required("teacher", "admin")
+    def course_knowledge_graphs_save(cid):
+        own_course(cid)
+        db = get_db()
+        valid = accessible_graph_ids(db)
+        chosen = set()
+        for raw in request.form.getlist("graph_ids"):
+            try:
+                graph_id = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if graph_id in valid:
+                chosen.add(graph_id)
+        chosen = course_management.replace_course_graphs(db, cid, chosen)
+        graph_logger.info("课程绑定知识图谱 user=%s#%s course=%s graphs=%s",
+                          g.user["username"], g.user["id"], cid, chosen)
+        flash(f"已关联 {len(chosen)} 张知识图谱" if chosen else "已解除全部知识图谱关联")
         return redirect(url_for("course_detail", cid=cid))

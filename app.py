@@ -5746,45 +5746,6 @@ def prompt_catalog_content(key):
     })
 
 
-@_routes.route("/course/<oid:cid>/prompts", methods=["POST"])
-@role_required("teacher")
-def course_prompts_save(cid):
-    """Save course grading tolerance; prompt bodies are repository-managed."""
-    course = own_course(cid)
-    db = get_db()
-    db.execute("UPDATE courses SET calc_tolerance=? WHERE id=?",
-               (_parse_calc_tolerance(request.form.get("calc_tolerance"),
-                                      _row_calc_tolerance(course)), cid))
-    db.commit()
-    flash("本课程设置已更新；Prompt 正文由系统文件统一管理")
-    return redirect(url_for("course_detail", cid=cid))
-
-
-@_routes.route("/course/<oid:cid>/knowledge-graphs", methods=["POST"])
-@role_required("teacher", "admin")
-def course_knowledge_graphs_save(cid):
-    """为课程关联一个或多个学科知识图谱；提交空选择即解除全部关联。"""
-    own_course(cid)
-    db = get_db()
-    valid = _kg_accessible_ids(db, g.user)
-    chosen = set()
-    for raw in request.form.getlist("graph_ids"):
-        try:
-            gid = int(raw)
-        except (TypeError, ValueError):
-            continue
-        if gid in valid:
-            chosen.add(gid)
-    db.execute("DELETE FROM course_knowledge_graphs WHERE course_id=?", (cid,))
-    db.executemany("INSERT INTO course_knowledge_graphs(course_id, graph_id) VALUES(?,?)",
-                   [(cid, gid) for gid in sorted(chosen)])
-    db.commit()
-    kg_log.info("课程绑定知识图谱 user=%s#%s course=%s graphs=%s",
-                g.user["username"], g.user["id"], cid, sorted(chosen))
-    flash(f"已关联 {len(chosen)} 张知识图谱" if chosen else "已解除全部知识图谱关联")
-    return redirect(url_for("course_detail", cid=cid))
-
-
 @_routes.route("/course/<oid:cid>/trend.json")
 @role_required("teacher", "admin")
 def course_trend(cid):
@@ -12905,7 +12866,10 @@ def _register_application_routes(application):
         temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
         deadline_storage=_deadline_storage, allowed_file=allowed_file,
         validate_upload=_validate_upload, save_upload=save_upload,
-        delete_course=deletion.delete_course, unenroll_student=deletion.unenroll)
+        delete_course=deletion.delete_course, unenroll_student=deletion.unenroll,
+        parse_tolerance=_parse_calc_tolerance, row_tolerance=_row_calc_tolerance,
+        accessible_graph_ids=lambda db: _kg_accessible_ids(db, g.user),
+        graph_logger=kg_log)
     ai_queue_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_teacher_id=lambda: g.user["id"], operation_labels=AI_OPERATION_LABEL,
