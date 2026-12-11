@@ -18,7 +18,8 @@ def test_normal_runner_keeps_pytest_arguments_and_isolation(monkeypatch):
         assert run_tests.main(["--collect-only", "-q"]) == 5
     command = run.call_args.args[0]
     assert command[-2:] == ["--collect-only", "-q"]
-    assert "tests._offline_guard" in command
+    assert "scripts.offline_guard" in command
+    assert "tests._offline_guard" not in command
     env = run.call_args.kwargs["env"]
     assert env["AI_API_KEY"] == "" and "DB_PATH" not in env
     assert env["AUTO_GRADE"] == "0"
@@ -106,8 +107,9 @@ def test_real_debug_run_dumps_stack_and_exits_without_harness_timeout(tmp_path):
 def test_runner_guards_generated_tests_outside_suite_conftest(tmp_path):
     standalone_test = tmp_path / "test_offline_generated.py"
     standalone_test.write_text(
-        "import os, socket, urllib.request, pytest\n\n"
+        "import os, socket, sys, urllib.request, pytest\n\n"
         "def test_offline():\n"
+        "    assert 'tests' not in sys.modules\n"
         "    assert os.environ.get('AI_API_KEY') == ''\n"
         "    with pytest.raises(AssertionError, match='Offline tests'):\n"
         "        socket.getaddrinfo('offline.example', 443)\n"

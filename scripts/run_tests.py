@@ -96,7 +96,7 @@ def main(argv=None):
                    TEMPORARY_GLOBAL_TEACHER_ACCESS="1")
         # Install the test-only guard even for explicitly selected/generated
         # files outside tests/, before their imports or fixtures can run.
-        command = [sys.executable, "-m", "pytest", "-p", "tests._offline_guard"]
+        command = [sys.executable, "-m", "pytest", "-p", "scripts.offline_guard"]
         if options.debug_hang:
             env["PYTHONUNBUFFERED"] = "1"
             # Capture normal logs so a busy exception loop cannot flood the
