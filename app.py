@@ -2254,114 +2254,23 @@ def _ai_endpoint(teacher_id):
 
 
 def _generate_question_tags(hw, keys):
-    """异步给作业范围内勾选的题目生成知识点标签。
-
-    返回 (标签数或 None, 错误提示)；入队成功时返回 (None, None)，
-    调用方只需提示「已加入后台队列」。
-    """
-    db = get_db()
-    try:
-        cands = json.loads(hw["scope_candidates"] or "[]")
-    except (TypeError, ValueError):
-        cands = []
-    picked = [{**item, "stem": item.get("combined_stem") or item.get("stem") or ""}
-              for item in _scope_items(cands, keys)]
-    if not picked:
-        return 0, "没有找到勾选的题目，请重新生成题目清单"
-    if not hw["answer_pdf"]:
-        return 0, "教师版标准答案缺失，无法生成知识点标签"
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        return 0, err
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_tagging")
-    answer_pdf = hw["answer_pdf"]
-    answer_pages = hw["answer_pages"]
-    lecture_id = hw["id"]
-    scope_selected = hw["scope_selected"] or ""
-    generated_scope = tag_scope_signature(keys)
-    generation = _scope_analysis_generations.get(lecture_id, 0)
-    course_id = hw["course_id"]
-    teacher_id = g.user["id"]
-    # 优先沿用课程图谱已有节点名，减少生成后又匹配不上图谱的情况
-    kg_node_names = [n["name"] for n in _course_kg_nodes(db, course_id)]
-
-    def runner(database, operation):
-        try:
-            rows, run_err = analyze_question_tags(
-                os.path.join(_upload_dir(), answer_pdf), picked,
-                api_url, api_key, model, pages=_page_list(answer_pages),
-                usage_hook=operation["usage_hook"], max_tokens=max_tokens,
-                candidate_nodes=kg_node_names)
-        except Exception as e:  # noqa: BLE001
-            _finish_ai_operation(operation, "failed", str(e))
-            log.exception("生成知识点标签失败 lecture=%s", lecture_id)
-            return
-        if run_err:
-            _finish_ai_operation(operation, "failed", run_err)
-            return
-        with _scope_analysis_lock:
-            current = database.execute(
-                "SELECT answer_pdf,answer_pages,scope_selected FROM lectures WHERE id=?",
-                (lecture_id,)).fetchone()
-            try:
-                current_scope = json.loads(current["scope_selected"] or "[]") if current else []
-            except (TypeError, ValueError):
-                current_scope = []
-            if (not current or _scope_analysis_generations.get(lecture_id, 0) != generation
-                    or (current["answer_pdf"] or "") != answer_pdf
-                    or (current["answer_pages"] or "") != answer_pages
-                    or set(map(str, current_scope)) != set(map(str, keys))
-                    or tag_scope_signature(current_scope) != generated_scope):
-                _finish_ai_operation(
-                    operation, "failed", "答案、页码或作业范围已更改，已忽略过期知识点标签")
-                return
-            database.execute("DELETE FROM question_tags WHERE lecture_id=? AND source='ai'",
-                             (lecture_id,))
-            # Refresh AI estimates after a successful run, but preserve any
-            # teacher-set manual override in manual_difficulty.
-            database.execute("UPDATE question_assessments SET difficulty=NULL "
-                             "WHERE lecture_id=?", (lecture_id,))
-            database.execute("DELETE FROM question_assessments WHERE lecture_id=? "
-                             "AND difficulty IS NULL AND manual_difficulty IS NULL",
-                             (lecture_id,))
-            # 老师手动维护的标签优先：重新标注时不再重复写入同名标签。
-            # 手动标签按题号保存（题目清单重建后 q0/q1 可能指向别的题），所以按题号比对。
-            manual = {(str(r["question_no"]), r["tag"]) for r in database.execute(
-                "SELECT question_no,tag FROM question_tags"
-                " WHERE lecture_id=? AND source='manual'", (lecture_id,))}
-            count = 0
-            for row in rows:
-                if row.get("difficulty") is not None:
-                    database.execute(
-                        "INSERT INTO question_assessments(lecture_id,question_key,question_no,difficulty) "
-                        "VALUES(?,?,?,?) ON CONFLICT(lecture_id,question_key) DO UPDATE SET "
-                        "question_no=excluded.question_no,difficulty=excluded.difficulty,"
-                        "updated_at=CURRENT_TIMESTAMP",
-                        (lecture_id, row["key"], row["no"], row["difficulty"]))
-                seen = set()
-                for tag in row["tags"]:
-                    if tag in seen or (str(row["no"]), tag) in manual:
-                        continue
-                    seen.add(tag)
-                    database.execute(
-                        "INSERT INTO question_tags(lecture_id,question_key,question_no,tag,"
-                        "category,source) VALUES(?,?,?,?,?,'ai')",
-                        (lecture_id, row["key"], row["no"], tag, row["category"]))
-                    count += 1
-            database.execute("UPDATE lectures SET tags_generated_scope=? WHERE id=?",
-                             (generated_scope, lecture_id))
-            _finish_ai_operation(operation, "success")
-            log.info("生成知识点标签 lecture=%s 题数=%s 标签数=%s", lecture_id, len(rows), count)
-        # 先前因缺少标签而等待的学生提交，现在满足条件后立即尝试自动批改。
-        _grading_queue.auto_enqueue_lecture(lecture_id)
-
-    operation, queue_err = _ai_task_queue.submit(
-        teacher_id, "question_tagging", model=model, runner=runner,
-        course_id=course_id, lecture_id=lecture_id,
-        dedup_key=f"question_tagging|{lecture_id}")
-    if queue_err:
-        return 0, queue_err
-    return None, None
+    """Compatibility adapter for the separately testable lecture-tag service."""
+    from utilities import lecture_tagging
+    return lecture_tagging.generate_question_tags(
+        get_db(), g.user["id"], hw, keys, scope_items=_scope_items,
+        ai_endpoint=lambda teacher_id: _ai_endpoint(teacher_id),
+        get_max_tokens=lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
+        course_kg_nodes=lambda db, course_id: _course_kg_nodes(db, course_id),
+        upload_path=lambda filename: os.path.join(_upload_dir(), filename),
+        page_list=_page_list,
+        analyze_question_tags=lambda *args, **kwargs: analyze_question_tags(*args, **kwargs),
+        scope_signature=lambda scope: tag_scope_signature(scope),
+        get_generation=lambda lecture_id: _scope_analysis_generations.get(lecture_id, 0),
+        analysis_lock=_scope_analysis_lock,
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        auto_enqueue=lambda lecture_id: _grading_queue.auto_enqueue_lecture(lecture_id),
+        logger=log)
 
 
 @_routes.route("/lecture/<oid:hid>/scope/status")
