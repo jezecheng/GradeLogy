@@ -69,6 +69,7 @@ import grading_routes
 import lecture_assessment_routes
 import lecture_scope_routes
 import lecture_source_routes
+import lecture_tag_routes
 import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
@@ -2425,55 +2426,6 @@ def lecture_student_pdf(hid):
         db.commit()
         flash("学生版讲义已更新，学生端可预览")
     return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/tags/generate", methods=["POST"])
-@role_required("teacher")
-def lecture_tags_generate(hid):
-    """重新为当前作业范围生成知识点标签，用于失败重试或更换答案页后刷新。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    try:
-        keys = json.loads(hw["scope_selected"] or "[]")
-    except (TypeError, ValueError):
-        keys = []
-    if not keys:
-        flash("请先在「作业范围」勾选并保存本讲题目，再生成知识点标签。")
-        return redirect(url_for("lecture_detail", hid=hid))
-    count, err = _generate_question_tags(hw, keys)
-    if err:
-        flash(f"知识点标签未生成：{err}")
-    elif count is None:
-        flash("知识点标签已加入后台队列，可离开当前页面。")
-    else:
-        flash(f"已重新生成 {count} 个知识点标签")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/tags/status")
-@role_required("teacher")
-def lecture_tags_status(hid):
-    """查询指定作业知识点标签生成任务状态，供作业页完成后自动刷新。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    operation_id = request.args.get("operation_id", type=int)
-    if not operation_id:
-        return jsonify(ok=False, error="缺少 operation_id"), 400
-    operation = db.execute(
-        "SELECT id,status,error FROM ai_operations WHERE id=? AND lecture_id=? "
-        "AND operation_type='question_tagging'", (operation_id, hid)).fetchone()
-    if not operation:
-        abort(404)
-    response = jsonify(ok=True, status=operation["status"],
-                       error=operation["error"] or "")
-    response.headers["Cache-Control"] = "no-store"
-    return response
 
 
 @_routes.route("/lecture/<oid:hid>/tag-analysis", methods=["POST"])
@@ -13045,6 +12997,11 @@ def _register_application_routes(application):
         analyze_answer_pdf=lambda *args, **kwargs: analyze_answer_pdf(*args, **kwargs),
         submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
         finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+    lecture_tag_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid),
+        generate_question_tags=lambda *args, **kwargs: _generate_question_tags(
+            *args, **kwargs))
     student_wrong_question_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_student_id=lambda: g.user["id"], payload=_wrong_question_payload,
