@@ -1,11 +1,14 @@
 """Versioned SQLite migration registry tests using isolated in-memory databases."""
 
+import json
 import sqlite3
 
 import pytest
 
+import db as db_module
 from db import SCHEMA
-from utilities.schema_migrations import MIGRATIONS, Migration, apply_pending
+from utilities.schema_migrations import (
+    MIGRATIONS, Migration, apply_before_schema, apply_pending)
 
 
 def test_registry_adopts_legacy_review_table_and_is_idempotent():
@@ -203,4 +206,109 @@ def test_graph_build_recovery_columns_and_eta_table_migrate_idempotently():
     ).fetchone()[0] == 1
     assert apply_pending(db, (migration,)) == []
     assert db.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=12").fetchone()[0] == 1
+    db.close()
+
+
+def test_init_runs_legacy_homework_rename_before_current_schema(isolated_app):
+    database_path = isolated_app.config["DB_PATH"]
+    db = sqlite3.connect(database_path)
+    db.executescript(SCHEMA)
+    db.execute("ALTER TABLE lectures RENAME TO homeworks")
+    db.execute("ALTER TABLE submissions RENAME COLUMN lecture_id TO homework_id")
+    db.execute("INSERT INTO homeworks(id,course_id,title) VALUES(55,10,'旧作业')")
+    db.execute(
+        "INSERT INTO submissions(id,homework_id,student_id,file_path) "
+        "VALUES(77,55,99,'legacy.pdf')")
+    db.commit()
+    db.close()
+
+    with isolated_app.app_context():
+        db_module.init_db()
+        db_module.init_db()
+        db = db_module.get_db()
+        lecture = db.execute("SELECT id,title FROM lectures WHERE id=55").fetchone()
+        submission = db.execute(
+            "SELECT id,lecture_id,file_path FROM submissions WHERE id=77").fetchone()
+        names = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        migration = db.execute(
+            "SELECT name FROM schema_migrations WHERE version=13").fetchone()
+        applied_versions = [row[0] for row in db.execute(
+            "SELECT version FROM schema_migrations ORDER BY version")]
+    assert tuple(lecture) == (55, "旧作业")
+    assert tuple(submission) == (77, 55, "legacy.pdf")
+    assert "homeworks" not in names and migration[0] == "rename-homework-schema-before-current-ddl"
+    assert applied_versions == list(range(1, 16))
+
+
+def test_pre_schema_legacy_normalizer_is_atomic_and_does_not_record_out_of_order():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE homeworks(id INTEGER PRIMARY KEY)")
+    apply_before_schema(db)
+    assert db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='lectures'").fetchone()
+    assert db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone() is None
+
+
+def test_core_legacy_additive_columns_and_weak_point_backfill_are_versioned():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE submissions(id INTEGER PRIMARY KEY,lecture_id INTEGER);
+        INSERT INTO submissions VALUES(7,44);
+        CREATE TABLE lectures(id INTEGER PRIMARY KEY,title TEXT);
+        INSERT INTO lectures VALUES(44,'旧讲次');
+        CREATE TABLE courses(id INTEGER PRIMARY KEY,title TEXT);
+        INSERT INTO courses VALUES(10,'旧课程');
+        CREATE TABLE student_weak_points(
+            id INTEGER PRIMARY KEY,source_submission_id INTEGER,status TEXT);
+        INSERT INTO student_weak_points VALUES(91,7,'weak');
+        CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT);
+        INSERT INTO users VALUES(3,'student');
+        CREATE TABLE ai_api_keys(id INTEGER PRIMARY KEY,api_key TEXT);
+        INSERT INTO ai_api_keys VALUES(12,'keep-secret');
+    """)
+    migration = MIGRATIONS[13]
+
+    assert apply_pending(db, (migration,)) == [14]
+    assert db.execute(
+        "SELECT id,report_md,prior_attempts FROM submissions WHERE id=7"
+    ).fetchone() == (7, "", 0)
+    assert db.execute(
+        "SELECT id,title,subject,workspace_owner_id FROM courses WHERE id=10"
+    ).fetchone() == (10, "旧课程", "物理", 0)
+    assert db.execute(
+        "SELECT id,status_lecture_id,right_streak FROM student_weak_points WHERE id=91"
+    ).fetchone() == (91, 44, 0)
+    assert db.execute(
+        "SELECT id,username,active,must_change_password FROM users WHERE id=3"
+    ).fetchone() == (3, "student", 1, 0)
+    assert db.execute("SELECT api_key,model FROM ai_api_keys WHERE id=12").fetchone() == (
+        "keep-secret", "")
+    assert apply_pending(db, (migration,)) == []
+    db.close()
+
+
+def test_exam_workspace_migration_preserves_scope_json_and_backfills_nested_marks():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE exams(id INTEGER PRIMARY KEY,scope_candidates TEXT)")
+    db.execute(
+        "INSERT INTO exams VALUES(5,?)",
+        ('[{"key":"q1","stem":"题干","custom":7,'
+         '"subquestions":[{"key":"q1.1","answer":"A"}]}]',))
+    migration = MIGRATIONS[14]
+
+    assert apply_pending(db, (migration,)) == [15]
+    scope = json.loads(db.execute(
+        "SELECT scope_candidates FROM exams WHERE id=5").fetchone()[0])
+    assert scope == [{
+        "key": "q1", "stem": "题干", "custom": 7, "ai_marks": [],
+        "subquestions": [{"key": "q1.1", "answer": "A", "ai_marks": []}],
+    }]
+    assert db.execute(
+        "SELECT workspace_stage,workspace_mode,ai_marks FROM exams WHERE id=5"
+    ).fetchone() == ("legacy", "", "[]")
+    db.execute("UPDATE exams SET ai_marks='[1]'")
+    assert apply_pending(db, (migration,)) == []
+    assert db.execute("SELECT ai_marks FROM exams WHERE id=5").fetchone()[0] == "[1]"
     db.close()

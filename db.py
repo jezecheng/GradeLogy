@@ -13,6 +13,7 @@ from werkzeug.security import generate_password_hash
 
 import config as cfg
 from utilities.schema_migrations import (
+    apply_before_schema,
     apply_pending as apply_schema_migrations,
     migrate_student_reviews_schema,
 )
@@ -25,6 +26,10 @@ from utilities.flashcard_migrations import (
     migrate_legacy_flashcards_to_decks as _copy_legacy_flashcards,
 )
 from utilities.anki_migrations import migrate_card_type_check
+from utilities.assessment_schema_migrations import (
+    backfill_exam_ai_marks as _backfill_assessment_ai_marks)
+from utilities.assessment_schema_migrations import (
+    backfill_exam_ai_marks as _backfill_exam_ai_marks)
 
 DB_PATH = cfg.DB_PATH
 
@@ -1136,31 +1141,8 @@ def _migrate_bank_pdf_schema(con):
 
 
 def _backfill_exam_ai_marks(con):
-    """给课程考试已有母题与小问补空 ai_marks 字段，保留其他 JSON 内容不变。"""
-    for row in con.execute("SELECT id, scope_candidates FROM exams").fetchall():
-        try:
-            candidates = json.loads(row[1] or "[]")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(candidates, list):
-            continue
-        changed = False
-
-        def fill(item):
-            nonlocal changed
-            if not isinstance(item, dict):
-                return
-            if "ai_marks" not in item:
-                item["ai_marks"] = []
-                changed = True
-            for part in item.get("subquestions") or []:
-                fill(part)
-
-        for candidate in candidates:
-            fill(candidate)
-        if changed:
-            con.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
-                        (json.dumps(candidates, ensure_ascii=False), row[0]))
+    """Compatibility entry point for the assessment JSON backfill."""
+    return _backfill_assessment_ai_marks(con)
 
 
 def _migrate_student_exam_review_status(con):
@@ -1211,78 +1193,14 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         con.close()
         os.replace(path, path + ".v1.bak")
         con = sqlite3.connect(path)
-    # 课程下的「作业」更名为「作业」：一次作业即一讲，旧数据直接改名沿用
-    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "homeworks" in tables and "lectures" not in tables:
-        con.execute("ALTER TABLE homeworks RENAME TO lectures")
-    if "submissions" in tables:
-        scols_now = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
-        if "homework_id" in scols_now and "lecture_id" not in scols_now:
-            con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
+    # Legacy table/column names must be normalized before current CREATE TABLE DDL.
+    apply_before_schema(con)
     con.executescript(SCHEMA)
     apply_schema_migrations(con, schema=SCHEMA)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",
                 (SIMILARITY_SETTING, json.dumps(DEFAULT_SIMILARITY_POLICY, ensure_ascii=False)))
-    # 轻量迁移：批改报告（Markdown）与发布状态
-    scols = {r[1] for r in con.execute("PRAGMA table_info(submissions)")}
-    if "report_md" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN report_md TEXT DEFAULT ''")
-    if "report_detail" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN report_detail TEXT DEFAULT ''")
-    if "report_published" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN report_published INTEGER DEFAULT 0")
-    if "review_skipped" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN review_skipped INTEGER DEFAULT 0")
-    if "prior_attempts" not in scols:
-        con.execute("ALTER TABLE submissions ADD COLUMN prior_attempts INTEGER NOT NULL DEFAULT 0")
-    # 轻量迁移：作业新增「学生版」讲义 PDF，与「教师版」标准答案并存
-    lcols = {r[1] for r in con.execute("PRAGMA table_info(lectures)")}
-    if "student_pdf" not in lcols:
-        con.execute("ALTER TABLE lectures ADD COLUMN student_pdf TEXT DEFAULT ''")
-    # 轻量迁移：作业范围（AI 识别的题目清单 + 老师勾选的批阅范围）
-    for col in ("scope_candidates", "scope_selected", "tags_generated_scope"):
-        if col not in lcols:
-            con.execute(f"ALTER TABLE lectures ADD COLUMN {col} TEXT DEFAULT ''")
-    # 轻量迁移：教师版 PDF 只发送指定页码（逗号分隔的 1 起页码）
-    if "answer_pages" not in lcols:
-        con.execute("ALTER TABLE lectures ADD COLUMN answer_pages TEXT DEFAULT ''")
-    # 轻量迁移：本讲化学计算题的合理误差百分比（0 表示沿用课程默认或系统默认 2%）
-    if "calc_tolerance" not in lcols:
-        con.execute("ALTER TABLE lectures ADD COLUMN calc_tolerance REAL DEFAULT 0")
-    # 轻量迁移：作业级别的整体统计 summary（每题 AI 评语汇总 + 整体 summary）
-    for col in ("summary_md", "summary_at"):
-        if col not in lcols:
-            con.execute(f"ALTER TABLE lectures ADD COLUMN {col} TEXT DEFAULT ''")
-    # 轻量迁移：课程级提示词配置（0 表示使用系统内置默认提示词）
-    ccols = {r[1] for r in con.execute("PRAGMA table_info(courses)")}
-    for col in ("grade_prompt_id", "report_prompt_id",
-                "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):
-        if col not in ccols:
-            con.execute(f"ALTER TABLE courses ADD COLUMN {col} INTEGER DEFAULT 0")
-    # 轻量迁移：课程默认的化学计算题合理误差百分比（0 表示使用系统默认 2%）
-    if "calc_tolerance" not in ccols:
-        con.execute("ALTER TABLE courses ADD COLUMN calc_tolerance REAL DEFAULT 0")
-    # 轻量迁移：课程必须指定学科，默认为物理（向后兼容）
-    if "subject" not in ccols:
-        con.execute("ALTER TABLE courses ADD COLUMN subject TEXT NOT NULL DEFAULT '物理'")
-    # 轻量迁移：考试包工作台的隐藏课程（0 表示普通课程）
-    if "workspace_owner_id" not in ccols:
-        con.execute("ALTER TABLE courses ADD COLUMN workspace_owner_id INTEGER NOT NULL DEFAULT 0")
-    # 轻量迁移：薄弱点记录「状态设定时所在的作业」，用于区分同一讲重批与后续新作业
-    wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
-    if wcols and "status_lecture_id" not in wcols:
-        con.execute("ALTER TABLE student_weak_points "
-                    "ADD COLUMN status_lecture_id INTEGER DEFAULT 0")
-        con.execute(
-            "UPDATE student_weak_points SET status_lecture_id=COALESCE("
-            "(SELECT lecture_id FROM submissions WHERE id=source_submission_id), 0)")
-    # 轻量迁移：连续全对次数，用于「薄弱 -> 已复习」自动收敛
-    wcols = {r[1] for r in con.execute("PRAGMA table_info(student_weak_points)")}
-    if wcols and "right_streak" not in wcols:
-        con.execute("ALTER TABLE student_weak_points "
-                    "ADD COLUMN right_streak INTEGER DEFAULT 0")
     # 轻量迁移：提示词类型从「批改/报告」扩展到知识点分析，移除旧 CHECK 约束
     prompt_sql = con.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompts'").fetchone()
@@ -1314,18 +1232,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         else:
             con.execute("INSERT INTO prompts(teacher_id,kind,name,content,is_default) "
                         "VALUES(0,?,?,?,1)", (kind, name, content))
-    # 轻量迁移：保留临时密码强制修改标记；系统初始密码本身不触发该标记。
-    ucols = {r[1] for r in con.execute("PRAGMA table_info(users)")}
-    if "must_change_password" not in ucols:
-        con.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0")
-    # 轻量迁移：学籍号（与登录用户名分离）与末次登录时间
-    if "student_no" not in ucols:
-        con.execute("ALTER TABLE users ADD COLUMN student_no TEXT DEFAULT ''")
-    if "last_login_at" not in ucols:
-        con.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT DEFAULT ''")
-    # 轻量迁移：账号启用状态（停用后不能登录，也不会被加入新课程）
-    if "active" not in ucols:
-        con.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
     # 课程可多名老师共同管理：把每门课的原创建者补进 course_teachers
     con.execute("INSERT OR IGNORE INTO course_teachers(course_id, teacher_id) "
                 "SELECT id, teacher_id FROM courses")
@@ -1347,10 +1253,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                 "VALUES(?,?,?,?,?,1)",
                 (teacher_id, "默认配置", base_url or "", api_key,
                  model_row[0] if model_row else ""))
-    # 轻量迁移：多 Key 增加每组独立的模型字段
-    key_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_api_keys)")}
-    if "model" not in key_cols:
-        con.execute("ALTER TABLE ai_api_keys ADD COLUMN model TEXT DEFAULT ''")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         con.execute("INSERT INTO users(username,password_hash,display_name,role,must_change_password) "
                     "VALUES(?,?,?,?,0)",
@@ -1405,46 +1307,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "WHERE status='进行中'")
         con.execute("UPDATE kg_relevance_runs SET status='已中断', finished_at=datetime('now','+8 hours') "
                     "WHERE status='进行中'")
-    # 轻量迁移：考试独立的试卷/答案 OCR 链路，支持一体/分开两种上传模式
-    ecols = {r[1] for r in con.execute("PRAGMA table_info(exams)")}
-    if "exam_pdf" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN exam_pdf TEXT DEFAULT ''")
-    if "answer_pdf" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN answer_pdf TEXT DEFAULT ''")
-    if "scope_candidates" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN scope_candidates TEXT DEFAULT ''")
-    if "scope_selected" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN scope_selected TEXT DEFAULT ''")
-    if "parse_status" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN parse_status TEXT DEFAULT ''")
-    if "parse_error" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN parse_error TEXT DEFAULT ''")
-    # 外部试卷 AI 履历只作来源快照，不写入本地用量表或恢复后台任务。
-    if "ai_history" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN ai_history TEXT NOT NULL DEFAULT ''")
-    # 智能出题生成的整卷 Markdown，用于草稿包预览与下载。
-    if "paper_markdown" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN paper_markdown TEXT NOT NULL DEFAULT ''")
-    # 整卷 AI 校验标记；题目与子问的标记保存在 scope_candidates JSON 内。
-    # 仅在首次加列时回填，避免每次启动都解析全部试卷 JSON。
-    if "ai_marks" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
-        _backfill_exam_ai_marks(con)
-    # 历史字段：保留列以兼容旧库；学生可见的题目快照已不再依赖该开关。
-    if "student_self_select" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN student_self_select INTEGER NOT NULL DEFAULT 0")
-    # 工作台草稿是否已推送：传输到课程或发布到系统题库后归入「已推送」。
-    if "pushed_at" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN pushed_at TEXT NOT NULL DEFAULT ''")
-    if "pushed_kind" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN pushed_kind TEXT NOT NULL DEFAULT ''")
-    # Workbench is deliberately staged: deconstruct -> teacher confirms -> enrich -> publish.
-    if "workspace_stage" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN workspace_stage TEXT NOT NULL DEFAULT 'legacy'")
-    if "workspace_mode" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT ''")
-    if "structure_confirmed_signature" not in ecols:
-        con.execute("ALTER TABLE exams ADD COLUMN structure_confirmed_signature TEXT NOT NULL DEFAULT ''")
     con.execute("""
             UPDATE ai_usage_events SET status='error',
               error=CASE WHEN EXISTS(

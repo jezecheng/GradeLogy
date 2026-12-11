@@ -1,5 +1,7 @@
 """Forward-only additive migrations for assessment and grading tables."""
 
+import json
+
 
 def add_exam_scoring_columns(db):
     score_columns = {row[1] for row in db.execute("PRAGMA table_info(exam_scores)")}
@@ -46,3 +48,61 @@ def add_question_scoring_columns(db):
     submission_columns = {row[1] for row in db.execute("PRAGMA table_info(submissions)")}
     if "ai_marks" not in submission_columns:
         db.execute("ALTER TABLE submissions ADD COLUMN ai_marks TEXT NOT NULL DEFAULT '[]'")
+
+
+def backfill_exam_ai_marks(db):
+    """Add empty marks to legacy scope JSON without disturbing other fields."""
+    for row in db.execute("SELECT id,scope_candidates FROM exams").fetchall():
+        try:
+            candidates = json.loads(row[1] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(candidates, list):
+            continue
+        changed = False
+
+        def fill(item):
+            nonlocal changed
+            if not isinstance(item, dict):
+                return
+            if "ai_marks" not in item:
+                item["ai_marks"] = []
+                changed = True
+            for part in item.get("subquestions") or []:
+                fill(part)
+
+        for candidate in candidates:
+            fill(candidate)
+        if changed:
+            db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+                       (json.dumps(candidates, ensure_ascii=False), row[0]))
+
+
+def add_exam_workspace_columns(db):
+    """Add exam workbench lifecycle fields and migrate legacy scope JSON once."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(exams)")}
+    additions = (
+        ("exam_pdf", "TEXT DEFAULT ''"),
+        ("answer_pdf", "TEXT DEFAULT ''"),
+        ("scope_candidates", "TEXT DEFAULT ''"),
+        ("scope_selected", "TEXT DEFAULT ''"),
+        ("parse_status", "TEXT DEFAULT ''"),
+        ("parse_error", "TEXT DEFAULT ''"),
+        ("ai_history", "TEXT NOT NULL DEFAULT ''"),
+        ("paper_markdown", "TEXT NOT NULL DEFAULT ''"),
+        ("ai_marks", "TEXT NOT NULL DEFAULT '[]'"),
+        ("student_self_select", "INTEGER NOT NULL DEFAULT 0"),
+        ("pushed_at", "TEXT NOT NULL DEFAULT ''"),
+        ("pushed_kind", "TEXT NOT NULL DEFAULT ''"),
+        ("workspace_stage", "TEXT NOT NULL DEFAULT 'legacy'"),
+        ("workspace_mode", "TEXT NOT NULL DEFAULT ''"),
+        ("structure_confirmed_signature", "TEXT NOT NULL DEFAULT ''"),
+    )
+    ai_marks_added = False
+    for column, ddl in additions:
+        if column not in columns:
+            db.execute(f"ALTER TABLE exams ADD COLUMN {column} {ddl}")
+            columns.add(column)
+            ai_marks_added = ai_marks_added or column == "ai_marks"
+    if ai_marks_added:
+        backfill_exam_ai_marks(db)

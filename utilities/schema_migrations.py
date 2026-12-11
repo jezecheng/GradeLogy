@@ -8,10 +8,13 @@ from utilities.student_exam_review_migrations import migrate_review_mastered_sta
 from utilities.anki_migrations import migrate_card_type_check
 from utilities.ai_schema_migrations import add_operation_usage_columns
 from utilities.assessment_schema_migrations import (
-    add_exam_scoring_columns, add_question_scoring_columns)
+    add_exam_scoring_columns, add_question_scoring_columns,
+    add_exam_workspace_columns)
 from utilities.flashcard_migrations import (
     add_card_library_columns, add_legacy_scheduling_columns,
     migrate_legacy_flashcards_to_decks)
+from utilities.legacy_schema_migrations import rename_homeworks_to_lectures
+from utilities.legacy_additive_migrations import add_core_application_columns
 from utilities.knowledge_graph_schema_migrations import add_build_recovery_state
 
 
@@ -22,6 +25,7 @@ class Migration:
     apply: object
     repair: bool = False
     requires_schema: bool = False
+    before_schema: bool = False
 
 
 def _add_student_review_state(db):
@@ -61,7 +65,34 @@ MIGRATIONS = (
               repair=True),
     Migration(12, "knowledge-graph-build-recovery-state", add_build_recovery_state,
               repair=True),
+    Migration(13, "rename-homework-schema-before-current-ddl",
+              rename_homeworks_to_lectures, repair=True, before_schema=True),
+    Migration(14, "core-application-additive-columns",
+              add_core_application_columns, repair=True),
+    Migration(15, "exam-workspace-additive-columns-and-marks-backfill",
+              add_exam_workspace_columns, repair=True),
 )
+
+
+def apply_before_schema(db, migrations=MIGRATIONS):
+    """Run idempotent legacy name normalizers before current CREATE TABLE DDL.
+
+    These actions are repeated by the regular versioned runner after DDL, where
+    their versions are recorded in order. Keeping the preflight unrecorded avoids
+    marking a high migration version before lower schema-dependent versions.
+    """
+    for migration in sorted(migrations, key=lambda item: item.version):
+        if not migration.before_schema:
+            continue
+        savepoint = f"schema_preflight_{migration.version}"
+        db.execute(f"SAVEPOINT {savepoint}")
+        try:
+            migration.apply(db)
+            db.execute(f"RELEASE {savepoint}")
+        except BaseException:
+            db.execute(f"ROLLBACK TO {savepoint}")
+            db.execute(f"RELEASE {savepoint}")
+            raise
 
 
 def apply_pending(db, migrations=MIGRATIONS, *, schema=None):
