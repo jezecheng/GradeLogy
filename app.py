@@ -64,6 +64,7 @@ import exam_draft_api_routes
 import mcp_http_routes
 import exam_workbench_routes
 import report_routes
+import submission_review_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -6153,112 +6154,6 @@ def submission_review(sid):
                            grade_job=latest_operation(db, sid),
                            report_operation=report_operation,
                            ai_operations=_ai_operation_history(submission_id=sid, limit=5))
-
-
-@_routes.route("/submission/<oid:sid>/review/save", methods=["POST"])
-@role_required("teacher")
-def submission_review_save(sid):
-    """保存逐题 OCR、判定与评语；可同时完成复核并跳转生成评阅报告。"""
-    db = get_db()
-    sub = db.execute("SELECT * FROM submissions WHERE id=?", (sid,)).fetchone()
-    if not sub:
-        abort(404)
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (sub["lecture_id"],)).fetchone()
-    own_course(hw["course_id"])
-    for q in db.execute("SELECT id FROM questions WHERE submission_id=?", (sid,)).fetchall():
-        qid = q["id"]
-        fields = {"ocr_text": request.form.get(f"ocr_{qid}", "").strip(),
-                  "standard_answer": request.form.get(f"standard_{qid}", "").strip(),
-                  "note": request.form.get(f"note_{qid}", "").strip(),
-                  "calc_in_range": 1 if request.form.get(f"calc_in_range_{qid}") else 0}
-        # 判定可人工修正；旧页面没有该字段时保持原值不动
-        if f"verdict_{qid}" in request.form:
-            v = request.form.get(f"verdict_{qid}", "").strip()
-            fields["verdict"] = v if v in ("", "对", "半对", "错", "无法判定") else ""
-        sets = ", ".join(f"{k}=?" for k in fields)
-        db.execute(f"UPDATE questions SET {sets} WHERE id=?", (*fields.values(), qid))
-    # 作业只统计正确率，不再保存总分；清空历史遗留的分数串
-    pending = db.execute("SELECT COUNT(*) FROM questions WHERE submission_id=? AND reviewed=0",
-                         (sid,)).fetchone()[0]
-    total = db.execute("SELECT COUNT(*) FROM questions WHERE submission_id=?", (sid,)).fetchone()[0]
-    old_summary = _json_or_none(sub["ai_summary"]) or {}
-    review_summary = _build_summary(
-        [dict(row) for row in db.execute(
-            "SELECT no,verdict FROM questions WHERE submission_id=? ORDER BY id", (sid,))],
-        old_summary.get("weak_points") or [], old_summary.get("evaluation", ""),
-        old_summary.get("errors") or [])
-    job = latest_operation(db, sid)
-    reviewed = bool(total) and not pending and not (job and job["status"] in ("queued", "running"))
-    # 完成人工复核或提交报告生成时都只保存审核状态；对学生的公开仅由报告页的一键发布控制。
-    draft = request.form.get("action") == "draft"
-    reviewed = reviewed and not draft
-    db.execute("UPDATE submissions SET score='', ai_summary=?, status=?,review_skipped=0, "
-               "report_published=CASE WHEN ? THEN report_published ELSE 0 END,grader=?, "
-               "updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                 (json.dumps(review_summary, ensure_ascii=False),
-                  "已批改" if reviewed else "待批改", reviewed,
-                  f"{g.user['display_name']} 逐题批改", sid))
-    db.commit()
-    public_now = bool(db.execute(
-        "SELECT report_published FROM submissions WHERE id=?", (sid,)).fetchone()[0])
-    # 只按已发布的题目结果刷新薄弱点图谱；撤回/草稿也会触发一次收敛。
-    try:
-        if sub["report_published"] or public_now:
-            current_sub = db.execute("SELECT * FROM submissions WHERE id=?", (sid,)).fetchone()
-            _update_student_weak_points(db, current_sub)
-    except Exception:
-        log.exception("更新学生薄弱点失败 submission=%s student=%s", sid, sub["student_id"])
-    if (request.form.get("then") or "") == "report":
-        if job and job["status"] in ("queued", "running"):
-            flash("批阅任务尚未完成，请稍后再完成人工复核并生成报告。")
-            return redirect(url_for("submission_review", sid=sid))
-        pending = db.execute("SELECT COUNT(*) c FROM questions WHERE submission_id=? AND reviewed=0",
-                             (sid,)).fetchone()["c"]
-        if not total or pending:
-            flash(f"生成批阅报告前需要人工审核每一道题，还有 {pending} 题未审核")
-            return redirect(url_for("submission_review", sid=sid))
-        return redirect(url_for("submission_report", sid=sid, generate=1))
-    if reviewed and public_now:
-        flash("批改已保存，学生可以查看")
-    elif reviewed:
-        flash("人工复核已完成，学生暂不可见；生成报告后可一键发布")
-    else:
-        flash("草稿已保存，全部题目完成人工复核后再完成复核。")
-    return redirect(url_for("submission_review", sid=sid))
-
-
-@_routes.route("/question/<int:qid>/reviewed", methods=["POST"])
-@role_required("teacher")
-def question_reviewed(qid):
-    """单题的「已复核」标记，随点随存；同时保存该题的判定/OCR/标准答案/评语，
-    避免老师改完判定点「已复核」却只存了审核状态、修改被丢弃。"""
-    db = get_db()
-    q = db.execute("""
-        SELECT q.id, s.id AS submission_id,s.lecture_id FROM questions q
-        JOIN submissions s ON s.id=q.submission_id WHERE q.id=?""", (qid,)).fetchone()
-    if not q:
-        abort(404)
-    hw = db.execute("SELECT course_id FROM lectures WHERE id=?",
-                    (q["lecture_id"],)).fetchone()
-    own_course(hw["course_id"])
-    payload = request.get_json(silent=True) or {}
-    reviewed = 1 if payload.get("reviewed") else 0
-    # 同时保存该题当前表单值（前端会把最新值一起带上来）
-    verdict = str(payload.get("verdict", "")).strip()
-    if verdict not in ("", "对", "半对", "错", "无法判定"):
-        verdict = ""
-    db.execute(
-        "UPDATE questions SET reviewed=?, verdict=?, ocr_text=?, standard_answer=?, note=?, "
-        "calc_in_range=? WHERE id=?",
-        (reviewed, verdict,
-         str(payload.get("ocr_text", "")).strip(),
-         str(payload.get("standard_answer", "")).strip(),
-         str(payload.get("note", "")).strip(),
-         1 if payload.get("calc_in_range") else 0, qid))
-    db.execute("UPDATE submissions SET review_skipped=0 WHERE id=?", (q["submission_id"],))
-    db.commit()
-    log.info("复核保存 question=%s reviewed=%s verdict=%s", qid, reviewed, verdict)
-    return {"ok": True, "reviewed": reviewed, "verdict": verdict}
 
 
 @_routes.route("/question/<int:qid>/note/suggest", methods=["POST"])
@@ -15008,6 +14903,11 @@ def _register_application_routes(application):
         routes, role_required, get_db=lambda: get_db(),
         own_submission=lambda sid: own_submission(sid),
         own_course=lambda cid: own_course(cid),
+        update_student_weak_points=lambda *args, **kwargs: _update_student_weak_points(
+            *args, **kwargs))
+    submission_review_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_course=lambda cid: own_course(cid), build_summary=_build_summary,
         update_student_weak_points=lambda *args, **kwargs: _update_student_weak_points(
             *args, **kwargs))
     routes.apply(application, skip_route=_skip_route_registration,
