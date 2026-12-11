@@ -79,6 +79,7 @@ import student_card_suggestion_routes
 import course_routes
 import course_analytics_routes
 import ai_queue_routes
+import course_export_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -1533,53 +1534,6 @@ def course_radar_json(cid):
         student=student_data,
         student_name=student_name
     )
-
-
-@_routes.route("/course/<oid:cid>/export", methods=["POST"])
-@role_required("teacher", "admin")
-def course_export_start(cid):
-    """生成整个课程的备份 zip 并直接下载，服务器保留 24 小时。"""
-    course = own_course(cid)
-    _prune_course_exports()
-    os.makedirs(cfg.get("EXPORT_DIR"), exist_ok=True)
-    stamp = now_beijing().strftime("%Y%m%d_%H%M%S")
-    name, n = f"course_{cid}_{stamp}.zip", 2
-    path = os.path.join(cfg.get("EXPORT_DIR"), name)
-    while os.path.exists(path):
-        name = f"course_{cid}_{stamp}_{n}.zip"
-        path = os.path.join(cfg.get("EXPORT_DIR"), name)
-        n += 1
-    try:
-        written, missing = course_export.build_course_zip(
-            path, course["name"], _course_export_lectures(cid), _upload_dir())
-    except Exception:  # noqa: BLE001 导出失败不应留下半截文件
-        log.exception("课程备份导出失败 course=%s", cid)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        flash("导出失败，请稍后重试")
-        return redirect(url_for("course_detail", cid=cid))
-    log.info("课程备份导出 course=%s files=%s missing=%s operator=%s",
-             cid, written, missing, g.user["username"])
-    download = f"{course_export.safe_component(course['name'], '课程')}_课程备份_{stamp}.zip"
-    return send_file(path, as_attachment=True, download_name=download)
-
-
-@_routes.route("/course/<oid:cid>/export/<name>")
-@role_required("teacher", "admin")
-def course_export_file(cid, name):
-    """下载 24 小时内生成的课程备份包，仅限本课程老师。"""
-    course = own_course(cid)
-    match = COURSE_EXPORT_RE.fullmatch(name or "")
-    if not match or int(match.group(1)) != cid:
-        abort(404)
-    path = os.path.join(cfg.get("EXPORT_DIR"), name)
-    if not os.path.isfile(path):
-        abort(404)
-    download = (f"{course_export.safe_component(course['name'], '课程')}"
-                f"_课程备份_{match.group(2)}.zip")
-    return send_file(path, as_attachment=True, download_name=download)
 
 
 # ---------- 老师：作业 ----------
@@ -12378,6 +12332,13 @@ def _register_application_routes(application):
     course_analytics_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         own_course=lambda cid: own_course(cid))
+    course_export_routes.register(
+        routes, role_required, own_course=lambda cid: own_course(cid),
+        prune_exports=lambda: _prune_course_exports(),
+        export_dir=lambda: cfg.get("EXPORT_DIR"),
+        export_lectures=lambda cid: _course_export_lectures(cid),
+        upload_dir=lambda: _upload_dir(), now=now_beijing,
+        filename_pattern=COURSE_EXPORT_RE)
     ai_queue_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_teacher_id=lambda: g.user["id"], operation_labels=AI_OPERATION_LABEL,
