@@ -15,6 +15,10 @@ import time
 from werkzeug.security import generate_password_hash
 
 import config as cfg
+from utilities.schema_migrations import (
+    apply_pending as apply_schema_migrations,
+    migrate_student_reviews_schema,
+)
 
 DB_PATH = cfg.DB_PATH
 
@@ -1174,17 +1178,6 @@ def _backfill_exam_ai_marks(con):
                         (json.dumps(candidates, ensure_ascii=False), row[0]))
 
 
-def migrate_student_reviews_schema(db):
-    """为作业错题复习记录增加可逆移出及掌握时间字段。"""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(student_question_reviews)")}
-    if "status" not in columns:
-        db.execute("ALTER TABLE student_question_reviews ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
-    if "dismissed" not in columns:
-        db.execute("ALTER TABLE student_question_reviews ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
-    if "mastered_at" not in columns:
-        db.execute("ALTER TABLE student_question_reviews ADD COLUMN mastered_at TEXT DEFAULT NULL")
-
-
 def _migrate_student_exam_review_status(con):
     """扩展校内考试错题状态约束，保留旧收录 ID、状态和外键关系。"""
     row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' "
@@ -1436,7 +1429,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     con.executescript(SCHEMA)
     _migrate_anki_card_types(con)
     _migrate_card_library_columns(con)
-    migrate_student_reviews_schema(con)
+    apply_schema_migrations(con)
     _migrate_student_exam_review_status(con)
     _migrate_flashcard_schema(con)
     _migrate_flashcards_to_decks(con)

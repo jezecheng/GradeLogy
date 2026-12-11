@@ -1,6 +1,6 @@
 # GradeLogy 项目模块化重构计划
 
-状态：**阶段 5 完成（offline validation），待按约定统一推送**。阶段 0–5 已验收；阶段 5 七个切片与全量隔离套件通过。切片改动均本地提交，尚未推送；不授权迁移真实数据库、删除历史工具/产物或部署。
+状态：**阶段 5 完成并已推送；阶段 6 进行中（offline validation）**。阶段 0–5 已验收；阶段 6 从建立有序、幂等的 SQLite 迁移注册表开始。仅在隔离数据库验证前向迁移，不连接/修改生产库，不删除历史列或数据。
 
 ## 1. 当前基线
 
@@ -50,7 +50,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 | 3. 先迁移考试工作台垂直切片 | **完成**：`exam_workbench_routes.py` 适配创建、结构确认、资料审批、传输/发布；`utilities.exam_workspace` 承担签名、答案裁定、状态门控、ZIP 传输/发布与标签同步；后台 AI enrichment 暂留兼容层 | 工作台专项 **180 passed、51 subtests passed**；确认/审批使用状态与快照条件更新，新增过期并发提交回归；已有答案冲突、发布/ref_count、任务恢复与 AI mock 回归通过。阶段后全量 **1509 passed、172 subtests passed**；未改 Schema |
 | 4. 迁移讲次批阅与课程/学生学习 | **完成（offline validation）**：七个切片均建立 route/service 边界，覆盖课程/讲次管理、讲次准备、教师队列、人工/批量复核、报告发布、统一错题本及变式/卡片/组卷；course/lecture 页面聚合和部分备份/运维继续作为兼容视图入口，course tag-link/KG 归入阶段 5 | 全量 **1512 passed、172 subtests passed**；课程/讲次、答案源/范围、标签/总结、批阅队列、跨来源错题、变式/卡片、报告权限专项回归通过；无 Schema 变更、无真实 AI/生产库调用 |
 | 5. 迁移系统题库、标签和知识图谱 | **完成（offline validation）**：课程标签/图谱 matcher、题库导入与解析状态机、题目/试卷编辑发布删除、规范标签目录和历史索引、图谱协作/关联/节点边治理、图谱资料构建/查询/恢复、去重/审计/归档及迁移包均具备 route/service 边界，原 URL/权限/事务/状态保持兼容 | 系统题库导入/标签索引 **296 passed**；导入/编辑/选题删除 **256 passed**；整卷删除 **124 passed**；KG 完整路由/治理 **135 passed、3 subtests passed**；课程热力图 **132 passed、3 subtests passed**；阶段全量 **1522 passed、172 subtests passed**；无 Schema 变更、无真实 AI/生产库调用 |
-| 6. 数据库迁移整理 | 从 `db.py` 的启动期散落 `ALTER TABLE` 迁移到有序迁移版本；连接与 Schema 分离。仅增加前向、幂等迁移，不删历史列和数据 | 空库、当前正式支持的旧 Schema、备份恢复副本可逐版升级；失败不留下半迁移状态；快照测试和迁移说明齐全 |
+| 6. 数据库迁移整理 | **进行中（首个子切片）**：新增 `utilities/schema_migrations.py` 的版本登记/逐迁移 savepoint runner；学生作业错题状态 additive migration（status/dismissed/mastered_at）已接入 v1，保留 `db.migrate_student_reviews_schema` 兼容入口。`db.py` 其余旧迁移按表域逐步纳入 | 内存 SQLite：旧 reviews 行/状态保留、默认值正确、重复运行不重复登记；synthetic DDL 失败回滚列和版本记录 **5 passed**。下一步迁系统题库 additive schema，再处理表重建与启动 backfill |
 | 7. 工具/legacy/文档收尾 | 分类可维护 CLI、历史探针、已退役模块和产物；只对确认无引用且不承担兼容的代码做隔离/删除；同步架构和操作手册 | 每个移除项附静态引用检查、测试和替代入口；不清理 `Papers/`、`outputs/` 或用户数据；`app.py` 只剩装配/兼容入口，或有清晰的剩余理由 |
 
 每一阶段先提交业务切片，再执行专项回归；阶段边界跑完整离线套件、文档链接/锚点、编译与 `git diff --check`。不得通过改变已有断言、删除权限测试或调用真实模型来“通过”验收。
@@ -79,6 +79,17 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 
 题源可见性、附件权限、事务一致性和 AI mock 是贯穿七个切片的验收门槛，不另计切片。七片及全量离线验收均已通过；阶段切片仅本地提交，待阶段结束后统一推送一次。
 
+### 阶段 6 的六个迁移验收切片
+
+1. **进行中**：版本登记表、迁移 runner/savepoint 与一项 additive 字段迁移；兼容直接调用入口。
+2. 系统题库与错题索引的 additive 列/索引迁移；验证旧 ID、来源摘要和引用计数保持。
+3. CHECK/外键等约束变化导致的表重建迁移；保留索引、触发器、自增序列和子表引用。
+4. Anki/卡片域旧 Schema 兼容；使用独立快照测试保留用户数据、复习进度和自定义对象。
+5. AI operation/usage、考试发布/成绩等其余 additive migrations 与 JSON/data backfill。
+6. 旧 homeworks/lectures 等整库兼容路径的版本化与恢复副本升级验证；记录支持的最低 Schema 和运维步骤。
+
+各迁移仅前向、幂等；每个版本使用独立事务/savepoint，失败不得留下半迁移；不删旧列/数据、不在测试外打开正式数据库。
+
 ## 5. 工具与 legacy 文件策略
 
 - `test_exam_grading_vlm.py` 是根目录历史手工探针：直接读本机数据库配置并请求外部 VLM，文档已指出它与当前接口/Schema 不兼容。立即标记为不可运行；后续经负责人确认后删除或迁入明确的 `manual/`，需要手工授权、指定配置和样本，绝不能进入默认 pytest。
@@ -98,6 +109,6 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 
 ## 7. 当前执行状态
 
-- 阶段 0–5 已完成（offline validation）；阶段 5 七个切片分别提交，最终全量隔离套件 **1522 passed、172 subtests passed**。所有阶段提交仍在本地，待执行约定的一次推送；工作区其它用户修改和 Papers/、outputs/ 产物保持不变。
+- 阶段 0–5 已完成并推送；阶段 6 已建立迁移版本 runner，并迁移学生作业错题状态字段为 v1；余下旧 `ALTER TABLE` 仍分片迁入。工作区其它用户修改和 Papers/、outputs/ 产物保持不变。
 - 阶段 1–5 当前切片未修改数据库 Schema；所有模型回归均使用 mock，未读取生产数据库。考试工作台 AI enrichment 执行器、KG busy 策略和其余主业务路由声明仍按后续边界治理。
 - 工作区仍有独立的未提交知识图谱/卡片相关修改及 `Papers/`、`outputs/` 等本地内容；后续阶段必须保持这些边界，不得自动带入重构提交。

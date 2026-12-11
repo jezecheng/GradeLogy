@@ -1,0 +1,70 @@
+"""Ordered, forward-only and transactional SQLite schema migrations."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    apply: object
+
+
+def _add_student_review_state(db):
+    """Add reversible-dismiss/mastered fields without rewriting existing rows."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(student_question_reviews)")}
+    if "status" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
+        columns.add("status")
+    if "dismissed" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
+        columns.add("dismissed")
+    if "mastered_at" not in columns:
+        db.execute("ALTER TABLE student_question_reviews ADD COLUMN mastered_at TEXT DEFAULT NULL")
+
+
+MIGRATIONS = (
+    Migration(1, "student-question-review-state", _add_student_review_state),
+)
+
+
+def apply_pending(db, migrations=MIGRATIONS):
+    """Apply unapplied migrations in version order, recording each atomically.
+
+    Existing databases without a history table are adopted in-place: every
+    migration remains schema-aware and idempotent, so pre-existing columns and
+    rows are preserved before the migration version is recorded.
+    """
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+        "version INTEGER PRIMARY KEY,name TEXT NOT NULL,"
+        "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    applied = {row[0]: row[1] for row in db.execute(
+        "SELECT version,name FROM schema_migrations")}
+    completed = []
+    for migration in sorted(migrations, key=lambda item: item.version):
+        existing_name = applied.get(migration.version)
+        if existing_name is not None:
+            if existing_name != migration.name:
+                raise RuntimeError(
+                    f"数据库迁移版本 {migration.version} 名称不匹配："
+                    f"{existing_name!r} != {migration.name!r}")
+            continue
+        savepoint = f"schema_migration_{migration.version}"
+        db.execute(f"SAVEPOINT {savepoint}")
+        try:
+            migration.apply(db)
+            db.execute("INSERT INTO schema_migrations(version,name) VALUES(?,?)",
+                       (migration.version, migration.name))
+            db.execute(f"RELEASE {savepoint}")
+        except BaseException:
+            db.execute(f"ROLLBACK TO {savepoint}")
+            db.execute(f"RELEASE {savepoint}")
+            raise
+        completed.append(migration.version)
+    return completed
+
+
+def migrate_student_reviews_schema(db):
+    """Compatibility entry point for callers/tests predating the registry."""
+    return _add_student_review_state(db)
