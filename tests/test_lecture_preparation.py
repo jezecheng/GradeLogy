@@ -120,6 +120,18 @@ class LecturePreparationTest(unittest.TestCase):
         self.assertIn("正在生成题目列表…", html)
         self.assertIn('class="is-busy" disabled aria-busy="true"', html)
 
+    def test_student_pdf_upload_updates_only_student_handout(self):
+        with mock.patch.object(app_module, "save_upload", return_value="student-handout.pdf") as save:
+            response = self.client.post(
+                self._url("lecture_student_pdf", hid=20),
+                data={"_csrf": "test-token",
+                      "student_pdf": (io.BytesIO(b"synthetic pdf"), "student.pdf")})
+        self.assertEqual(response.status_code, 302)
+        save.assert_called_once()
+        lecture = self._lecture()
+        self.assertEqual(lecture["student_pdf"], "student-handout.pdf")
+        self.assertEqual(lecture["answer_pdf"], "answer.pdf")
+
     def test_tag_button_stays_busy_for_queued_job_and_status_is_pollable(self):
         with app_module.app.app_context():
             operation = app_module._start_ai_operation(

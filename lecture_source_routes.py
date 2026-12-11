@@ -141,3 +141,23 @@ def register(registry, role_required, *, get_db, own_course, allowed_file,
         else:
             flash(f"{note} 题目清单生成已加入后台队列，可离开当前页面。")
         return redirect(url_for("lecture_detail", hid=hid))
+
+    @registry.route("/lecture/<oid:hid>/student-pdf", methods=["POST"])
+    @role_required("teacher")
+    def lecture_student_pdf(hid):
+        db = get_db()
+        lecture = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+        if not lecture:
+            abort(404)
+        own_course(lecture["course_id"])
+        upload = request.files.get("student_pdf")
+        if upload and upload.filename and allowed_file(upload.filename):
+            try:
+                filename = save_upload(upload, lecture["course_id"], hid)
+            except ValueError as exc:
+                flash(str(exc))
+                return redirect(url_for("lecture_detail", hid=hid))
+            db.execute("UPDATE lectures SET student_pdf=? WHERE id=?", (filename, hid))
+            db.commit()
+            flash("学生版讲义已更新，学生端可预览")
+        return redirect(url_for("lecture_detail", hid=hid))

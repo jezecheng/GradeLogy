@@ -2409,40 +2409,6 @@ def lecture_answer_preview(hid, no):
     return resp
 
 
-@_routes.route("/lecture/<oid:hid>/student-pdf", methods=["POST"])
-@role_required("teacher")
-def lecture_student_pdf(hid):
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    f = request.files.get("student_pdf")
-    if f and f.filename and allowed_file(f.filename):
-        try:
-            name = save_upload(f, hw["course_id"], hid)
-        except ValueError as e:
-            flash(str(e))
-            return redirect(url_for("lecture_detail", hid=hid))
-        db.execute("UPDATE lectures SET student_pdf=? WHERE id=?", (name, hid))
-        db.commit()
-        flash("学生版讲义已更新，学生端可预览")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
-@_routes.route("/lecture/<oid:hid>/delete", methods=["POST"])
-@role_required("teacher")
-def lecture_delete(hid):
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-    deletion.delete_lecture(db, hid)
-    db.commit()
-    return redirect(url_for("course_detail", cid=hw["course_id"]))
-
-
 # ---------- 老师：单个学生在课程内的进度 ----------
 def own_student(cid, sid):
     """确认学生在本课程名单内，返回学生记录。"""
@@ -12867,6 +12833,7 @@ def _register_application_routes(application):
         deadline_storage=_deadline_storage, allowed_file=allowed_file,
         validate_upload=_validate_upload, save_upload=save_upload,
         delete_course=deletion.delete_course, unenroll_student=deletion.unenroll,
+        delete_lecture=deletion.delete_lecture,
         parse_tolerance=_parse_calc_tolerance, row_tolerance=_row_calc_tolerance,
         accessible_graph_ids=lambda db: _kg_accessible_ids(db, g.user),
         graph_logger=kg_log)

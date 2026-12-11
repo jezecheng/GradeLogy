@@ -12,7 +12,8 @@ log = logging.getLogger("gradelogy.system")
 def register(registry, role_required, *, get_db, own_course, is_course_owner,
              temporary_global_access, deadline_storage, allowed_file,
              validate_upload, save_upload, delete_course, unenroll_student,
-             parse_tolerance, row_tolerance, accessible_graph_ids, graph_logger):
+             delete_lecture, parse_tolerance, row_tolerance,
+             accessible_graph_ids, graph_logger):
     @registry.route("/course/create", methods=["POST"])
     @role_required("teacher")
     def course_create():
@@ -191,3 +192,15 @@ def register(registry, role_required, *, get_db, own_course, is_course_owner,
                           g.user["username"], g.user["id"], cid, chosen)
         flash(f"已关联 {len(chosen)} 张知识图谱" if chosen else "已解除全部知识图谱关联")
         return redirect(url_for("course_detail", cid=cid))
+
+    @registry.route("/lecture/<oid:hid>/delete", methods=["POST"])
+    @role_required("teacher")
+    def lecture_delete(hid):
+        db = get_db()
+        lecture = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
+        if not lecture:
+            abort(404)
+        own_course(lecture["course_id"])
+        delete_lecture(db, hid)
+        db.commit()
+        return redirect(url_for("course_detail", cid=lecture["course_id"]))
