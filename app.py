@@ -72,6 +72,7 @@ import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
 import course_routes
+import ai_queue_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -5583,168 +5584,6 @@ def ai_operation_status(operation_id):
                        error=operation["error"] or "", progress=progress)
     response.headers["Cache-Control"] = "no-store"
     return response
-
-
-@_routes.route("/ai-queue")
-@_routes.route("/grading-queue")
-@role_required("teacher")
-def grading_queue():
-    """教师导航栏的后台任务队列：返回自己名下所有排队中/进行中的 AI 任务，
-    最近 60 秒内完成的任务（供前端弹出完成提示），以及最近若干条已完成任务
-    （供弹窗展示历史）。"""
-    db = get_db()
-    rows = db.execute(
-        "SELECT o.id,o.operation_type,o.status,o.started_at,o.finished_at,o.error,o.resource_key,"
-        "o.course_id,COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,o.submission_id,o.material_id,"
-        "COALESCE(u.display_name,'未知学生') AS student_name,"
-        "COALESCE(l.title,'未知作业') AS lecture_title,"
-        "COALESCE(c.name,'') AS course_name,"
-        "COALESCE(g.name,'') AS graph_name "
-        "FROM ai_operations o "
-        "LEFT JOIN submissions s ON s.id=o.submission_id "
-        "LEFT JOIN users u ON u.id=s.student_id "
-        "LEFT JOIN lectures l ON l.id=COALESCE(o.lecture_id, s.lecture_id) "
-        "LEFT JOIN courses c ON c.id=COALESCE(o.course_id, l.course_id) "
-        "LEFT JOIN kg_materials m ON m.id=o.material_id "
-        "LEFT JOIN knowledge_graphs g ON g.id=m.graph_id "
-        "WHERE o.teacher_id=? AND o.status IN ('queued','running') "
-        "ORDER BY o.id", (g.user["id"],)).fetchall()
-
-    jobs = [_queue_job(r) for r in rows]
-
-    _FINISHED_SQL = (
-        "SELECT o.id,o.operation_type,o.status,o.error,o.finished_at,o.course_id,o.resource_key,"
-        "COALESCE(o.lecture_id, s.lecture_id) AS lecture_id,"
-        "o.submission_id,o.material_id,"
-        "COALESCE(u.display_name,'未知学生') AS student_name,"
-        "COALESCE(l.title,'未知作业') AS lecture_title,"
-        "COALESCE(c.name,'') AS course_name,"
-        "COALESCE(g.name,'') AS graph_name "
-        "FROM ai_operations o "
-        "LEFT JOIN submissions s ON s.id=o.submission_id "
-        "LEFT JOIN users u ON u.id=s.student_id "
-        "LEFT JOIN lectures l ON l.id=COALESCE(o.lecture_id, s.lecture_id) "
-        "LEFT JOIN courses c ON c.id=COALESCE(o.course_id, l.course_id) "
-        "LEFT JOIN kg_materials m ON m.id=o.material_id "
-        "LEFT JOIN knowledge_graphs g ON g.id=m.graph_id "
-        "WHERE o.teacher_id=? AND o.status IN ('success','failed') "
-        "AND o.finished_at IS NOT NULL ")
-
-    # 操作时间为北京时间墙上时间；在 Python 中按配置的旧字段来源转换后再计算间隔，
-    # 避免 SQLite 把无时区的北京时间误当成 UTC。
-    cutoff = datetime.now(timezone.utc)
-    candidates = db.execute(
-        _FINISHED_SQL + "ORDER BY o.id DESC LIMIT 100", (g.user["id"],)).fetchall()
-    finished = []
-    for row in candidates:
-        ended = _parse_display_time(row["finished_at"], "legacy")
-        if ended is None:
-            continue
-        age = (cutoff - ended.astimezone(timezone.utc)).total_seconds()
-        if 0 <= age < 60:
-            finished.append(row)
-            if len(finished) == 20:
-                break
-    finished_jobs = [_queue_job(r, finished=True) for r in finished]
-
-    # 最近 8 条已完成任务（不限时间），用于弹窗展示历史与时间
-    recent = db.execute(
-        _FINISHED_SQL
-        + "ORDER BY o.id DESC LIMIT 8", (g.user["id"],)).fetchall()
-    recent_jobs = [_queue_job(r, finished=True) for r in recent]
-
-    return jsonify({
-        "jobs": jobs,
-        "finished": finished_jobs,
-        "recent": recent_jobs,
-        "active": bool(jobs),
-        "queued": sum(1 for j in jobs if j["status"] == "queued"),
-        "running": sum(1 for j in jobs if j["status"] == "running"),
-    })
-
-
-@_routes.route("/ai-queue/<int:op_id>", methods=["POST"])
-@role_required("teacher")
-def grading_queue_delete(op_id):
-    """删除/取消队列中的 AI 任务。
-
-    - running/queued → status 改为 'canceled'（worker 看到后会跳过）
-    - completed/failed/canceled → 直接从 ai_operations 表中删除
-    """
-    db = get_db()
-    row = db.execute(
-        "SELECT id,status,teacher_id,resource_key FROM ai_operations WHERE id=?", (op_id,)
-    ).fetchone()
-    if not row:
-        return jsonify(ok=False, error="任务不存在"), 404
-    if row["teacher_id"] != g.user["id"]:
-        return jsonify(ok=False, error="无权操作"), 403
-
-    current = row["status"]
-    if current in ("queued", "running"):
-        db.execute(
-            "UPDATE ai_operations SET status='canceled', finished_at=CURRENT_TIMESTAMP,"
-            " error=COALESCE(error,'') || ' | 已由教师取消' WHERE id=?", (op_id,)
-        )
-        from utilities.system_bank_workflow import cancel_operation
-        cancel_operation(db, op_id, row["resource_key"])
-        db.commit()
-        return jsonify(ok=True, canceled=True)
-    else:
-        db.execute("DELETE FROM ai_operations WHERE id=?", (op_id,))
-        db.commit()
-        return jsonify(ok=True, deleted=True)
-
-
-def _queue_job(r, finished=False):
-    """把 ai_operations 行（含关联字段）转成队列项字典。"""
-    op_type = r["operation_type"]
-    label = AI_OPERATION_LABEL.get(op_type, op_type)
-    title_parts = []
-    # 有作业时显示作业，无作业（如考试 scope）时显示课程名
-    lecture_title = r["lecture_title"] if r["lecture_title"] != "未知作业" else ""
-    if lecture_title:
-        title_parts.append(lecture_title)
-    if r["student_name"] and op_type in ("grade", "report_generate", "report_comment"):
-        title_parts.append(r["student_name"])
-    if r["graph_name"]:
-        title_parts.append(r["graph_name"])
-    if r["course_name"] and not lecture_title:
-        title_parts.append(r["course_name"])
-    title = " · ".join(title_parts) or label
-
-    url = ""
-    resource = r["resource_key"] if "resource_key" in r.keys() else ""
-    bank_match = re.fullmatch(r"system_bank:([0-9]+)", resource or "")
-    if bank_match:
-        pid = int(bank_match[1])
-        paper = get_db().execute("SELECT title FROM system_bank_papers WHERE id=?", (pid,)).fetchone()
-        if paper:
-            title = paper["title"]
-            url = url_for("system_bank_paper", pid=pid)
-    if not url and r["lecture_id"]:
-        url = url_for("lecture_detail", hid=r["lecture_id"])
-    elif op_type == "tag_vertical" and r["course_id"]:
-        url = url_for("course_detail", cid=r["course_id"])
-    elif r["submission_id"] and op_type in ("report_generate", "report_comment"):
-        url = url_for("submission_report", sid=r["submission_id"])
-    elif r["material_id"]:
-        # kg_build：跳到图谱列表，具体图谱由前端 toast 文字说明
-        url = url_for("knowledge_graphs")
-
-    item = {
-        "id": r["id"],
-        "type": op_type,
-        "label": label,
-        "status": r["status"],
-        "title": title,
-        "url": url,
-    }
-    if finished:
-        item["error"] = r["error"] or ""
-        item["finished_at"] = _format_display_time(
-            r["finished_at"], "legacy", "%Y-%m-%d %H:%M:%S")
-    return item
 
 
 def _auto_grade_scan():
@@ -13542,6 +13381,10 @@ def _register_application_routes(application):
         temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
         deadline_storage=_deadline_storage, allowed_file=allowed_file,
         validate_upload=_validate_upload, save_upload=save_upload)
+    ai_queue_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        get_teacher_id=lambda: g.user["id"], operation_labels=AI_OPERATION_LABEL,
+        format_display_time=_format_display_time, parse_display_time=_parse_display_time)
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))
