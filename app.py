@@ -69,6 +69,7 @@ import grading_routes
 import lecture_assessment_routes
 import lecture_scope_routes
 import student_wrong_question_routes
+import student_variant_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -12834,37 +12835,6 @@ def _selected_wrong_question_cards(student_id, items):
     return selected, ""
 
 
-@_routes.route("/student/wrong-question/<source_type>/<int:record_id>")
-@role_required("student")
-def student_wrong_question_detail(source_type, record_id):
-    """统一错题详情与上下文伴学入口；题目仍按来源服务端授权。"""
-    items = _wrong_question_items([{"source_type": source_type, "id": record_id}])
-    if not items or not _student_wrong_item_exists(get_db(), g.user["id"], items[0]):
-        abort(404)
-    questions, error = _selected_wrong_question_cards(g.user["id"], items)
-    if error or not questions:
-        abort(404)
-    question = questions[0]
-    from utilities import variant_service
-    variants_enabled = variant_service.supports_subject(question.get("subject"))
-    question["assistant_url"] = url_for(
-        "student_wrong_question_detail", source_type=source_type, record_id=record_id)
-    corrections = []
-    if source_type == "homework":
-        corrections = [dict(row) for row in get_db().execute(
-            "SELECT id,content,image_path,created_at FROM question_corrections "
-            "WHERE student_id=? AND question_id=? ORDER BY created_at DESC",
-            (g.user["id"], record_id))]
-        for correction in corrections:
-            if correction["image_path"]:
-                correction["image_url"] = url_for("uploaded_file", filename=correction["image_path"])
-    return render_template("student_wrong_question_detail.html", question=question,
-                           variants_enabled=variants_enabled,
-                           corrections=corrections, correction_endpoint=(
-                               url_for("student_question_correction_add", qid=record_id)
-                               if source_type == "homework" else ""))
-
-
 def _student_wrong_question_ai_course(db, student_id, card):
     course_id = card.get("course_id")
     if not course_id:
@@ -12878,96 +12848,6 @@ def _student_wrong_question_ai_course(db, student_id, card):
             "SELECT 1 FROM enrollments WHERE student_id=? AND course_id=?", (student_id, course_id)).fetchone():
         return 0, ("", "", ""), "没有找到可用于本题学科的已加入课程"
     return _student_manual_ai_teacher(db, student_id, course_id)
-
-
-@_routes.route("/student/wrong-question/<source_type>/<int:record_id>/variants", methods=["POST"])
-@role_required("student")
-def student_wrong_question_variants(source_type, record_id):
-    """按本人当前可见错题生成三道变式练习，并实施小时/日配额。"""
-    item = _wrong_question_items([{"source_type": source_type, "id": record_id}])
-    db = get_db()
-    if not item or not _student_wrong_item_exists(db, g.user["id"], item[0]):
-        return jsonify(ok=False, error="题目不存在或无权访问"), 404
-    questions, error = _selected_wrong_question_cards(g.user["id"], item)
-    if error or not questions:
-        return jsonify(ok=False, error=error or "题目当前不可见"), 404
-    question = questions[0]
-    from utilities import variant_service
-    if not variant_service.supports_subject(question.get("subject")):
-        return jsonify(ok=False, error="错题变式题目前仅开放英语学科"), 403
-    teacher_id, endpoint, config_error = _student_wrong_question_ai_course(db, g.user["id"], question)
-    if config_error:
-        return jsonify(ok=False, error=config_error), 503
-    db.execute("BEGIN IMMEDIATE")
-    per_question = db.execute(
-        "SELECT COUNT(*) FROM student_variant_requests WHERE student_id=? AND source_type=? "
-        "AND record_id=? AND created_at>=datetime('now','-1 hour')",
-        (g.user["id"], source_type, record_id)).fetchone()[0]
-    per_day = db.execute("SELECT COUNT(*) FROM student_variant_requests WHERE student_id=? "
-                         "AND created_at>=datetime('now','-1 day')", (g.user["id"],)).fetchone()[0]
-    if per_question >= 3 or per_day >= 10:
-        db.rollback()
-        return jsonify(ok=False, error="变式题生成次数已达上限，请稍后再试"), 429
-    db.execute("DELETE FROM student_variant_requests WHERE created_at<datetime('now','-30 days')")
-    db.execute("INSERT INTO student_variant_requests(student_id,source_type,record_id) VALUES(?,?,?)",
-               (g.user["id"], source_type, record_id))
-    db.commit()
-
-    api_url, api_key, model = endpoint
-    operation = _start_ai_operation(teacher_id, "student_variants", model,
-                                    course_id=question.get("course_id") or None,
-                                    resource_key=f"wrong-question:{source_type}:{record_id}")
-    try:
-        variants, generation_error = variant_service.generate_variant_questions(
-            question["stem"], question.get("tags") or [], question.get("subject") or "学科",
-            api_url, api_key, model, usage_hook=operation.get("usage_hook"))
-    except Exception as exc:
-        log.exception("学生错题变式生成异常 student=%s source=%s id=%s",
-                      g.user["id"], source_type, record_id)
-        _finish_ai_operation(operation, "failed", str(exc))
-        return jsonify(ok=False, error="变式题生成暂时失败，请稍后重试"), 502
-    if generation_error:
-        _finish_ai_operation(operation, "failed", generation_error)
-        return jsonify(ok=False, error=generation_error), 502
-    stored = []
-    for variant in variants:
-        cursor = db.execute(
-            "INSERT INTO student_variant_questions(student_id,source_type,source_record_id,subject,title,stem,answer,solution,model) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (g.user["id"], source_type, record_id, "英语", variant["title"], variant["stem"],
-             variant["answer"], variant["solution"], model))
-        row = db.execute("SELECT generated_at FROM student_variant_questions WHERE id=?",
-                         (cursor.lastrowid,)).fetchone()
-        stored.append({**variant, "id": cursor.lastrowid, "model": model,
-                       "generated_at": row["generated_at"]})
-    db.commit()
-    _finish_ai_operation(operation, "success", result={"variant_count": len(stored)})
-    return jsonify(ok=True, variants=stored, count=len(stored))
-
-
-@_routes.route("/student/practice-questions")
-@role_required("student")
-def student_practice_questions():
-    rows = [dict(row) for row in get_db().execute(
-        "SELECT id,subject,title,stem,answer,solution,model,generated_at,saved_at "
-        "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
-        "ORDER BY saved_at DESC,id DESC", (g.user["id"],))]
-    return render_template("student_variant_bank.html", questions=rows)
-
-
-@_routes.route("/student/practice-questions/<int:variant_id>/save", methods=["POST"])
-@role_required("student")
-def student_variant_question_save(variant_id):
-    db = get_db()
-    changed = db.execute(
-        "UPDATE student_variant_questions SET saved_at=COALESCE(NULLIF(saved_at,''),CURRENT_TIMESTAMP) "
-        "WHERE id=? AND student_id=?", (variant_id, g.user["id"])).rowcount
-    if not changed:
-        return jsonify(ok=False, error="练习题不存在或无权访问"), 404
-    db.commit()
-    row = db.execute("SELECT saved_at FROM student_variant_questions WHERE id=? AND student_id=?",
-                     (variant_id, g.user["id"])).fetchone()
-    return jsonify(ok=True, saved_at=row["saved_at"])
 
 
 def _card_suggestion_decks(db, student_id):
@@ -14024,6 +13904,16 @@ def _register_application_routes(application):
             *args, **kwargs),
         current_time=now_beijing,
         response=_wrong_question_response)
+    student_variant_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        get_student_id=lambda: g.user["id"],
+        normalize_items=_wrong_question_items,
+        item_exists=_student_wrong_item_exists,
+        selected_cards=lambda *args, **kwargs: _selected_wrong_question_cards(
+            *args, **kwargs),
+        ai_course=_student_wrong_question_ai_course,
+        start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))

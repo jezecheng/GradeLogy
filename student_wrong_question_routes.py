@@ -5,6 +5,7 @@ import json
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
 from utilities import student_wrong_question_state
+from utilities import variant_service
 
 
 def register(registry, role_required, *, get_db, get_student_id, payload,
@@ -256,3 +257,35 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             review_filter=review_filter, course_name=course_name,
             total_count=total_count,
             export_time=current_time().strftime("%Y-%m-%d %H:%M"))
+
+    @registry.route("/student/wrong-question/<source_type>/<int:record_id>")
+    @role_required("student")
+    def student_wrong_question_detail(source_type, record_id):
+        """Render a source-authorized notebook detail and its private corrections."""
+        db = get_db()
+        student_id = get_student_id()
+        items = normalize_items([{"source_type": source_type, "id": record_id}])
+        if not items or not item_exists(db, student_id, items[0]):
+            abort(404)
+        questions, error = selected_cards(student_id, items)
+        if error or not questions:
+            abort(404)
+        question = questions[0]
+        variants_enabled = variant_service.supports_subject(question.get("subject"))
+        question["assistant_url"] = url_for(
+            "student_wrong_question_detail", source_type=source_type, record_id=record_id)
+        corrections = []
+        if source_type == "homework":
+            corrections = [dict(row) for row in db.execute(
+                "SELECT id,content,image_path,created_at FROM question_corrections "
+                "WHERE student_id=? AND question_id=? ORDER BY created_at DESC",
+                (student_id, record_id))]
+            for correction in corrections:
+                if correction["image_path"]:
+                    correction["image_url"] = url_for(
+                        "uploaded_file", filename=correction["image_path"])
+        return render_template(
+            "student_wrong_question_detail.html", question=question,
+            variants_enabled=variants_enabled, corrections=corrections,
+            correction_endpoint=(url_for("student_question_correction_add", qid=record_id)
+                                if source_type == "homework" else ""))
