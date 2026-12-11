@@ -8,8 +8,8 @@
 
 - `app.py` 约 **16,020 行**，含 **239 个路由处理器**和约 479 个顶层/嵌套函数；至少 25 个函数达到 100 行。
 - `db.py` 约 **1,898 行**，`init_db()` 约 489 行，连接、Schema、兼容迁移和中断任务处理放在同一模块。
-- 部分路由已拆出，但边界不统一：`ai_routes.py`、`system_bank_routes.py`、`student_bank_routes.py` 使用依赖注入注册；`anki_routes.py` 使用 Blueprint；其余多数路由仍在 `app.py` 的全局 `AppRoutes` 注册器中。
-- `system_bank_routes.register()`、`ai_routes.register()`、`anki_routes.create_blueprint()` 仍各包含大量嵌套路由。`practice_routes.py` 反向导入 `app._weak_point_groups`；`student_school_routes.py` 导入 `student_bank_routes` 的私有 helper。
+- 部分路由已拆出，但边界仍不统一：`ai_routes.py`、`system_bank_routes.py`、`student_bank_routes.py` 使用注册器，`anki_routes.py` 使用 Blueprint；主业务路由声明仍集中在 `app.py` 的兼容注册列表中。
+- `system_bank_routes.register()`、`ai_routes.register()`、`anki_routes.create_blueprint()` 仍各有较大的嵌套路由注册函数；阶段 1–2 已移除 targeted practice 对 `app.py` 的反向导入和 student-school 对 student-bank 私有 helper 的依赖。领域路由的分批迁移留待阶段 3–5。
 - 其他大模块包括 `utilities/assistant.py`（约 2,995 行）、`utilities/system_bank.py`（约 1,776 行）；`tests/test_knowledge_graph.py` 约 3,311 行。模板也有大型单文件和内嵌脚本。
 - 重构前完整离线基线为 **1496 passed、172 subtests passed**；阶段 1 后为 **1504**；阶段 2 后为 **1508 passed、172 subtests passed**。每个新切片仍须专项回归。
 
