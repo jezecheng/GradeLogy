@@ -20,9 +20,10 @@
 |---|---|
 | `application/factory.py`、`application/route_registry.py` | Flask 实例/初始化生命周期和通用延迟路由注册；应用配置、路由策略由兼容入口注入 |
 | `application/security.py`、`application/http_errors.py`、`application/queue_setup.py`、`application/template_setup.py` | 通用登录/角色装饰器、CSRF、安全响应头/错误页、每实例任务队列与 Jinja 扩展装配；业务策略由 app 注入 |
-| `app.py` | 兼容入口、主业务路由与装配回调；课程/作业/考试/图谱/学生/维护编排仍待按领域逐步迁移 |
+| `app.py` | 兼容入口、主业务路由与装配回调；考试工作台 HTTP 流程已拆出，课程/作业/其余考试/图谱/学生/维护编排仍待按领域逐步迁移 |
 | `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
 | `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
+| `exam_workbench_routes.py`、`utilities/exam_workspace.py` | 考试工作台路由适配与创建/确认签名/答案裁定/复核/传输/发布应用服务；AI enrichment 执行器仍由兼容入口注入 |
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |

@@ -2,6 +2,7 @@
 import json
 from unittest import mock
 
+import pytest
 from PIL import Image
 
 import app as a
@@ -164,6 +165,42 @@ def test_unconfirmed_structure_signature_cannot_run_enrichment(teaching_app):
                                                 ("https://offline.example/v1", "synthetic", "mock-model"))
         model.assert_not_called()
         assert db.execute("SELECT workspace_stage FROM exams WHERE id=?", (eid,)).fetchone()[0] == "structure_review"
+
+
+def test_workbench_gates_reject_stale_structure_and_content_reviews(teaching_app):
+    app = teaching_app
+    with app.app_context():
+        db = a.get_db()
+        course = exam_workspace.ensure_course(db, 2, "物理")
+        initial = [{"key": "q1", "no": "1", "stem": "教师核对后的题干", "subquestions": []}]
+        original_scope = json.dumps(initial, ensure_ascii=False)
+        eid = db.execute(
+            "INSERT INTO exams(course_id,title,exam_pdf,scope_candidates,workspace_stage) "
+            "VALUES(?,'并发结构确认','synthetic.pdf',?,'structure_review')",
+            (course["id"], original_scope)).lastrowid
+        db.commit()
+        stale_exam = dict(db.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone())
+        changed = [{**initial[0], "stem": "另一请求刚刚修改的题干"}]
+        db.execute("UPDATE exams SET scope_candidates=? WHERE id=?",
+                   (json.dumps(changed, ensure_ascii=False), eid))
+        db.commit()
+
+        with pytest.raises(exam_workspace.WorkspaceFlowError, match="状态已变化"):
+            exam_workspace.confirm_structure_inputs(db, stale_exam, initial, app.config["STORAGE_DIR"])
+        after_structure = db.execute(
+            "SELECT workspace_stage,structure_confirmed_signature,scope_candidates FROM exams WHERE id=?",
+            (eid,)).fetchone()
+        assert after_structure["workspace_stage"] == "structure_review"
+        assert not after_structure["structure_confirmed_signature"]
+        assert json.loads(after_structure["scope_candidates"])[0]["stem"] == "另一请求刚刚修改的题干"
+
+        approved_scope = json.dumps(initial, ensure_ascii=False)
+        db.execute("UPDATE exams SET workspace_stage='content_review',scope_candidates=? WHERE id=?",
+                   (json.dumps(changed, ensure_ascii=False), eid))
+        db.commit()
+        with pytest.raises(exam_workspace.WorkspaceFlowError, match="状态已变化"):
+            exam_workspace.mark_content_ready(db, eid, approved_scope)
+        assert db.execute("SELECT workspace_stage FROM exams WHERE id=?", (eid,)).fetchone()[0] == "content_review"
 
 
 def test_reference_answer_conflict_blocks_approval_until_teacher_adjudicates(teaching_app, client_for):

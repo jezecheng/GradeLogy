@@ -62,6 +62,7 @@ import student_school_routes
 import practice_routes
 import exam_draft_api_routes
 import mcp_http_routes
+import exam_workbench_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -1293,282 +1294,6 @@ def courses():
     work = workload(get_db(), [row["id"] for row in rows])
     return render_template("courses.html", courses=rows, work=work,
                            available_subjects=supported_subjects())
-
-
-@_routes.route("/exam-workspace")
-@role_required("teacher")
-def exam_workspace_page():
-    """考试包工作台：上传 DOCX/PDF、编辑、补全并分发考试包。"""
-    from utilities.prompts_subjects import supported_subjects
-    db = get_db()
-    return render_template("exam_workspace.html",
-                           drafts=exam_workspace.list_drafts(db, g.user["id"], _upload_dir()),
-                           available_subjects=supported_subjects())
-
-
-@_routes.route("/exam-workspace/create", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_create():
-    title = request.form.get("title", "").strip()
-    subject = request.form.get("subject", "").strip()
-    if not title:
-        flash("请填写考试包标题")
-        return redirect(url_for("exam_workspace_page"))
-    if not subject:
-        flash("请选择学科")
-        return redirect(url_for("exam_workspace_page"))
-    try:
-        full_score = float(request.form.get("full_score") or 100)
-    except ValueError:
-        full_score = 100.0
-    db = get_db()
-    course = exam_workspace.ensure_course(db, g.user["id"], subject)
-    eid = db.execute(
-        "INSERT INTO exams(course_id,title,description,exam_date,full_score,workspace_stage) "
-        "VALUES(?,?,?,?,?,'uploaded')",
-        (course["id"], title, request.form.get("description", "").strip(),
-         request.form.get("exam_date", "").strip(), full_score)).lastrowid
-    db.commit()
-    return redirect(url_for("exam_detail", eid=eid))
-
-
-@_routes.route("/exam-workspace/<int:eid>/confirm-structure", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_confirm_structure(eid):
-    """Explicit human gate: a confirmed structure is the only enrichment input."""
-    exam, _course = _workspace_exam(eid)
-    db = get_db()
-    if exam["workspace_stage"] != "structure_review":
-        abort(409, description="当前草稿不在结构审核阶段")
-    questions = _json_or_none(exam["scope_candidates"] or "[]")
-    if not isinstance(questions, list) or not questions:
-        flash("请先完成文件解构并核对至少一道题目")
-        return redirect(url_for("exam_detail", eid=eid))
-    try:
-        from utilities.exam_images import question_index
-        if not question_index(questions):
-            raise ValueError()
-    except (TypeError, ValueError):
-        flash("题目层级无效，请修正后再确认")
-        return redirect(url_for("exam_detail", eid=eid))
-    if not (exam["exam_pdf"] or "").strip():
-        rel_path = f"course_{exam['course_id']}/exams/exam_{eid}/exam.docx"
-        if not os.path.isfile(os.path.join(_upload_dir(), *rel_path.split("/"))):
-            flash("找不到原始试卷文件，请重新上传后解构")
-            return redirect(url_for("exam_detail", eid=eid))
-    _set_workspace_inputs_confirmed(questions)
-    db.execute("UPDATE exams SET scope_candidates=?,workspace_stage='generating',parse_status='queued',"
-               "structure_confirmed_signature=? WHERE id=? AND workspace_stage='structure_review'",
-               (json.dumps(questions, ensure_ascii=False), _workspace_structure_signature(exam, questions), eid))
-    db.commit()
-    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
-    if error:
-        db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
-                   "structure_confirmed_signature='' WHERE id=?", (eid,))
-        db.commit()
-        flash(error)
-        return redirect(url_for("exam_detail", eid=eid))
-    exam_pdf, answer_pdf = exam["exam_pdf"] or "", exam["answer_pdf"] or ""
-
-    def runner(database, operation):
-        _exam_workspace_enrichment_runner(database, operation, eid, exam_pdf, answer_pdf,
-                                          (api_url, api_key, model))
-
-    operation, queue_error = _ai_task_queue.submit(
-        g.user["id"], "exam_analysis", model=model, runner=runner,
-        course_id=exam["course_id"], resource_key=f"exam:{eid}",
-        dedup_key=f"exam_workspace_enrichment|{eid}")
-    if queue_error:
-        db.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
-                   "structure_confirmed_signature='' WHERE id=?", (eid,))
-        db.commit()
-        flash(queue_error)
-        return redirect(url_for("exam_detail", eid=eid))
-    db.execute("UPDATE ai_operations SET exam_id=? WHERE id=?", (eid, operation["id"]))
-    db.commit()
-    flash("结构已确认，正在生成答案评阅、解题步骤、难度与标签")
-    return redirect(url_for("exam_detail", eid=eid))
-
-
-@_routes.route("/exam-workspace/<int:eid>/approve-content", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_approve_content(eid):
-    """Teacher approves a reviewed draft for transfer/publication."""
-    exam, _course = _workspace_exam(eid)
-    db = get_db()
-    if exam["workspace_stage"] != "content_review":
-        abort(409, description="当前草稿不在资料复核阶段")
-    questions = _json_or_none(exam["scope_candidates"] or "[]")
-    if not isinstance(questions, list) or not questions:
-        flash("没有可发布的结构化题目")
-        return redirect(url_for("exam_detail", eid=eid))
-    from utilities.exam_images import question_index
-    leaves = [question for question, _parent in question_index(questions).values()
-              if not question.get("subquestions")]
-    missing = [str(q.get("no") or q.get("key") or "?") for q in leaves
-               if q.get("analysis_status") not in ("done", "needs_review")
-               or not all(str(q.get(field) or "").strip()
-                          for field in ("stem", "answer", "solution", "method"))
-               or not q.get("tags") or not q.get("method_tags")
-               or q.get("difficulty") not in (1, 2, 3, 4, 5)]
-    conflicts = [q for q in leaves if (q.get("answer_review") or {}).get("status")
-                 in ("suspicious", "likely_wrong", "wrong")
-                 and q.get("answer_decision") not in ("keep_reference", "adopt_suggestion")]
-    unreviewed = [str(q.get("no") or q.get("key") or "?") for q in leaves
-                  if q.get("analysis_status") == "needs_review" and not q.get("confirmed")]
-    if missing:
-        flash("尚有题目资料缺项，请补齐：" + "、".join(missing[:12]))
-        return redirect(url_for("exam_detail", eid=eid))
-    if conflicts:
-        flash("有参考答案与 AI 核验不一致的题目；请逐题选择保留参考答案或采用修订建议后再发布")
-        return redirect(url_for("exam_detail", eid=eid))
-    if unreviewed:
-        flash("仍有 AI 建议需要人工核对并逐题确认：" + "、".join(unreviewed[:12]))
-        return redirect(url_for("exam_detail", eid=eid))
-    db.execute("UPDATE exams SET workspace_stage='ready',parse_status='done' WHERE id=?", (eid,))
-    db.commit()
-    flash("资料已确认，可以传输到课程或发布到系统题库")
-    return redirect(url_for("exam_detail", eid=eid))
-
-
-def _workspace_structure_signature(exam, questions=None):
-    """Hash teacher-reviewed structure/source inputs, excluding workflow metadata."""
-    import hashlib
-    if questions is None:
-        questions = _json_or_none(exam["scope_candidates"] or "[]") or []
-
-    def clean(nodes):
-        result = []
-        for node in nodes or []:
-            if not isinstance(node, dict):
-                continue
-            item = {key: node.get(key) for key in (
-                "key", "no", "source_no", "stem", "answer", "hint", "needs_image",
-                "answer_needs_image", "stem_image", "stem_images", "answer_image", "answer_images",
-                "answer_source") if key in node}
-            item["subquestions"] = clean(node.get("subquestions") or [])
-            result.append(item)
-        return result
-
-    payload = {"exam_pdf": exam["exam_pdf"] or "", "answer_pdf": exam["answer_pdf"] or "",
-               "mode": exam["workspace_mode"] or "", "questions": clean(questions)}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
-                                     separators=(",", ":")).encode()).hexdigest()
-
-
-def _set_workspace_inputs_confirmed(questions):
-    from utilities.exam_images import question_index
-    for question, _parent in question_index(questions).values():
-        question["confirmed"] = True
-        question["inputs_confirmed"] = True
-
-
-def _workspace_exam(eid):
-    exam = own_exam(eid)
-    course = own_course(exam["course_id"])
-    if not exam_workspace.is_workspace_course(course):
-        abort(404)
-    return exam, course
-
-
-@_routes.route("/exam-workspace/<int:eid>/transfer", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_transfer(eid):
-    """把草稿作为考试包导入到普通课程。"""
-    exam, _course = _workspace_exam(eid)
-    if exam["workspace_stage"] != "ready":
-        flash("请先完成结构确认、AI 资料生成及内容复核，再传输到课程。")
-        return redirect(url_for("exam_detail", eid=eid))
-    questions = _json_or_none(exam["scope_candidates"] or "[]")
-    if not isinstance(questions, list) or not questions:
-        flash("请先在工作台完成结构化题目整理，再传输到课程供学生勾选。")
-        return redirect(url_for("exam_detail", eid=eid))
-    if not (exam["exam_pdf"] or "").strip():
-        flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再传输到课程。")
-        return redirect(url_for("exam_detail", eid=eid))
-    course_id = request.form.get("course_id", type=int)
-    if not course_id:
-        flash("请选择目标课程")
-        return redirect(url_for("exam_detail", eid=eid))
-    target = own_course(course_id)
-    if exam_workspace.is_workspace_course(target):
-        flash("请选择普通课程作为目标")
-        return redirect(url_for("exam_detail", eid=eid))
-    db = get_db()
-    from utilities.exam_package import import_exam_package
-    try:
-        bundle = exam_workspace.export_bundle(exam, exam["scope_candidates"] or "[]",
-                                              _upload_dir(), db=db, teacher_id=g.user["id"])
-    except (ValueError, OSError) as exc:
-        flash(f"导出失败：{exc}")
-        return redirect(url_for("exam_detail", eid=eid))
-    new_id, error = import_exam_package(bundle, _upload_dir(), course_id, db,
-                                        teacher_id=g.user["id"])
-    if error:
-        db.rollback()
-        flash(error)
-        return redirect(url_for("exam_detail", eid=eid))
-    published = db.execute("SELECT scope_candidates FROM exams WHERE id=?", (new_id,)).fetchone()
-    from utilities import tags as tag_index
-    tag_index.sync_scope_candidates(
-        db, scope_candidates=_json_or_none(published["scope_candidates"] or "[]") or [],
-        exam_id=new_id, source_label="published", subject=target["subject"] or "")
-    db.commit()
-    db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='transfer' WHERE id=?",
-               (eid,))
-    db.commit()
-    flash("已传输到课程")
-    return redirect(url_for("exam_detail", eid=new_id))
-
-
-@_routes.route("/exam-workspace/<int:eid>/publish-bank", methods=["POST"])
-@role_required("teacher")
-def exam_workspace_publish_bank(eid):
-    """把草稿发布到系统题库；发布时补充学科、年份与考试类型。"""
-    exam, _course = _workspace_exam(eid)
-    if exam["workspace_stage"] != "ready":
-        flash("请先完成结构确认、AI 资料生成及内容复核，再发布到系统题库。")
-        return redirect(url_for("exam_detail", eid=eid))
-    if not (exam["exam_pdf"] or "").strip():
-        flash("该草稿还没有试卷 PDF（DOCX 仅能文字解析）。请先在考试详情中补传 PDF，再发布到系统题库。")
-        return redirect(url_for("exam_detail", eid=eid))
-    subject = request.form.get("subject", "").strip()
-    year = request.form.get("year", "").strip()
-    exam_type = request.form.get("exam_type", "").strip()
-    if not subject or not year or not exam_type:
-        flash("发布到系统题库需要补充学科、年份和考试类型")
-        return redirect(url_for("exam_detail", eid=eid))
-    db = get_db()
-    try:
-        bundle = exam_workspace.export_bundle(exam, exam["scope_candidates"] or "[]",
-                                              _upload_dir(), db=db, teacher_id=g.user["id"])
-    except (ValueError, OSError) as exc:
-        flash(f"导出失败：{exc}")
-        return redirect(url_for("exam_detail", eid=eid))
-    db.commit()
-    from utilities import system_bank
-    metadata = {"subject": subject, "year": year, "exam_type": exam_type,
-                "title": exam["title"], "description": exam["description"] or ""}
-    try:
-        result = system_bank.import_zip_package(
-            db, _upload_dir(), bundle, package_name=f"{exam['title']}.zip",
-            imported_by=g.user["id"], metadata=metadata)
-    except Exception as exc:
-        flash(f"发布到系统题库失败：{exc}")
-        return redirect(url_for("exam_detail", eid=eid))
-    item = result.items[0] if result.items else None
-    if item and item.status in ("imported", "duplicate"):
-        db.execute("UPDATE exams SET pushed_at=datetime('now','+8 hours'),pushed_kind='publish' "
-                   ",workspace_stage='published' WHERE id=?", (eid,))
-        db.commit()
-    if item and item.status == "duplicate":
-        flash("该考试包已存在于系统题库（内容重复），未重复导入")
-    elif item and item.status == "imported":
-        flash(f"已发布到系统题库：{item.subject} · {item.year} · {item.exam_type}，"
-              f"共 {item.question_count} 题")
-    else:
-        flash(f"发布失败：{item.error if item else '系统题库未返回结果'}")
-    return redirect(url_for("exam_detail", eid=eid))
 
 
 @_routes.route("/course/create", methods=["POST"])
@@ -4225,7 +3950,7 @@ def _exam_workspace_enrichment_runner(database, operation, eid, exam_pdf_name, a
     expected = str(exam["structure_confirmed_signature"] or "")
     candidates = _json_or_none(exam["scope_candidates"] or "[]") or []
     if (exam["workspace_stage"] != "generating" or not expected
-            or _workspace_structure_signature(exam, candidates) != expected):
+            or exam_workspace.structure_signature(exam, candidates) != expected):
         database.execute("UPDATE exams SET workspace_stage='structure_review',parse_status='structure_review',"
                          "structure_confirmed_signature='' WHERE id=?", (eid,))
         database.commit()
@@ -4338,7 +4063,7 @@ def _exam_workspace_enrichment_runner(database, operation, eid, exam_pdf_name, a
             raise RuntimeError("题目或来源已变化，分析结果未写回")
         current_exam = database.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
         latest = _json_or_none(current_exam["scope_candidates"] or "[]") or []
-        signature = _workspace_structure_signature(current_exam, latest)
+        signature = exam_workspace.structure_signature(current_exam, latest)
         database.execute("UPDATE exams SET workspace_stage='content_review',parse_status='content_review',"
                          "parse_error='',structure_confirmed_signature=? WHERE id=?",
                          (signature, eid))
@@ -4742,18 +4467,7 @@ def exam_scope_edit(eid):
             mark_edited(target, field, value)
         target[field] = value
         if field == "answer_decision":
-            review = target.get("answer_review") or {}
-            suggestion = str(review.get("verified_answer") or "").strip()
-            if value == "adopt_suggestion":
-                if not suggestion:
-                    raise ValueError("AI 没有提供可采用的修订答案")
-                mark_edited(target, "answer", suggestion)
-                target["answer"] = suggestion
-                target["answer_source"] = "ai_revised"
-                target["manual_metadata_fields"] = list(dict.fromkeys(
-                    [*(target.get("manual_metadata_fields") or []), "answer"]))
-                target.update(analysis_status="needs_review", confirmed=False, inputs_confirmed=False,
-                              analysis_reason="已采用 AI 修订答案，请教师确认后发布")
+            exam_workspace.apply_answer_decision(target, value)
         if field in ("tags", "method_tags"):
             resolution = target.get("tag_resolution") or []
             category = "knowledge" if field == "tags" else "method"
@@ -15388,6 +15102,13 @@ def _register_application_routes(application):
         student_ai_teacher=lambda *args, **kwargs: _student_manual_ai_teacher(*args, **kwargs),
         start_ai_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
         finish_ai_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+    exam_workbench_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_exam=lambda eid: own_exam(eid), own_course=lambda cid: own_course(cid),
+        upload_dir=lambda: _upload_dir(), ai_endpoint=lambda uid: _ai_endpoint(uid),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        enrichment_runner=lambda *args, **kwargs: _exam_workspace_enrichment_runner(
+            *args, **kwargs))
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))
