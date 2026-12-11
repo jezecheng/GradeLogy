@@ -3,13 +3,16 @@
 import json
 import logging
 
-from flask import abort, current_app, flash, g, redirect, url_for
+from flask import abort, current_app, flash, g, redirect, request, url_for
+
+from utilities import knowledge_graph_relevance_runs
 
 kg_log = logging.getLogger("gradelogy.kg")
 
 
 def register(registry, role_required, *, get_db, kg_graph, service,
-             ai_endpoint, submit_task, finish_operation):
+             ai_endpoint, submit_task, finish_operation, validate_suggestions,
+             apply_suggestions, restore_snapshot):
     def load_run(graph_id, run_id):
         row = get_db().execute(
             "SELECT * FROM kg_relevance_runs WHERE id=? AND graph_id=?",
@@ -118,4 +121,91 @@ def register(registry, role_required, *, get_db, kg_graph, service,
         queue_error = submit_relevance_job(
             gid, rid, api_url, api_key, model, g.user["id"], run["status"])
         flash(queue_error or "已从断点继续分析，已完成的批次不会重复判定。")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/relevance/<oid:rid>/apply", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_relevance_apply(gid, rid):
+        kg_graph(gid, edit=True)
+        db = get_db()
+        run = load_run(gid, rid)
+        if run["status"] != service.RELEVANCE_PENDING:
+            flash("该分析结果已处理，不能重复应用")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        try:
+            items = json.loads(run["suggestions"] or "[]")
+        except (TypeError, ValueError):
+            items = []
+        if not isinstance(items, list):
+            items = []
+        selected = set()
+        for part in (request.form.get("node_ids") or "").split(","):
+            try:
+                selected.add(int(part))
+            except (TypeError, ValueError):
+                continue
+        chosen = [item for item in items
+                  if not selected or item.get("node_id") in selected]
+        suggestions = [{"action": "prune_node", "node_id": item["node_id"],
+                        "reason": item.get("reason") or ""} for item in chosen]
+        if not suggestions:
+            flash("没有可应用的摘除建议")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        valid, rejected, _ = validate_suggestions(
+            db, gid, suggestions, max_items=len(suggestions))
+        if not valid:
+            flash("这些摘除建议未通过校验，请重新分析" +
+                  (f"（{rejected[0]['reason']}）" if rejected else ""))
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        applied = knowledge_graph_relevance_runs.apply_relevance_batch(
+            db, gid, run, items, valid, rejected,
+            apply_suggestions=apply_suggestions,
+            pending_status=service.RELEVANCE_PENDING,
+            applied_status=service.RELEVANCE_APPLIED)
+        remaining = applied["remaining"]
+        kg_log.info("应用知识图谱无关性分析 user=%s#%s graph=%s run=%s 摘除=%s 剩余=%s",
+                    g.user["username"], g.user["id"], gid, rid, len(valid), len(remaining))
+        message = [f"已摘除 {len(valid)} 个无关概念及其关系"]
+        if rejected:
+            message.append(f"{len(rejected)} 条未通过校验，已保留")
+        message.append(f"剩余 {len(remaining)} 条待确认" if remaining
+                       else "后续没有建图或编辑时可回滚")
+        flash("；".join(message) + "。")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/relevance/<oid:rid>/discard", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_relevance_discard(gid, rid):
+        kg_graph(gid, edit=True)
+        db = get_db()
+        run = load_run(gid, rid)
+        if run["status"] not in (service.RELEVANCE_PENDING, service.RELEVANCE_FAILED,
+                                 service.RELEVANCE_INTERRUPTED):
+            flash("该分析结果已处理")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        db.execute("UPDATE kg_relevance_runs SET status=? WHERE id=?",
+                   ((service.RELEVANCE_APPLIED if run["snapshot"]
+                     else service.RELEVANCE_DISCARDED), rid))
+        db.commit()
+        flash("已忽略这次分析建议" if not run["snapshot"]
+              else "已忽略剩余分析建议；此前已应用的摘除仍可回滚")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/relevance/<oid:rid>/rollback", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_relevance_rollback(gid, rid):
+        kg_graph(gid, edit=True)
+        result = knowledge_graph_relevance_runs.rollback_relevance_run(
+            get_db(), gid, rid, load_run(gid, rid),
+            restore_snapshot=restore_snapshot,
+            applied_status=service.RELEVANCE_APPLIED,
+            rolled_back_status=service.RELEVANCE_ROLLED_BACK)
+        if result["state"] == "no_snapshot":
+            flash("这条分析结果没有可回滚的快照")
+        elif result["state"] == "superseded":
+            flash("之后已有新的分析结果被应用，请先回滚最新的那条")
+        elif result["state"] == "rejected":
+            flash(result["error"])
+        else:
+            flash("已回滚到无关性分析应用前的图谱状态")
         return redirect(url_for("knowledge_graph_detail", gid=gid))

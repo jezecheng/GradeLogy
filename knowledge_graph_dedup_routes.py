@@ -3,13 +3,14 @@
 import json
 import logging
 
-from flask import abort, current_app, flash, g, redirect, url_for
+from flask import abort, current_app, flash, g, redirect, request, url_for
 
 kg_log = logging.getLogger("gradelogy.kg")
 
 
 def register(registry, role_required, *, get_db, kg_graph, service,
-             ai_endpoint, max_tokens, submit_task, run_job):
+             ai_endpoint, max_tokens, submit_task, run_job,
+             validate_suggestions, apply_suggestions, restore_snapshot):
     def submit_dedup_job(graph_id, run_id, api_url, api_key, model,
                          token_limit, created_by, failure_status):
         """Enqueue one resumable run and persist queue/operation state."""
@@ -101,4 +102,137 @@ def register(registry, role_required, *, get_db, kg_graph, service,
             kg_log.info("续跑知识图谱去重 user=%s#%s graph=%s dedup=%s",
                         g.user["username"], g.user["id"], gid, did)
             flash("已从断点继续去重，已完成的候选组不会重复判定。")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/dedup/<oid:did>/check", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_dedup_check(gid, did):
+        kg_graph(gid, edit=True)
+        db = get_db()
+        dedup = load_dedup(gid, did)
+        if dedup["status"] != service.DEDUP_PENDING:
+            flash("该去重结果已处理，无法检查")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        try:
+            groups = json.loads(dedup["groups"] or "[]")
+        except (TypeError, ValueError):
+            groups = []
+        if not isinstance(groups, list):
+            groups = []
+        selected = set()
+        for part in (request.form.get("keep_ids") or "").split(","):
+            try:
+                selected.add(int(part))
+            except (TypeError, ValueError):
+                continue
+        chosen = [item for item in groups if item.get("keep_id") in selected]
+        if not chosen:
+            flash("请先勾选要检查的合并簇")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        batch = service.DEDUP_APPLY_BATCH
+        if len(chosen) > batch:
+            flash(f"单次最多检查 {batch} 簇，请分批勾选（本次选中 {len(chosen)} 簇）")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        items = service.flatten_dedup_suggestions(chosen)
+        valid, rejected, _ = validate_suggestions(db, gid, items)
+        if rejected:
+            reasons = "；".join(str(item.get("reason") or "") for item in rejected[:3])
+            flash(f"检查完成：{len(valid)} 簇可应用，{len(rejected)} 簇未通过"
+                  + (f"（{reasons}）" if reasons else ""))
+        else:
+            flash(f"检查通过：勾选的 {len(valid)} 簇均可应用")
+        kg_log.info("检查知识图谱去重 user=%s#%s graph=%s dedup=%s 通过=%s 未通过=%s",
+                    g.user["username"], g.user["id"], gid, did, len(valid), len(rejected))
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/dedup/<oid:did>/apply", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_dedup_apply(gid, did):
+        kg_graph(gid, edit=True)
+        db = get_db()
+        dedup = load_dedup(gid, did)
+        if dedup["status"] != service.DEDUP_PENDING:
+            flash("该去重结果已处理，不能重复应用")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        try:
+            groups = json.loads(dedup["groups"] or "[]")
+        except (TypeError, ValueError):
+            groups = []
+        if not isinstance(groups, list):
+            groups = []
+        raw_ids = (request.form.get("keep_ids") or "").strip()
+        selected = None
+        if raw_ids:
+            selected = set()
+            for part in raw_ids.split(","):
+                try:
+                    selected.add(int(part))
+                except (TypeError, ValueError):
+                    continue
+        batch = service.DEDUP_APPLY_BATCH
+        if selected is None:
+            chosen = groups[:batch]
+        else:
+            chosen = [item for item in groups if item.get("keep_id") in selected]
+        if len(chosen) > batch:
+            flash(f"单次最多应用 {batch} 簇，请分批提交（本次选中 {len(chosen)} 簇）")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        items = service.flatten_dedup_suggestions(chosen)
+        if not items:
+            flash("没有可应用的合并簇")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        valid, rejected, _ = validate_suggestions(db, gid, items)
+        if not valid:
+            flash("这些合并簇未通过校验，请重新去重" +
+                  (f"（{rejected[0]['reason']}）" if rejected else ""))
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        applied = service.apply_dedup_batch(
+            db, gid, dedup, groups, valid, rejected, apply_audit=apply_suggestions)
+        remaining = applied["remaining"]
+        kg_log.info("应用知识图谱去重 user=%s#%s graph=%s dedup=%s 簇=%s 剩余=%s",
+                    g.user["username"], g.user["id"], gid, did, len(valid), len(remaining))
+        message = [f"已应用 {len(valid)} 簇合并"]
+        if rejected:
+            message.append(f"{len(rejected)} 簇未通过校验，已保留待确认")
+        message.append(f"剩余 {len(remaining)} 簇待确认，可继续分批应用" if remaining
+                       else "后续没有建图或编辑时可回滚")
+        flash("；".join(message) + "。")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/dedup/<oid:did>/rollback", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_dedup_rollback(gid, did):
+        kg_graph(gid, edit=True)
+        result = service.rollback_dedup_run(
+            get_db(), gid, did, load_dedup(gid, did), restore_snapshot=restore_snapshot)
+        if result["state"] == "no_snapshot":
+            flash("这条去重结果没有可回滚的快照")
+        elif result["state"] == "superseded":
+            flash("之后已有新的去重结果被应用，请先回滚最新的那条")
+        elif result["state"] == "rejected":
+            flash(result["error"])
+        else:
+            kg_log.info("回滚知识图谱去重 user=%s#%s graph=%s dedup=%s",
+                        g.user["username"], g.user["id"], gid, did)
+            flash("已回滚到去重应用前的图谱状态")
+        return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/dedup/<oid:did>/discard", methods=["POST"])
+    @role_required("teacher", "admin")
+    def knowledge_graph_dedup_discard(gid, did):
+        kg_graph(gid, edit=True)
+        db = get_db()
+        dedup = load_dedup(gid, did)
+        if dedup["status"] not in (service.DEDUP_PENDING, service.DEDUP_FAILED,
+                                   service.DEDUP_INTERRUPTED):
+            flash("该去重结果已处理")
+            return redirect(url_for("knowledge_graph_detail", gid=gid))
+        db.execute("UPDATE kg_dedup_runs SET status=? WHERE id=?",
+                   ((service.DEDUP_APPLIED if dedup["snapshot"]
+                     else service.DEDUP_DISCARDED), did))
+        db.commit()
+        kg_log.info("忽略知识图谱去重 user=%s#%s graph=%s dedup=%s",
+                    g.user["username"], g.user["id"], gid, did)
+        flash("已忽略这次去重建议" if not dedup["snapshot"]
+              else "已忽略剩余去重建议；此前已应用的合并仍可回滚")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
