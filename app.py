@@ -6292,39 +6292,6 @@ def knowledge_graph_concept(gid, nid):
         relation_label=kg_utils.RELATION_LABEL)
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/status.json")
-@role_required("teacher", "admin")
-def knowledge_graph_status(gid):
-    """供页面轮询，避免建图期间整页刷新打断正在选择的新资料。"""
-    _kg_graph(gid)
-    db = get_db()
-    rows = db.execute("SELECT * FROM kg_materials WHERE graph_id=? "
-                      "ORDER BY id DESC", (gid,)).fetchall()
-    materials = [_kg_material_view(db, row) for row in rows]
-    payload = {
-        "counts": kg_utils.graph_counts(db, gid),
-        "status_counts": _kg_status_counts(materials),
-        "building": any(v["style"] in ("pending", "building") for v in materials),
-        "materials": [{
-            "id": item["id"], "label": item["label"], "style": item["style"],
-            "icon": item["icon"], "error": item["error"] or "",
-            "page_count": item["page_count"] or 0, "char_count": item["char_count"] or 0,
-            "created_at_local": item["created_at_local"],
-            "started_at_local": item["started_at_local"],
-            "finished_at_local": item["finished_at_local"],
-            "elapsed_text": item["elapsed_text"], "chunks": item["chunks"],
-            "eta_s": item["eta_s"], "eta_text": item["eta_text"],
-        } for item in materials],
-    }
-    material_id = request.args.get("material_id", type=int)
-    if material_id is not None:
-        if not any(item["id"] == material_id for item in materials):
-            abort(404)
-        payload["request_material_id"] = material_id
-        payload["requests"] = _kg_material_requests(db, material_id)
-    return jsonify(payload)
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/audit", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_audit_run(gid):
@@ -11615,7 +11582,10 @@ def _register_application_routes(application):
         delete_material=kg_utils.delete_material,
         archive_material=kg_archive.archive_material,
         restore_material_archive=kg_archive.restore_material_archive,
-        bulk_archive_materials=kg_archive.bulk_archive_materials)
+        bulk_archive_materials=kg_archive.bulk_archive_materials,
+        material_view=_kg_material_view, status_counts=_kg_status_counts,
+        graph_counts=kg_utils.graph_counts,
+        material_requests=_kg_material_requests)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),

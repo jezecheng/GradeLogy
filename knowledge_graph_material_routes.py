@@ -3,7 +3,7 @@
 import logging
 import os
 
-from flask import abort, flash, g, redirect, request, url_for
+from flask import abort, flash, g, jsonify, redirect, request, url_for
 
 from utilities import knowledge_graph_material_ingest
 
@@ -15,7 +15,8 @@ def register(registry, role_required, *, get_db, kg_graph, upload_dir,
              extract_material, start_build, failed_status,
              chunk_pending_status, chunk_running_status, chunk_failed_status,
              archive_root, material_file_path, delete_material, archive_material,
-             restore_material_archive, bulk_archive_materials):
+             restore_material_archive, bulk_archive_materials,
+             material_view, status_counts, graph_counts, material_requests):
     @registry.route("/knowledge-graphs/<oid:gid>/materials", methods=["POST"])
     @role_required("teacher", "admin")
     def knowledge_graph_upload(gid):
@@ -165,3 +166,37 @@ def register(registry, role_required, *, get_db, kg_graph, upload_dir,
         elif not failures:
             flash("未选择任何资料")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
+
+    @registry.route("/knowledge-graphs/<oid:gid>/status.json")
+    @role_required("teacher", "admin")
+    def knowledge_graph_status(gid):
+        kg_graph(gid)
+        db = get_db()
+        rows = db.execute(
+            "SELECT * FROM kg_materials WHERE graph_id=? ORDER BY id DESC", (gid,)
+        ).fetchall()
+        materials = [material_view(db, row) for row in rows]
+        payload = {
+            "counts": graph_counts(db, gid),
+            "status_counts": status_counts(materials),
+            "building": any(item["style"] in ("pending", "building")
+                             for item in materials),
+            "materials": [{
+                "id": item["id"], "label": item["label"], "style": item["style"],
+                "icon": item["icon"], "error": item["error"] or "",
+                "page_count": item["page_count"] or 0,
+                "char_count": item["char_count"] or 0,
+                "created_at_local": item["created_at_local"],
+                "started_at_local": item["started_at_local"],
+                "finished_at_local": item["finished_at_local"],
+                "elapsed_text": item["elapsed_text"], "chunks": item["chunks"],
+                "eta_s": item["eta_s"], "eta_text": item["eta_text"],
+            } for item in materials],
+        }
+        material_id = request.args.get("material_id", type=int)
+        if material_id is not None:
+            if not any(item["id"] == material_id for item in materials):
+                abort(404)
+            payload["request_material_id"] = material_id
+            payload["requests"] = material_requests(db, material_id)
+        return jsonify(payload)
