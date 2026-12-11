@@ -63,6 +63,7 @@ import practice_routes
 import exam_draft_api_routes
 import mcp_http_routes
 import exam_workbench_routes
+import report_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -12202,112 +12203,6 @@ def submission_report_build_status(sid):
             "error": operation["error"] or "", "has_report": has_report}
 
 
-@_routes.route("/submission/<oid:sid>/report/publish", methods=["POST"])
-@role_required("teacher")
-def submission_report_publish(sid):
-    sub, hw, _ = own_submission(sid)
-    db = get_db()
-    if not sub["report_published"]:
-        rows = db.execute("SELECT COUNT(*),SUM(reviewed=0) FROM questions WHERE submission_id=?",
-                          (sid,)).fetchone()
-        if not rows[0] or (rows[1] and not sub["review_skipped"]):
-            flash("全部题目完成人工复核后才能发布报告。")
-            return redirect(url_for("submission_review", sid=sid))
-        if latest_operation(db, sid) and latest_operation(db, sid)["status"] in ("queued", "running"):
-            flash("批阅任务尚未完成，请稍后再人工复核新结果。")
-            return redirect(url_for("submission_review", sid=sid))
-    if not sub["report_md"]:
-        flash("请先生成批改报告，再发布给学生。")
-        return redirect(url_for("submission_report", sid=sid))
-    publish = 0 if sub["report_published"] else 1
-    db.execute("UPDATE submissions SET report_published=?,"
-               "status=CASE WHEN ? THEN '已批改' ELSE status END WHERE id=?",
-               (publish, publish, sid))
-    db.commit()
-    refreshed = db.execute("SELECT * FROM submissions WHERE id=?", (sid,)).fetchone()
-    try:
-        _update_student_weak_points(db, refreshed)
-    except Exception:
-        log.exception("更新学生薄弱点失败 submission=%s", sid)
-    flash("评阅报告和逐题批改已一并发布，学生可在「我的学习」里查看。"
-          if publish else "报告和逐题批改已撤回，学生不再可见。")
-    return redirect(url_for("submission_report", sid=sid))
-
-
-@_routes.route("/lecture/<oid:hid>/reports/publish", methods=["POST"])
-@role_required("teacher")
-def lecture_reports_publish(hid):
-    """作业页勾选多份草稿报告后，一次性发布给对应学生。"""
-    db = get_db()
-    hw = db.execute("SELECT * FROM lectures WHERE id=?", (hid,)).fetchone()
-    if not hw:
-        abort(404)
-    own_course(hw["course_id"])
-
-    ids = []
-    for raw in request.form.getlist("submission_id"):
-        try:
-            sid = int(raw)
-        except (TypeError, ValueError):
-            continue
-        if sid > 0 and sid not in ids:
-            ids.append(sid)
-    if not ids:
-        flash("请先勾选要发布的学生报告。")
-        return redirect(url_for("lecture_detail", hid=hid))
-
-    published, skipped = [], []
-    for sid in ids:
-        sub = db.execute(
-            "SELECT s.*,u.display_name FROM submissions s JOIN users u ON u.id=s.student_id "
-            "WHERE s.id=? AND s.lecture_id=?", (sid, hid)).fetchone()
-        if not sub:
-            continue
-        name = sub["display_name"]
-        if sub["report_published"]:
-            skipped.append(f"{name}（已发布）")
-            continue
-        report_job = db.execute(
-            "SELECT status FROM ai_operations WHERE submission_id=? "
-            "AND operation_type='report_generate' ORDER BY id DESC LIMIT 1",
-            (sid,)).fetchone()
-        if report_job and report_job["status"] in ("queued", "running"):
-            skipped.append(f"{name}（评阅报告正在生成）")
-            continue
-        if not sub["report_md"]:
-            skipped.append(f"{name}（还没有评阅报告）")
-            continue
-        rows = db.execute("SELECT COUNT(*),SUM(reviewed=0) FROM questions WHERE submission_id=?",
-                          (sid,)).fetchone()
-        if not rows[0] or (rows[1] and not sub["review_skipped"]):
-            skipped.append(f"{name}（人工复核未完成）")
-            continue
-        operation = latest_operation(db, sid)
-        if operation and operation["status"] in ("queued", "running"):
-            skipped.append(f"{name}（批阅任务未完成）")
-            continue
-        db.execute("UPDATE submissions SET report_published=1,status='已批改' WHERE id=?",
-                   (sid,))
-        published.append(sub)
-
-    db.commit()
-    for sub in published:
-        refreshed = db.execute("SELECT * FROM submissions WHERE id=?", (sub["id"],)).fetchone()
-        try:
-            _update_student_weak_points(db, refreshed)
-        except Exception:
-            log.exception("更新学生薄弱点失败 submission=%s", sub["id"])
-
-    if published:
-        names = "、".join(sub["display_name"] for sub in published)
-        flash(f"已向 {len(published)} 位学生发布评阅报告和逐题批改：{names}。")
-    if skipped:
-        flash("以下报告未发布：" + "；".join(skipped) + "。")
-    if not published and not skipped:
-        flash("没有找到可发布的报告，请刷新页面后重试。")
-    return redirect(url_for("lecture_detail", hid=hid))
-
-
 @_routes.route("/submission/<oid:sid>/report/save", methods=["POST"])
 @role_required("teacher")
 def submission_report_save(sid):
@@ -15108,6 +15003,12 @@ def _register_application_routes(application):
         upload_dir=lambda: _upload_dir(), ai_endpoint=lambda uid: _ai_endpoint(uid),
         submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
         enrichment_runner=lambda *args, **kwargs: _exam_workspace_enrichment_runner(
+            *args, **kwargs))
+    report_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        own_submission=lambda sid: own_submission(sid),
+        own_course=lambda cid: own_course(cid),
+        update_student_weak_points=lambda *args, **kwargs: _update_student_weak_points(
             *args, **kwargs))
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
