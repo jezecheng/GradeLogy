@@ -6287,202 +6287,6 @@ def knowledge_graph_relevance_rollback(gid, rid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
-def _kg_cycle_run(gid, rid):
-    row = get_db().execute(
-        "SELECT * FROM kg_cycle_runs WHERE id=? AND graph_id=?",
-        (rid, gid)).fetchone()
-    if not row:
-        abort(404)
-    return row
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/apply", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_cycle_apply(gid, rid):
-    """应用选中的成环修复建议：反向或删除关系，剩余建议保留待确认。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    run = _kg_cycle_run(gid, rid)
-    if run["status"] != kg_utils.AUDIT_PENDING:
-        flash("该成环分析结果已处理，不能重复应用")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        items = json.loads(run["suggestions"] or "[]")
-    except (TypeError, ValueError):
-        items = []
-    if not isinstance(items, list):
-        items = []
-    selected = set()
-    for part in (request.form.get("edge_ids") or "").split(","):
-        try:
-            selected.add(int(part))
-        except (TypeError, ValueError):
-            continue
-    chosen = [item for item in items
-              if not selected or item.get("edge_id") in selected]
-    suggestions = [{"action": item["action"], "edge_id": item["edge_id"],
-                    "reason": item.get("reason") or ""} for item in chosen]
-    if not suggestions:
-        flash("没有可应用的成环修复建议")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    valid, rejected, _ = kg_utils.validate_audit_suggestions(
-        db, gid, suggestions, max_items=len(suggestions))
-    if not valid:
-        flash("这些修复建议未通过校验，请重新分析" + (
-            f"（{rejected[0]['reason']}）" if rejected else ""))
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    applied = knowledge_graph_cycle_runs.apply_cycle_batch(
-        db, gid, run, items, valid, rejected, apply_suggestions=kg_utils.apply_audit,
-        pending_status=kg_utils.AUDIT_PENDING, applied_status=kg_utils.AUDIT_APPLIED)
-    remaining = applied["remaining"]
-    kg_log.info("应用知识图谱成环修复 user=%s#%s graph=%s run=%s 修复=%s 剩余=%s",
-                g.user["username"], g.user["id"], gid, rid, len(valid), len(remaining))
-    message = [f"已修复 {len(valid)} 处成环"]
-    if rejected:
-        message.append(f"{len(rejected)} 条未通过校验，已保留")
-    message.append(f"剩余 {len(remaining)} 条待确认" if remaining
-                   else "后续没有建图或编辑时可回滚")
-    flash("；".join(message) + "。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/discard", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_cycle_discard(gid, rid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    run = _kg_cycle_run(gid, rid)
-    if run["status"] not in (kg_utils.AUDIT_PENDING, kg_utils.AUDIT_FAILED,
-                             kg_utils.AUDIT_CLEAN):
-        flash("该成环分析结果已处理")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_cycle_runs SET status=? WHERE id=?",
-               ((kg_utils.AUDIT_APPLIED if run["snapshot"]
-                 else kg_utils.AUDIT_DISCARDED), rid))
-    db.commit()
-    flash("已忽略这次成环建议" if not run["snapshot"]
-          else "已忽略剩余成环建议；此前已应用的修复仍可回滚")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/cycles/<oid:rid>/rollback", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_cycle_rollback(gid, rid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    run = _kg_cycle_run(gid, rid)
-    result = knowledge_graph_cycle_runs.rollback_cycle_run(
-        db, gid, rid, run, restore_snapshot=kg_utils.restore_snapshot,
-        applied_status=kg_utils.AUDIT_APPLIED,
-        rolled_back_status=kg_utils.AUDIT_ROLLED_BACK)
-    if result["state"] == "no_snapshot":
-        flash("这条成环分析结果没有可回滚的快照")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "superseded":
-        flash("之后已有新的成环修复被应用，请先回滚最新的那条")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "rejected":
-        flash(result["error"])
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    flash("已回滚到成环修复应用前的图谱状态")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-def _kg_category_map(gid, mid):
-    row = get_db().execute(
-        "SELECT * FROM kg_category_maps WHERE id=? AND graph_id=?", (mid, gid)).fetchone()
-    if not row:
-        abort(404)
-    return row
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/categories/<oid:mid>/apply", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_category_apply(gid, mid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    record = _kg_category_map(gid, mid)
-    if record["status"] != kg_utils.CATEGORY_PENDING:
-        flash("该分类重构结果已处理，不能重复应用")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        items = json.loads(record["mappings"] or "[]")
-    except (TypeError, ValueError):
-        items = []
-    if not items:
-        flash("没有可应用的分类映射")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    picked = []
-    for raw in request.form.getlist("selected"):
-        try:
-            index = int(raw)
-        except (TypeError, ValueError):
-            continue
-        if 0 <= index < len(items) and index not in picked:
-            picked.append(index)
-    if not picked:
-        flash("请先勾选要应用的映射")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    chosen = [items[index] for index in picked]
-    skipped = [{"text": items[index].get("label") or items[index].get("from") or "",
-                "reason": "本次未勾选，未应用"}
-               for index in range(len(items)) if index not in picked]
-    knowledge_graph_category_runs.apply_category_map(
-        db, gid, record, chosen, skipped, apply_mappings=kg_utils.apply_category_map,
-        applied_status=kg_utils.CATEGORY_APPLIED)
-    kg_log.info("应用知识图谱分类重构 user=%s#%s graph=%s map=%s 选中=%s 跳过=%s",
-                g.user["username"], g.user["id"], gid, mid, len(chosen), len(skipped))
-    flash(f"已应用选中的 {len(chosen)} 条分类映射"
-          + (f"，{len(skipped)} 条未勾选保留原分类" if skipped else "")
-          + "，可随时回滚")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/categories/<oid:mid>/rollback",
-               methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_category_rollback(gid, mid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    record = _kg_category_map(gid, mid)
-    result = knowledge_graph_category_runs.rollback_category_map(
-        db, gid, mid, record, restore_snapshot=kg_utils.restore_snapshot,
-        applied_status=kg_utils.CATEGORY_APPLIED,
-        rolled_back_status=kg_utils.CATEGORY_ROLLED_BACK)
-    if result["state"] == "no_snapshot":
-        flash("这条分类重构没有可回滚的快照")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "superseded":
-        flash("之后已有新的分类重构被应用，请先回滚最新的那条")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    if result["state"] == "rejected":
-        flash(result["error"])
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    kg_log.info("回滚知识图谱分类重构 user=%s#%s graph=%s map=%s",
-                g.user["username"], g.user["id"], gid, mid)
-    flash("已回滚到分类重构前的图谱状态")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/categories/<oid:mid>/discard",
-               methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_category_discard(gid, mid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    record = _kg_category_map(gid, mid)
-    if record["status"] != kg_utils.CATEGORY_PENDING:
-        flash("该分类重构结果已处理")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_category_maps SET status=? WHERE id=?",
-               (kg_utils.CATEGORY_DISCARDED, mid))
-    db.commit()
-    kg_log.info("忽略知识图谱分类重构 user=%s#%s graph=%s map=%s",
-                g.user["username"], g.user["id"], gid, mid)
-    flash("已忽略这次分类重构建议")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 # ──────────────────────────────────────────────────────────────────────────
 # Debug DB 查询工具（仅开发期/排障用，需显式开启 + admin 登录）
 # ──────────────────────────────────────────────────────────────────────────
@@ -10893,7 +10697,13 @@ def _register_application_routes(application):
         finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
         pending_status=kg_utils.AUDIT_PENDING,
         failed_status=kg_utils.AUDIT_FAILED,
-        clean_status=kg_utils.AUDIT_CLEAN)
+        clean_status=kg_utils.AUDIT_CLEAN,
+        applied_status=kg_utils.AUDIT_APPLIED,
+        discarded_status=kg_utils.AUDIT_DISCARDED,
+        rolled_back_status=kg_utils.AUDIT_ROLLED_BACK,
+        validate_suggestions=kg_utils.validate_audit_suggestions,
+        apply_suggestions=kg_utils.apply_audit,
+        restore_snapshot=kg_utils.restore_snapshot)
     knowledge_graph_category_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
@@ -10904,7 +10714,12 @@ def _register_application_routes(application):
         finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
         failed_status=kg_utils.CATEGORY_FAILED,
         pending_status=kg_utils.CATEGORY_PENDING,
-        clean_status=kg_utils.AUDIT_CLEAN)
+        clean_status=kg_utils.AUDIT_CLEAN,
+        applied_status=kg_utils.CATEGORY_APPLIED,
+        discarded_status=kg_utils.CATEGORY_DISCARDED,
+        rolled_back_status=kg_utils.CATEGORY_ROLLED_BACK,
+        apply_mappings=kg_utils.apply_category_map,
+        restore_snapshot=kg_utils.restore_snapshot)
     knowledge_graph_audit_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
