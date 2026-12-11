@@ -83,6 +83,7 @@ import knowledge_graph_collaboration_routes
 import knowledge_graph_admin_routes
 import knowledge_graph_edge_routes
 import knowledge_graph_transfer_routes
+import knowledge_graph_material_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -6320,80 +6321,6 @@ def knowledge_graph_status(gid):
     return jsonify(payload)
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/materials", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_upload(gid):
-    _kg_graph(gid, edit=True)
-    files = [f for f in request.files.getlist("files") if f and f.filename]
-    if not files:
-        flash("请选择要上传的资料文件")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db = get_db()
-    abs_dir = os.path.join(_upload_dir(), "kg", str(gid))
-    os.makedirs(abs_dir, exist_ok=True)
-    queued = 0
-    for item in files:
-        filename = item.filename
-        ext = os.path.splitext(filename)[1].lower()
-        if ext not in kg_text.KG_EXTENSIONS:
-            flash(f"「{filename}」格式不支持，只接受 PDF / Word / Markdown / TXT")
-            continue
-        stored = f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(4)}{ext}"
-        abs_path = os.path.join(abs_dir, stored)
-        digest = hashlib.sha256()
-        size = 0
-        too_big = False
-        with open(abs_path, "wb") as fh:
-            while True:
-                chunk = item.stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > cfg.get("KG_MAX_UPLOAD_MB") * 1024 * 1024:
-                    too_big = True
-                    break
-                digest.update(chunk)
-                fh.write(chunk)
-        if too_big:
-            os.remove(abs_path)
-            flash(f"「{filename}」超过 {cfg.get('KG_MAX_UPLOAD_MB')}MB，已跳过")
-            continue
-        sha = digest.hexdigest()
-        duplicate = db.execute(
-            "SELECT id FROM kg_materials WHERE graph_id=? AND sha256=?",
-            (gid, sha)).fetchone()
-        if duplicate:
-            os.remove(abs_path)
-            flash(f"「{filename}」与已上传资料内容相同，未重复导入")
-            continue
-        cur = db.execute(
-            "INSERT INTO kg_materials(graph_id,filename,stored_name,mime,size,sha256,"
-            "status,uploaded_by) VALUES(?,?,?,?,?,?,?,?)",
-            (gid, filename[:200], f"kg/{gid}/{stored}", item.mimetype or "",
-             size, sha, kg_utils.STATUS_PENDING, g.user["id"]))
-        db.commit()
-        material = db.execute("SELECT * FROM kg_materials WHERE id=?",
-                              (cur.lastrowid,)).fetchone()
-        chunks, _truncated = kg_utils.extract_material(db, material, abs_path)
-        if not chunks:
-            failed = db.execute("SELECT error FROM kg_materials WHERE id=?",
-                                (material["id"],)).fetchone()
-            flash(f"「{filename}」解析失败：{failed['error'] if failed else '未知原因'}")
-            continue
-        _kg_start_build(gid, material["id"], g.user["id"])
-        queued += 1
-        kg_log.info("上传知识图谱资料 user=%s#%s graph=%s material=%s file=%s size=%s chunks=%s",
-                    g.user["username"], g.user["id"], gid, material["id"], filename, size, chunks)
-        flash(f"「{filename}」已解析 {chunks} 个文本块，已加入建图队列")
-    if queued > 1:
-        flash(f"共 {queued} 份资料已排队，将逐个建图，可在下方查看每份状态")
-    if queued:
-        db.execute("UPDATE knowledge_graphs SET updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                   (gid,))
-        db.commit()
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/knowledge-graphs/materials/<oid:mid>/retry", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_material_retry(mid):
@@ -11879,6 +11806,15 @@ def _register_application_routes(application):
         max_restore_mb=lambda: cfg.get("MAX_RESTORE_MB"),
         temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True),
         safe_component=course_export.safe_component)
+    knowledge_graph_material_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        upload_dir=lambda: _upload_dir(),
+        max_upload_mb=lambda: cfg.get("KG_MAX_UPLOAD_MB"),
+        allowed_extensions=kg_text.KG_EXTENSIONS, now=now_beijing,
+        pending_status=kg_utils.STATUS_PENDING,
+        extract_material=kg_utils.extract_material,
+        start_build=lambda *args, **kwargs: _kg_start_build(*args, **kwargs))
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
