@@ -12,6 +12,7 @@ from utilities.assessment_schema_migrations import (
 from utilities.flashcard_migrations import (
     add_card_library_columns, add_legacy_scheduling_columns,
     migrate_legacy_flashcards_to_decks)
+from utilities.knowledge_graph_schema_migrations import add_build_recovery_state
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,8 @@ MIGRATIONS = (
     Migration(10, "legacy-flashcard-scheduling-state", add_legacy_scheduling_columns,
               repair=True),
     Migration(11, "legacy-flashcards-to-shared-decks", migrate_legacy_flashcards_to_decks,
+              repair=True),
+    Migration(12, "knowledge-graph-build-recovery-state", add_build_recovery_state,
               repair=True),
 )
 

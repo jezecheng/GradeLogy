@@ -1351,58 +1351,6 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     key_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_api_keys)")}
     if "model" not in key_cols:
         con.execute("ALTER TABLE ai_api_keys ADD COLUMN model TEXT DEFAULT ''")
-    # 知识图谱建图断点续建与逐请求进度
-    operation_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_operations)")}
-    if "material_id" not in operation_cols:
-        con.execute("ALTER TABLE ai_operations ADD COLUMN material_id INTEGER")
-    if "resource_key" not in operation_cols:
-        con.execute("ALTER TABLE ai_operations ADD COLUMN resource_key TEXT DEFAULT ''")
-    event_cols = {r[1] for r in con.execute("PRAGMA table_info(ai_usage_events)")}
-    if "chunk_id" not in event_cols:
-        con.execute("ALTER TABLE ai_usage_events ADD COLUMN chunk_id INTEGER")
-    material_cols = {r[1] for r in con.execute("PRAGMA table_info(kg_materials)")}
-    for col in ("started_at", "finished_at"):
-        if col not in material_cols:
-            con.execute(f"ALTER TABLE kg_materials ADD COLUMN {col} TEXT")
-    # 轻量迁移：资料归档后源文件移出备份目录，仅保留建图历史
-    if "archived_at" not in material_cols:
-        con.execute("ALTER TABLE kg_materials ADD COLUMN archived_at TEXT DEFAULT ''")
-    chunk_cols = {r[1] for r in con.execute("PRAGMA table_info(kg_chunks)")}
-    for col, ddl in (("status", "TEXT NOT NULL DEFAULT 'pending'"),
-                     ("error", "TEXT DEFAULT ''"),
-                     ("extraction_json", "TEXT DEFAULT ''"),
-                     ("started_at", "TEXT"), ("finished_at", "TEXT")):
-        if col not in chunk_cols:
-            con.execute(f"ALTER TABLE kg_chunks ADD COLUMN {col} {ddl}")
-    # 图谱体检操作的 token 归属：记录体检调用的 ai_operations
-    audit_cols = {r[1] for r in con.execute("PRAGMA table_info(kg_audits)")}
-    if "operation_id" not in audit_cols:
-        con.execute("ALTER TABLE kg_audits ADD COLUMN operation_id INTEGER")
-    # 智能去重：进度透明与断点续跑所需的运行态字段（旧库幂等补列）
-    dedup_cols = {r[1] for r in con.execute("PRAGMA table_info(kg_dedup_runs)")}
-    for col, ddl in (("plan", "TEXT DEFAULT '[]'"), ("progress", "TEXT DEFAULT '{}'"),
-                     ("graph_sig", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
-                     ("finished_at", "TEXT")):
-        if col not in dedup_cols:
-            con.execute(f"ALTER TABLE kg_dedup_runs ADD COLUMN {col} {ddl}")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_operations_material "
-                "ON ai_operations(material_id, id)")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_chunk "
-                "ON ai_usage_events(chunk_id, id)")
-    # ETA 预估历史表：记录成功完成的任务执行时间，用于预估类似任务
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS ai_task_eta(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          operation_type TEXT NOT NULL,
-          subject TEXT DEFAULT '',
-          model TEXT DEFAULT '',
-          pdf_pages INTEGER DEFAULT 0,
-          question_count INTEGER DEFAULT 0,
-          duration_seconds REAL NOT NULL,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP)
-    """)
-    con.execute("CREATE INDEX IF NOT EXISTS idx_ai_task_eta_lookup "
-                "ON ai_task_eta(operation_type, subject, model)")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         con.execute("INSERT INTO users(username,password_hash,display_name,role,must_change_password) "
                     "VALUES(?,?,?,?,0)",

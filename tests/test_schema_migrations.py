@@ -164,3 +164,43 @@ def test_recorded_version_cannot_be_reused_for_a_different_migration_name():
     with pytest.raises(RuntimeError, match="名称不匹配"):
         apply_pending(db, (Migration(4, "different-name", lambda _db: None),))
     db.close()
+
+
+def test_graph_build_recovery_columns_and_eta_table_migrate_idempotently():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE ai_operations(id INTEGER PRIMARY KEY,operation_type TEXT);
+        INSERT INTO ai_operations VALUES(12,'kg_build');
+        CREATE TABLE ai_usage_events(id INTEGER PRIMARY KEY,operation_id INTEGER);
+        INSERT INTO ai_usage_events VALUES(13,12);
+        CREATE TABLE kg_materials(id INTEGER PRIMARY KEY,filename TEXT,
+            status TEXT NOT NULL DEFAULT '待建图');
+        INSERT INTO kg_materials(id,filename) VALUES(20,'book.pdf');
+        CREATE TABLE kg_chunks(id INTEGER PRIMARY KEY,material_id INTEGER);
+        INSERT INTO kg_chunks VALUES(30,20);
+        CREATE TABLE kg_audits(id INTEGER PRIMARY KEY,status TEXT);
+        CREATE TABLE kg_dedup_runs(id INTEGER PRIMARY KEY,status TEXT);
+    """)
+
+    migration = MIGRATIONS[11]
+    assert apply_pending(db, (migration,)) == [12]
+    assert db.execute(
+        "SELECT operation_type,material_id,resource_key FROM ai_operations WHERE id=12"
+    ).fetchone() == ("kg_build", None, "")
+    assert db.execute(
+        "SELECT operation_id,chunk_id FROM ai_usage_events WHERE id=13"
+    ).fetchone() == (12, None)
+    assert db.execute(
+        "SELECT filename,status,archived_at FROM kg_materials WHERE id=20"
+    ).fetchone() == ("book.pdf", "待建图", "")
+    assert db.execute(
+        "SELECT material_id,status,error FROM kg_chunks WHERE id=30"
+    ).fetchone() == (20, "pending", "")
+    assert {row[1] for row in db.execute("PRAGMA table_info(kg_dedup_runs)")} >= {
+        "plan", "progress", "graph_sig", "started_at", "finished_at"}
+    assert db.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ai_task_eta'"
+    ).fetchone()[0] == 1
+    assert apply_pending(db, (migration,)) == []
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=12").fetchone()[0] == 1
+    db.close()

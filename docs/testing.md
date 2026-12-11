@@ -3,7 +3,7 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1527 passed，172 subtests passed，243.72 秒（4 分 03 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 当前完整隔离套件：**1528 passed，172 subtests passed，241.58 秒（4 分 01 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
 - 针对性练习发布快照回归 **3 passed**；覆盖教师草稿不可见、已发布真题写入考试错题表以及页面脚本/汇总修复。
 - 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**；应用装配/会话/安全/API 专项 **194 passed、39 subtests passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 阶段 3 工作台迁移专项 **180 passed、51 subtests passed**，覆盖两阶段确认、答案裁定、发布与标签引用计数、过期/并发状态保护以及相关恢复路径；执行全量套件时仍使用合成数据与 mock。
@@ -58,10 +58,11 @@
 - 阶段 5 整卷删除服务专项 **124 passed**；管理员/标题确认、活动任务拒绝、显式级联、标签计数、附件恢复与 HTTP/CSRF 边界通过。
 - 阶段 5 题库编辑事务迁移专项（系统题库完整回归）**256 passed**；过期版本、并发重验、重复内容、索引保持、图片写入/提交失败回滚和学生收录稳定性通过。
 - 阶段 5 题库母题/小问删除迁移专项（系统题库完整回归）**256 passed**；当前页面题目范围校验、至少留一道母题、子题树删除、学生选题快照清理和新版本/标签索引通过。
-- 阶段 6 迁移注册表专项：in-memory SQLite **4 passed**；旧 review 数据保留、重复启动幂等、版本名冲突检测和 synthetic DDL failure rollback 通过。
+- 阶段 6 迁移注册表专项：in-memory SQLite **5 passed**；旧 review 数据保留、重复启动幂等、版本名冲突检测和 synthetic DDL failure rollback 通过。
 - 阶段 6 系统题库/legacy workflow 迁移专项 **260 passed**；旧 ZIP-only CHECK 重建及后续 additive repair 保留试卷 ID、来源摘要、子表引用和附件；重复初始化通过。
 - v6 AI operation/usage diagnostics additive migration 由 schema registry 内存测试覆盖，既有操作/调用 ID 和原字段保持。
 - v7/v8 考试分数状态回填、题号映射及题目/提交批改字段 default 由同一隔离 schema 测试验证。
+- v12 KG build recovery migration 覆盖资料/chunk/去重运行态字段、已有 AI operation/usage 关联和 ETA 表 idempotence。
 - 阶段 6 Anki 卡型 CHECK 版本化专项 **5 passed**；复习状态、原卡片 ID、自定义索引/触发器、sqlite_sequence 和 rollback 回归通过。
 - 阶段 6 卡库兼容迁移专项 **17 passed**；旧调度状态 backfill、卡库源字段修复、legacy 卡片 ID/复习进度保留及只迁移一次通过。
 - 阶段 4 课程导出、队列及管理端点专项 **80 passed、17 subtests passed**；归档失败清理、保留下载权限和历史任务可见性回归通过。

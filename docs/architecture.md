@@ -74,6 +74,7 @@
 | `utilities/schema_migrations.py`、各 `utilities/*_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1–v11 覆盖 reviews、system-bank/Anki/卡库重建与 additive 列、AI diagnostics、考试分数/题目字段；兼容性 repair pass 保留旧 helper 入口 |
 | `utilities/student_exam_review_migrations.py`、`utilities/anki_migrations.py` | v4 校内考试错题状态 CHECK 表重建、v5 Anki 卡型 CHECK 表重建；兼容入口保留以支持历史工具/测试 |
 | `utilities/flashcard_migrations.py` | v9 卡库 additive 列、v10 旧调度状态 backfill、v11 legacy 卡片迁入共享卡组；保留原卡片 ID/复习进度，db.py helper 保留兼容委托 |
+| `utilities/knowledge_graph_schema_migrations.py` | v12 图谱资料/分块/审计/去重运行态 additive 字段与 ETA 表/索引 |
 | `ai_routes.py`、`ai_config.py`、`ai_usage.py`、`model_catalog.py` | AI 设置、连接、模型清单、操作/请求/计价记录 |
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |
 | `utilities/ai_task_queue.py`、`ai_task_runtime.py` | 通用后台 AI 队列、共享顶层执行锁 |
