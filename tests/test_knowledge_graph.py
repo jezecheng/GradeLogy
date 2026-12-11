@@ -1379,6 +1379,52 @@ class KGRouteTest(unittest.TestCase):
         con.close()
         return run_id
 
+    def test_dedup_http_run_persists_queued_operation_id(self):
+        graph = self._create_graph()
+        queue = mock.MagicMock()
+        queue.submit.return_value = ({"id": 740}, "")
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=2048), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_dedup_run", gid=graph["id"])
+        self.assertEqual(response.status_code, 302)
+        queue.submit.assert_called_once()
+        self.assertEqual(queue.submit.call_args.kwargs["dedup_key"],
+                         f"kg_dedup|{graph['id']}")
+        con = self._db()
+        run = con.execute(
+            "SELECT status,operation_id FROM kg_dedup_runs WHERE graph_id=?",
+            (graph["id"],)).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kd.DEDUP_RUNNING)
+        self.assertEqual(run["operation_id"], 740)
+
+    def test_dedup_http_resume_resets_run_and_queues_same_record(self):
+        graph = self._create_graph()
+        run_id = self._create_dedup_run(graph["id"], [])
+        con = self._db()
+        con.execute("UPDATE kg_dedup_runs SET status=?,progress=? WHERE id=?",
+                    (kd.DEDUP_FAILED, json.dumps({"total": 1, "done": 0, "failed": 1}), run_id))
+        con.commit()
+        con.close()
+        queue = mock.MagicMock()
+        queue.submit.return_value = ({"id": 741}, "")
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_get_max_tokens", return_value=2048), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_dedup_resume",
+                                  gid=graph["id"], did=run_id)
+        self.assertEqual(response.status_code, 302)
+        con = self._db()
+        run = con.execute(
+            "SELECT status,operation_id FROM kg_dedup_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kd.DEDUP_RUNNING)
+        self.assertEqual(run["operation_id"], 741)
+
     @staticmethod
     def _merge_group(a, b):
         return {

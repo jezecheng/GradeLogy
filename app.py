@@ -85,6 +85,7 @@ import knowledge_graph_edge_routes
 import knowledge_graph_transfer_routes
 import knowledge_graph_material_routes
 import knowledge_graph_query_routes
+import knowledge_graph_dedup_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -6147,34 +6148,6 @@ def knowledge_graph_audit_discard(gid, aid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
-def _submit_dedup_job(gid, run_id, api_url, api_key, model, max_tokens, created_by,
-                      failure_status):
-    """入队一次去重运行；入队失败时把记录标记为 failure_status 并返回错误提示。"""
-    application = current_app._get_current_object()
-    db = get_db()
-
-    def runner(database, operation):
-        database.execute("UPDATE kg_dedup_runs SET operation_id=? WHERE id=?",
-                         (operation["id"], run_id))
-        database.commit()
-        _run_dedup_job(database, operation, gid, run_id, api_url, api_key, model,
-                       max_tokens, created_by, application)
-
-    operation, queue_err = _ai_task_queue.submit(
-        created_by, "kg_dedup", model=model, runner=runner,
-        resource_key=f"knowledge_graph:{gid}", dedup_key=f"kg_dedup|{gid}")
-    if queue_err:
-        db.execute("UPDATE kg_dedup_runs SET status=?,error=?,"
-                   "finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                   (failure_status, queue_err[:500], run_id))
-        db.commit()
-        return queue_err
-    db.execute("UPDATE kg_dedup_runs SET operation_id=? WHERE id=?",
-               (operation["id"], run_id))
-    db.commit()
-    return ""
-
-
 def _run_dedup_job(database, operation, gid, run_id, api_url, api_key, model,
                    max_tokens, created_by, application):
     """后台执行一条去重记录：并发判定、逐组落进度、失败可断点续跑。"""
@@ -6182,67 +6155,6 @@ def _run_dedup_job(database, operation, gid, run_id, api_url, api_key, model,
         database, operation, gid, run_id, api_url, api_key, model,
         max_tokens, created_by, application,
         finish_operation=_finish_ai_operation, logger=kg_log)
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/dedup", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_dedup_run(gid):
-    """让模型找出疑似重复概念并输出合并簇：异步执行，结果保存在 kg_dedup_runs。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        db.execute(
-            "INSERT INTO kg_dedup_runs(graph_id,status,model,error,created_by,finished_at)"
-            " VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)",
-            (gid, kg_dedup_utils.DEDUP_FAILED, "", err, g.user["id"]))
-        db.commit()
-        flash(f"智能去重未执行：{err}")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_kg_dedup")
-    run_id = kg_dedup_utils.create_dedup_run(
-        db, gid, model=model, created_by=g.user["id"])
-    queue_err = _submit_dedup_job(
-        gid, run_id, api_url, api_key, model, max_tokens, g.user["id"],
-        kg_dedup_utils.DEDUP_FAILED)
-    if queue_err:
-        flash(queue_err)
-    else:
-        flash("智能去重已加入后台队列，可离开当前页面；进度与断点会自动保留。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/dedup/<oid:did>/resume", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_dedup_resume(gid, did):
-    """从断点继续未完成的候选组：已完成组复用结果，不重复调用模型。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    dedup = _kg_dedup(gid, did)
-    try:
-        progress = json.loads(dedup["progress"] or "{}")
-    except (TypeError, ValueError):
-        progress = {}
-    if not kg_dedup_utils.run_is_resumable(dedup["status"], progress):
-        flash("该去重记录当前不可继续")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        flash(f"智能去重未继续：{err}")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    max_tokens = _get_max_tokens(g.user["id"], "max_tokens_kg_dedup")
-    db.execute("UPDATE kg_dedup_runs SET status=?,error='',finished_at=NULL WHERE id=?",
-               (kg_dedup_utils.DEDUP_RUNNING, did))
-    db.commit()
-    queue_err = _submit_dedup_job(
-        gid, did, api_url, api_key, model, max_tokens, g.user["id"], dedup["status"])
-    if queue_err:
-        flash(queue_err)
-    else:
-        kg_log.info("续跑知识图谱去重 user=%s#%s graph=%s dedup=%s",
-                    g.user["username"], g.user["id"], gid, did)
-        flash("已从断点继续去重，已完成的候选组不会重复判定。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
 def _kg_dedup(gid, did):
@@ -11301,6 +11213,13 @@ def _register_application_routes(application):
         csrf_token=csrf_token, own_course=lambda cid: own_course(cid),
         heatmap_data=knowledge_graph_heatmap.heatmap_data,
         normalize_tag=kg_text.normalize_concept)
+    knowledge_graph_dedup_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        service=kg_dedup_utils, ai_endpoint=lambda uid: _ai_endpoint(uid),
+        max_tokens=lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        run_job=_run_dedup_job)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
