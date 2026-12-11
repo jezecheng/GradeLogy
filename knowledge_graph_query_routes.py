@@ -6,7 +6,8 @@ from flask import abort, jsonify, request, url_for
 
 
 def register(registry, role_required, *, get_db, kg_graph, graph_payload,
-             concept_neighbors, relation_labels, kg_role, csrf_token):
+             concept_neighbors, relation_labels, kg_role, csrf_token,
+             own_course, heatmap_data, normalize_tag):
     @registry.route("/knowledge-graphs/<oid:gid>/graph.json")
     @role_required("teacher", "admin")
     def knowledge_graph_graph_data(gid):
@@ -16,6 +17,16 @@ def register(registry, role_required, *, get_db, kg_graph, graph_payload,
         for node in payload["nodes"]:
             node["url"] = url_for("knowledge_graph_concept", gid=gid, nid=node["id"])
         return jsonify(payload)
+
+    @registry.route("/knowledge-graphs/<oid:gid>/heatmap.json")
+    @role_required("teacher", "admin")
+    def knowledge_graph_heatmap_data(gid):
+        kg_graph(gid)
+        course_id = request.args.get("course_id", type=int)
+        result = heatmap_data(
+            get_db(), gid, course_id, require_course_access=own_course,
+            normalize_tag=normalize_tag)
+        return jsonify(result)
 
     @registry.route("/knowledge-graphs/<oid:gid>/neighbors.json")
     @role_required("teacher", "admin")

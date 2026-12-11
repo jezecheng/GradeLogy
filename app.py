@@ -118,6 +118,7 @@ from utilities import knowledge_graph_cycle_runs
 from utilities import knowledge_graph_category_runs
 from utilities import knowledge_graph_build_runtime
 from utilities import kg_text
+from utilities import knowledge_graph_heatmap
 from utilities import exam_workspace
 from utilities import lecture_sources
 from utilities import flashcards as flashcard_utils
@@ -6015,114 +6016,6 @@ def knowledge_graph_detail(gid):
             "TEMPORARY_GLOBAL_TEACHER_ACCESS", True)))
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/heatmap.json")
-@role_required("teacher", "admin")
-def knowledge_graph_heatmap_data(gid):
-    """热力图数据：返回每个节点在指定课程下的掌握度（错误率、答题数、涉及作业）。"""
-    graph = _kg_graph(gid)
-    db = get_db()
-    course_id = request.args.get("course_id", type=int)
-
-    # 获取图谱基础信息
-    total_nodes = db.execute(
-        "SELECT COUNT(*) FROM kg_nodes WHERE graph_id=?", (gid,)).fetchone()[0]
-
-    if not course_id:
-        return jsonify({
-            "nodes": {},
-            "course_name": "",
-            "stats": {"covered_nodes": 0, "total_nodes": total_nodes}
-        })
-
-    # 当前全局模式允许任意教师；关闭开关后仍须独立检查课程访问权。
-    own_course(course_id)
-    # 验证课程与图谱关联
-    linked = db.execute(
-        "SELECT 1 FROM course_knowledge_graphs WHERE course_id=? AND graph_id=?",
-        (course_id, gid)).fetchone()
-    if not linked:
-        return jsonify({
-            "nodes": {},
-            "course_name": "",
-            "stats": {"covered_nodes": 0, "total_nodes": total_nodes},
-            "error": "该课程未关联此知识图谱"
-        })
-
-    course = db.execute("SELECT name FROM courses WHERE id=?", (course_id,)).fetchone()
-    course_name = course["name"] if course else ""
-
-    # 获取所有图谱节点
-    nodes = db.execute(
-        "SELECT id, name, normalized FROM kg_nodes WHERE graph_id=?", (gid,)).fetchall()
-    node_by_normalized = {row["normalized"]: row["id"] for row in nodes}
-    node_by_name = {row["name"]: row["id"] for row in nodes}
-
-    # 查询该课程下所有已批改的题目及其标签
-    # 通过 question_tags 关联到 kg_nodes（通过标签名匹配节点名或 normalized）
-    rows = db.execute("""
-        SELECT qt.tag, q.verdict, l.title AS lecture_title
-        FROM question_tags qt
-        JOIN lectures l ON l.id = qt.lecture_id
-        JOIN submissions s ON s.lecture_id = l.id
-        JOIN questions q ON q.submission_id = s.id AND q.no = qt.question_no
-        WHERE l.course_id = ?
-          AND q.verdict IN ('对', '半对', '错')
-          AND s.report_published = 1
-    """, (course_id,)).fetchall()
-
-    # 聚合每个节点的统计数据
-    node_stats = {}  # node_id -> {right, partial, wrong, lectures}
-    for row in rows:
-        tag = (row["tag"] or "").strip()
-        if not tag:
-            continue
-
-        # 尝试匹配节点：先按 normalized，再按 name
-        tag_normalized = kg_text.normalize_concept(tag)
-        node_id = node_by_normalized.get(tag_normalized) or node_by_name.get(tag)
-        if not node_id:
-            continue
-
-        if node_id not in node_stats:
-            node_stats[node_id] = {"right": 0, "partial": 0, "wrong": 0, "lectures": set()}
-
-        verdict = row["verdict"]
-        if verdict == "对":
-            node_stats[node_id]["right"] += 1
-        elif verdict == "半对":
-            node_stats[node_id]["partial"] += 1
-        elif verdict == "错":
-            node_stats[node_id]["wrong"] += 1
-
-        node_stats[node_id]["lectures"].add(row["lecture_title"])
-
-    # 计算每个节点的错误率并格式化输出
-    result_nodes = {}
-    for node_id, stats in node_stats.items():
-        total = stats["right"] + stats["partial"] + stats["wrong"]
-        if total == 0:
-            continue
-        # 错误率：错 + 半对*0.5 / 总数
-        error_rate = (stats["wrong"] + stats["partial"] * 0.5) / total
-        result_nodes[str(node_id)] = {
-            "error_rate": round(error_rate, 3),
-            "total_questions": total,
-            "right": stats["right"],
-            "partial": stats["partial"],
-            "wrong": stats["wrong"],
-            "lectures": sorted(stats["lectures"])
-        }
-
-    return jsonify({
-        "nodes": result_nodes,
-        "course_name": course_name,
-        "stats": {
-            "covered_nodes": len(result_nodes),
-            "total_nodes": total_nodes
-        }
-    })
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/concepts/<oid:nid>")
 @role_required("teacher", "admin")
 def knowledge_graph_concept(gid, nid):
@@ -11437,7 +11330,9 @@ def _register_application_routes(application):
         graph_payload=kg_utils.graph_payload,
         concept_neighbors=kg_utils.concept_neighbors,
         relation_labels=kg_utils.RELATION_LABEL, kg_role=_kg_role,
-        csrf_token=csrf_token)
+        csrf_token=csrf_token, own_course=lambda cid: own_course(cid),
+        heatmap_data=knowledge_graph_heatmap.heatmap_data,
+        normalize_tag=kg_text.normalize_concept)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
