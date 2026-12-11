@@ -1,0 +1,180 @@
+"""Presentation-ready cards for the student's unified wrong-question notebook."""
+
+from flask import url_for
+
+from utilities import tags as tag_utils
+
+
+def _structured_content(data, review, bank_service):
+    """Reduce a paper question and its selected parts to safe card content."""
+    parts = list(bank_service.walk_parts(data))
+    selected = set((review or {}).get("keys") or [])
+    root_key = data.get("key")
+    if not selected or root_key in selected:
+        visible = parts
+    else:
+        visible = [part for part in parts if part is data or part.get("key") in selected]
+    tags, stems, answers, solutions, images = [], [], [], [], []
+    for part in visible:
+        if part.get("stem") and (part is data or part.get("key") in selected or root_key in selected):
+            stems.append(str(part["stem"]))
+        if part.get("answer") and (part is data or part.get("key") in selected or root_key in selected):
+            answers.append(str(part["answer"]))
+        if part.get("solution") and (part is data or part.get("key") in selected or root_key in selected):
+            solutions.append(str(part["solution"]))
+        for tag in bank_service.tag_names(part.get("tags")):
+            if tag not in tags:
+                tags.append(tag)
+        images.extend(part.get("stem_images") or [])
+    return {"stem": "\n".join(stems), "answer": "\n".join(answers),
+            "solution": "\n".join(solutions), "tags": tags,
+            "image_name": next(iter(images), "")}
+
+
+def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
+                infer_figure_complexity, source_filter="all", review_filter="",
+                tag_filter=None, verdict_filter="", course_filter=0,
+                subject_filter="", search=""):
+    """Combine homework, bank, school-exam and manually entered question sources."""
+    from utilities import student_school_exams as school_service
+    from utilities import system_bank as bank_service
+    from utilities import student_bank as student_bank_service
+
+    student_id = int(student_id)
+    tag_filter = set(tag_filter or [])
+    cards = []
+    for group in by_course:
+        for lecture in group["lectures"]:
+            for question in lecture["questions"]:
+                text = " ".join(str(question.get(key) or "")
+                                for key in ("stem", "ocr_text", "ai_comment"))
+                if search and any(word.lower() not in text.lower() for word in search.split()):
+                    continue
+                cards.append({
+                    "record_id": question["id"], "qid": question["id"], "source_type": "homework",
+                    "source_label": "作业错题", "subject": question.get("subject") or "作业",
+                    "context": f"{group['name']} · {lecture['title']}", "no": question["no"],
+                    "verdict": question["verdict"], "status": question.get("student_status", "open"),
+                    "date": question.get("submitted_at") or "", "stem": question.get("stem") or question.get("ocr_text") or "",
+                    "tags": question.get("tags") or [], "image_url": question.get("source_page_url", ""),
+                    "image_title": f"第 {question['no']} 题原始试卷页",
+                    "detail_url": url_for("student_lecture_page", hid=lecture["id"]) + f"#question-{question['id']}",
+                    "source_url": question.get("source_pdf_url", ""), "source_page_no": question.get("source_page_no"),
+                    "source_is_pdf": question.get("source_is_pdf", False), "ocr_text": question.get("ocr_text", ""),
+                    "ai_comment": question.get("ai_comment") or question.get("note", ""),
+                    "answer": question.get("standard_answer", ""), "correction_id": question["id"],
+                    "solution": question.get("ai_comment") or question.get("note", ""),
+                    "course_id": group["id"],
+                })
+
+    db = get_db()
+    bank_result = student_bank_service.notebook(
+        db, student_id, subject=subject_filter, q=search, page=1, per_page=30)
+    for question in bank_result["rows"]:
+        review = question.get("review") or {}
+        content = _structured_content(question["data"], review, bank_service)
+        image_url = (url_for("student_bank_file", pid=question["paper_id"],
+                             filename=content["image_name"]) if content["image_name"] else "")
+        cards.append({
+            "record_id": review.get("id"), "qid": question["id"], "source_type": "bank",
+            "source_label": "题库收录", "subject": question.get("subject") or "",
+            "context": " · ".join(filter(None, [question.get("paper_title"), str(question.get("year") or "")])),
+            "no": question.get("question_no") or question.get("source_key"), "verdict": "自主收录",
+            "status": review.get("status", "open"), "date": review.get("created_at") or "",
+            "stem": content["stem"], "tags": content["tags"], "image_url": image_url,
+            "image_title": "题库试题图片", "detail_url": url_for("student_bank_question", qid=question["id"]),
+            "source_url": "", "answer": content["answer"], "solution": content["solution"],
+        })
+
+    school_result = school_service.notebook(
+        db, student_id, subject=subject_filter, q=search, page=1, per_page=30)
+    for question in school_result["rows"]:
+        review, publication = question.get("review") or {}, question["publication"]
+        content = _structured_content(question["data"], review, bank_service)
+        image_url = (url_for("student_school_file", pid=publication["id"],
+                             filename=content["image_name"]) if content["image_name"] else "")
+        cards.append({
+            "record_id": review.get("id"), "qid": question["id"], "source_type": "school",
+            "source_label": "校内真题", "subject": publication.get("subject", ""),
+            "context": publication.get("title", "校内考试"),
+            "no": question.get("question_no") or question.get("ordinal"),
+            "verdict": "自主收录", "status": review.get("status", "open"),
+            "date": review.get("created_at") or "", "stem": content["stem"],
+            "tags": content["tags"], "image_url": image_url, "image_title": "校内真题图片",
+            "detail_url": url_for("student_school_question", pid=publication["id"], key=question["source_key"]),
+            "source_url": "", "answer": content["answer"], "solution": content["solution"],
+            "paper_title": publication.get("title", ""), "course_id": publication.get("course_id"),
+        })
+
+    manual_sql = ("SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
+                  "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
+                  f"AND e.student_id=q.student_id WHERE q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
+    manual_params = [student_id]
+    if subject_filter:
+        manual_sql += " AND q.subject=?"
+        manual_params.append(subject_filter)
+    for word in search.split():
+        manual_sql += " AND instr(lower(q.stem || char(10) || q.answer || char(10) || q.solution),lower(?))>0"
+        manual_params.append(word)
+    manual_total = db.execute(f"SELECT COUNT(*) FROM ({manual_sql})", manual_params).fetchone()[0]
+    manual_rows = db.execute(manual_sql + " ORDER BY q.created_at DESC,q.id DESC LIMIT 30",
+                             manual_params).fetchall()
+    for question in manual_rows:
+        manual_is_pdf = str(question["image_path"]).lower().endswith(".pdf")
+        manual_image_url = url_for("uploaded_file", filename=question["image_path"], page=1) if manual_is_pdf else (
+            url_for("uploaded_file", filename=question["image_path"]) if question["image_path"] else "")
+        tags = [row[0] for row in db.execute(
+            "SELECT n.name FROM student_manual_question_nodes qn JOIN kg_nodes n "
+            "ON n.id=qn.node_id AND n.graph_id=qn.graph_id WHERE qn.question_id=? "
+            "ORDER BY qn.relevance DESC,n.name", (question["id"],))]
+        cards.append({
+            "record_id": question["id"], "qid": question["id"], "source_type": "manual",
+            "source_label": "自主录题", "subject": question["subject"],
+            "context": question["course_name"], "no": question["source_no"] or question["id"],
+            "verdict": "自主录入", "status": question["status"], "date": question["created_at"],
+            "stem": question["stem"], "tags": tags, "image_url": manual_image_url,
+            "image_title": "自主上传题图",
+            "detail_url": url_for("student_wrong_questions", source="manual") + f"#manual-{question['id']}",
+            "source_url": url_for("uploaded_file", filename=question["image_path"]) if manual_is_pdf else "",
+            "source_is_pdf": manual_is_pdf, "answer": question["answer"], "solution": question["solution"],
+            "answer_unverified": True, "course_id": question["course_id"],
+        })
+
+    # Source queries enforce access before these display filters run.
+    if subject_filter:
+        cards = [card for card in cards if card["subject"] == subject_filter]
+    if tag_filter:
+        cards = [card for card in cards if tag_filter.intersection(card["tags"])]
+    if verdict_filter:
+        cards = [card for card in cards if card["source_type"] == "homework" and card["verdict"] == verdict_filter]
+    if course_filter:
+        cards = [card for card in cards if card.get("course_id") == course_filter]
+    source_counts = {source: sum(card["source_type"] == source for card in cards)
+                     for source in ("homework", "bank", "school", "manual")}
+    if not tag_filter and not verdict_filter and not course_filter:
+        source_counts["bank"] = bank_result["total"]
+        source_counts["school"] = school_result["total"]
+        source_counts["manual"] = manual_total
+    if source_filter != "all":
+        cards = [card for card in cards if card["source_type"] == source_filter]
+    counts = {"all": len(cards), "wrong": sum(card["verdict"] == "错" for card in cards),
+              "partial": sum(card["verdict"] == "半对" for card in cards),
+              "open": sum(card["status"] == "open" for card in cards),
+              "reviewed": sum(card["status"] == "reviewed" for card in cards),
+              "mastered": sum(card["status"] == "mastered" for card in cards)}
+    if review_filter:
+        cards = [card for card in cards if card["status"] == review_filter]
+    cards.sort(key=lambda card: str(card.get("date") or ""), reverse=True)
+    for card in cards:
+        card["detail_page_url"] = url_for(
+            "student_wrong_question_detail", source_type=card["source_type"],
+            record_id=card["record_id"])
+        qid = card.get("qid") or card["record_id"]
+        note = get_note(db, student_id, card["source_type"], qid)
+        note_data = note_payload(note)
+        card["has_answer_note"] = bool(note_data)
+        card["answer_note"] = note_data
+        card["figure_complexity"] = ((note_data or {}).get("figure_complexity")
+                                      or infer_figure_complexity(
+                                          card.get("subject"), card.get("tags"), card.get("stem")))
+    return cards, counts, source_counts
