@@ -68,6 +68,52 @@ concept = 英语词汇形态变化
 - `tag_aliases` 可保存已发布的别名、category、subject；题库索引重建只按原始 text `get_or_create_tag()`，没有调用 `resolve_tags()` 后再把 raw tag 映射到规范 concept。
 - 当前题库检索、相似题、学生弱点的关系多以 tag 原文精确相交。不同措辞可能分裂，过宽母题标签也可能传播给小问或整题；现有匹配不能代替版本化概念本体。
 
+### 2.3 学生错题流程涉及的现有 Prompt 清单
+
+运行 ID 以 `prompts/manifest.toml` 为准。以下列出标签、选题、错题分析、变式、卡片和上下文伴学直接相关的 Prompt；题库版面 OCR、评分、报告等不相关 Prompt 不混入此表。
+
+| 流程步骤 | Prompt ID → 文件 | 调用时机 / 当前输入 | 与所选子题的关系 |
+|---|---|---|---|
+| 教师导入 PDF 后生成题库资料 | `system_bank.generation` → `prompts/system_bank/generation.md` | 教师确认后对所选母题入队；母题的 `leaves` 是输出目标，各叶子带 `ancestors` | 结果按 leaf key 返回；这是源题加工，不是学生勾选后触发 |
+| 题库补标签 / 只填缺失标签 | `system_bank.tag_only` → `prompts/system_bank/tag_only.md` | 教师主动 tagify 或 complement 发现标签缺失；输入小问题干、答案、解析和 ancestor stem | 输出 keyed by leaf；当前 schema 仍只有 tags/method_tags |
+| 作业范围知识点标注 | `legacy.pdfgrade.tag_prompt` → `prompts/homework/contracts/tag_prompt.md` + `legacy.pdfgrade.tag_rules` → `prompts/homework/contracts/tag_rules.md` | `pdfgrade.analyze_question_tags()` 分批发送独立批改项、题干和教师答案 PDF，可附课程 KG 候选名 | 按小问返回，但仍是自由字符串标签 |
+| 教师工作台/结构化考试题分析 | `exam.generation.analysis_reference_v2` 或 `analysis_without_reference_v2`；批量时用对应 `batch_analysis*`；附 `knowledge_tag_guidance`，有答案时另附 `answer_reference_policy` | 教师分析题目时生成答案、解析、tags、method_tags | 不是学生收录触发；输出之后还可走候选标签归一 |
+| 教师侧标签语义匹配 | `exam.generation.knowledge_tag_match` → `prompts/exam/generation/knowledge_tag_match.md` | `utilities.tag_library.resolve_tags()` 对 raw label 做 exact/alias/候选语义匹配；只能复用给出的候选 ID | 主要用于课程考试分析，不覆盖系统题库 tagify 的所有入口 |
+| 学生自主录题 OCR | `legacy.student_manual_questions.manual_question_prompt` → `prompts/student/manual_question_prompt.md` | 上传后提取题号、题干、选项/小问；不标注考点 | 识别上传文件中的题目结构 |
+| 学生自主录题参考答案 | `legacy.student_manual_questions.manual_solution_prompt` → `prompts/student/manual_solution_prompt.md` | OCR 后随上传自动按 parsed stem + subject 生成答案/解析 | 这是解答，不是标签或卡片 Prompt；母子题文本是解答上下文 |
+| 英语变式题 | `student.variants.english` → `prompts/student/variants/english.md` | 错题详情按钮和薄弱点练习包均调用 `variant_service.generate_variant_questions()`；当前仅格式化 `stem`、`tags` | 没有 selected part keys / mother reference 分栏 |
+| 私人卡片：查重 | `legacy.card_suggestions.match_prompt` → `prompts/student/cards/match_prompt.md` | 学生点“查重系统卡”后，本地召回再用题干、tags、本人答案/错因、参考答案和候选卡判断覆盖度 | 若错题对象的 tags 混入母题标签，查重也会把父标签当成子题目标 |
+| 私人卡片：生成缺口卡 | `legacy.card_suggestions.card_prompt` → `prompts/student/cards/card_prompt.md` | 查重完成后再次生成；输入题干、tags、本人答案/错因、参考答案、候选卡与 uncovered points；结果仍需学生 adopt | 同样要分开子题目标标签与母题参考内容 |
+| 学生上下文伴学 | `legacy.assistant.student_system_prompt` → `prompts/assistant/student_system_prompt.md` | 学生主动发送消息时带题目 URL、subject/tags；助手可用 `my_library_question` / `my_similar_questions` 工具 | System prompt 已规定 `selected_parts` 是本轮范围；上下文 tags 仍需改为 selected-leaf 标签 |
+
+勾选 system bank/school 小问、保存收录、规则相似题检索、私卡本地召回与卡片 adopt **本身不调用 Prompt**。自主录题 `match_knowledge_nodes()` 是名称/别名/文本相似度匹配，不是 LLM Prompt。
+
+### 2.4 母题与已选子题的 Prompt 边界（当前问题）
+
+`utilities/student_wrong_question_cards._structured_content()` 在只选中子题时仍把母题 root `data` 放进 `visible`，并把 root tags 合并到错题卡片 tags；母题 stem/答案/解析也会与被选小问文本一起用于上下文。因此当前：
+
+- 单题英语变式 Prompt 收到的是“母题 + 被选小问”的拼接 stem，以及“母题 tags + 被选小问 tags”的合并 tag list；没有 `selected_part_keys` 和 `mother_context` 两个独立字段。
+- 卡片查重、缺口卡生成复用同一错题对象，因此母题标签会影响候选召回、匹配和卡片目标；它们还读取本人答案、错因和参考答案。
+- 助手已有 `selected_parts` 作为当前讨论边界，但页面也把 question object 的 tags 填入助手上下文，后续同样要换成已选小问标签。
+- `practice_service` 复用同一个英语变式 Prompt；其 seed stem 会带母题与叶子上下文，而 tags 来自弱点组。应把“要练的 concept IDs”和“用于理解省略条件的母题语料”分开传入。
+
+**目标输入合同**：
+
+```json
+{
+  "source_type": "bank",
+  "source_revision": "题库版本/hash",
+  "mother_context": {"stem": "母题公共条件；仅供消解指代和补足上下文", "role": "reference_only"},
+  "selected_parts": [
+    {"part_key": "q6.7", "stem": "被选小问题干", "tags": ["形容词派生为名词"],
+     "answer": "length", "student_answer": "long"}
+  ],
+  "target_concept_ids": [123]
+}
+```
+
+后端从 `selected_parts` 计算 target tags；母题和未选兄弟小问的 tags 不得被合并进目标标签。母题文本可作为 `reference_only` 上下文，但 Prompt 必须明确“不得因母题出现的术语/标签而把它们判成所选子题考点”。如果学生明确选择整道母题，后端将所有叶子列成 selected parts；没有任何 child selection 时不能暗自把整组父/子标签都当成当前目标。
+
 **结论**：就在线数据而言，这两个标签在单小问上当前没有直接重复赋值；但由于它们都属于 knowledge 类原始字符串、定义范围交叠、又能分别挂在同一个母题不同小问/父项上，UI 的母题聚合和跨题 Lift 容易误读。应做“标签角色拆分 + 小问粒度 canonical concept”，不是全量 SQL `UPDATE tags SET tag=...`。
 
 ## 3. 新版 canonical 规则
