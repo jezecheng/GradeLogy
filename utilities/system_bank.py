@@ -17,7 +17,6 @@ import sqlite3
 import tempfile
 import zipfile
 import zlib
-from contextlib import nullcontext
 
 import config as cfg
 from utilities import ai_marks
@@ -35,6 +34,7 @@ from utilities import system_bank_import_storage as _import_storage
 from utilities import system_bank_paper_deletion as _paper_deletion
 from utilities import system_bank_batch_import as _batch_import
 from utilities import system_bank_import_coordinator as _import_coordinator
+from utilities import system_bank_editing as _editing
 from utilities.system_bank_batch_import import BATCH_FORMAT, ZipImportItem, ZipImportResult
 
 MAX_MOTHERS = 1000
@@ -1050,72 +1050,25 @@ def delete_paper(db, upload_dir, paper_id, *, deleted_by, confirmed_title):
 
 def _edit_material(db, upload_dir, paper_id, metadata_changes, edited_by, expected_version,
                    *, question_id=None, changes=None, uploads=None):
-    if db.in_transaction:
-        raise RuntimeError("系统题库编辑前必须先提交已有事务")
-    _require_editor(db, edited_by)
-    paper = get_paper(db, paper_id)
-    if paper is None:
-        raise LookupError("试卷不存在")
-    _check_edit_version(paper, expected_version)
-    ensure_editable(paper)
-    exam = _metadata(dict(paper, **metadata_changes), {})
-    rows, questions = _editable_questions(db, paper_id)
-    directory, assets, hashes = _material_assets(paper, upload_dir)
-    target_index, parts = None, {}
-    if question_id is not None:
-        target_index = next((i for i, row in enumerate(rows) if row["id"] == question_id), None)
-        if target_index is None:
-            raise LookupError("母题不存在")
-        parts = _apply_question_changes(questions[target_index], changes)
-    context = (tempfile.TemporaryDirectory(prefix=".edit_", dir=os.path.dirname(directory))
-               if uploads else nullcontext(None))
-    with context as staging:
-        new_assets = _prepare_edit_images(parts, uploads, staging) if uploads else []
-        if new_assets:
-            invalidate_generated(questions[target_index])
-        assets.extend(new_assets)
-        hashes.update({asset["name"]: asset["sha256"] for asset in new_assets})
-        normalized = _questions(questions)
-        content_hash = _content_hash(exam, normalized, hashes)
-        moved = []
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            _require_editor(db, edited_by)
-            current = get_paper(db, paper_id)
-            _check_edit_version(current, expected_version)
-            ensure_editable(current)
-            if db.execute("SELECT 1 FROM system_bank_papers WHERE id<>? AND "
-                          "(content_hash=? OR source_content_hash=?)", (paper_id, content_hash, content_hash)).fetchone():
-                raise PackageError("修改后的试卷与题库已有资料重复，未保存本次修改")
-            if target_index is not None:
-                item = normalized[target_index]
-                q = item["data"]
-                db.execute("UPDATE system_bank_questions SET question_no=?,stem=?,answer=?,question_json=?,"
-                           "difficulty=?,difficulty_source=?,search_text=?,updated_at=CURRENT_TIMESTAMP "
-                           "WHERE id=? AND paper_id=?",
-                           (q["source_no"], q["stem"], q["answer"], _json(q), item["difficulty"],
-                            item["difficulty_source"], item["search_text"], question_id, paper_id))
-                db.execute("DELETE FROM system_bank_question_tags WHERE question_id=?", (question_id,))
-                db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
-                               [(question_id, *tag) for tag in item["tag_rows"]])
-            db.execute("UPDATE system_bank_papers SET title=:title,subject=:subject,year=:year,exam_type=:exam_type,"
-                       "description=:description,exam_date=:exam_date,full_score=:full_score,assets_json=:assets_json,"
-                       "content_hash=:content_hash,updated_at=CURRENT_TIMESTAMP WHERE id=:id",
-                       dict(exam, assets_json=_json(assets), content_hash=content_hash, id=paper_id))
-            for asset in new_assets:
-                path = os.path.join(directory, asset["name"])
-                if os.path.lexists(path):
-                    raise FileExistsError("题库附图名称冲突")
-                os.rename(os.path.join(staging, asset["name"]), path)
-                moved.append(path)
-            _reconcile_tag_index(db)
-            db.commit()
-        except BaseException:
-            db.rollback()
-            for path in moved:
-                os.remove(path)
-            raise
-    return get_paper(db, paper_id)
+    services = {
+        "require_editor": _require_editor,
+        "get_paper": get_paper,
+        "check_version": _check_edit_version,
+        "ensure_editable": ensure_editable,
+        "metadata": _metadata,
+        "editable_questions": _editable_questions,
+        "material_assets": _material_assets,
+        "apply_question_changes": _apply_question_changes,
+        "prepare_edit_images": _prepare_edit_images,
+        "invalidate_generated": invalidate_generated,
+        "questions": _questions,
+        "content_hash": _content_hash,
+        "json_dump": _json,
+        "reconcile_tag_index": _reconcile_tag_index,
+    }
+    return _editing.edit_material(
+        db, upload_dir, paper_id, metadata_changes, edited_by, expected_version,
+        question_id=question_id, changes=changes, uploads=uploads, services=services)
 
 
 def _paginate(db, table_sql, params, *, order, page, per_page, select="*"):
