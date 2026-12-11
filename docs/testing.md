@@ -3,7 +3,7 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1512 passed，172 subtests passed，237.79 秒（3 分 57 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 当前完整隔离套件：**1512 passed，172 subtests passed，238.24 秒（3 分 58 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
 - 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**；应用装配/会话/安全/API 专项 **194 passed、39 subtests passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 阶段 3 工作台迁移专项 **180 passed、51 subtests passed**，覆盖两阶段确认、答案裁定、发布与标签引用计数、过期/并发状态保护以及相关恢复路径；执行全量套件时仍使用合成数据与 mock。
 - 阶段 4 报告发布子切片专项 **106 passed、3 subtests passed**；单份发布/撤回、讲次批量筛选、跳过不完整复核和学生端可见性回归通过。
@@ -31,6 +31,7 @@
 - 阶段 5 课程标签/节点匹配专项 **61 passed**；规范化别名、歧义包含拒绝及图谱节点匹配契约通过。
 - 阶段 5 图谱协作/课程绑定专项 **17 passed**；manage-role 鉴权、创建者角色保护、成员添加/移除和课程图谱可见性回归通过。
 - 阶段 5 图谱元数据与级联删除专项 **128 passed、3 subtests passed**；元数据编辑权限、名称校验、图谱删除关联数据及文件清理通过。
+- 阶段 5 系统题库 ZIP 安全预检专项 **256 passed**；单卷/集合导入、manifest 边界、包资源预算、重复/危险路径和导入工作流回归通过。
 - 阶段 4 课程导出、队列及管理端点专项 **80 passed、17 subtests passed**；归档失败清理、保留下载权限和历史任务可见性回归通过。
 - 阶段 4 课程趋势/雷达分析专项 **96 passed、17 subtests passed**；只统计已发布报告的数据并保留课程访问控制。
 - 阶段 4 讲次标签生成入队/状态轮询专项 **92 passed、4 subtests passed**；现有标签生成、忙碌与权限回归通过。

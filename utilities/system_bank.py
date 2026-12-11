@@ -14,7 +14,6 @@ import re
 import secrets
 import shutil
 import sqlite3
-import stat
 import tempfile
 import zipfile
 import zlib
@@ -25,10 +24,14 @@ import config as cfg
 from utilities import ai_marks
 from utilities.uploads import MAGIC_HEADS
 from utilities.exam_analysis import confidence
+from utilities.system_bank_errors import PackageError, PackageSafetyError
+from utilities import system_bank_zip_safety as _zip_safety
+from utilities.system_bank_zip_safety import (
+    MANIFEST_VERSIONS, MAX_MANIFEST_BYTES, MAX_MEMBERS,
+    safe_member as _safe_member,
+    _single_manifest, _unique_json_pairs, _invalid_json_constant, _json_float,
+)
 
-MANIFEST_VERSIONS = {"1.0", "1.1"}
-MAX_MANIFEST_BYTES = 5 * 1024 * 1024
-MAX_MEMBERS = 4096
 MAX_MOTHERS = 1000
 MAX_PARTS = 5000
 MAX_DEPTH = 4
@@ -67,16 +70,6 @@ COMPLETENESS_CHECKS = (
      math.isfinite(p["difficulty"]) and 1 <= p["difficulty"] <= 5, "难度评级"),
 )
 log = logging.getLogger("gradelogy.system")
-
-
-class PackageError(ValueError):
-    """可直接显示给导入者的格式/安全错误。"""
-
-
-class PackageSafetyError(PackageError):
-    """必须在整批写入前拒绝的安全/容器错误。"""
-
-    code = "unsafe_package"
 
 
 class EditConflict(ValueError):
@@ -138,93 +131,13 @@ def _key(value, fallback, label):
     return _text(value, label, required=True, limit=120)
 
 
-def _safe_member(name):
-    if not isinstance(name, str) or not name or len(name) > 512 or \
-            any(c in name for c in ("\\", ":")) or name.startswith("/") or \
-            any(ord(c) < 32 or ord(c) == 127 for c in name):
-        raise PackageSafetyError("ZIP 包含不安全的文件路径")
-    if any(part in ("", ".", "..") for part in name.rstrip("/").split("/")):
-        raise PackageSafetyError("ZIP 包含不安全的文件路径")
-    return name
-
-
 def _members(archive, max_extract_bytes):
-    infos = archive.infolist()
-    if len(infos) > MAX_MEMBERS:
-        raise PackageSafetyError(f"ZIP 文件数不能超过 {MAX_MEMBERS}")
-    members, total = {}, 0
-    for info in infos:
-        # orig_filename 保留 NUL 截断前的名字；不能只检查 filename。
-        _safe_member(info.orig_filename)
-        name = info.filename
-        if name in members:
-            raise PackageSafetyError("ZIP 包含重复的文件路径")
-        mode = stat.S_IFMT(info.external_attr >> 16)
-        if mode not in (0, stat.S_IFREG, stat.S_IFDIR):
-            raise PackageSafetyError("ZIP 不能包含符号链接或特殊文件")
-        if mode == stat.S_IFDIR and not info.is_dir():
-            raise PackageSafetyError("ZIP 目录不能伪装成普通文件")
-        if info.flag_bits & 1:
-            raise PackageSafetyError("不支持加密 ZIP，请先解密后导入")
-        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            raise PackageSafetyError("不支持此 ZIP 压缩方式")
-        total += info.file_size
-        if total > max_extract_bytes:
-            raise PackageSafetyError("ZIP 解压后的总大小超过限制")
-        if info.file_size > 1024 * 1024 and info.file_size > max(1, info.compress_size) * 1000:
-            raise PackageSafetyError("ZIP 文件解压比例异常")
-        members[name] = info
-    return members
-
-
-def _unique_json_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise PackageSafetyError("manifest.json 包含重复字段")
-        result[key] = value
-    return result
-
-
-def _invalid_json_constant(_):
-    raise PackageSafetyError("manifest.json 不能包含 NaN 或 Infinity")
-
-
-def _json_float(value):
-    number = float(value)
-    if not math.isfinite(number):
-        raise PackageSafetyError("manifest.json 的数字必须是有限值")
-    return number
+    return _zip_safety.members(archive, max_extract_bytes, max_members=MAX_MEMBERS)
 
 
 def _manifest(archive, members, *, identify=False):
-    member = members.get("manifest.json")
-    if member is None or member.is_dir():
-        raise PackageSafetyError("ZIP 根目录缺少 manifest.json；普通总 ZIP 不能导入，请制作带集合清单的包")
-    if member.file_size > MAX_MANIFEST_BYTES:
-        raise PackageSafetyError("manifest.json 超过 5MB 限制")
-    try:
-        value = json.loads(archive.read(member).decode("utf-8-sig"),
-                           object_pairs_hook=_unique_json_pairs,
-                           parse_constant=_invalid_json_constant, parse_float=_json_float)
-        _json(value).encode("utf-8")  # 拒绝 JSON 转义里的孤立代理字符。
-    except PackageError:
-        raise
-    except (UnicodeError, ValueError, RecursionError):
-        raise PackageSafetyError("manifest.json 必须是有效的 UTF-8 JSON") from None
-    if identify:
-        if not isinstance(value, dict):
-            raise PackageSafetyError("manifest.json 必须是对象")
-        return value
-    _single_manifest(value)
-    return value
-
-
-def _single_manifest(value):
-    if isinstance(value, dict) and "format" in value:
-        raise PackageSafetyError("单卷包不能声明集合或未知 format；不支持嵌套集合")
-    if not isinstance(value, dict) or not isinstance(value.get("version"), str) or value["version"] not in MANIFEST_VERSIONS:
-        raise PackageSafetyError("仅支持 GradeLogy 1.0 / 1.1 试卷 ZIP 包")
+    return _zip_safety.manifest(archive, members, identify=identify,
+                                max_manifest_bytes=MAX_MANIFEST_BYTES)
 
 
 def _metadata(exam, overrides):

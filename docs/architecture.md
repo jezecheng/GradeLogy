@@ -47,6 +47,7 @@
 | `student_card_suggestion_routes.py`、`utilities/card_suggestions.py` | 学生错题建卡两阶段流程：系统卡查重、会话绑定短期 stage、题目/候选指纹校验、缺口生成与个人卡组采用 |
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
+| `utilities/system_bank_zip_safety.py`、`utilities/system_bank_errors.py` | 纯 ZIP 路径/容器/manifest 安全预检及共享导入异常；不依赖数据库或模型，`system_bank` 保留旧 helper/错误名兼容入口 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
 | `ai_routes.py`、`ai_config.py`、`ai_usage.py`、`model_catalog.py` | AI 设置、连接、模型清单、操作/请求/计价记录 |
 | `grading_service.py` | 讲次手动/自动批阅队列、去重、次数限制与周期扫描 |
