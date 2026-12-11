@@ -5,17 +5,19 @@ import logging
 from flask import flash, g, redirect, render_template, request, url_for
 
 from utilities import course_tag_links as course_tag_service
+from utilities import knowledge_graph_tags
 
 kg_log = logging.getLogger("gradelogy.kg")
 
 
-def register(registry, role_required, *, get_db, own_course, match_node, get_links):
+def register(registry, role_required, *, get_db, own_course, get_links):
     @registry.route("/course/<oid:cid>/tag-links")
     @role_required("teacher", "admin")
     def course_tag_links(cid):
         course = own_course(cid)
         result = course_tag_service.binding_page_data(
-            get_db(), course, get_links=get_links, match_node=match_node)
+            get_db(), course, get_links=get_links,
+            match_node=knowledge_graph_tags.match_node)
         return render_template("course_tag_links.html", course=course,
                                graphs=result["graphs"], nodes_by_graph=result["nodes_by_graph"],
                                rows=result["rows"], unmatched=result["unmatched"])

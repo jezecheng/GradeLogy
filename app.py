@@ -9688,76 +9688,26 @@ def generate_report(db, sub_id, teacher_id, reuse=False, operation=None):
     return md
 
 
-_TAG_NOISE_RE = re.compile(r"[\s\u3000（）()【】\[\]{}·、,，.。:：;；\"'“”‘’\-—_/]+")
-
-
 def _tag_key(text):
-    """标签/节点名归一化：忽略空白、括号、常见标点与全半角差异。"""
-    return _TAG_NOISE_RE.sub("", str(text or "")).lower()
+    from utilities.knowledge_graph_tags import tag_key
+    return tag_key(text)
 
 
 def _kg_match_node(nodes, name_to_node, tag):
-    """知识点标签 -> 图谱节点。
-
-    顺序：原名精确 -> 归一化精确 -> 包含关系（取覆盖最长且明显更优的候选）
-    -> 字符相似度兜底。名称来自不同 AI 流程，常出现空格、括号、俗称差异。
-    返回 (node, match_type)；match_type 用于日志与教师端排查。
-    """
-    node = name_to_node.get(tag)
-    if node:
-        return node, "exact"
-    key = _tag_key(tag)
-    if not key or len(key) < 2:
-        return None, "no_match"
-    candidates = []
-    for n in nodes:
-        nkey = _tag_key(n["name"])
-        if not nkey or len(nkey) < 2:
-            continue
-        if nkey == key:
-            return n, "normalized"
-        if nkey in key:
-            candidates.append((n, "tag_contains_node", len(nkey) / len(key)))
-        elif key in nkey:
-            candidates.append((n, "node_contains_tag", len(key) / len(nkey)))
-    if candidates:
-        candidates.sort(key=lambda c: c[2], reverse=True)
-        best, kind, score = candidates[0]
-        # 多个候选接近时宁可不匹配，也不要把学生挂到错误的节点上
-        if len(candidates) == 1 or score - candidates[1][2] >= 0.12:
-            return best, kind
-    best_node, best_ratio = None, 0.0
-    for n in nodes:
-        nkey = _tag_key(n["name"])
-        if not nkey:
-            continue
-        ratio = difflib.SequenceMatcher(None, key, nkey).ratio()
-        if ratio > best_ratio:
-            best_node, best_ratio = n, ratio
-    if best_node is not None and best_ratio >= 0.86:
-        return best_node, "similar"
-    return None, "no_match"
+    from utilities.knowledge_graph_tags import match_node
+    return match_node(nodes, name_to_node, tag)
 
 
 def _course_tag_links(db, course_id):
-    """老师手动绑定的 标签 -> 节点，优先于自动匹配。"""
-    return {r["tag"]: {"graph_id": r["graph_id"], "node_id": r["node_id"]}
-            for r in db.execute(
-                "SELECT graph_id,node_id,tag FROM tag_node_links WHERE course_id=?",
-                (course_id,))}
+    from utilities.knowledge_graph_tags import course_tag_links
+    return course_tag_links(db, course_id)
 
 
 def _resolve_tag_node(db, course_id, nodes, name_to_node, tag, links=None,
                       node_by_id=None):
-    """优先使用老师绑定，其次自动匹配；返回 (node, match_type)。"""
-    if links is None:
-        links = _course_tag_links(db, course_id)
-    link = links.get(tag)
-    if link:
-        node = (node_by_id or {}).get(link["node_id"])
-        if node is not None:
-            return node, "manual"
-    return _kg_match_node(nodes, name_to_node, tag)
+    from utilities.knowledge_graph_tags import resolve_tag_node
+    return resolve_tag_node(db, course_id, nodes, name_to_node, tag,
+                            links=links, node_by_id=node_by_id)
 
 
 WEAK_AUTO_REVIEW_STREAK = 2
@@ -12140,7 +12090,6 @@ def _register_application_routes(application):
     course_tag_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         own_course=lambda cid: own_course(cid),
-        match_node=lambda *args, **kwargs: _kg_match_node(*args, **kwargs),
         get_links=lambda *args, **kwargs: _course_tag_links(*args, **kwargs))
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
