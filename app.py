@@ -111,6 +111,7 @@ from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
+from utilities import knowledge_graph_audit_runs
 from utilities import kg_text
 from utilities import exam_workspace
 from utilities import lecture_sources
@@ -6494,25 +6495,19 @@ def knowledge_graph_audit_apply(gid, aid):
     _kg_graph(gid, edit=True)
     db = get_db()
     audit = _kg_audit(gid, aid)
-    if audit["status"] != kg_utils.AUDIT_PENDING:
+    result = knowledge_graph_audit_runs.apply_audit_run(
+        db, gid, audit, apply_suggestions=kg_utils.apply_audit,
+        pending_status=kg_utils.AUDIT_PENDING,
+        applied_status=kg_utils.AUDIT_APPLIED)
+    if result["state"] == "processed":
         flash("该体检结果已处理，不能重复应用")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        items = json.loads(audit["suggestions"] or "[]")
-    except (TypeError, ValueError):
-        items = []
-    if not items:
+    if result["state"] == "empty":
         flash("没有可应用的建议")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    snapshot = kg_utils.apply_audit(db, gid, items, commit=False)
-    db.execute("UPDATE kg_audits SET status=?, snapshot=?, applied_at=CURRENT_TIMESTAMP"
-               " WHERE id=?",
-               (kg_utils.AUDIT_APPLIED,
-                json.dumps(snapshot, ensure_ascii=False), aid))
-    db.commit()
     kg_log.info("应用知识图谱体检 user=%s#%s graph=%s audit=%s 建议=%s",
-             g.user["username"], g.user["id"], gid, aid, len(items))
-    flash(f"已应用 {len(items)} 条体检建议；后续没有建图或编辑时可回滚。")
+             g.user["username"], g.user["id"], gid, aid, result["count"])
+    flash(f"已应用 {result['count']} 条体检建议；后续没有建图或编辑时可回滚。")
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
@@ -6522,28 +6517,19 @@ def knowledge_graph_audit_rollback(gid, aid):
     _kg_graph(gid, edit=True)
     db = get_db()
     audit = _kg_audit(gid, aid)
-    if audit["status"] != kg_utils.AUDIT_APPLIED or not audit["snapshot"]:
+    result = knowledge_graph_audit_runs.rollback_audit_run(
+        db, gid, aid, audit, restore_snapshot=kg_utils.restore_snapshot,
+        applied_status=kg_utils.AUDIT_APPLIED,
+        rolled_back_status=kg_utils.AUDIT_ROLLED_BACK)
+    if result["state"] == "no_snapshot":
         flash("这条体检结果没有可回滚的快照")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    later = db.execute(
-        "SELECT id FROM kg_audits WHERE graph_id=? AND id>? AND status=? LIMIT 1",
-        (gid, aid, kg_utils.AUDIT_APPLIED)).fetchone()
-    if later:
+    if result["state"] == "superseded":
         flash("之后已有新的体检结果被应用，请先回滚最新的那条")
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    try:
-        snapshot = json.loads(audit["snapshot"])
-    except (TypeError, ValueError):
-        snapshot = {}
-    try:
-        kg_utils.restore_snapshot(db, gid, snapshot, commit=False)
-    except ValueError as exc:
-        db.rollback()
-        flash(str(exc))
+    if result["state"] == "rejected":
+        flash(result["error"])
         return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_audits SET status=? WHERE id=?",
-               (kg_utils.AUDIT_ROLLED_BACK, aid))
-    db.commit()
     kg_log.info("回滚知识图谱体检 user=%s#%s graph=%s audit=%s",
              g.user["username"], g.user["id"], gid, aid)
     flash("已回滚到体检应用前的图谱状态")
