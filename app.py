@@ -81,6 +81,7 @@ import course_analytics_routes
 import course_tag_routes
 import knowledge_graph_collaboration_routes
 import knowledge_graph_admin_routes
+import knowledge_graph_edge_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -6605,63 +6606,6 @@ def knowledge_graph_materials_bulk_restore(gid):
     return redirect(url_for("knowledge_graph_detail", gid=gid))
 
 
-@_routes.route("/knowledge-graphs/<oid:gid>/edges/<oid:eid>/delete", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_edge_delete(gid, eid):
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    edge = db.execute(
-        "SELECT e.*, s.name AS src_name, d.name AS dst_name FROM kg_edges e "
-        "JOIN kg_nodes s ON s.id=e.src_id JOIN kg_nodes d ON d.id=e.dst_id "
-        "WHERE e.id=? AND e.graph_id=?", (eid, gid)).fetchone()
-    if not edge:
-        abort(404)
-    db.execute("DELETE FROM kg_edges WHERE id=?", (eid,))
-    db.execute("UPDATE knowledge_graphs SET updated_at=CURRENT_TIMESTAMP WHERE id=?",
-               (gid,))
-    db.commit()
-    kg_log.info("删除知识图谱关系 user=%s#%s graph=%s edge=%s",
-             g.user["username"], g.user["id"], gid, eid)
-    flash(f"已删除关系「{edge['src_name']} → {edge['dst_name']}」")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/edges/<oid:eid>/reverse", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_edge_reverse(gid, eid):
-    """反向前置关系；先排除原边判断是否会制造新环，有重复边时直接去重。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    edge = db.execute(
-        "SELECT e.*, s.name AS src_name, d.name AS dst_name FROM kg_edges e "
-        "JOIN kg_nodes s ON s.id=e.src_id JOIN kg_nodes d ON d.id=e.dst_id "
-        "WHERE e.id=? AND e.graph_id=?", (eid, gid)).fetchone()
-    if not edge:
-        abort(404)
-    if edge["relation"] != "prerequisite":
-        flash("只有前置关系可以反向")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    mirror = db.execute(
-        "SELECT id FROM kg_edges WHERE graph_id=? AND src_id=? AND dst_id=? "
-        "AND relation='prerequisite' AND id<>?",
-        (gid, edge["dst_id"], edge["src_id"], eid)).fetchone()
-    if not mirror and kg_utils.prerequisite_reachable(
-            db, gid, edge["src_id"], edge["dst_id"], exclude_edge_id=eid):
-        flash("反向会与现有前置关系形成环，已取消")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    kg_utils.reverse_edge(db, gid, eid)
-    db.execute("UPDATE knowledge_graphs SET updated_at=CURRENT_TIMESTAMP WHERE id=?",
-               (gid,))
-    db.commit()
-    kg_log.info("反向知识图谱关系 user=%s#%s graph=%s edge=%s mirror=%s",
-             g.user["username"], g.user["id"], gid, eid, bool(mirror))
-    if mirror:
-        flash(f"反向边已存在，已合并去重为「{edge['dst_name']} → {edge['src_name']}」")
-    else:
-        flash(f"已反转为「{edge['dst_name']} → {edge['src_name']}」")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/audit", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_audit_run(gid):
@@ -12006,6 +11950,11 @@ def _register_application_routes(application):
         kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
         upload_dir=lambda: _upload_dir(),
         temporary_global_access=lambda: cfg.get("TEMPORARY_GLOBAL_TEACHER_ACCESS", True))
+    knowledge_graph_edge_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        prerequisite_reachable=kg_utils.prerequisite_reachable,
+        reverse_edge=kg_utils.reverse_edge)
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
