@@ -68,6 +68,7 @@ import submission_review_routes
 import grading_routes
 import lecture_assessment_routes
 import lecture_scope_routes
+import student_wrong_question_routes
 import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
@@ -13710,110 +13711,6 @@ def student_wrong_question_answer():
     return jsonify(ok=True, note=_wrong_question_note_payload(note), message="已保存我的答案")
 
 
-@_routes.route("/student/wrong-questions/status", methods=["POST"])
-@role_required("student")
-def student_wrong_question_status():
-    """统一更新本人作业、题库及校内真题错题的掌握状态。"""
-    payload = _wrong_question_payload()
-    items = _wrong_question_items([{
-        "source_type": payload.get("source_type"),
-        "id": payload.get("record_id", payload.get("id")),
-    }])
-    status = payload.get("status")
-    if not items or status not in ("open", "reviewed", "mastered"):
-        return _wrong_question_response(False, 400, error="错题或掌握状态无效")
-    item = items[0]
-    db = get_db()
-    db.execute("BEGIN IMMEDIATE")
-    if not _student_wrong_item_exists(db, g.user["id"], item):
-        db.rollback()
-        return _wrong_question_response(False, 404, error="找不到该题目或无权访问")
-    source, record_id = item["source_type"], item["id"]
-    if status in ("reviewed", "mastered"):
-        qid = _wrong_question_question_id(db, g.user["id"], item)
-        if not _get_wrong_question_note(db, g.user["id"], source, qid):
-            db.rollback()
-            return _wrong_question_response(
-                False, 400, error="请先补录当时的答案，再标记学习状态",
-                need_answer=True, source_type=source, record_id=record_id, qid=qid)
-    if source == "homework":
-        db.execute(
-            "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
-            "VALUES(?,?,?,CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(student_id,question_id) DO UPDATE SET status=excluded.status,"
-            "mastered_at=excluded.mastered_at,updated_at=CURRENT_TIMESTAMP",
-            (g.user["id"], record_id, status, status))
-    elif source == "bank":
-        db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
-                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                   (status, record_id, g.user["id"]))
-    elif source == "school":
-        db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
-                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                   (status, record_id, g.user["id"]))
-    else:
-        db.execute("UPDATE student_manual_wrong_questions SET status=?,"
-                   "mastered_at=CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,"
-                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                   (status, status, record_id, g.user["id"]))
-        _sync_manual_weak_point_status(db, g.user["id"], record_id)
-    db.commit()
-    label = {"open": "未掌握", "reviewed": "学习中", "mastered": "熟练掌握"}[status]
-    return _wrong_question_response(True, status=status, message=f"已标记为{label}")
-
-
-@_routes.route("/student/wrong-questions/batch-status", methods=["POST"])
-@role_required("student")
-def student_wrong_questions_batch_status():
-    payload = _wrong_question_payload()
-    items = _wrong_question_items(payload.get("items"))
-    status = payload.get("status")
-    if not items or status not in ("open", "reviewed", "mastered"):
-        return _wrong_question_response(False, 400, error="错题列表或掌握状态无效")
-    db = get_db()
-    db.execute("BEGIN IMMEDIATE")
-    if any(not _student_wrong_item_exists(db, g.user["id"], item) for item in items):
-        db.rollback()
-        return _wrong_question_response(False, 404, error="部分错题不存在或无权访问")
-    if status in ("reviewed", "mastered"):
-        missing = []
-        for item in items:
-            qid = _wrong_question_question_id(db, g.user["id"], item)
-            if not _get_wrong_question_note(db, g.user["id"], item["source_type"], qid):
-                missing.append({"source_type": item["source_type"],
-                                "record_id": item["id"], "qid": qid})
-        if missing:
-            db.rollback()
-            return _wrong_question_response(
-                False, 400, error=f"还有 {len(missing)} 道题未补录当时答案",
-                need_answer=True, missing=missing)
-    for item in items:
-        source, record_id = item["source_type"], item["id"]
-        if source == "homework":
-            db.execute(
-                "INSERT INTO student_question_reviews(student_id,question_id,status,mastered_at,updated_at) "
-                "VALUES(?,?,?,CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,CURRENT_TIMESTAMP) "
-                "ON CONFLICT(student_id,question_id) DO UPDATE SET status=excluded.status,"
-                "mastered_at=excluded.mastered_at,updated_at=CURRENT_TIMESTAMP",
-                (g.user["id"], record_id, status, status))
-        elif source == "bank":
-            db.execute("UPDATE student_bank_question_reviews SET status=?,revision=revision+1,"
-                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                       (status, record_id, g.user["id"]))
-        elif source == "school":
-            db.execute("UPDATE student_exam_question_reviews SET status=?,revision=revision+1,"
-                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                       (status, record_id, g.user["id"]))
-        else:
-            db.execute("UPDATE student_manual_wrong_questions SET status=?,"
-                       "mastered_at=CASE WHEN ?='mastered' THEN CURRENT_TIMESTAMP ELSE NULL END,"
-                       "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-                       (status, status, record_id, g.user["id"]))
-            _sync_manual_weak_point_status(db, g.user["id"], record_id)
-    db.commit()
-    return _wrong_question_response(True, status=status, count=len(items), message=f"已更新 {len(items)} 道错题")
-
-
 @_routes.route("/student/wrong-questions/dismiss", methods=["POST"])
 @role_required("student")
 def student_wrong_questions_dismiss():
@@ -14721,6 +14618,15 @@ def _register_application_routes(application):
             "auto_enqueue": lambda lecture_id: _grading_queue.auto_enqueue_lecture(
                 lecture_id),
         })
+    student_wrong_question_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        get_student_id=lambda: g.user["id"], payload=_wrong_question_payload,
+        normalize_items=_wrong_question_items,
+        item_exists=_student_wrong_item_exists,
+        question_id=_wrong_question_question_id,
+        get_note=_get_wrong_question_note,
+        sync_manual_status=_sync_manual_weak_point_status,
+        response=_wrong_question_response)
     routes.apply(application, skip_route=_skip_route_registration,
                  wrap_route=_wrap_route_view)
     application.register_blueprint(anki_routes.create_blueprint(role_required))
