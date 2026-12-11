@@ -289,3 +289,40 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             variants_enabled=variants_enabled, corrections=corrections,
             correction_endpoint=(url_for("student_question_correction_add", qid=record_id)
                                 if source_type == "homework" else ""))
+
+    @registry.route("/student/paper-compose", methods=["GET", "POST"])
+    @role_required("student")
+    def student_paper_compose():
+        """Validate visible source cards and render the in-memory paper layout form."""
+        if request.method == "GET":
+            flash("请至少选择 1 道错题后再组卷")
+            return redirect(url_for("student_wrong_questions"))
+        data = payload()
+        items = normalize_items(data.get("items"))
+        if not items:
+            flash("请至少选择 1 道错题后再组卷")
+            return redirect(url_for("student_wrong_questions"))
+        questions, error = selected_cards(get_student_id(), items)
+        if error:
+            return response(False, 404, error=error)
+        today = current_time().strftime("%Y-%m-%d")
+        return render_template(
+            "student_paper_compose.html", questions=questions, items=items,
+            items_json=json.dumps(items, ensure_ascii=False),
+            default_title=f"错题巩固练习卷 · {today}", today=today)
+
+    @registry.route("/student/paper-compose/preview", methods=["POST"])
+    @role_required("student")
+    def student_paper_compose_preview():
+        data = payload()
+        items = normalize_items(data.get("items"))
+        if not items:
+            flash("请至少选择 1 道错题后再组卷")
+            return redirect(url_for("student_wrong_questions"))
+        questions, error = selected_cards(get_student_id(), items)
+        if error:
+            return response(False, 404, error=error)
+        context, error = paper_preview_context(questions, data)
+        if error:
+            abort(400, description=error)
+        return render_template("wrong_questions_print.html", **context)

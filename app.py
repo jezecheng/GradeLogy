@@ -12328,28 +12328,6 @@ def _student_wrong_question_ai_course(db, student_id, card):
     return _student_manual_ai_teacher(db, student_id, course_id)
 
 
-@_routes.route("/student/paper-compose", methods=["GET", "POST"])
-@role_required("student")
-def student_paper_compose():
-    """校验选中题目并呈现组卷配置；试卷不落库。"""
-    if request.method == "GET":
-        flash("请至少选择 1 道错题后再组卷")
-        return redirect(url_for("student_wrong_questions"))
-    payload = _wrong_question_payload()
-    items = _wrong_question_items(payload.get("items"))
-    if not items:
-        flash("请至少选择 1 道错题后再组卷")
-        return redirect(url_for("student_wrong_questions"))
-    questions, error = _selected_wrong_question_cards(g.user["id"], items)
-    if error:
-        return _wrong_question_response(False, 404, error=error)
-    today = now_beijing().strftime("%Y-%m-%d")
-    return render_template(
-        "student_paper_compose.html", questions=questions, items=items,
-        items_json=json.dumps(items, ensure_ascii=False),
-        default_title=f"错题巩固练习卷 · {today}", today=today)
-
-
 def _paper_preview_context(questions, payload):
     """校验通用打印选项并构造预览模板上下文。"""
     answer_pos = str(payload.get("answer_pos", "end"))
@@ -12381,24 +12359,6 @@ def _paper_preview_context(questions, payload):
         "export_time": now_beijing().strftime("%Y-%m-%d %H:%M"),
         "paper_date": today,
     }, ""
-
-
-@_routes.route("/student/paper-compose/preview", methods=["POST"])
-@role_required("student")
-def student_paper_compose_preview():
-    payload = _wrong_question_payload()
-    items = _wrong_question_items(payload.get("items"))
-    if not items:
-        flash("请至少选择 1 道错题后再组卷")
-        return redirect(url_for("student_wrong_questions"))
-    questions, error = _selected_wrong_question_cards(g.user["id"], items)
-    if error:
-        return _wrong_question_response(False, 404, error=error)
-
-    context, error = _paper_preview_context(questions, payload)
-    if error:
-        abort(400, description=error)
-    return render_template("wrong_questions_print.html", **context)
 
 
 def _consistency_issues():
