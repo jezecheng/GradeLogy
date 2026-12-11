@@ -31,6 +31,8 @@ from utilities.system_bank_zip_safety import (
     safe_member as _safe_member,
     _single_manifest, _unique_json_pairs, _invalid_json_constant, _json_float,
 )
+from utilities.system_bank_import_storage import ImportResult
+from utilities import system_bank_import_storage as _import_storage
 
 MAX_MOTHERS = 1000
 MAX_PARTS = 5000
@@ -80,13 +82,6 @@ def _require_editor(db, user_id):
     if not db.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('admin','teacher')",
                       (user_id,)).fetchone():
         raise PackageError("只有启用的管理员或教师可以维护系统题库")
-
-
-@dataclass(frozen=True)
-class ImportResult:
-    paper_id: int
-    question_count: int
-    duplicate: bool = False
 
 
 def _json(value):
@@ -744,60 +739,10 @@ def import_batch_package(db, upload_dir, package, **options):
 
 def _save_import(db, root, staging, exam, questions, assets, pdfs,
                  package_name, package_hash, content_hash, imported_by):
-    storage_key = f"paper_{secrets.token_hex(16)}"
-    destination = os.path.join(root, storage_key)
-    moved = False
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        existing = db.execute("SELECT id,question_count FROM system_bank_papers "
-                              "WHERE package_sha256=? OR content_hash=? OR source_content_hash=?",
-                              (package_hash, content_hash, content_hash)).fetchone()
-        if existing:
-            db.rollback()
-            return ImportResult(existing[0], existing[1], True)
-        values = dict(exam, **pdfs, question_count=len(questions), storage_key=storage_key,
-                      assets_json=_json([{key: asset[key] for key in ("name", "kind", "sha256")} for asset in assets]),
-                      package_name=package_name, package_sha256=package_hash,
-                      content_hash=content_hash, source_content_hash=content_hash, imported_by=imported_by)
-        cursor = db.execute(
-            "INSERT INTO system_bank_papers(title,subject,year,exam_type,description,exam_date,full_score,"
-            "question_count,storage_key,exam_pdf,answer_pdf,assets_json,package_name,package_sha256,content_hash,source_content_hash,imported_by,ai_marks) "
-            "VALUES(:title,:subject,:year,:exam_type,:description,:exam_date,:full_score,:question_count,"
-            ":storage_key,:exam_pdf,:answer_pdf,:assets_json,:package_name,:package_sha256,:content_hash,:source_content_hash,:imported_by,:ai_marks)",
-            dict(values, ai_marks=ai_marks.dump(exam.get("ai_marks") or [])))
-        paper_id = cursor.lastrowid
-        for item in questions:
-            q = item["data"]
-            q_marks = ai_marks.dump(ai_marks.normalize(q.get("ai_marks")))
-            cursor = db.execute(
-                "INSERT INTO system_bank_questions(paper_id,source_key,ordinal,question_no,stem,answer,"
-                "question_json,difficulty,difficulty_source,search_text,ai_marks) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (paper_id, q["key"], item["ordinal"], q["source_no"], q["stem"], q["answer"], _json(q),
-                 item["difficulty"], item["difficulty_source"], item["search_text"], q_marks))
-            db.executemany("INSERT INTO system_bank_question_tags(question_id,part_key,tag,category) VALUES(?,?,?,?)",
-                           [(cursor.lastrowid, *tag) for tag in item["tag_rows"]])
-        # 同步规范标签索引；计数由真实关联表重算，重复导入不会增加引用数。
-        try:
-            from utilities import tags as _tags
-            for item in questions:
-                for _part_key, t, c in item.get("tag_rows", []):
-                    _tags.get_or_create_tag(db, t, category=c or "knowledge")
-                _tags.register_published_tag_aliases(db, [item.get("data") or {}], exam.get("subject") or "")
-            _reconcile_tag_index(db)
-        except Exception:
-            import logging as _log
-            _log.getLogger(__name__).exception("题库导入后同步 tags 主表失败（不影响导入本身）")
-        if os.path.exists(destination):
-            raise FileExistsError("系统题库附件目录冲突")
-        os.rename(staging, destination)
-        moved = True
-        db.commit()
-        return ImportResult(paper_id, len(questions))
-    except BaseException:
-        db.rollback()
-        if moved:
-            shutil.rmtree(destination)
-        raise
+    return _import_storage.save_import(
+        db, root, staging, exam, questions, assets, pdfs, package_name,
+        package_hash, content_hash, imported_by,
+        reconcile_tag_index=_reconcile_tag_index)
 
 
 def get_paper(db, paper_id):
