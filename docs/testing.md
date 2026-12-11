@@ -3,7 +3,7 @@
 ## 当前本地验证快照（2026-12-11）
 
 - 功能剪除前的离线基线：**1495 passed，162 subtests passed，230.78 秒**；不是当前工作树的验收结果。卡顿修复与防护证据见[诊断记录](test-hang-diagnosis-2026-12-10.md)。
-- 当前完整隔离套件：**1509 passed，172 subtests passed，237.39 秒（3 分 57 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
+- 当前完整隔离套件：**1509 passed，172 subtests passed，232.99 秒（3 分 52 秒）**，无失败、xfail 或跳过。命令：`.venv/bin/python scripts/run_tests.py --runxfail -q --tb=short`。
 - 工作台/标签/英语变式/Prompt/登录专项此前合跑 **291 passed，29 subtests passed**；工作台包流程专项另 **12 passed**。针对性练习重构切片 **105 passed**；应用装配/会话/安全/API 专项 **194 passed、39 subtests passed**。Prompt Registry 加载校验 78 个活跃 Prompt 文件及 10 个规范学科变体。编译与 `git diff --check` 通过。
 - 阶段 3 工作台迁移专项 **180 passed、51 subtests passed**，覆盖两阶段确认、答案裁定、发布与标签引用计数、过期/并发状态保护以及相关恢复路径；执行全量套件时仍使用合成数据与 mock。
 - 阶段 4 报告发布子切片专项 **106 passed、3 subtests passed**；单份发布/撤回、讲次批量筛选、跳过不完整复核和学生端可见性回归通过。
@@ -12,7 +12,7 @@
 - 阶段 4 讲次标签/难度覆盖专项 **71 passed、4 subtests passed**；人工覆盖、恢复 AI 难度、标签清空/替换和当前题目快照校验回归通过。
 - 阶段 4 范围/标签/批阅/复核联合专项 **132 passed、7 subtests passed**；覆盖范围变更确认、忙碌任务保护、派生结果清理/薄弱点重算及变更后自动入队。
 - 测试调试器自测的超时抖动已定位并修复：runner 直接加载无副作用的 `scripts.offline_guard`，避免 `tests._offline_guard` 导入 `tests/__init__.py` 时初始化 Flask 应用/SQLite；新增生成测试断言 guard 生效且 `tests` 包未被提前导入。合成挂起用例单独重复 3 轮通过，全量套件通过。
-- 阶段 4 学生错题状态专项 **84 passed**；单题/批量操作覆盖作业、系统题库、校内真题和自主录题，并验证本人归属、答案补录门槛与批量事务回滚。
+- 阶段 4 学生错题/订正专项 **82 passed、16 subtests passed**；覆盖四类来源的掌握状态、移出/限时恢复、答案图片与回忆状态、订正历史和本人权限。
 - 成绩/小分表/答卷批改的旧功能验收已替换为退役契约，验证接口不可调用、模型不入队、历史数据不被修改；不靠 xfail、跳过或恢复旧功能维持绿灯。工作台 fixture 使用隐藏工作台课程和 `system_ai_settings`，不再注入教师密钥。
 
 以上是当前本地工作树的离线验证；未调用真实 AI、未访问真实教学数据库、未部署。完整套件通过不代表生产浏览器、Docker 部署或真实模型质量已验收。
