@@ -50,7 +50,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 | 3. 先迁移考试工作台垂直切片 | **完成**：`exam_workbench_routes.py` 适配创建、结构确认、资料审批、传输/发布；`utilities.exam_workspace` 承担签名、答案裁定、状态门控、ZIP 传输/发布与标签同步；后台 AI enrichment 暂留兼容层 | 工作台专项 **180 passed、51 subtests passed**；确认/审批使用状态与快照条件更新，新增过期并发提交回归；已有答案冲突、发布/ref_count、任务恢复与 AI mock 回归通过。阶段后全量 **1509 passed、172 subtests passed**；未改 Schema |
 | 4. 迁移讲次批阅与课程/学生学习 | **完成（offline validation）**：七个切片均建立 route/service 边界，覆盖课程/讲次管理、讲次准备、教师队列、人工/批量复核、报告发布、统一错题本及变式/卡片/组卷；course/lecture 页面聚合和部分备份/运维继续作为兼容视图入口，course tag-link/KG 归入阶段 5 | 全量 **1512 passed、172 subtests passed**；课程/讲次、答案源/范围、标签/总结、批阅队列、跨来源错题、变式/卡片、报告权限专项回归通过；无 Schema 变更、无真实 AI/生产库调用 |
 | 5. 迁移系统题库、标签和知识图谱 | **完成（offline validation）**：课程标签/图谱 matcher、题库导入与解析状态机、题目/试卷编辑发布删除、规范标签目录和历史索引、图谱协作/关联/节点边治理、图谱资料构建/查询/恢复、去重/审计/归档及迁移包均具备 route/service 边界，原 URL/权限/事务/状态保持兼容 | 系统题库导入/标签索引 **296 passed**；导入/编辑/选题删除 **256 passed**；整卷删除 **124 passed**；KG 完整路由/治理 **135 passed、3 subtests passed**；课程热力图 **132 passed、3 subtests passed**；阶段全量 **1522 passed、172 subtests passed**；无 Schema 变更、无真实 AI/生产库调用 |
-| 6. 数据库迁移整理 | **进行中（slice 1/2 完成；slice 3 部分迁移）**：`utilities/schema_migrations.py` 注册表/savepoint runner 已落地；v1 迁学生错题状态，v2 将 system-bank ZIP-only CHECK 表重建纳入版本，v3 管理题库发布/复习/来源摘要/工作流/时间/标记 additive 列。兼容 `db.migrate_student_reviews_schema` 与 `_migrate_bank_pdf_schema` 包装保留；additive repair 会补回历史缺列/索引 | 注册表/repair/rollback 内存测试 **4 passed**；系统题库/legacy workflow migration 专项 **260 passed**，保留旧 ID、来源摘要、子表与附件数据，初始化幂等。下一步迁考试 review/Anki 约束重建和剩余 backfill |
+| 6. 数据库迁移整理 | **进行中（slice 1/2 完成；slice 3 部分迁移）**：`utilities/schema_migrations.py` 注册表/savepoint runner 已落地；v1 迁学生错题状态，v2 将 system-bank ZIP-only CHECK 重建纳入版本，v3 管理题库发布/复习/来源摘要/工作流/时间/标记 additive 列，v4/v5 纳入校内考试 review 与 Anki 卡型 CHECK 表重建。兼容入口保留；additive repair 会补回历史缺列/索引 | 注册表/repair/rollback 内存测试 **4 passed**；系统题库/legacy workflow **260 passed**；Anki CHECK 重建 **5 passed**，均覆盖 ID/子表/触发器/附件保留和失败回滚。剩余约束重建/backfill 仍待迁移 |
 | 7. 工具/legacy/文档收尾 | 分类可维护 CLI、历史探针、已退役模块和产物；只对确认无引用且不承担兼容的代码做隔离/删除；同步架构和操作手册 | 每个移除项附静态引用检查、测试和替代入口；不清理 `Papers/`、`outputs/` 或用户数据；`app.py` 只剩装配/兼容入口，或有清晰的剩余理由 |
 
 每一阶段先提交业务切片，再执行专项回归；阶段边界跑完整离线套件、文档链接/锚点、编译与 `git diff --check`。不得通过改变已有断言、删除权限测试或调用真实模型来“通过”验收。
@@ -83,7 +83,7 @@ utilities/                       # 可复用的纯计算、文件/图片、Promp
 
 1. **完成**：版本登记表、迁移 runner/savepoint、review state additive 迁移；兼容直接调用入口。
 2. **完成**：系统题库与错题索引 additive 列/索引迁移；旧 ID、来源摘要和复习状态保持。
-3. **进行中**：CHECK/外键等约束变化导致的表重建（已迁 system-bank PDF CHECK）；继续迁考试 review/Anki 并保留索引、触发器、自增序列和子表引用。
+3. **进行中**：CHECK/外键等约束变化导致的表重建（已迁 system-bank PDF、exam review、Anki card type）；继续迁剩余受支持表并保留索引、触发器、自增序列和子表引用。
 4. Anki/卡片域旧 Schema 兼容；使用独立快照测试保留用户数据、复习进度和自定义对象。
 5. AI operation/usage、考试发布/成绩等其余 additive migrations 与 JSON/data backfill。
 6. 旧 homeworks/lectures 等整库兼容路径的版本化与恢复副本升级验证；记录支持的最低 Schema 和运维步骤。

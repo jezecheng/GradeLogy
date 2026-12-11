@@ -60,6 +60,7 @@
 - 阶段 5 题库母题/小问删除迁移专项（系统题库完整回归）**256 passed**；当前页面题目范围校验、至少留一道母题、子题树删除、学生选题快照清理和新版本/标签索引通过。
 - 阶段 6 迁移注册表专项：in-memory SQLite **4 passed**；旧 review 数据保留、重复启动幂等、版本名冲突检测和 synthetic DDL failure rollback 通过。
 - 阶段 6 系统题库/legacy workflow 迁移专项 **260 passed**；旧 ZIP-only CHECK 重建及后续 additive repair 保留试卷 ID、来源摘要、子表引用和附件；重复初始化通过。
+- 阶段 6 Anki 卡型 CHECK 版本化专项 **5 passed**；复习状态、原卡片 ID、自定义索引/触发器、sqlite_sequence 和 rollback 回归通过。
 - 阶段 4 课程导出、队列及管理端点专项 **80 passed、17 subtests passed**；归档失败清理、保留下载权限和历史任务可见性回归通过。
 - 阶段 4 课程趋势/雷达分析专项 **96 passed、17 subtests passed**；只统计已发布报告的数据并保留课程访问控制。
 - 阶段 4 讲次标签生成入队/状态轮询专项 **92 passed、4 subtests passed**；现有标签生成、忙碌与权限回归通过。

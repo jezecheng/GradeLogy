@@ -136,6 +136,9 @@ def test_init_db_migrates_existing_database_idempotently(legacy_db, isolated_app
         database.init_db()
         database.init_db()
     with sqlite3.connect(path) as db:
+        assert db.execute(
+            "SELECT name FROM schema_migrations WHERE version=5").fetchone() == (
+                "anki-card-type-check",)
         assert db.execute("SELECT status,review_count FROM student_anki_progress WHERE id=5").fetchone() == ("mastered", 6)
         db.execute("UPDATE anki_cards SET card_type='methodology_template' WHERE id=9")
         db.execute("UPDATE anki_cards SET card_type='thematic_synthesis' WHERE id=9")

@@ -43,7 +43,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
         INSERT INTO system_bank_questions VALUES(8,'question-created');
     """)
 
-    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3]
+    assert apply_pending(db, schema=SCHEMA) == [1, 2, 3, 4, 5]
     paper = db.execute(
         "SELECT source_content_hash,workflow_status,updated_at,ai_marks "
         "FROM system_bank_papers WHERE id=5").fetchone()
@@ -52,7 +52,7 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     assert paper == ("abc", "ready", "created", "[]")
     assert question == ("question-created", "[]")
     assert apply_pending(db, schema=SCHEMA) == []
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
     assert db.execute(
         "SELECT student_id,question_id,status,dismissed FROM student_question_reviews"
     ).fetchone() == (3, 40, "open", 0)
@@ -62,7 +62,51 @@ def test_system_bank_additive_migration_preserves_rows_and_is_idempotent():
     assert apply_pending(db, schema=SCHEMA) == []
     assert "source_content_hash" in {
         row[1] for row in db.execute("PRAGMA table_info(system_bank_papers)")}
-    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+    assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
+    db.close()
+
+
+def test_exam_review_check_rebuild_is_versioned_and_preserves_trigger_and_row():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE users(id INTEGER PRIMARY KEY);
+        CREATE TABLE exams(id INTEGER PRIMARY KEY);
+        CREATE TABLE exam_publications(id INTEGER PRIMARY KEY);
+        INSERT INTO users VALUES(3);
+        INSERT INTO exams VALUES(50);
+        INSERT INTO exam_publications VALUES(60);
+        CREATE TABLE student_exam_question_reviews(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+            publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
+            source_key TEXT NOT NULL,selected_parts TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed')),
+            revision INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(student_id,exam_id,source_key));
+        CREATE INDEX idx_student_exam_review ON student_exam_question_reviews(student_id,status);
+        CREATE TRIGGER student_exam_review_exam_deleted AFTER DELETE ON exams
+          BEGIN DELETE FROM student_exam_question_reviews WHERE exam_id=OLD.id; END;
+        INSERT INTO student_exam_question_reviews(id,student_id,exam_id,publication_id,
+            source_key,selected_parts,status,revision) VALUES(77,3,50,60,'q1','["q1.1"]','reviewed',4);
+    """)
+    migration = MIGRATIONS[3]
+
+    assert apply_pending(db, (migration,)) == [4]
+    sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' "
+        "AND name='student_exam_question_reviews'").fetchone()[0]
+    row = db.execute(
+        "SELECT id,student_id,exam_id,publication_id,source_key,selected_parts,status,revision "
+        "FROM student_exam_question_reviews").fetchone()
+    trigger = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+        "AND name='student_exam_review_exam_deleted'").fetchone()
+    assert "mastered" in sql
+    assert row == (77, 3, 50, 60, "q1", '["q1.1"]', "reviewed", 4)
+    assert trigger
     db.close()
 
 

@@ -20,6 +20,8 @@ from utilities.schema_migrations import (
     migrate_student_reviews_schema,
 )
 from utilities.system_bank_migrations import rebuild_bank_pdf_check
+from utilities.student_exam_review_migrations import migrate_review_mastered_status
+from utilities.anki_migrations import migrate_card_type_check
 
 DB_PATH = cfg.DB_PATH
 
@@ -1159,96 +1161,13 @@ def _backfill_exam_ai_marks(con):
 
 
 def _migrate_student_exam_review_status(con):
-    """扩展校内考试错题状态约束，保留旧收录 ID、状态和外键关系。"""
-    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' "
-                      "AND name='student_exam_question_reviews'").fetchone()
-    if not row or "mastered" in (row[0] or "").lower():
-        return
-    con.execute("SAVEPOINT student_exam_review_status")
-    try:
-        con.execute("""CREATE TABLE student_exam_question_reviews_migration(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
-          publication_id INTEGER NOT NULL REFERENCES exam_publications(id) ON DELETE CASCADE,
-          source_key TEXT NOT NULL,
-          selected_parts TEXT NOT NULL DEFAULT '[]',
-          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
-          revision INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          UNIQUE(student_id,exam_id,source_key))""")
-        con.execute("INSERT INTO student_exam_question_reviews_migration "
-                    "SELECT id,student_id,exam_id,publication_id,source_key,selected_parts,status,revision,created_at,updated_at "
-                    "FROM student_exam_question_reviews")
-        for trigger in ("student_exam_review_exam_deleted", "student_exam_review_publication_deleted",
-                        "student_exam_review_user_deleted"):
-            con.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-        con.execute("DROP TABLE student_exam_question_reviews")
-        con.execute("ALTER TABLE student_exam_question_reviews_migration "
-                    "RENAME TO student_exam_question_reviews")
-        con.execute("CREATE INDEX idx_student_exam_review "
-                    "ON student_exam_question_reviews(student_id,status)")
-        con.execute("CREATE TRIGGER student_exam_review_exam_deleted AFTER DELETE ON exams "
-                    "BEGIN DELETE FROM student_exam_question_reviews WHERE exam_id=OLD.id; END")
-        con.execute("CREATE TRIGGER student_exam_review_publication_deleted AFTER DELETE ON exam_publications "
-                    "BEGIN DELETE FROM student_exam_question_reviews WHERE publication_id=OLD.id; END")
-        con.execute("CREATE TRIGGER student_exam_review_user_deleted AFTER DELETE ON users "
-                    "BEGIN DELETE FROM student_exam_question_reviews WHERE student_id=OLD.id; END")
-        con.execute("RELEASE student_exam_review_status")
-    except BaseException:
-        con.execute("ROLLBACK TO student_exam_review_status")
-        con.execute("RELEASE student_exam_review_status")
-        raise
+    """Compatibility entry point for the versioned student review migration."""
+    return migrate_review_mastered_status(con)
 
 
 def _migrate_anki_card_types(con):
-    """扩展旧卡型 CHECK；保留原字段、ID、复习记录、索引和触发器。"""
-    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='anki_cards'").fetchone()
-    if not row:
-        return
-    sql = row[0]
-    pattern = r"CHECK\s*\(\s*card_type\s+IN\s*\(([^)]*)\)\s*\)"
-    constraint = re.search(pattern, sql, re.I)
-    if not constraint:  # 无该 CHECK 的旧表已经允许新卡型。
-        return
-    expected = re.findall(r"'([^']+)'", re.search(pattern, SCHEMA, re.I).group(1))
-    existing = set(re.findall(r"'([^']+)'", constraint.group(1)))
-    missing = [name for name in expected if name not in existing]
-    if not missing:
-        return
-    # init_db 的专用连接默认关闭外键。不能在请求连接上 DROP 父表，
-    # 否则 ON DELETE CASCADE 会清掉 student_anki_progress。
-    if con.execute("PRAGMA foreign_keys").fetchone()[0]:
-        raise RuntimeError("Anki 卡型迁移须使用关闭外键的初始化连接，以保留复习记录")
-    sql = (sql[:constraint.end(1)] + "," + ",".join(f"'{name}'" for name in missing) +
-           sql[constraint.end(1):])
-    objects = con.execute("SELECT sql FROM sqlite_master WHERE tbl_name='anki_cards' "
-                          "AND type IN ('index','trigger') AND sql IS NOT NULL").fetchall()
-    sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name='anki_cards'").fetchone()
-    columns = ",".join('"' + r[1].replace('"', '""') + '"'
-                       for r in con.execute("PRAGMA table_info(anki_cards)"))
-    legacy_alter = con.execute("PRAGMA legacy_alter_table").fetchone()[0]
-    con.execute("SAVEPOINT anki_card_types")
-    try:
-        # 外部触发器/视图在 DROP 与 RENAME 之间暂时引用原表名；保留这些
-        # 引用，不让 SQLite 改写为临时表名或因暂时缺表而拒绝 RENAME。
-        con.execute("PRAGMA legacy_alter_table=ON")
-        con.execute("CREATE TABLE anki_cards_type_migration" + sql[sql.index("("):])
-        con.execute(f"INSERT INTO anki_cards_type_migration({columns}) SELECT {columns} FROM anki_cards")
-        con.execute("DROP TABLE anki_cards")
-        con.execute("ALTER TABLE anki_cards_type_migration RENAME TO anki_cards")
-        for obj in objects:
-            con.execute(obj[0])
-        if sequence:
-            con.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='anki_cards'", (sequence[0],))
-        con.execute("RELEASE anki_card_types")
-    except BaseException:
-        con.execute("ROLLBACK TO anki_card_types")
-        con.execute("RELEASE anki_card_types")
-        raise
-    finally:
-        con.execute(f"PRAGMA legacy_alter_table={legacy_alter}")
+    """Compatibility entry point for the versioned Anki constraint migration."""
+    return migrate_card_type_check(con, SCHEMA)
 
 
 def _migrate_flashcard_schema(con):
@@ -1407,9 +1326,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
         if "homework_id" in scols_now and "lecture_id" not in scols_now:
             con.execute("ALTER TABLE submissions RENAME COLUMN homework_id TO lecture_id")
     con.executescript(SCHEMA)
-    _migrate_anki_card_types(con)
     _migrate_card_library_columns(con)
-    _migrate_student_exam_review_status(con)
     _migrate_flashcard_schema(con)
     _migrate_flashcards_to_decks(con)
     # 作业批阅的 AI 厂商/模型标记：JSON 列表，允许多个模型先后批阅同一份作业。

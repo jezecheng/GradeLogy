@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from utilities.system_bank_migrations import (
     add_import_workflow_columns, rebuild_bank_pdf_check)
+from utilities.student_exam_review_migrations import migrate_review_mastered_status
+from utilities.anki_migrations import migrate_card_type_check
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,10 @@ MIGRATIONS = (
               repair=True, requires_schema=True),
     Migration(3, "system-bank-import-workflow-columns", add_import_workflow_columns,
               repair=True),
+    Migration(4, "student-exam-review-mastered-status", migrate_review_mastered_status,
+              repair=True),
+    Migration(5, "anki-card-type-check", migrate_card_type_check,
+              repair=True, requires_schema=True),
 )
 
 
