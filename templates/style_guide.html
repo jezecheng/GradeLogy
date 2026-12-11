@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}设计系统样式板 · GradeLogy{% endblock %}
+{% block content %}
+<div class="style-guide-page">
+  <header class="page-heading">
+    <div><p class="style-guide-eyebrow">DESIGN SYSTEM · READ-ONLY PREVIEW</p><h1>GradeLogy 组件样式板</h1>
+      <p class="muted">仅展示共享颜色、控件和状态，不连接业务数据，也不执行保存、发布或删除。</p></div>
+    <span class="style-guide-version">UI foundation · 01</span>
+  </header>
+
+  <section class="card style-guide-section" aria-labelledby="style-colors-title">
+    <div class="card-head"><h2 id="style-colors-title">品牌与语义色</h2><span class="muted small">品牌色用于导航、链接和主要操作；状态色保留业务语义</span></div>
+    <div class="style-guide-swatches">
+      <div><i style="--swatch:var(--brand-900)"></i><span>Brand 900</span><code>#102B43</code></div>
+      <div><i style="--swatch:var(--brand-800)"></i><span>Brand 800</span><code>#153C5D</code></div>
+      <div><i style="--swatch:var(--brand-600)"></i><span>Brand 600</span><code>#0876C9</code></div>
+      <div><i style="--swatch:var(--brand-200)"></i><span>Brand 200</span><code>#85CFFF</code></div>
+      <div><i style="--swatch:var(--surface-page)"></i><span>Page</span><code>#EDF2F7</code></div>
+      <div><i style="--swatch:var(--border-subtle)"></i><span>Border</span><code>#DCE5EE</code></div>
+    </div>
+  </section>
+
+  <section class="card style-guide-section" aria-labelledby="style-controls-title">
+    <div class="card-head"><h2 id="style-controls-title">按钮与表单</h2><span class="muted small">下方控件为静态样例，不会提交</span></div>
+    <div class="style-guide-row"><button type="button">主要操作</button><button type="button" class="ghost">次要操作</button>
+      <button type="button" class="btn-link">文本操作</button><button type="button" class="danger">危险操作 · 删除 1 项</button>
+      <button type="button" disabled>不可用</button></div>
+    <div class="style-guide-form">
+      <label>课程名称<input type="text" value="九年级物理（示例）" readonly></label>
+      <label>处理状态<select aria-label="处理状态"><option>待复核</option><option>已发布</option></select></label>
+      <label class="check-line"><input type="checkbox" checked disabled> 已选择</label>
+    </div>
+  </section>
+
+  <section class="card style-guide-section" aria-labelledby="style-states-title">
+    <div class="card-head"><h2 id="style-states-title">状态标签与提示</h2><span class="muted small">不以品牌蓝替代成功、警告和错误</span></div>
+    <div class="style-guide-row"><span class="tag tag-已提交">已提交</span><span class="tag tag-批改中">待复核</span>
+      <span class="tag tag-已批改">已发布</span><span class="tag tag-task-overdue">已逾期</span>
+      <span class="tag style-guide-info">处理中</span></div>
+    <p class="style-guide-notice"><strong>复核边界：</strong>发布前请核对题目反馈与可见范围。此处为提示组件示例。</p>
+  </section>
+
+  <section class="card style-guide-section" aria-labelledby="style-table-title">
+    <div class="card-head"><h2 id="style-table-title">紧凑数据表</h2><span class="muted small">保留工作流状态及必要上下文</span></div>
+    <div class="style-guide-table-wrap"><table><thead><tr><th>课程 / 讲次</th><th>当前状态</th><th>截止时间</th><th>下一步</th></tr></thead>
+      <tbody><tr><td>九年级物理 · 电学练习</td><td><span class="tag tag-批改中">待复核</span></td><td>12 月 18 日 18:00</td><td>打开复核</td></tr>
+      <tr><td>九年级物理 · 电磁专题</td><td><span class="tag tag-已批改">已发布</span></td><td>—</td><td>查看结果</td></tr></tbody></table></div>
+  </section>
+</div>
+{% endblock %}

@@ -890,6 +890,15 @@ def help_home():
     return redirect(url_for("help_doc", name=g.user["role"]))
 
 
+@_routes.route("/style-guide")
+@login_required
+def style_guide():
+    """Read-only internal preview for the shared visual system."""
+    if g.user["role"] not in ("admin", "teacher"):
+        abort(403)
+    return render_template("style_guide.html")
+
+
 @_routes.route("/help/<name>")
 @login_required
 def help_doc(name):

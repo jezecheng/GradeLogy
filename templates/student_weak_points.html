@@ -4,13 +4,13 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='student_practice.css') }}">
 {% endblock %}
 {% block content %}
-<h1>我的薄弱点图谱</h1>
-<p class="muted">由作业人工复核与自主录入的错题共同更新。同一知识点下的多个标签已合并；掌握自主录入题后，薄弱点星图会相应回缩。</p>
+<header class="page-heading"><div><h1>我的薄弱点图谱</h1>
+  <p class="muted">由作业人工复核与自主录入的错题共同更新。同一知识点下的多个标签已合并；掌握自主录入题后，薄弱点星图会相应回缩。</p></div></header>
 
 {% if by_course %}
 {# 推荐复习顺序卡片 #}
 <div class="card review-order-card">
-  <h2>📚 今日推荐复习</h2>
+  <h2>今日推荐复习</h2>
   {% if review_order %}
   <p class="muted small">按当前薄弱点记录与知识图谱前置关系排序，供你参考；不代表已确认失分原因。</p>
   <ol class="review-order-list">
@@ -25,7 +25,7 @@
     {% endfor %}
   </ol>
   {% elif has_graph %}
-  <p class="muted">🎉 太棒了！当前没有需要复习的薄弱知识点。</p>
+  <p class="muted">当前没有需要复习的薄弱知识点。</p>
   {% else %}
   <p class="muted">暂无推荐，关联知识图谱后可获得个性化复习建议。</p>
   {% endif %}

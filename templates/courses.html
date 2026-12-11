@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}我的课程{% endblock %}
 {% block content %}
-<div class="page-heading"><h1>我的课程</h1><button type="button" data-ui-dialog="course-create-dialog">新建课程</button></div>
+<div class="page-heading"><div><h1>我的课程</h1><p class="muted">查看教学任务、复核队列与课程进度。</p></div><button type="button" data-ui-dialog="course-create-dialog">新建课程</button></div>
 <dialog id="course-create-dialog" class="modal">
   <h2>新建课程</h2>
   <form method="post" action="{{ url_for('course_create') }}" class="stack-form">

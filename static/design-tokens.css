@@ -1,0 +1,212 @@
+/* GradeLogy shared visual foundation. Keep role-specific density in page styles. */
+:root {
+  color-scheme: light;
+  --brand-900: #102b43;
+  --brand-800: #153c5d;
+  --brand-600: #0876c9;
+  --brand-400: #1480c8;
+  --brand-200: #85cfff;
+  --text-primary: #152536;
+  --text-secondary: #607286;
+  --surface-page: #edf2f7;
+  --surface-card: #fff;
+  --border-subtle: #dce5ee;
+  --state-success: #18794e;
+  --state-success-bg: #e6f6ec;
+  --state-warning: #8c5a00;
+  --state-warning-bg: #fff4e0;
+  --state-danger: #b42318;
+  --state-danger-bg: #fdecec;
+  --focus-ring: #0876c9;
+  --radius-control: 5px;
+  --radius-card: 9px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --shadow-raised: 0 12px 30px rgba(16, 43, 67, .14);
+}
+
+html { scroll-behavior: smooth; }
+body:not(.sap-login-shell) {
+  color: var(--text-primary);
+  background: var(--surface-page);
+  line-height: 1.65;
+}
+body:not(.sap-login-shell) a { color: var(--brand-600); }
+body:not(.sap-login-shell) a:hover { color: var(--brand-800); }
+body:not(.sap-login-shell) :focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Shared app-shell surfaces; teacher/student navigation remains role-specific. */
+.portal-ui .portal-sidebar,
+.teacher-ui .teacher-sidebar,
+.portal-ui .portal-topbar,
+.teacher-ui .teacher-topbar,
+.portal-ui .portal-bottom-nav,
+.teacher-ui .teacher-bottom-nav {
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
+}
+.portal-brand, .teacher-brand { color: var(--brand-900); }
+.portal-sidebar nav a, .teacher-sidebar nav a { color: var(--text-secondary); }
+.portal-sidebar nav a:hover, .teacher-sidebar nav a:hover {
+  color: var(--brand-800);
+  background: #f4f8fb;
+  text-decoration: none;
+}
+.portal-sidebar nav a[aria-current], .teacher-sidebar nav a[aria-current],
+.portal-bottom-nav [aria-current], .teacher-bottom-nav [aria-current] {
+  color: var(--brand-800);
+  background: #eaf3fa;
+}
+.portal-location, .teacher-location { color: var(--text-secondary); }
+.portal-ui .container, .teacher-ui .container { color: var(--text-primary); }
+
+/* Shared content, table, form and action primitives. */
+.portal-ui .card, .teacher-ui .card,
+.portal-ui .card-table, .teacher-ui .card-table,
+.portal-ui .doc-body, .teacher-ui .doc-body {
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: none;
+}
+.portal-ui h1, .teacher-ui h1 { color: var(--brand-900); font-weight: 650; letter-spacing: -.02em; }
+.portal-ui h2, .teacher-ui h2, .portal-ui h3, .teacher-ui h3 { color: #203b52; }
+.portal-ui .muted, .teacher-ui .muted { color: var(--text-secondary); }
+.portal-ui input:not([type=checkbox]):not([type=radio]):not([type=file]),
+.portal-ui textarea, .portal-ui select,
+.teacher-ui input:not([type=checkbox]):not([type=radio]):not([type=file]),
+.teacher-ui textarea, .teacher-ui select {
+  color: var(--text-primary);
+  background-color: #fff;
+  border: 1px solid #bdcbd8;
+  border-radius: var(--radius-control);
+}
+.portal-ui input:hover, .portal-ui textarea:hover, .portal-ui select:hover,
+.teacher-ui input:hover, .teacher-ui textarea:hover, .teacher-ui select:hover { border-color: #879daf; }
+.portal-ui input:focus, .portal-ui textarea:focus, .portal-ui select:focus,
+.teacher-ui input:focus, .teacher-ui textarea:focus, .teacher-ui select:focus {
+  border-color: var(--brand-600);
+  outline: 2px solid rgb(8 118 201 / 16%);
+  outline-offset: 0;
+}
+.portal-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled),
+.teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled) {
+  border-radius: var(--radius-control);
+}
+.portal-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(.nav-help):not(:disabled),
+.teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(.nav-help):not(:disabled) {
+  background-color: var(--brand-600);
+}
+.portal-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled):hover,
+.teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled):hover {
+  background-color: #0567b1;
+}
+.portal-ui button.danger, .teacher-ui button.danger { background: #c83f43; }
+.portal-ui button.ghost, .teacher-ui button.ghost,
+.portal-ui .page-heading-actions .link-button, .teacher-ui .page-heading-actions .link-button {
+  color: var(--brand-800);
+  background: #fff;
+  border: 1px solid var(--border-subtle);
+}
+.portal-ui table, .teacher-ui table { border-color: var(--border-subtle); }
+.portal-ui th, .teacher-ui th { color: var(--text-secondary); font-weight: 600; }
+.portal-ui th, .portal-ui td, .teacher-ui th, .teacher-ui td { border-bottom-color: var(--border-subtle); }
+.portal-ui tbody tr:hover, .teacher-ui tbody tr:hover { background: #f7fafc; }
+.portal-ui .admin-tabs { background: #e5edf4; border-radius: 7px; }
+.portal-ui .admin-tabs a.active { color: var(--brand-800); box-shadow: none; }
+.portal-ui .admin-tabs a:hover { color: var(--brand-600); }
+dialog.modal { border: 1px solid var(--border-subtle); border-radius: 10px; }
+dialog.modal::backdrop { background: rgb(16 43 67 / 42%); }
+.portal-ui .flash, .teacher-ui .flash { border-radius: var(--radius-control); }
+
+/* Student learning entry points: quiet surfaces and one clear brand action. */
+.portal-ui .student-autonomous {
+  background: var(--surface-card);
+  border-color: var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: none;
+}
+.portal-ui .student-self-study-card {
+  color: var(--text-primary);
+  background: #fff;
+  border-color: var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: none;
+  transition: border-color .18s ease, background-color .18s ease, transform .18s ease;
+}
+.portal-ui .student-self-study-card:hover {
+  border-color: #8bbbdc;
+  background: #fafdff;
+  box-shadow: none;
+}
+.portal-ui .student-self-study-card-primary {
+  border-color: #8bbbdc;
+  background: #f3f9fd;
+}
+.portal-ui .student-self-study-icon { color: var(--brand-800); background: #eaf3fa; border-radius: 7px; }
+.portal-ui .student-self-study-action,
+.portal-ui .student-autonomous-eyebrow,
+.portal-ui .student-autonomous-bank-count strong { color: var(--brand-600); }
+.portal-ui .student-coursework, .portal-ui .course-frame { border-color: var(--border-subtle); box-shadow: none; }
+.portal-ui .student-overview-card { border-color: var(--border-subtle); box-shadow: none; }
+.portal-ui .student-overview-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  margin-bottom: 8px;
+  color: var(--brand-800);
+  background: #eaf3fa;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.portal-ui .tag-task-overdue { color: var(--state-danger); background: var(--state-danger-bg); }
+.portal-ui .tag-task-upcoming { color: var(--state-warning); background: var(--state-warning-bg); }
+.portal-ui .tag-已提交, .portal-ui .tag-未提交 { color: var(--text-secondary); background: #eef2f5; }
+.portal-ui .tag-已批改, .portal-ui .tag-exam-recorded { color: var(--state-success); background: var(--state-success-bg); }
+.portal-ui .tag-批改中, .portal-ui .tag-exam-pending { color: var(--state-warning); background: var(--state-warning-bg); }
+.portal-ui .bank-empty, .portal-ui .wp-empty, .portal-ui .fc-empty { border: 1px dashed #bdcbd8; background: #f8fbfd; box-shadow: none; }
+
+.style-guide-page { max-width: 1100px; margin: 0 auto; }
+.style-guide-page .page-heading { margin: 8px 0 24px; }
+.style-guide-page .page-heading h1 { margin: 0; }
+.style-guide-eyebrow { margin: 0 0 6px; color: var(--brand-600); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.style-guide-version { align-self: flex-start; padding: 5px 9px; color: var(--text-secondary); background: #fff; border: 1px solid var(--border-subtle); border-radius: 4px; font-size: 11px; white-space: nowrap; }
+.style-guide-section { margin-bottom: 16px; }
+.style-guide-section .card-head { align-items: baseline; flex-wrap: wrap; }
+.style-guide-section .card-head h2 { margin: 0; }
+.style-guide-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.style-guide-swatches > div { display: grid; min-width: 0; gap: 4px; font-size: 12px; }
+.style-guide-swatches i { height: 38px; background: var(--swatch); border: 1px solid rgb(16 43 67 / 12%); border-radius: 4px; }
+.style-guide-swatches code { color: var(--text-secondary); font-size: 11px; }
+.style-guide-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 4px 0 16px; }
+.style-guide-row .btn-link { padding: 8px; }
+.style-guide-row .danger { color: #fff; background: #c83f43; }
+.style-guide-info { color: var(--brand-800); background: #eaf3fa; }
+.style-guide-form { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(160px, .7fr) auto; align-items: end; gap: 12px; }
+.style-guide-form label { min-width: 0; }
+.style-guide-form .check-line { min-height: 42px; }
+.style-guide-notice { margin: 12px 0 0; padding: 10px 12px; color: #45596b; background: #f4f8fb; border-left: 3px solid var(--brand-400); }
+.style-guide-table-wrap { overflow-x: auto; }
+.style-guide-table-wrap table { min-width: 580px; }
+.style-guide-table-wrap th { white-space: nowrap; }
+@media (max-width: 767px) {
+  .style-guide-swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .style-guide-form { grid-template-columns: 1fr; }
+  .style-guide-page .page-heading { align-items: flex-start; }
+}
+
+/* Respect reduced-motion independently of individual page bundles. */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}

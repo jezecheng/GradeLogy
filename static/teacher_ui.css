@@ -1,5 +1,5 @@
 /* 教师工作区：共同布局和组件，保留其他角色的现有页面。 */
-:root { --ui-space: 16px; --ui-border: #e1e7f0; --ui-accent: #1456f0; }
+:root { --ui-space: 16px; --ui-border: var(--border-subtle, #dce5ee); --ui-accent: var(--brand-600, #0876c9); }
 .teacher-ui { padding-left: 208px; }
 .teacher-ui [hidden] { display: none !important; }
 .teacher-ui .container { max-width: 1400px; padding: 0 28px; }

@@ -1,4 +1,4 @@
-:root { --login-ink: #152536; --login-muted: #607286; --login-blue: #0876c9; --login-line: #dce5ee; }
+:root { --login-ink: var(--text-primary, #152536); --login-muted: var(--text-secondary, #607286); --login-blue: var(--brand-600, #0876c9); --login-line: var(--border-subtle, #dce5ee); }
 body.sap-login-shell { min-height: 100vh; margin: 0; color: var(--login-ink); background: #edf2f7; }
 .sap-login-shell .container { width: 100%; max-width: none; min-height: 100vh; margin: 0; padding: 0; }
 .sap-login-layout { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(390px, .85fr); background: #fff; }

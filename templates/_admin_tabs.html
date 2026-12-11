@@ -13,4 +13,6 @@
      {% if request.endpoint == 'admin_logs_page' %}class="active" aria-current="page"{% endif %}>系统日志</a>
   <a href="{{ url_for('consistency_page') }}"
      {% if request.endpoint == 'consistency_page' %}class="active" aria-current="page"{% endif %}>系统维护</a>
+  <a href="{{ url_for('style_guide') }}"
+     {% if request.endpoint == 'style_guide' %}class="active" aria-current="page"{% endif %}>设计系统</a>
 </nav>

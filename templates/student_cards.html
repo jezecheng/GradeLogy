@@ -3,8 +3,8 @@
 {% block body_class %}fc-page{% if queue %} fc-reviewing{% endif %}{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
-<h1>我的卡片</h1>
-<p class="muted">默认聚焦一个卡组，学完再切换；需要跨卡组复习时可显式开启混合模式。复习时先回忆正面，翻面核对后再评分。</p>
+<header class="page-heading"><div><h1>我的卡片</h1>
+  <p class="muted">默认聚焦一个卡组，学完再切换；需要跨卡组复习时可显式开启混合模式。复习时先回忆正面，翻面核对后再评分。</p></div></header>
 
 <div class="fc-summary">
   <span class="fc-stat"><b>{{ stats.total }}</b> {{ '本卡组卡片' if focus_deck else ('混合卡片' if mode == 'mixed' else '张卡片') }}</span>

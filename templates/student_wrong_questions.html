@@ -6,8 +6,8 @@
   <a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a>
   <a class="btn-link" href="{{ url_for('student_weak_points') }}">薄弱点图谱 →</a>
 </nav>
-<h1>我的错题本</h1>
-<p class="muted">汇总老师已发布的作业错题和你主动收录的题目；主动收录不代表做错。</p>
+<header class="page-heading"><div><h1>我的错题本</h1>
+  <p class="muted">汇总老师已发布的作业错题和你主动收录的题目；主动收录不代表做错。</p></div></header>
 <button type="button" class="manual-upload-open" id="student-manual-upload-open">＋ 拍照 / 上传错题</button>
 {% set tags_arg = tag_filter | join(',') %}
 
