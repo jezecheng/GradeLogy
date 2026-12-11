@@ -1520,6 +1520,40 @@ class KGRouteTest(unittest.TestCase):
         con.close()
         self.assertTrue(a)
 
+    def test_relevance_http_run_and_resume_persist_operation_id(self):
+        graph = self._create_graph()
+        queue = mock.MagicMock()
+        queue.submit.side_effect = [({"id": 820}, ""), ({"id": 821}, "")]
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_relevance_run", gid=graph["id"])
+        self.assertEqual(response.status_code, 302)
+        con = self._db()
+        run_id = con.execute(
+            "SELECT id FROM kg_relevance_runs WHERE graph_id=? ORDER BY id DESC",
+            (graph["id"],)).fetchone()["id"]
+        con.execute("UPDATE kg_relevance_runs SET status=?,progress=? WHERE id=?",
+                    (kr.RELEVANCE_FAILED,
+                     json.dumps({"total": 1, "done": 0, "failed": 1}), run_id))
+        con.commit()
+        con.close()
+
+        with mock.patch.object(app_module, "_ai_endpoint",
+                               return_value=("https://model", "key", "model", "")), \
+                mock.patch.object(app_module, "_ai_task_queue", queue):
+            response = self._post("knowledge_graph_relevance_resume",
+                                  gid=graph["id"], rid=run_id)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(queue.submit.call_count, 2)
+        con = self._db()
+        run = con.execute(
+            "SELECT status,operation_id FROM kg_relevance_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        con.close()
+        self.assertEqual(run["status"], kr.RELEVANCE_RUNNING)
+        self.assertEqual(run["operation_id"], 821)
+
     def test_dedup_view_sorts_groups_by_confidence_desc(self):
         groups = [
             {"node_ids": [1, 2], "keep_id": 1, "keep_name": "低",

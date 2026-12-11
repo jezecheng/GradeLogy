@@ -86,6 +86,7 @@ import knowledge_graph_transfer_routes
 import knowledge_graph_material_routes
 import knowledge_graph_query_routes
 import knowledge_graph_dedup_routes
+import knowledge_graph_relevance_routes
 import ai_queue_routes
 import course_export_routes
 import config as cfg
@@ -6321,112 +6322,6 @@ def _kg_relevance(gid, rid):
     return row
 
 
-def _submit_relevance_job(gid, run_id, api_url, api_key, model, created_by,
-                          failure_status):
-    """入队一次无关性分析；入队失败时把记录标记为 failure_status。"""
-    application = current_app._get_current_object()
-    db = get_db()
-
-    def runner(database, operation):
-        database.execute("UPDATE kg_relevance_runs SET operation_id=? WHERE id=?",
-                         (operation["id"], run_id))
-        database.commit()
-        try:
-            items, rejected, run_err, status = kg_relevance_utils.run_relevance_run(
-                database, gid, run_id, api_url, api_key, model,
-                usage_hook=operation["usage_hook"],
-                task_context=application.app_context)
-        except Exception as e:  # noqa: BLE001 后台任务失败写入记录，不静默崩溃
-            run_err = str(e)
-            status = kg_relevance_utils.RELEVANCE_FAILED
-            items, rejected = [], []
-            kg_log.exception("知识图谱无关性分析失败 graph=%s run=%s", gid, run_id)
-            try:
-                database.execute(
-                    "UPDATE kg_relevance_runs SET status=?,error=?,"
-                    "finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                    (status, run_err[:500], run_id))
-                database.commit()
-            except Exception:
-                database.rollback()
-        kg_log.info("知识图谱无关性分析 user=#%s graph=%s run=%s status=%s 摘除=%s 拦截=%s",
-                    created_by, gid, run_id, status, len(items), len(rejected))
-        _finish_ai_operation(
-            operation, "failed" if status == kg_relevance_utils.RELEVANCE_FAILED
-            else "success", run_err)
-
-    operation, queue_err = _ai_task_queue.submit(
-        created_by, "kg_relevance", model=model, runner=runner,
-        resource_key=f"knowledge_graph:{gid}", dedup_key=f"kg_relevance|{gid}")
-    if queue_err:
-        db.execute("UPDATE kg_relevance_runs SET status=?,error=?,"
-                   "finished_at=CURRENT_TIMESTAMP WHERE id=?",
-                   (failure_status, queue_err[:500], run_id))
-        db.commit()
-        return queue_err
-    db.execute("UPDATE kg_relevance_runs SET operation_id=? WHERE id=?",
-               (operation["id"], run_id))
-    db.commit()
-    return ""
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/relevance", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_relevance_run(gid):
-    """让模型分批排查与学科无关的概念：异步执行，结果保存在 kg_relevance_runs。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        db.execute(
-            "INSERT INTO kg_relevance_runs(graph_id,status,model,error,created_by,"
-            "finished_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)",
-            (gid, kg_relevance_utils.RELEVANCE_FAILED, "", err, g.user["id"]))
-        db.commit()
-        flash(f"无关性分析未执行：{err}")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    run_id = kg_relevance_utils.create_relevance_run(
-        db, gid, model=model, created_by=g.user["id"])
-    queue_err = _submit_relevance_job(
-        gid, run_id, api_url, api_key, model, g.user["id"],
-        kg_relevance_utils.RELEVANCE_FAILED)
-    if queue_err:
-        flash(queue_err)
-    else:
-        flash("无关性分析已加入后台队列，可离开当前页面；进度与断点会自动保留。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
-@_routes.route("/knowledge-graphs/<oid:gid>/relevance/<oid:rid>/resume", methods=["POST"])
-@role_required("teacher", "admin")
-def knowledge_graph_relevance_resume(gid, rid):
-    """从断点继续未完成的批次：已完成批次复用结果，不重复调用模型。"""
-    _kg_graph(gid, edit=True)
-    db = get_db()
-    run = _kg_relevance(gid, rid)
-    try:
-        progress = json.loads(run["progress"] or "{}")
-    except (TypeError, ValueError):
-        progress = {}
-    if not kg_relevance_utils.run_is_resumable(run["status"], progress):
-        flash("该分析记录当前不可继续")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    api_url, api_key, model, err = _ai_endpoint(g.user["id"])
-    if err:
-        flash(f"无关性分析未继续：{err}")
-        return redirect(url_for("knowledge_graph_detail", gid=gid))
-    db.execute("UPDATE kg_relevance_runs SET status=?,error='',finished_at=NULL WHERE id=?",
-               (kg_relevance_utils.RELEVANCE_RUNNING, rid))
-    db.commit()
-    queue_err = _submit_relevance_job(
-        gid, rid, api_url, api_key, model, g.user["id"], run["status"])
-    if queue_err:
-        flash(queue_err)
-    else:
-        flash("已从断点继续分析，已完成的批次不会重复判定。")
-    return redirect(url_for("knowledge_graph_detail", gid=gid))
-
-
 @_routes.route("/knowledge-graphs/<oid:gid>/relevance/<oid:rid>/apply", methods=["POST"])
 @role_required("teacher", "admin")
 def knowledge_graph_relevance_apply(gid, rid):
@@ -11220,6 +11115,12 @@ def _register_application_routes(application):
         max_tokens=lambda *args, **kwargs: _get_max_tokens(*args, **kwargs),
         submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
         run_job=_run_dedup_job)
+    knowledge_graph_relevance_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        kg_graph=lambda *args, **kwargs: _kg_graph(*args, **kwargs),
+        service=kg_relevance_utils, ai_endpoint=lambda uid: _ai_endpoint(uid),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
     course_export_routes.register(
         routes, role_required, own_course=lambda cid: own_course(cid),
         prune_exports=lambda: _prune_course_exports(),
