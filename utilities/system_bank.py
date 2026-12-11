@@ -34,6 +34,7 @@ from utilities.system_bank_import_storage import ImportResult
 from utilities import system_bank_import_storage as _import_storage
 from utilities import system_bank_paper_deletion as _paper_deletion
 from utilities import system_bank_batch_import as _batch_import
+from utilities import system_bank_import_coordinator as _import_coordinator
 from utilities.system_bank_batch_import import BATCH_FORMAT, ZipImportItem, ZipImportResult
 
 MAX_MOTHERS = 1000
@@ -512,89 +513,35 @@ def _check_asset_types(archive, members):
 def import_zip_package(db, upload_dir, package, *, package_name, imported_by, metadata=None,
                        override_batch_metadata=False, max_package_bytes=None,
                        max_extract_bytes=None, max_batch_papers=None, _batch_only=False):
-    """自动识别单卷/集合；整批安全预检完成后逐卷独占事务。"""
-    if db.in_transaction:
-        raise RuntimeError("系统题库导入前必须先提交已有事务")
-    _require_editor(db, imported_by)
-    if not isinstance(package_name, str) or not package_name.lower().endswith(".zip"):
-        raise PackageError("系统题库只允许从 ZIP 试卷包导入")
-    package_name = _text(package_name.replace("\\", "/").rsplit("/", 1)[-1], "ZIP 文件名", required=True, limit=200)
-    if any(ord(c) < 32 or ord(c) == 127 for c in package_name):
-        raise PackageSafetyError("ZIP 文件名不能包含控制字符")
+    """Compatibility entry point for single/batch ZIP import dispatch."""
     max_package_bytes = cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB") * 1024 * 1024 if max_package_bytes is None else max_package_bytes
     max_extract_bytes = cfg.get("SYSTEM_BANK_MAX_EXTRACT_MB") * 1024 * 1024 if max_extract_bytes is None else max_extract_bytes
     max_batch_papers = cfg.get("SYSTEM_BANK_MAX_BATCH_PAPERS") if max_batch_papers is None else max_batch_papers
-    source = io.BytesIO(package) if isinstance(package, bytes) else package
-    source.seek(0)
-    _copy_and_hash(source, limit=max_package_bytes)
-    source.seek(0)
-    try:
-        with zipfile.ZipFile(source) as outer:
-            members = _members(outer, max_extract_bytes)
-            manifest = _manifest(outer, members, identify=True)
-            if "format" not in manifest and not _batch_only:
-                result = import_package(db, upload_dir, source, package_name=package_name,
-                                        imported_by=imported_by, metadata=metadata,
-                                        max_package_bytes=max_package_bytes, max_extract_bytes=max_extract_bytes)
-                paper = get_paper(db, result.paper_id)
-                return ZipImportResult("single", (ZipImportItem(package_name, paper["title"],
-                    "duplicate" if result.duplicate else "imported", result.paper_id,
-                    result.question_count, paper["subject"], paper["year"], paper["exam_type"]),))
-            entries = _batch_entries(manifest, members, max_batch_papers)
-            budget = _BatchBudget(max_extract_bytes)
-            root = os.path.join(upload_dir, "system_bank")
-            os.makedirs(root, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=".import_batch_", dir=root) as staging:
-                targets = {entry["path"]: os.path.join(staging, f"{i}.zip") for i, entry in enumerate(entries)}
-                _scan_archive(outer, members, budget, targets)
-                plans = []
-                for entry in entries:
-                    with open(targets[entry["path"]], "rb") as inner:
-                        digest, child, child_members = validate_single_package(inner,
-                            max_package_bytes=max_package_bytes, max_extract_bytes=max_extract_bytes, budget=budget)
-                        if "sha256" in entry and digest != entry["sha256"].lower():
-                            raise PackageSafetyError("集合 sha256 与内层 ZIP 内容不符")
-                        prepared, error = None, ""
-                        try:
-                            prepared = _prepare_package(child, child_members, metadata if override_batch_metadata else {})
-                        except PackageSafetyError:
-                            raise
-                        except PackageError as exc:
-                            error = str(exc)
-                        exam = child.get("exam") if isinstance(child.get("exam"), dict) else {}
-                        title = exam.get("title", "")[:200] if isinstance(exam.get("title"), str) else entry["path"]
-                        classification = {}
-                        try:
-                            classification = _metadata(exam, metadata if override_batch_metadata else {})
-                        except PackageError:
-                            pass
-                        plans.append((entry, digest, prepared, title, error, classification))
-                items = []
-                for entry, digest, prepared, title, error, classification in plans:
-                    if error:
-                        items.append(ZipImportItem(entry["path"], title, "failed", error_code="invalid_paper", error=error,
-                            subject=classification.get("subject", ""), year=classification.get("year", ""),
-                            exam_type=classification.get("exam_type", "")))
-                        continue
-                    exam = prepared[0]
-                    try:
-                        with open(targets[entry["path"]], "rb") as inner, zipfile.ZipFile(inner) as archive:
-                            result = _store_package(db, upload_dir, archive, prepared,
-                                entry["path"].rsplit("/", 1)[-1], digest, imported_by,
-                                max_extract_bytes)
-                    except (OSError, sqlite3.Error):
-                        log.exception("系统题库集合单卷提交失败 user=%s path=%s", imported_by, entry["path"])
-                        items.append(ZipImportItem(entry["path"], title, "failed", subject=exam["subject"],
-                            year=exam["year"], exam_type=exam["exam_type"], error_code="storage_error",
-                            error="该卷提交失败，未收录；请检查存储空间或稍后重试"))
-                    else:
-                        paper = get_paper(db, result.paper_id)
-                        items.append(ZipImportItem(entry["path"], paper["title"],
-                            "duplicate" if result.duplicate else "imported", result.paper_id, result.question_count,
-                            paper["subject"], paper["year"], paper["exam_type"]))
-                return ZipImportResult("batch", tuple(items))
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError, zlib.error):
-        raise PackageSafetyError("无效或损坏的 ZIP 文件，请重新导出试卷包") from None
+    services = {
+        "require_editor": _require_editor,
+        "text": _text,
+        "copy_and_hash": _copy_and_hash,
+        "members": _members,
+        "manifest": _manifest,
+        "import_single": import_package,
+        "get_paper": get_paper,
+        "batch_entries": _batch_entries,
+        "budget_factory": _BatchBudget,
+        "scan_archive": _scan_archive,
+        "validate_single": validate_single_package,
+        "prepare_package": _prepare_package,
+        "metadata": _metadata,
+        "store_package": _store_package,
+        "item_type": ZipImportItem,
+        "result_type": ZipImportResult,
+    }
+    return _import_coordinator.import_zip_package(
+        db, upload_dir, package, package_name=package_name,
+        imported_by=imported_by, metadata=metadata,
+        override_batch_metadata=override_batch_metadata,
+        max_package_bytes=max_package_bytes, max_extract_bytes=max_extract_bytes,
+        max_batch_papers=max_batch_papers, batch_only=_batch_only,
+        services=services)
 
 
 def import_batch_package(db, upload_dir, package, **options):
