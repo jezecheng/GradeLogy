@@ -26,13 +26,13 @@ git diff --check
 
 | 入口 | 职责 |
 | --- | --- |
-| `create_app(config_overrides)` | 创建独立应用，绑定路由、签名器和队列，准备目录、日志与密钥；不建库、迁移或启动后台任务 |
+| `create_app(config_overrides)` | 创建独立应用并绑定路由、签名器和队列；不创建数据目录/密钥文件，不建库、迁移或启动后台任务 |
 | `initialize_app(application, start_workers=False)` | 初始化和迁移数据库；不恢复中断任务，不启动后台任务 |
 | `initialize_app(application)` | 初始化数据库、恢复中断任务状态，并启动已启用的后台服务 |
 | `python app.py` | 显式初始化后启动本地服务 |
 | `wsgi:app` | 正式运行入口；Docker 已使用此入口 |
 
-两种 `initialize_app` 都会经过图谱种子钩子，但当前 `_AUTO_SEED_ENABLED=False`，不会导入 CN-Math-Taxonomy 快照；`start_workers=False` 也不改变该开关。导入 `app` 会创建兼容对象并准备目录/密钥，但不建库或启动线程。环境 `DATA_DIR` 推导持久化路径；工厂覆盖 `DATA_DIR` 的测试还须显式覆盖 `ARCHIVE_DIR`。配置及 Docker `.env` 传入范围见[配置参考](configuration.md)。
+两种 `initialize_app` 都会经过图谱种子钩子，但当前 `_AUTO_SEED_ENABLED=False`，不会导入 CN-Math-Taxonomy 快照；`start_workers=False` 也不改变该开关。`initialize_app` 显式准备目录/日志并持久化密钥；单纯导入 `app` 或调用 `create_app` 不做这些文件写入。环境 `DATA_DIR` 推导持久化路径；工厂覆盖 `DATA_DIR` 的测试还须显式覆盖 `ARCHIVE_DIR`。配置及 Docker `.env` 传入范围见[配置参考](configuration.md)。
 
 生产仍使用单进程、多线程。各队列属于应用实例，顶层 AI 执行锁及部分后台启动锁属于进程；任务内部可以并行请求。多进程租约、关闭与排空机制尚待实现，不要直接增加 Gunicorn worker 数。测试不要依赖 sleep 或真实模型耗时模拟竞态，应注入受控队列/事件。
 

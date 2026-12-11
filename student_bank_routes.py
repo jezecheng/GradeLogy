@@ -10,19 +10,7 @@ from db import get_db
 from utilities import student_bank as student
 from utilities import system_bank as bank
 from utilities.pdfgrade import pdf_page_count, render_page_jpeg
-
-
-def _filters():
-    values = {key: request.args.get(key, "").strip() for key in ("q", "subject", "year", "exam_type")}
-    if any("\x00" in value or len(value) > (200 if key == "q" else 40) for key, value in values.items()):
-        abort(400, description="搜索条件无效或过长。")
-    if values["year"] and (not values["year"].isdigit() or not 1900 <= int(values["year"]) <= 2100):
-        abort(400, description="年份须在 1900～2100 之间。")
-    return values
-
-
-def _json_request():
-    return request.accept_mimetypes.best == "application/json"
+from student_routes_common import filters as _filters, wants_json as _json_request
 
 
 def register(registry, role_required):

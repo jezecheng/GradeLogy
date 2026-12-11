@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""教学管理平台
-结构：课程 → 作业（作业 + AI 批阅）/ 考试（只录分数）
-角色：admin（用户管理、统一 AI 配置）/ teacher（课程、作业批改、工作台试卷）/ student（提交、已发布批改、自主收录）
+"""教学管理平台。
+
+结构：课程 → 讲次作业 / 工作台整理的课程试卷资料；课程试卷不录入成绩。
+角色：admin（用户管理、统一 AI 配置）/ teacher（课程、作业批改、试卷工作台）/
+student（提交、已发布批改、题库与个人练习）。
 """
 import difflib
 import fcntl
@@ -32,14 +34,25 @@ try:
 except ImportError:  # pragma: no cover
     fcntl = None
 
-from flask import (Flask, Request as FlaskRequest, Response, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
+from flask import (Response, abort, current_app, flash, g, has_app_context, has_request_context, jsonify, redirect,
                    render_template, request, send_file, send_from_directory, session, url_for)
+from application.factory import create_app as _create_flask_app
+from application.factory import initialize_app as _initialize_flask_app
+from application.http_errors import register_error_handlers
+from application.queue_setup import configure_queues as _setup_queues
+from application.request_hooks import register_request_hooks
+from application.template_setup import configure_template_environment as _setup_templates
 from itsdangerous import BadSignature, URLSafeSerializer
 from markupsafe import Markup
 from werkzeug.routing import BaseConverter, ValidationError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename as _secure_filename
 from werkzeug.local import LocalProxy
+from application.security import (ajax_request as _ajax_request,
+                                  browser_document_request as _browser_document_request,
+                                  csrf_token, make_login_required,
+                                  make_role_required,
+                                  unauthenticated_response as _unauthenticated_response)
 
 import ai_routes
 import system_bank_routes
@@ -47,8 +60,11 @@ import anki_routes
 import student_bank_routes
 import student_school_routes
 import practice_routes
+import exam_draft_api_routes
+import mcp_http_routes
 import config as cfg
 import db as database
+from application.route_registry import AppRoutes, GradeLogyRequest
 from ai_config import (AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, SYSTEM_AI_SETTING_KEYS,
                        get_ai_setting, get_system_setting, save_system_setting)
 from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
@@ -57,7 +73,7 @@ from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _estimate_eta, _now_in_peak, _start_ai_operation)
 from db import DB_PATH, close_db, get_db
 from utilities import student_bank as student_bank_service
-from grading_service import GradingQueue, latest_operation, tag_scope_signature
+from grading_service import latest_operation, tag_scope_signature
 from model_catalog import (EST_TOKENS_INPUT, EST_TOKENS_OUTPUT, MODEL_CATALOG,
                            _now_text, build_model_rows, fetch_available_models,
                            fetch_tokenhub_prices, model_entry_for_url, parse_tokenhub_prices,
@@ -68,7 +84,6 @@ from utilities import anki as anki_utils
 from utilities import anki_dedup
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
 from utilities import activity_log
-from utilities import ai_task_queue
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
 from utilities import knowledge_graph as kg_utils
 from utilities import kg_text
@@ -141,18 +156,21 @@ def _offpeak_block_if_enabled(teacher_id):
     return (f"当前是腾讯云 TokenHub 高峰时段（价格约翻倍），"
             f"已开启「仅闲时批阅」。建议 {end_hint} 之后再调用 AI。")
 
-def load_secret_key():
+def load_secret_key(*, persist=True):
     """密钥持久化，避免每次重启把所有人都登出（容器里通过 SECRET_KEY 环境变量注入）。"""
     path = cfg.get("SECRET_KEY_FILE")
     if os.path.exists(path):
         with open(path) as f:
             key = f.read().strip()
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        if persist:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         return key
     key = secrets.token_hex(32)
+    if not persist:
+        return key
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write(key)
@@ -177,19 +195,6 @@ def _backup_dir():
 
 def _setup_tmp_root():
     return os.path.join(cfg.get("DATA_DIR"), "tmp_setup")
-
-
-class GradeLogyRequest(FlaskRequest):
-    """端点级上限兼容 Flask 3.0/3.1，不用扩大所有请求的全局配置。"""
-
-    @property
-    def max_content_length(self):
-        limit = getattr(self, "_gradelogy_max_content_length", None)
-        return limit if limit is not None else super().max_content_length
-
-    @max_content_length.setter
-    def max_content_length(self, value):
-        self._gradelogy_max_content_length = value
 
 
 RETIRED_EXAM_ENDPOINTS = frozenset((
@@ -217,63 +222,14 @@ def _workspace_view(fn):
     return restricted
 
 
-class AppRoutes:
-    """延迟注册路由与请求钩子，由 create_app() 绑定到具体的 app 实例。
+def _skip_route_registration(fn):
+    """Central registration policy for retired endpoints."""
+    return fn.__name__.startswith("settings_") or fn.__name__ in RETIRED_EXAM_ENDPOINTS
 
-    endpoint 一律取视图函数名，因此 url_for("...") 的写法与拆分前完全一致。
-    """
 
-    def __init__(self):
-        self._items = []
-
-    def route(self, rule, **options):
-        def decorator(fn):
-            self._items.append(("route", (rule,), options, fn))
-            return fn
-        return decorator
-
-    def before_request(self, fn):
-        self._items.append(("before_request", (), {}, fn))
-        return fn
-
-    def after_request(self, fn):
-        self._items.append(("after_request", (), {}, fn))
-        return fn
-
-    def errorhandler(self, code):
-        def decorator(fn):
-            self._items.append(("errorhandler", (code,), {}, fn))
-            return fn
-        return decorator
-
-    def context_processor(self, fn):
-        self._items.append(("context_processor", (), {}, fn))
-        return fn
-
-    def template_filter(self, name):
-        def decorator(fn):
-            self._items.append(("template_filter", (name,), {}, fn))
-            return fn
-        return decorator
-
-    def apply(self, app):
-        for kind, args, options, fn in self._items:
-            if kind == "route":
-                # Legacy per-teacher AI settings are retired, not merely hidden.
-                if fn.__name__.startswith("settings_") or fn.__name__ in RETIRED_EXAM_ENDPOINTS:
-                    continue
-                view = _workspace_view(fn) if fn.__name__ in WORKSPACE_EXAM_ENDPOINTS else fn
-                app.add_url_rule(args[0], endpoint=fn.__name__, view_func=view, **options)
-            elif kind == "before_request":
-                app.before_request(fn)
-            elif kind == "after_request":
-                app.after_request(fn)
-            elif kind == "errorhandler":
-                app.register_error_handler(args[0], fn)
-            elif kind == "context_processor":
-                app.context_processor(fn)
-            elif kind == "template_filter":
-                app.template_filter(args[0])(fn)
+def _wrap_route_view(fn):
+    """Apply endpoint-specific workspace authorization without coupling the registry."""
+    return _workspace_view(fn) if fn.__name__ in WORKSPACE_EXAM_ENDPOINTS else fn
 
 
 _routes = AppRoutes()
@@ -289,16 +245,15 @@ class SignedIdConverter(BaseConverter):
     def __init__(self, url_map):
         super().__init__(url_map)
         self.regex = r"[A-Za-z0-9_\-\.]+"
-        self.signer = url_map.gradelogy_signer
 
     def to_python(self, value):
         try:
-            return int(self.signer.loads(value))
+            return int(self.map.gradelogy_signer.loads(value))
         except BadSignature:
             raise ValidationError()
 
     def to_url(self, value):
-        return self.signer.dumps(int(value))
+        return self.map.gradelogy_signer.dumps(int(value))
 
 
 log = logging.getLogger("gradelogy.system")
@@ -513,71 +468,13 @@ def _beijing_iso(value, source="UTC"):
     return dt.astimezone(BEIJING_TZ).isoformat(timespec="seconds") if dt else ""
 
 
-def csrf_token():
-    """为当前会话生成并复用 CSRF token；模板里用 csrf_token() 写入表单隐藏域。"""
-    token = session.get("_csrf")
-    if not token:
-        token = secrets.token_hex(32)
-        session["_csrf"] = token
-    return token
-
-
 # 无需 CSRF 校验的端点：健康检查（只读）、静态资源、MCP 与草稿 HTTP 接口、debug DB API（admin-only 已保证权限）
 CSRF_EXEMPT = {"healthz", "static", "mcp_http",
                "api_exam_draft_updates", "api_exam_draft_enrich",
+               "mcp_http.mcp_http",
+               "exam_draft_api.api_exam_draft_updates",
+               "exam_draft_api.api_exam_draft_enrich",
                "debug_db_query", "debug_db_tables", "debug_db_schema", "debug_db_status"}
-
-
-def _ajax_request():
-    """判断请求是否来自 fetch/XHR 客户端，而非浏览器页面导航。
-
-    不能仅凭 Accept 头中 ``*/*`` 导致的 ``application/json`` 质量值大于 0
-    就判定为 AJAX——Chrome 等浏览器的正常表单 POST 也会发送 ``*/*;q=0.8``，
-    此时 ``accept_mimetypes["application/json"]`` 返回 0.8，会误判。
-    改用 ``best_match`` 比较 JSON 与 HTML 的优先级，只有 JSON 明确胜出时
-    （或带有 X-Requested-With / is_json 标志）才认定为 AJAX 请求。
-    """
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        return True
-    if request.is_json:
-        return True
-    accept = request.accept_mimetypes
-    return accept.best_match(["application/json", "text/html"]) == "application/json"
-
-
-def _browser_document_request():
-    """Distinguish a real page navigation from fetch/XHR, even with JSON in Accept."""
-    if request.method not in ("GET", "HEAD"):
-        return False
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        return False
-    destination = request.headers.get("Sec-Fetch-Dest")
-    if destination:
-        return destination == "document"
-    return "text/html" in request.headers.get("Accept", "").lower()
-
-
-def _unauthenticated_response(expired=False):
-    """Give fetch clients a detectable 401, while preserving normal page redirects."""
-    if expired:
-        flash("登录状态已失效，请重新登录。")
-    # 写操作无法重放（表单数据已随请求丢失），只带 GET 页面的 next；
-    # 登录后按角色回到各自首页，避免跳到只接受 POST 的地址导致 405。
-    target = url_for("login")
-    if request.method in ("GET", "HEAD") and request.path:
-        target = url_for("login", next=request.path)
-    # Browser navigations must never render the JSON auth error as a page. Check
-    # navigation headers before Accept: application/json, which some browsers
-    # include alongside text/html even for a normal document request.
-    if _browser_document_request():
-        return redirect(target)
-    if _ajax_request():
-        response = jsonify(ok=False, error="登录已失效，请重新登录。")
-        response.status_code = 401
-        if expired:
-            response.headers["X-Session-Expired"] = "1"
-        return response
-    return redirect(target)
 
 
 def _is_document_navigation():
@@ -755,190 +652,25 @@ def _prompt_content(kind, prompt_id):
     return ""
 
 
-# ---------- 访问日志 ----------
-@_routes.before_request
-def _mark_request_start():
-    g.request_started = time.perf_counter()
+# Cross-cutting request/session hooks are composed separately from domain routes.
+from utilities.exam_package import MAX_PACKAGE_BYTES as _MAX_EXAM_PACKAGE_BYTES
 
-
-@_routes.after_request
-def _access_log(resp):
-    """每个请求写入一条访问日志；静态资源与健康检查跳过，避免轮询刷屏。"""
-    if request.endpoint == "knowledge_graph_status":
-        kg_log.debug("KG 状态轮询 path=%s status=%s ip=%s",
-                     request.path, resp.status_code, request.remote_addr or "-")
-        return resp
-    if request.endpoint in ("static", "healthz", "admin_logs_tail", "assistant_chat",
-                            "session_status", "session_activity"):
-        return resp
-    started = getattr(g, "request_started", None)
-    cost_ms = (time.perf_counter() - started) * 1000 if started else 0.0
-    user = g.get("user")
-    who = f"{user['username']}#{user['id']}" if user else "-"
-    log.info("HTTP %s %s %s %.0fms user=%s ip=%s", request.method,
-             request.path, resp.status_code, cost_ms, who, request.remote_addr or "-")
-    if (request.method in ("POST", "PUT", "PATCH", "DELETE") and user
-            and 200 <= resp.status_code < 400):
-        objects = ",".join(f"{key}={value}" for key, value in
-                           sorted((request.view_args or {}).items())) or "-"
-        user_log.info(
-            "用户写操作 user=%s#%s role=%s method=%s endpoint=%s path=%s "
-            "objects=%s status=%s ip=%s",
-            user["username"], user["id"], user["role"], request.method,
-            request.endpoint, request.path, objects, resp.status_code,
-            request.remote_addr or "-")
-    # 学生行为全部落到结构化日志表，供分析真实使用路径与改进 MCP 工具。
-    if user and user["role"] == "student":
-        activity_log.record_student_request(resp, cost_ms)
-    # 批改是长任务，单独看；其余接口超过 3 秒视为慢请求
-    if cost_ms >= 3000 and request.endpoint != "submission_grade":
-        log.warning("慢请求 %s %s %.0fms", request.method, request.path, cost_ms)
-    return resp
-
-
-@_routes.after_request
-def security_headers(resp):
-    """统一补安全响应头：防 MIME 嗅探、防被第三方站点 iframe 嵌套、限制外链与内联资源来源。"""
-    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    resp.headers.setdefault(
-        "Content-Security-Policy",
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "frame-src 'self'; object-src 'none'; "
-        "base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
-    if request.is_secure:
-        resp.headers.setdefault("Strict-Transport-Security",
-                                "max-age=31536000; includeSubDomains")
-    return resp
-
-
-# ---------- 登录与权限 ----------
-@_routes.before_request
-def load_user():
-    g.session_expired = False
-    g.session_last_activity_at = None
-    uid = session.get("uid")
-    g.user = None
-    if uid:
-        if session.get("auth_epoch", "0") != session_epoch(cfg.get("DATA_DIR")):
-            session.clear()
-            g.session_expired = True
-            return
-        g.user = get_db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        if g.user is None or not g.user["active"]:
-            # 账号被删除或停用后，已登录的会话立即失效
-            session.clear()
-            g.user = None
-            g.session_expired = True
-            return
-
-        db = get_db()
-        sid = session.get("sid")
-        timeout = int(current_app.config.get(
-            "SESSION_IDLE_TIMEOUT_SECONDS", IDLE_TIMEOUT_SECONDS))
-        if sid:
-            last_activity = auth_session_activity(db, sid, uid, idle_timeout=timeout)
-            if last_activity is None:
-                session.clear()
-                g.user = None
-                g.session_expired = True
-                return
-        else:
-            # 一次性兼容旧版签名 Cookie：升级后的首个有效请求开始记录服务端空闲时间。
-            # 之后每个会话都必须有服务端记录；缺失/撤销的 sid 不会被重新签发。
-            sid, last_activity = create_auth_session(db, uid, idle_timeout=timeout)
-            db.commit()
-            session["sid"] = sid
-            session.modified = True
-
-        if _is_document_navigation():
-            last_activity = touch_auth_session(db, sid, uid)
-            if last_activity is None:
-                session.clear()
-                g.user = None
-                g.session_expired = True
-                return
-            session.modified = True
-        g.session_last_activity_at = last_activity
-
-
-@_routes.before_request
-def limit_body_size():
-    """按端点限制请求体大小：恢复、考试包、系统题库与图谱资料走各自上限。
-
-    必须排在 CSRF 校验之前：CSRF 会解析表单，超大请求应在解析前就拒绝。
-    """
-    if request.endpoint == "exam_workspace_import":
-        from utilities.exam_package import MAX_PACKAGE_BYTES
-        cap = min(cfg.get("MAX_RESTORE_MB"), MAX_PACKAGE_BYTES // (1024 * 1024))
-    elif request.endpoint in ("admin_restore", "knowledge_graph_import"):
-        cap = cfg.get("MAX_RESTORE_MB")
-    elif request.endpoint == "knowledge_graph_upload":
-        cap = cfg.get("KG_MAX_UPLOAD_MB")
-    elif request.endpoint == "system_bank_import":
-        cap = cfg.get("SYSTEM_BANK_MAX_UPLOAD_MB")
-    elif (request.endpoint or "").startswith("anki."):
-        cap = 16
-        request.max_form_memory_size = cap * 1024 * 1024
-        request.max_form_parts = 8000
-    else:
-        cap = cfg.get("MAX_UPLOAD_MB")
-    # 包括没有 Content-Length 的流式请求：限制要在解析 CSRF/表单前生效。
-    request.max_content_length = cap * 1024 * 1024
-    if (request.content_length or 0) > cap * 1024 * 1024:
-        abort(413, description=f"上传内容超过 {cap}MB 限制。")
-
-
-@_routes.before_request
-def csrf_protect():
-    """所有写操作必须带本次会话的 CSRF token（表单隐藏域 _csrf 或请求头 X-CSRF-Token）。"""
-    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
-        return None
-    if getattr(g, "session_expired", False):
-        return _unauthenticated_response(expired=True)
-    if request.endpoint in CSRF_EXEMPT:
-        return None
-    if request.endpoint == "session_activity" and not g.user:
-        return _unauthenticated_response(expired=True)
-    expect = session.get("_csrf") or ""
-    got = request.headers.get("X-CSRF-Token") or request.form.get("_csrf") or ""
-    if not expect or not got or not secrets.compare_digest(expect, got):
-        # 本次请求不会被执行；不渲染 400 错误页，跳回首页（登录后由角色决定）。
-        security_log.warning("CSRF 校验失败 method=%s path=%s ip=%s",
-                             request.method, request.path, request.remote_addr)
-        if g.user:
-            # 会话仍有效，但页面里的令牌已过期（空闲超时后重新登录、浏览器后退提交旧页面）。
-            if _ajax_request():
-                response = jsonify(ok=False, error="页面已过期，请刷新页面后重试。")
-                response.status_code = 401
-                response.headers["X-Session-Expired"] = "1"
-                return response
-            return redirect(url_for("index"))
-        return _unauthenticated_response(expired=True)
-    # 只有通过 CSRF 验证的用户写操作才续期；匿名登录和无效请求不算用户活动。
-    if g.user and request.endpoint != "session_activity":
-        last_activity = touch_auth_session(get_db(), session.get("sid"), g.user["id"])
-        if last_activity is None:
-            session.clear()
-            g.user = None
-            g.session_expired = True
-            return _unauthenticated_response(expired=True)
-        g.session_last_activity_at = last_activity
-        session.modified = True
-    return None
-
-
-@_routes.before_request
-def require_password_change():
-    """只拦截被明确标记为必须更换的一次性临时密码。"""
-    if not g.user or not g.user["must_change_password"]:
-        return None
-    if request.endpoint in {"change_password", "logout", "static", "login", "healthz"}:
-        return None
-    flash("当前账号使用一次性临时密码，请先设置新密码后再继续。")
-    return redirect(url_for("change_password"))
+_application_request_hooks = register_request_hooks(
+    _routes,
+    get_db=lambda: get_db(),
+    session_epoch=lambda *args, **kwargs: session_epoch(*args, **kwargs),
+    auth_session_activity=lambda *args, **kwargs: auth_session_activity(*args, **kwargs),
+    create_auth_session=lambda *args, **kwargs: create_auth_session(*args, **kwargs),
+    touch_auth_session=lambda *args, **kwargs: touch_auth_session(*args, **kwargs),
+    idle_timeout_default=IDLE_TIMEOUT_SECONDS,
+    is_document_navigation=lambda: _is_document_navigation(),
+    csrf_exempt=CSRF_EXEMPT,
+    settings=cfg,
+    package_max_bytes=_MAX_EXAM_PACKAGE_BYTES,
+    log=log, user_log=user_log, kg_log=kg_log, security_log=security_log,
+    record_student_request=lambda *args, **kwargs: activity_log.record_student_request(
+        *args, **kwargs))
+limit_body_size = _application_request_hooks["limit_body_size"]
 
 
 # 图谱治理中会修改数据或再次调用 AI 的入口；有任务进行时统一拒绝。
@@ -969,64 +701,13 @@ def block_kg_governance_while_busy():
     return _kg_busy_redirect(get_db(), gid)
 
 
-def login_required(f):
-    @wraps(f)
-    def wrapper(*a, **kw):
-        if not g.user:
-            return _unauthenticated_response(expired=getattr(g, "session_expired", False))
-        return f(*a, **kw)
-    return wrapper
+login_required = make_login_required(
+    lambda expired=False: _unauthenticated_response(expired=expired))
+role_required = make_role_required(
+    lambda expired=False: _unauthenticated_response(expired=expired))
 
-
-def role_required(*roles):
-    def deco(f):
-        @wraps(f)
-        def wrapper(*a, **kw):
-            if not g.user:
-                return _unauthenticated_response(expired=getattr(g, "session_expired", False))
-            if g.user["role"] not in roles:
-                abort(403)
-            return f(*a, **kw)
-        return wrapper
-    return deco
-
-
-@_routes.errorhandler(400)
-def bad_request(e):
-    msg = getattr(e, "description", "") or "请求无效。"
-    return render_template("error.html", code=400, msg=msg), 400
-
-
-@_routes.errorhandler(413)
-def too_large(e):
-    security_log.warning("上传内容过大 method=%s path=%s size=%s ip=%s",
-                         request.method, request.path, request.content_length or 0,
-                         request.remote_addr or "-")
-    msg = getattr(e, "description", "") or "上传内容过大。"
-    return render_template("error.html", code=413, msg=msg), 413
-
-
-@_routes.errorhandler(403)
-def forbidden(_):
-    user = g.get("user")
-    security_log.warning("访问拒绝 user=%s method=%s path=%s ip=%s",
-                         f"{user['username']}#{user['id']}" if user else "-",
-                         request.method, request.path, request.remote_addr or "-")
-    return render_template("error.html", code=403, msg="你没有访问该页面的权限。"), 403
-
-
-@_routes.errorhandler(404)
-def not_found(_):
-    return render_template("error.html", code=404, msg="页面或资源不存在。"), 404
-
-
-@_routes.errorhandler(500)
-def internal_error(e):
-    log.exception("500 Internal Server Error")
-    # 生产环境不显示详细堆栈，仅记录日志
-    return render_template("error.html", code=500, 
-                           msg="服务器遇到内部错误，请稍后重试或联系管理员。"), 500
-
+register_error_handlers(
+    _routes, render_template=render_template, logger=log, security_logger=security_log)
 
 def _safe_next(target):
     """只接受站内绝对路径，挡掉 //evil.com 与 /\\evil.com 这类外跳。"""
@@ -6037,18 +5718,13 @@ _ai_task_queue = LocalProxy(lambda: _instance_service("ai_task_queue"))
 
 
 def _configure_queues(application):
-    def run_job(*args):
-        with application.app_context():
-            return _run_grading_job(*args)
-    application.extensions["kg_state"] = {
-        "build_lock": threading.Lock(), "schedule_lock": threading.Lock(), "enqueued": set()}
-    application.extensions["grading_queue"] = GradingQueue(
-        get_db=get_db, get_setting=_settings_for_service,
-        start_operation=_start_ai_operation, finish_operation=_finish_ai_operation,
-        run_job=run_job, app_context=application.app_context, offpeak_block=_offpeak_for_service)
-    application.extensions["ai_task_queue"] = ai_task_queue.AiTaskQueue(
-        get_db=get_db, close_db=close_db, start_operation=_start_ai_operation,
-        finish_operation=_finish_ai_operation, app_context=application.app_context)
+    return _setup_queues(
+        application, get_db=lambda: get_db(), close_db=close_db,
+        get_setting=lambda *args, **kwargs: _settings_for_service(*args, **kwargs),
+        start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        run_grading_job=lambda *args, **kwargs: _run_grading_job(*args, **kwargs),
+        offpeak_block=lambda *args, **kwargs: _offpeak_for_service(*args, **kwargs))
 
 
 def _enqueue_grading(teacher_id, sid, course_id, lecture_id):
@@ -15698,49 +15374,8 @@ def _bank_route_deps():
             "progress": lambda *args, **kwargs: _log_ai_progress(*args, **kwargs)}
 
 
-def create_app(config_overrides=None):
-    """应用工厂：集中创建 Flask 实例，并挂载路由、请求钩子与模板扩展。"""
-    app = Flask(__name__)
-    app.request_class = GradeLogyRequest
-    overrides = dict(config_overrides or {})
-    if "DATA_DIR" in overrides:
-        root = os.path.abspath(overrides["DATA_DIR"])
-        overrides["DATA_DIR"] = root
-        for key, name in (("DB_PATH", "data.sqlite"), ("STORAGE_DIR", "uploads"),
-                          ("BACKUP_DIR", "backups"), ("EXPORT_DIR", "exports"),
-                          ("LOG_DIR", "logs"), ("AI_DEBUG_DIR", "ai_debug"),
-                          ("SECRET_KEY_FILE", ".secret_key")):
-            overrides.setdefault(key, os.path.join(root, name))
-    app.config["GRADELOGY_SETTINGS"] = overrides
-    app.config.update(overrides)
-    with app.app_context():
-        cfg.ensure_dirs()
-        app.config["SECRET_KEY"] = overrides.get("SECRET_KEY") or cfg.SECRET_KEY or load_secret_key()
-        cfg.setup_logging()
-        app.config["MAX_CONTENT_LENGTH"] = max(
-            cfg.get("MAX_UPLOAD_MB"), cfg.get("MAX_RESTORE_MB"), cfg.get("KG_MAX_UPLOAD_MB")) * 1024 * 1024
-    # Cookie 加固：禁止 JS 读取；SameSite 阻断跨站携带；HTTPS 部署时用 COOKIE_SECURE=1 打开 Secure
-    app.config["SESSION_COOKIE_HTTPONLY"] = True
-    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-    app.config["SESSION_COOKIE_SECURE"] = cfg.COOKIE_SECURE
-    app.config.update(overrides)
-    app.config.setdefault("SESSION_IDLE_TIMEOUT_SECONDS", cfg.SESSION_IDLE_TIMEOUT_SECONDS)
-    app.config.setdefault("SESSION_IDLE_WARNING_SECONDS", cfg.SESSION_IDLE_WARNING_SECONDS)
-    idle_timeout = int(app.config["SESSION_IDLE_TIMEOUT_SECONDS"])
-    idle_warning = int(app.config["SESSION_IDLE_WARNING_SECONDS"])
-    if idle_timeout <= 0 or idle_warning < 0 or idle_warning >= idle_timeout:
-        raise ValueError(
-            "SESSION_IDLE_TIMEOUT_SECONDS must be positive and "
-            "SESSION_IDLE_WARNING_SECONDS must be smaller")
-    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
-        seconds=idle_timeout)
-    # Cookie 只在已验证的活动请求上滚动，后台轮询不能延长浏览器会话。
-    app.config["SESSION_REFRESH_EACH_REQUEST"] = False
-    app.teardown_appcontext(close_db)
-
-    app.url_map.gradelogy_signer = URLSafeSerializer(app.config["SECRET_KEY"], salt="gradelogy-url-id")
-    app.url_map.converters["oid"] = SignedIdConverter
-
+def _register_application_routes(application):
+    """Register app.py routes and the remaining domain route modules."""
     routes = AppRoutes()
     routes._items = list(_routes._items)
     ai_routes.register(routes, _ai_route_deps())
@@ -15753,260 +15388,71 @@ def create_app(config_overrides=None):
         student_ai_teacher=lambda *args, **kwargs: _student_manual_ai_teacher(*args, **kwargs),
         start_ai_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
         finish_ai_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
-    routes.apply(app)
-    app.register_blueprint(anki_routes.create_blueprint(role_required))
-    _configure_queues(app)
+    routes.apply(application, skip_route=_skip_route_registration,
+                 wrap_route=_wrap_route_view)
+    application.register_blueprint(anki_routes.create_blueprint(role_required))
+    application.register_blueprint(mcp_http_routes.create_blueprint(
+        assistant=assistant, get_db=lambda: get_db()))
+    application.register_blueprint(exam_draft_api_routes.create_blueprint(
+        assistant=assistant, get_db=lambda: get_db(),
+        queue_exam_analysis=lambda *args, **kwargs: _queue_exam_analysis(*args, **kwargs)))
 
-    app.jinja_env.filters["fromjson"] = _json_or_none
-    app.jinja_env.filters["file_list"] = file_list
-    app.jinja_env.filters["bank_parts"] = lambda question: list(student_bank_service.bank.walk_parts(question))
-    app.jinja_env.filters["markdown_safe"] = _md_safe
-    from utilities.subject_icons import icon_for as _subject_icon
-    app.jinja_env.filters["subject_icon"] = _subject_icon
-    app.jinja_env.globals["subject_icon"] = _subject_icon
-    app.jinja_env.globals["accuracy"] = accuracy_text
-    app.jinja_env.globals["csrf_token"] = csrf_token
-    app.jinja_env.globals["normalize_ai_attribution"] = normalize_ai_attribution
-    app.jinja_env.globals["ai_operation_label"] = AI_OPERATION_LABEL.get
-    app.jinja_env.globals["ai_status_label"] = AI_STATUS_LABEL.get
-    app.jinja_env.globals["ai_usage_text"] = _ai_usage_text
-    app.jinja_env.globals["compact_number"] = _compact_number
 
-    # ------------------------------------------------------------------
-    # 临时 MCP HTTP 端点：在现有 7000 端口上暴露 JSON-RPC over HTTP POST
-    # 与 stdio mcp_server.py 共用 assistant 层，不重复实现工具逻辑。
-    # 出于安全考虑默认关闭；需要时设置 MCP_HTTP_ENABLED=1 才启用。
-    # 启用后默认不鉴权；如需收紧，设置 MCP_BEARER_TOKEN 即强制 Bearer。
-    # 身份：MCP_USER / GRADELOGY_USER，未配置时回退到首个启用的管理员。
-    # ------------------------------------------------------------------
-    _mcp_identity_cache = {}  # {username: (user_id, role)}
+def _configure_template_environment(application):
+    from utilities.subject_icons import icon_for as subject_icon
+    return _setup_templates(
+        application,
+        filters={
+            "fromjson": _json_or_none,
+            "file_list": file_list,
+            "bank_parts": lambda question: list(student_bank_service.bank.walk_parts(question)),
+            "markdown_safe": _md_safe,
+            "subject_icon": subject_icon,
+        },
+        globals={
+            "subject_icon": subject_icon,
+            "accuracy": accuracy_text,
+            "csrf_token": csrf_token,
+            "normalize_ai_attribution": normalize_ai_attribution,
+            "ai_operation_label": AI_OPERATION_LABEL.get,
+            "ai_status_label": AI_STATUS_LABEL.get,
+            "ai_usage_text": _ai_usage_text,
+            "compact_number": _compact_number,
+        })
 
-    def _mcp_identity():
-        username = os.environ.get("MCP_USER") or os.environ.get("GRADELOGY_USER") or ""
-        cache_key = username or "<first-admin>"
-        cached = _mcp_identity_cache.get(cache_key)
-        if cached:
-            return cached
-        con = sqlite3.connect(cfg.DB_PATH)
-        try:
-            if username:
-                row = con.execute("SELECT id,role FROM users WHERE username=?",
-                                  (username,)).fetchone()
-            else:
-                row = con.execute("SELECT id,role FROM users WHERE role='admin' AND active=1 "
-                                  "ORDER BY id LIMIT 1").fetchone()
-        finally:
-            con.close()
-        if not row:
-            raise LookupError("没有可用的 MCP 身份（请配置 MCP_USER 或先创建启用的管理员）")
-        if row[1] not in ("teacher", "admin"):
-            raise PermissionError(f"MCP 身份 {username or row[0]} 的角色 {row[1]} 无权限")
-        _mcp_identity_cache[cache_key] = (row[0], row[1])
-        return row[0], row[1]
 
-    def _mcp_respond(req, user_id, role):
-        method = req.get("method", "")
-        rid = req.get("id")
-        if method == "initialize":
-            return {"protocolVersion": "2024-11-05",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "gradelogy-http", "version": "0.1.0"}}
-        if method == "ping":
-            return {}
-        if method == "tools/list":
-            return {"tools": assistant.tools_for_role(role, surface="mcp")}
-        if method == "tools/call":
-            params = req.get("params") or {}
-            text = assistant.call_tool(
-                params.get("name", ""), params.get("arguments") or {},
-                user_id, role=role, surface="mcp")
-            return {"content": [{"type": "text", "text": text}], "isError": False}
-        return None  # 通知类请求无响应
+def create_app(config_overrides=None):
+    """Compatibility entry point; assembly and Flask lifecycle live in application.factory."""
+    return _create_flask_app(
+        import_name=__name__, config_overrides=config_overrides, settings=cfg,
+        request_class=GradeLogyRequest, secret_key_loader=load_secret_key,
+        signer_serializer=URLSafeSerializer, id_converter=SignedIdConverter,
+        close_db=close_db, register_routes=_register_application_routes,
+        configure_queues=_configure_queues,
+        configure_templates=_configure_template_environment)
 
-    @app.route("/mcp", methods=["POST"])
-    def mcp_http():
-        # 出于安全考虑默认关闭；显式设置 MCP_HTTP_ENABLED=1 才对外提供。
-        if os.environ.get("MCP_HTTP_ENABLED", "").strip().lower() not in (
-                "1", "true", "yes", "on"):
-            return jsonify(error="HTTP MCP 已关闭（设置 MCP_HTTP_ENABLED=1 可启用）"), 404
-        expected_token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
-        if expected_token:
-            auth = request.headers.get("Authorization", "")
-            if not auth.startswith("Bearer ") or auth[7:].strip() != expected_token:
-                return jsonify(jsonrpc="2.0", id=None,
-                               error={"code": -32001, "message": "未授权"}), 401
-        try:
-            user_id, role = _mcp_identity()
-        except (LookupError, PermissionError) as e:
-            return jsonify(jsonrpc="2.0", id=None,
-                           error={"code": -32002, "message": str(e)}), 503
 
-        payload = request.get_json(silent=True)
-        if payload is None:
-            return jsonify(jsonrpc="2.0", id=None,
-                           error={"code": -32700, "message": "JSON 解析失败"}), 400
+def _seed_application_graphs():
+    return kg_seed.seed_cn_taxonomy_graphs(db=get_db(), upload_dir=_upload_dir())
 
-        def _handle_one(req):
-            rid = req.get("id") if isinstance(req, dict) else None
-            try:
-                result = _mcp_respond(req, user_id, role)
-            except Exception as e:
-                return {"jsonrpc": "2.0", "id": rid,
-                        "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"}}
-            if result is None:
-                return None  # notification
-            return {"jsonrpc": "2.0", "id": rid, "result": result}
 
-        if isinstance(payload, list):
-            out = [_handle_one(r) for r in payload if isinstance(r, dict)]
-            out = [o for o in out if o is not None]
-            if not out:
-                return ("", 204)
-            return jsonify(out)
-        single = _handle_one(payload)
-        if single is None:
-            return ("", 204)
-        return jsonify(single)
-
-    # ------------------------------------------------------------------
-    # 考试包草稿 HTTP 接口：与 MCP 共用 assistant 数据层，方便外部系统接入。
-    # A. 平台异步补全：POST /api/exam-drafts/<id>/enrich → 返回 operation_id
-    #    GET /api/ai-operations/<id> 轮询 queued/running/success/failed
-    # B. 外部模型生成读写：GET 列表/整卷、POST 按题目 key 写回
-    # 鉴权：GRADELOGY_API_TOKEN（回退 MCP_BEARER_TOKEN）；两者都未设置则不校验。
-    # 身份：GRADELOGY_USER / MCP_USER；未配置时回退首个启用的管理员。
-    # ------------------------------------------------------------------
-    def _api_token_ok():
-        expected = (os.environ.get("GRADELOGY_API_TOKEN")
-                    or os.environ.get("MCP_BEARER_TOKEN") or "").strip()
-        if not expected:
-            return True
-        auth = request.headers.get("Authorization", "")
-        return auth.startswith("Bearer ") and auth[7:].strip() == expected
-
-    def _api_identity():
-        """返回 ((user_id, role), None) 或 (None, 错误响应)。"""
-        if not _api_token_ok():
-            return None, (jsonify(error="未授权"), 401)
-        username = (os.environ.get("GRADELOGY_USER")
-                    or os.environ.get("MCP_USER") or "").strip()
-        db = get_db()
-        if username:
-            row = db.execute("SELECT * FROM users WHERE username=?",
-                             (username,)).fetchone()
-        else:
-            row = db.execute("SELECT * FROM users WHERE role='admin' AND active=1 "
-                             "ORDER BY id LIMIT 1").fetchone()
-        if not row:
-            return None, (jsonify(error="没有可用的接口身份（请配置 GRADELOGY_USER）"), 503)
-        if row["role"] not in ("teacher", "admin"):
-            return None, (jsonify(error=f"接口身份 {username or row['id']} 的角色无权限"), 403)
-        return (row["id"], row["role"]), None
-
-    @app.route("/api/exam-drafts", methods=["GET"])
-    def api_exam_drafts():
-        identity, err = _api_identity()
-        if err:
-            return err
-        return jsonify(assistant.list_exam_drafts(identity[0]))
-
-    @app.route("/api/exam-drafts/<int:eid>", methods=["GET"])
-    def api_exam_draft(eid):
-        identity, err = _api_identity()
-        if err:
-            return err
-        try:
-            # 默认返回图片 base64 实体；?images=0 可只要路径，避免整卷过大。
-            include_images = request.args.get("images", "1").strip().lower() not in (
-                "0", "false", "no", "none")
-            return jsonify(assistant.get_exam_draft(
-                identity[0], str(eid), images=include_images))
-        except LookupError as exc:
-            return jsonify(error=str(exc)), 404
-
-    @app.route("/api/exam-drafts/<int:eid>/updates", methods=["POST"])
-    def api_exam_draft_updates(eid):
-        identity, err = _api_identity()
-        if err:
-            return err
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return jsonify(error="请求体必须是 JSON 对象"), 400
-        try:
-            out = assistant.update_exam_draft(
-                identity[0], str(eid), payload.get("updates"), payload.get("ai_marks"))
-        except LookupError as exc:
-            return jsonify(error=str(exc)), 404
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        except RuntimeError as exc:
-            return jsonify(error=str(exc)), 409
-        return jsonify(out)
-
-    @app.route("/api/exam-drafts/<int:eid>/enrich", methods=["POST"])
-    def api_exam_draft_enrich(eid):
-        identity, err = _api_identity()
-        if err:
-            return err
-        user_id = identity[0]
-        owned = get_db().execute(
-            "SELECT 1 FROM exams e JOIN courses c ON c.id=e.course_id "
-            "WHERE e.id=? AND COALESCE(c.workspace_owner_id,0)=?", (eid, user_id)).fetchone()
-        if not owned:
-            return jsonify(error="未找到考试包草稿"), 404
-        # 复用网页「AI 生成/补全全部」的异步队列；_queue_exam_analysis 通过 g.user 取教师身份。
-        g.user = get_db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        result = _queue_exam_analysis(eid, auto_answer=True)
-        return jsonify(result), 202 if result.get("queued") else 409
-
-    @app.route("/api/ai-operations/<int:operation_id>", methods=["GET"])
-    def api_ai_operation(operation_id):
-        identity, err = _api_identity()
-        if err:
-            return err
-        row = get_db().execute(
-            "SELECT id,operation_type,status,model,error,result_json,progress_log,"
-            "metadata_json,started_at,finished_at FROM ai_operations "
-            "WHERE id=? AND teacher_id=? AND operation_type<>'exam_grading'", (operation_id, identity[0])).fetchone()
-        if not row:
-            return jsonify(error="未找到任务"), 404
-        out = dict(row)
-        for column, key in (("result_json", "result"), ("metadata_json", "metadata")):
-            raw = out.pop(column) or ""
-            try:
-                out[key] = json.loads(raw) if raw else None
-            except ValueError:
-                out[key] = raw
-        return jsonify(out)
-
-    return app
+def _start_background_services():
+    start_kg_recovery()
+    start_exam_recovery()
+    start_auto_backup()
+    start_model_sync()
+    start_auto_grade()
 
 
 def initialize_app(application, start_workers=True):
-    """显式运行迁移与后台启动；读取 app 模块不迁移数据库或启动任务。"""
-    application.extensions.setdefault("gradelogy_started_at", now_beijing())
-    with application.app_context():
-        init_db(recover_interrupted=start_workers)
-        # 离线种子钩子；kg_seed 的自动导入开关当前关闭，默认只记录跳过。
-        try:
-            from db import get_db
-            seed_result = kg_seed.seed_cn_taxonomy_graphs(
-                db=get_db(),
-                upload_dir=_upload_dir(),
-            )
-            if not seed_result["skipped"]:
-                print(f"  ✓ 内置知识图谱已灌入 {seed_result['imported']}/11 张"
-                      f"  (owner_id={seed_result['owner_id']})")
-        except Exception:
-            # 种子失败不阻塞启动，kg_seed 内部已打详细日志
-            log.exception("内置知识图谱种子执行异常（不阻塞启动）")
-        if start_workers:
-            start_kg_recovery()
-            start_exam_recovery()
-            start_auto_backup()
-            start_model_sync()
-            start_auto_grade()
-    return application
+    """Compatibility entry point for explicit migration and worker startup."""
+    return _initialize_flask_app(
+        application, start_workers=start_workers, now=now_beijing,
+        initialize_database=lambda recover_interrupted: init_db(
+            recover_interrupted=recover_interrupted),
+        seed_graphs=_seed_application_graphs, start_services=_start_background_services,
+        logger=log, settings=cfg, secret_key_loader=load_secret_key,
+        signer_serializer=URLSafeSerializer)
 
 
 # 保留 app 对象供测试和工具使用；生产启动由 wsgi.py 负责。

@@ -6,9 +6,9 @@
 
 - Python 3.12、Flask 3、Jinja2、原生 JavaScript/CSS；SQLite 单库，初始化时启用 WAL。
 - 无独立消息队列或图数据库。图谱使用 SQLite 节点/关系表，任务使用内存线程池和数据库操作记录。
-- `create_app(overrides)` 创建应用、路由、签名器和队列，并准备目录、日志和密钥；**不迁移数据库，不启动后台线程**。因此导入 `app` 也不是完全无文件系统副作用。
+- `create_app(overrides)` 创建 Flask 实例、路由/蓝图、签名器和队列；不建数据目录、不创建密钥文件、不初始化数据库或启动后台线程。
 - `GradeLogyRequest` 在解析前应用端点级上传上限，兼容 Flask 3.0/3.1；大包额度不扩大普通请求，工厂实例配置及无长度流均有回归。
-- `initialize_app(app, start_workers=False)` 建表/迁移并调用图谱种子钩子；当前 `utilities/kg_seed.py` 自动导入开关关闭，因此不导入快照；不恢复中断任务，不启动后台服务。
+- `initialize_app(app, start_workers=False)` 显式准备目录/日志、持久化密钥、建表/迁移并调用图谱种子钩子；当前 `utilities/kg_seed.py` 自动导入开关关闭，因此不导入快照；不恢复中断任务，不启动后台服务。
 - `initialize_app(app)` 还会恢复/标记中断任务，并启动图谱/考试恢复、自动备份、模型同步和定时批阅。CN-Math-Taxonomy 仍可手动转换/导入，启动不会替用户灌入。
 - 本地入口为 `python app.py`，生产入口为 `wsgi:app`。Docker 使用 **1 worker、8 threads、600 秒 worker timeout**，不能直接增加 worker 数。
 
@@ -18,7 +18,11 @@
 
 | 文件 / 模块 | 主要职责 |
 |---|---|
-| `app.py` | 应用工厂、请求钩子、课程/作业/考试/图谱/学生/维护路由；仍包含大量业务编排 |
+| `application/factory.py`、`application/route_registry.py` | Flask 实例/初始化生命周期和通用延迟路由注册；应用配置、路由策略由兼容入口注入 |
+| `application/security.py`、`application/http_errors.py`、`application/queue_setup.py`、`application/template_setup.py` | 通用登录/角色装饰器、CSRF、安全响应头/错误页、每实例任务队列与 Jinja 扩展装配；业务策略由 app 注入 |
+| `app.py` | 兼容入口、主业务路由与装配回调；课程/作业/考试/图谱/学生/维护编排仍待按领域逐步迁移 |
+| `mcp_http_routes.py`、`exam_draft_api_routes.py` | 可选 HTTP MCP 与外部试卷草稿 API；通过 Blueprint 注册，身份与数据库连接使用当前 app 上下文 |
+| `student_routes_common.py` | 学生系统题库与校内考试路由共享的查询过滤、JSON 请求判断 |
 | `wsgi.py` | 正式服务显式初始化入口 |
 | `system_bank_routes.py`、`utilities/system_bank.py` | 独立系统题库：ZIP 安全导入、分类树、母题索引与后续学生检索/收录服务 |
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
@@ -36,7 +40,7 @@
 | `utilities/cn_taxonomy_import.py`、`kg_seed.py` | 离线 K12 快照转换；自动种子导入开关当前关闭，默认启动不导入 |
 | `utilities/uploads.py`、`deletion.py`、`sessions.py` | 附件白名单、教学记录删除、会话与恢复后的失效 |
 | `utilities/tags.py`、`report.py`、`teacher_views.py` | 标签聚合、中心标签登记/引用计数/共现统计，报告安全渲染、教师待办汇总 |
-| `utilities/assistant.py`、`mcp_server.py`、`app.py`（`/mcp`、`/api/exam-drafts/*`） | 按角色工具和正式手册检索；学生学习助手汇总作业 / 考试 / 错题本三类错题并按知识点标签聚类；stdio 与 HTTP `/mcp`（默认关闭，需 `MCP_HTTP_ENABLED=1`）共用工具层，固定教师/管理员身份；另有普通 HTTP 接口 `/api/exam-drafts/*` 供外部系统读写考试包草稿（支持 base64 图片出入、平台异步补全、`GRADELOGY_API_TOKEN` 鉴权）；草稿读写工具通过 `surface=chat` 对网页数字助手隔离，仅 MCP/HTTP 外部客户端可见 |
+| `utilities/assistant.py`、`mcp_server.py`、`mcp_http_routes.py`、`exam_draft_api_routes.py` | 按角色工具和正式手册检索；学生学习助手汇总作业 / 考试 / 错题本三类错题并按知识点标签聚类；stdio 与 HTTP `/mcp`（默认关闭，需 `MCP_HTTP_ENABLED=1`）共用工具层，固定教师/管理员身份；另有 `/api/exam-drafts/*` 外部草稿 API；网页数字助手不暴露外部草稿读写工具 |
 | `utilities/ai_debug.py`、`logview.py` | 模型载荷安全副本、调试包、分类日志读取 |
 | `utilities/flashcards.py`、`card_suggestions.py`、`variant_service.py`、`student_manual_questions.py` | 卡组/卡片模型与 TSV 消毒、错题答案补录、AI 变式题与建卡建议（系统卡匹配、候选生成、限流与内容去重） |
 | `templates/`、`static/`、`tests/` | 页面、交互及隔离回归测试 |

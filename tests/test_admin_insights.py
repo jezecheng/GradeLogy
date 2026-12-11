@@ -22,7 +22,7 @@ os.environ["AUTO_GRADE"] = "0"
 os.environ["SECRET_KEY"] = "admin-test-secret"
 
 import app as app_module  # noqa: E402
-app_module.init_db()
+app_module.initialize_app(app_module.app, start_workers=False)
 from utilities import logview  # noqa: E402
 
 # 多个测试类共用同一套隔离数据目录，进程退出时再统一清理

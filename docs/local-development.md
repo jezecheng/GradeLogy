@@ -2,7 +2,7 @@
 
 建议使用 Python 3.12，项目虚拟环境位于 `.venv/`，不修改系统 Python。本轮本地验证使用 3.12.16；这不是所有新克隆都已经安装好的环境，也不是必须锁定的补丁版本。
 
-启动脚本通过 `python app.py` 显式初始化数据库并启动已启用的后台服务；CN-Math-Taxonomy 自动种子导入当前关闭。正式部署入口为 `wsgi:app`；单纯导入 `app` 不建库或启动任务，但会准备目录、日志和密钥。详见[代码结构](architecture.md)。
+启动脚本通过 `python app.py` 显式初始化数据库并启动已启用的后台服务；CN-Math-Taxonomy 自动种子导入当前关闭。正式部署入口为 `wsgi:app`；单纯导入 `app` 或调用 `create_app()` 不创建数据目录/密钥文件、不建库或启动任务，文件准备与密钥持久化在 `initialize_app()` 中完成。详见[代码结构](architecture.md)。
 
 ## 首次安装与代码更新
 

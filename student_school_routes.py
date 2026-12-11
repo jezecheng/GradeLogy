@@ -6,7 +6,7 @@ from flask import abort, flash, g, jsonify, redirect, render_template, request, 
 
 import config as cfg
 from db import get_db
-from student_bank_routes import _filters, _json_request
+from student_routes_common import filters as _filters, wants_json as _json_request
 from utilities import student_bank as student
 from utilities import student_school_exams as school
 
