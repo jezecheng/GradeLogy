@@ -36,8 +36,8 @@ body:not(.sap-login-shell) {
   background: var(--surface-page);
   line-height: 1.65;
 }
-body:not(.sap-login-shell) a { color: var(--brand-600); }
-body:not(.sap-login-shell) a:hover { color: var(--brand-800); }
+:where(body:not(.sap-login-shell)) a { color: var(--brand-600); }
+:where(body:not(.sap-login-shell)) a:hover { color: var(--brand-800); }
 body:not(.sap-login-shell) :focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
@@ -101,13 +101,15 @@ body:not(.sap-login-shell) :focus-visible {
 .teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled) {
   border-radius: var(--radius-control);
 }
-.portal-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(.nav-help):not(:disabled),
-.teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(.nav-help):not(:disabled) {
+.portal-ui button:not([class]):not(:disabled),
+.teacher-ui button:not([class]):not(:disabled) {
   background-color: var(--brand-600);
+  color: #fff;
 }
-.portal-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled):hover,
-.teacher-ui button:not(.ghost):not(.danger):not(.btn-link):not(.difficulty-star):not(:disabled):hover {
+.portal-ui button:not([class]):not(:disabled):hover,
+.teacher-ui button:not([class]):not(:disabled):hover {
   background-color: #0567b1;
+  color: #fff;
 }
 .portal-ui button.danger, .teacher-ui button.danger { background: #c83f43; }
 .portal-ui button.ghost, .teacher-ui button.ghost,

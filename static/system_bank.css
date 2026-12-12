@@ -4,7 +4,7 @@
 .bank-heading p { margin: 0; }
 .bank-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; border: 1px solid #1456f0; background: #1456f0; color: #fff; border-radius: 8px; font-weight: 600; font-size: 14px; }
 .bank-button:hover { text-decoration: none; background: #1049ce; }
-.bank-button-secondary { color: #1456f0; background: #f0f5ff; border-color: #c8d9fc; }
+.bank-button-secondary { color: #153c5d; background: #f0f5ff; border-color: #c8d9fc; }
 .bank-button-secondary:hover { background: #e5eeff; }
 .bank-stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
 .bank-stats > span { padding: 10px 16px; background: #eaf1ff; border-radius: 9px; color: #45546b; }
