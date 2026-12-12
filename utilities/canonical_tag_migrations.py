@@ -210,3 +210,140 @@ def ensure_canonical_tag_suggestion_schema(db):
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_canonical_tag_reviews_assignment "
                "ON canonical_tag_assignment_reviews(assignment_id,id)")
+
+
+def ensure_english_bulk_tag_schema(db):
+    """Store silent part-level tag generation and label-level dedup decisions."""
+    db.execute("""CREATE TABLE IF NOT EXISTS english_tag_generation_batches(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject TEXT NOT NULL DEFAULT '英语',
+        catalog_version TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued'
+            CHECK(status IN ('queued','running','completed','partial','failed')),
+        model TEXT NOT NULL DEFAULT '',
+        prompt_version TEXT NOT NULL,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        total_parts INTEGER NOT NULL DEFAULT 0,
+        processed_parts INTEGER NOT NULL DEFAULT 0,
+        generated_assignments INTEGER NOT NULL DEFAULT 0,
+        skipped_listening INTEGER NOT NULL DEFAULT 0,
+        skipped_writing INTEGER NOT NULL DEFAULT 0,
+        failed_mothers INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        started_at TEXT NOT NULL DEFAULT '',
+        finished_at TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY(subject,catalog_version)
+            REFERENCES canonical_tag_catalog_versions(subject,version) ON DELETE RESTRICT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS english_generated_tag_parts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject TEXT NOT NULL DEFAULT '英语',
+        question_id INTEGER NOT NULL REFERENCES system_bank_questions(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        part_key TEXT NOT NULL,
+        source_revision TEXT NOT NULL,
+        catalog_version TEXT NOT NULL,
+        batch_id INTEGER NOT NULL REFERENCES english_tag_generation_batches(id) ON DELETE RESTRICT,
+        grammar_focus TEXT NOT NULL DEFAULT '',
+        sentence_structure TEXT NOT NULL DEFAULT '',
+        question_format TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        prompt_version TEXT NOT NULL,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(question_id,part_key,source_revision,catalog_version),
+        FOREIGN KEY(subject,catalog_version)
+            REFERENCES canonical_tag_catalog_versions(subject,version) ON DELETE RESTRICT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS english_generated_tags(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject TEXT NOT NULL DEFAULT '英语',
+        catalog_version TEXT NOT NULL,
+        dimension TEXT NOT NULL
+            CHECK(dimension IN ('grammar','sentence_structure','question_format','method')),
+        label TEXT NOT NULL,
+        normalized_label TEXT NOT NULL,
+        definition TEXT NOT NULL DEFAULT '',
+        canonical_id TEXT DEFAULT NULL,
+        canonical_dimension TEXT NOT NULL DEFAULT '',
+        dedup_status TEXT NOT NULL DEFAULT 'pending_dedup'
+            CHECK(dedup_status IN ('pending_dedup','distinct','merged','rejected')),
+        merged_into_tag_id INTEGER REFERENCES english_generated_tags(id) ON DELETE RESTRICT,
+        reviewer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(subject,catalog_version,dimension,normalized_label),
+        FOREIGN KEY(subject,catalog_version)
+            REFERENCES canonical_tag_catalog_versions(subject,version) ON DELETE RESTRICT,
+        FOREIGN KEY(canonical_id,subject,canonical_dimension,catalog_version)
+            REFERENCES canonical_tag_entries(canonical_id,subject,dimension,catalog_version) ON DELETE RESTRICT,
+        CHECK((canonical_id IS NULL AND canonical_dimension='') OR
+              (canonical_id IS NOT NULL AND canonical_dimension IN ('concept','question_format','method'))),
+        CHECK((dedup_status='merged' AND merged_into_tag_id IS NOT NULL) OR
+              (dedup_status<>'merged' AND merged_into_tag_id IS NULL)),
+        CHECK(dedup_status NOT IN ('distinct','merged') OR (reviewer_id IS NOT NULL AND reviewed_at<>'')))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS english_generated_tag_assignments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        part_analysis_id INTEGER NOT NULL
+            REFERENCES english_generated_tag_parts(id) ON DELETE CASCADE,
+        tag_id INTEGER NOT NULL REFERENCES english_generated_tags(id) ON DELETE RESTRICT,
+        confidence REAL NOT NULL CHECK(confidence>=0 AND confidence<=1),
+        evidence_quote TEXT NOT NULL,
+        rationale TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(part_analysis_id,tag_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS english_generated_tag_reviews(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tag_id INTEGER NOT NULL REFERENCES english_generated_tags(id) ON DELETE CASCADE,
+        reviewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        decision TEXT NOT NULL CHECK(decision IN ('distinct','merge','reject')),
+        target_tag_id INTEGER REFERENCES english_generated_tags(id) ON DELETE RESTRICT,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK((decision='merge' AND target_tag_id IS NOT NULL) OR
+              (decision<>'merge' AND target_tag_id IS NULL)))""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_english_tag_batches_status "
+               "ON english_tag_generation_batches(status,id DESC)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_english_tag_batch_one_active "
+               "ON english_tag_generation_batches(subject,catalog_version) "
+               "WHERE status IN ('queued','running')")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_english_tag_parts_source "
+               "ON english_generated_tag_parts(question_id,part_key,source_revision)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_english_generated_tags_dedup "
+               "ON english_generated_tags(catalog_version,dedup_status,dimension,normalized_label)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_english_generated_assignments_tag "
+               "ON english_generated_tag_assignments(tag_id,part_analysis_id)")
+    db.execute("""CREATE VIEW IF NOT EXISTS english_generated_reviewed_concept_assignments AS
+        SELECT a.id AS assignment_id,p.subject,p.question_id,p.source_key,p.part_key,
+               t.canonical_id,t.canonical_dimension AS tag_role,p.catalog_version,
+               p.source_revision,a.confidence,a.evidence_quote,t.reviewer_id,t.reviewed_at
+        FROM english_generated_tag_assignments a
+        JOIN english_generated_tag_parts p ON p.id=a.part_analysis_id
+        JOIN english_generated_tags t ON t.id=a.tag_id
+        JOIN canonical_tag_catalog_versions v ON v.subject=t.subject AND v.version=t.catalog_version
+        JOIN canonical_tag_entries e ON e.canonical_id=t.canonical_id AND e.subject=t.subject
+          AND e.dimension=t.canonical_dimension AND e.catalog_version=t.catalog_version
+        WHERE t.dedup_status='distinct' AND t.canonical_dimension='concept'
+          AND t.canonical_id IS NOT NULL AND t.subject='英语' AND v.status='approved'
+          AND e.status='approved' AND e.score_eligible=1
+          AND NOT EXISTS(SELECT 1 FROM canonical_tag_entries child
+                         WHERE child.subject=e.subject AND child.catalog_version=e.catalog_version
+                           AND child.parent_id=e.canonical_id)
+        UNION ALL
+        SELECT a.id AS assignment_id,p.subject,p.question_id,p.source_key,p.part_key,
+               target.canonical_id,target.canonical_dimension AS tag_role,p.catalog_version,
+               p.source_revision,a.confidence,a.evidence_quote,target.reviewer_id,target.reviewed_at
+        FROM english_generated_tag_assignments a
+        JOIN english_generated_tag_parts p ON p.id=a.part_analysis_id
+        JOIN english_generated_tags t ON t.id=a.tag_id AND t.dedup_status='merged'
+        JOIN english_generated_tags target ON target.id=t.merged_into_tag_id
+          AND target.dedup_status='distinct'
+        JOIN canonical_tag_catalog_versions v ON v.subject=target.subject AND v.version=target.catalog_version
+        JOIN canonical_tag_entries e ON e.canonical_id=target.canonical_id AND e.subject=target.subject
+          AND e.dimension=target.canonical_dimension AND e.catalog_version=target.catalog_version
+        WHERE target.canonical_dimension='concept' AND target.canonical_id IS NOT NULL
+          AND target.subject='英语' AND v.status='approved' AND e.status='approved'
+          AND e.score_eligible=1
+          AND NOT EXISTS(SELECT 1 FROM canonical_tag_entries child
+                         WHERE child.subject=e.subject AND child.catalog_version=e.catalog_version
+                           AND child.parent_id=e.canonical_id)""")

@@ -29,6 +29,16 @@
 .english-tag-current-mapping { padding: 8px 10px; border-radius: 6px; background: #e6f6ec; color: #145c3a; }
 .english-tag-unmapped-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .english-tag-unmapped-form input { max-width: 360px; }
+.english-tag-bulk-controls { display: grid; gap: 8px; margin: 12px 0 18px; }
+.english-tag-bulk-controls p { margin: 0; }
+.english-generated-tag-card { display: grid; gap: 10px; }
+.english-generated-tag-definition { margin: 0; color: #43586c; }
+.english-generated-tag-example { padding: 9px 11px; border: 1px solid #e0e8f0; border-radius: 7px; background: #f8fbfe; }
+.english-generated-tag-example summary { cursor: pointer; color: #294b68; font-weight: 600; }
+.english-generated-tag-example p { margin: 7px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.english-generated-tag-actions form { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.english-generated-tag-actions label { display: grid; gap: 4px; color: #52657a; font-size: 12px; }
+.english-generated-tag-actions select { min-width: 240px; }
 @media (max-width: 760px) { .english-tag-review-evidence { grid-template-columns: 1fr; } }
 .bank-stats { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
 .bank-stats > span { padding: 10px 16px; background: #eaf1ff; border-radius: 9px; color: #45546b; }

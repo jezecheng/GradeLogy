@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 
 from utilities.schema_migrations import MIGRATIONS, apply_pending
-from utilities import english_tag_catalog, english_tag_review
+from utilities import english_tag_catalog, english_tag_review, english_tag_generation
 
 
 def _migration(version):
@@ -191,6 +191,19 @@ def test_v21_adds_model_suggestions_and_teacher_review_events_without_backfill()
     db.close()
 
 
+def test_v22_adds_mother_batch_tagging_and_label_level_dedup_tables():
+    db = _legacy_db()
+    assert apply_pending(db, (_migration(20),_migration(21),_migration(22))) == [20,21,22]
+    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"english_tag_generation_batches","english_generated_tag_parts",
+            "english_generated_tags","english_generated_tag_assignments",
+            "english_generated_tag_reviews"} <= tables
+    assert db.execute("SELECT COUNT(*) FROM english_tag_generation_batches").fetchone()[0]==0
+    assert db.execute("SELECT COUNT(*) FROM english_generated_tags").fetchone()[0]==0
+    assert apply_pending(db,(_migration(22),))==[]
+    db.close()
+
+
 def test_model_suggestions_are_candidates_until_teacher_decision():
     db = _legacy_db()
     apply_pending(db, (_migration(20),_migration(21)))
@@ -326,4 +339,89 @@ def test_ai_suggestions_are_candidate_only_until_teacher_accepts_them(monkeypatc
                       "WHERE tag='词形转换'").fetchone()[0]==1
     assert db.execute("SELECT COUNT(*) FROM canonical_tag_assignment_reviews "
                       "WHERE assignment_id=? AND decision='approve'",(assignment_id,)).fetchone()[0]==1
+    db.close()
+
+
+def test_bulk_tag_generation_sends_one_mother_once_and_tags_leaf_parts_independently(monkeypatch):
+    db=_legacy_db()
+    apply_pending(db,(_migration(20),_migration(21),_migration(22)))
+    catalog=english_tag_catalog.load_catalog()
+    english_tag_review.publish_approved_catalog(db,catalog,reviewer_id=1)
+    db.execute("INSERT INTO system_bank_question_tags VALUES(101,'q0.2','被动语态','knowledge')")
+    raw_before=db.execute("SELECT * FROM system_bank_question_tags ORDER BY part_key,tag").fetchall()
+    mothers,skipped=english_tag_generation.collect_pending_mothers(db,catalog["version"])
+    assert len(mothers)==1 and len(mothers[0]["parts"])==2
+    assert skipped["listening"]==skipped["writing"]==0
+    assert mothers[0]["mother_context"]["role"]=="reference_only"
+    batch_id,summary=english_tag_generation.create_generation_batch(
+        db,catalog_version=catalog["version"],model="mock-model",created_by=1)
+    captured={}
+    def response_item(part_ref,grammar,structure,evidence):
+        return {"part_ref":part_ref,
+            "grammar_focus":{"label":grammar,"definition":"针对目标语法形式","confidence":0.96,
+                             "evidence_quote":evidence},
+            "sentence_structure":{"label":structure,"definition":"句型结构模式",
+                                   "confidence":0.9,"evidence_quote":evidence},
+            "question_format":None}
+    output={"items":[
+        response_item("101:q0.1","名词复数","several + 可数名词复数","proofs"),
+        response_item("101:q0.2","被动语态","主语 + be + 过去分词","was built"),
+    ]}
+    calls=[]
+    def fake_chat(*args,**kwargs):
+        calls.append(1)
+        captured["prompt"]=args[3][0]["text"]
+        return json.dumps(output,ensure_ascii=False),"stop",""
+    monkeypatch.setattr(english_tag_generation.llm,"chat",fake_chat)
+    result=english_tag_generation.run_generation_batch(
+        db,batch_id,endpoint=("https://offline.example/v1","unused","mock-model"))
+    assert result["status"]=="completed"
+    assert result["total_parts"]==2 and result["processed_parts"]==2
+    assert summary["mother_count"]==1
+    assert len(calls)==1
+    question_payload=json.loads(captured["prompt"][captured["prompt"].rfind("\n{")+1:])
+    assert len(question_payload["items"])==2
+    assert question_payload["mother_context"]["role"]=="reference_only"
+    assert {item["part_ref"] for item in question_payload["items"]}=={"101:q0.1","101:q0.2"}
+    assert "词性转换" not in captured["prompt"]
+    assert db.execute("SELECT COUNT(*) FROM english_generated_tag_parts").fetchone()[0]==2
+    assert db.execute("SELECT COUNT(*) FROM english_generated_tags").fetchone()[0]==4
+    assert db.execute("SELECT COUNT(*) FROM english_generated_tag_assignments").fetchone()[0]==4
+    assert db.execute("SELECT COUNT(*) FROM system_bank_canonical_tag_assignments").fetchone()[0]==0
+    assert db.execute("SELECT * FROM system_bank_question_tags ORDER BY part_key,tag").fetchall()==raw_before
+    page=english_tag_generation.list_generated_labels(db,catalog_version=catalog["version"])
+    plural=next(item for item in page["items"] if item["label"]=="名词复数")
+    assert plural["part_count"]==1 and "several" in plural["examples"][0]["sentence_structure"]
+    assert plural["examples"][0]["answer"]=="proofs"
+    decision=english_tag_generation.decide_generated_tag(
+        db,tag_id=plural["id"],reviewer_id=1,action="distinct")
+    assert decision=={"tag_id":plural["id"],"action":"distinct","target_tag_id":None}
+    assert db.execute("SELECT dedup_status FROM english_generated_tags WHERE id=?",
+                      (plural["id"],)).fetchone()[0]=="distinct"
+    assert db.execute("SELECT COUNT(*) FROM english_generated_reviewed_concept_assignments "
+                      "WHERE canonical_id='en.concept.morphology.noun_plural'").fetchone()[0]==1
+    assert db.execute("SELECT COUNT(*) FROM system_bank_question_tags WHERE tag='词形转换'")\
+        .fetchone()[0]==1
+    db.close()
+
+
+def test_bulk_generation_skips_listening_and_writing_leaves():
+    db=_legacy_db()
+    apply_pending(db,(_migration(20),_migration(21),_migration(22)))
+    catalog=english_tag_catalog.load_catalog()
+    english_tag_review.publish_approved_catalog(db,catalog,reviewer_id=1)
+    root=json.loads(db.execute("SELECT question_json FROM system_bank_questions WHERE id=101").fetchone()[0])
+    root["stem"]="Part 3 Reading and Writing: The story mentions a character who listens to music."
+    root["subquestions"][1]["stem"]="Write an email to your friend about the trip."
+    db.execute("UPDATE system_bank_questions SET question_json=? WHERE id=101",
+               (json.dumps(root,ensure_ascii=False),))
+    mothers,skipped=english_tag_generation.collect_pending_mothers(db,catalog["version"])
+    assert len(mothers)==1 and [p["part_key"] for p in mothers[0]["parts"]]==["q0.1"]
+    assert skipped["listening"]==0 and skipped["writing"]==1
+    root["stem"]="I. Listening Comprehension"
+    root["subquestions"][1]["stem"]="The bridge ________ yesterday. (build)"
+    db.execute("UPDATE system_bank_questions SET question_json=? WHERE id=101",
+               (json.dumps(root,ensure_ascii=False),))
+    mothers,skipped=english_tag_generation.collect_pending_mothers(db,catalog["version"])
+    assert mothers==[] and skipped["listening"]==2
     db.close()

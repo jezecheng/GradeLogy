@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}英语批量标签与查重{% endblock %}
+{% block body_class %}bank-workspace english-tag-bulk-workspace{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block content %}
+{% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
+<nav class="back-navigation"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a></nav>
+<div class="bank-heading">
+  <div><h1>英语批量标签与查重</h1><p class="muted">按母题一次发送；母题下每个可处理小题独立标注语法考点、句型结构和题型。</p></div>
+</div>
+
+<section class="english-tag-review-summary" aria-label="批量生成概览">
+  <div><strong>{{ catalog.version }}</strong><span>已批准目录</span></div>
+  <div><strong>{{ stats.pending_parts }}</strong><span>待生成叶子小问</span></div>
+  <div><strong>{{ stats.pending_mothers }}</strong><span>待处理母题请求</span></div>
+  <div><strong>{{ label_stats.tag_counts.get('pending_dedup',0) }}</strong><span>待词条查重</span></div>
+  <div><strong>{{ label_stats.tag_counts.get('distinct',0) }}</strong><span>已确认独立标签</span></div>
+</section>
+
+<section class="card english-tag-bulk-controls">
+  <p><strong>自动生成，不逐题待审。</strong>后台对每个母题发起一次模型请求，并在该请求中逐小题输出标签；听力和作文小题跳过。生成标签按词条聚合并附代表例题，教师只需标记独立或合并重复词条。精确匹配已批准 concept 且通过词条查重的标签进入 reviewed concept 视图；新概念仍需后续加入目录。题库 raw tags 不改写；学生变式生成不受此流程阻塞。</p>
+  {% set latest = label_stats.latest_batch %}
+  {% if latest %}
+  <p class="muted small">最近批次 #{{ latest.id }} · {{ latest.status }} · 已处理 {{ latest.processed_parts }}/{{ latest.total_parts }} 小问 · 标签关联 {{ latest.generated_assignments }} · 失败母题 {{ latest.failed_mothers }}{% if latest.error %}<br>错误摘要：{{ latest.error }}{% endif %}</p>
+  {% endif %}
+  {% if not stats.catalog_installed %}
+  <form method="post" action="{{ url_for('english_tag_catalog_publish') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="bank-button" type="submit">先发布已批准目录 {{ catalog.version }}</button>
+  </form>
+  {% else %}
+  <form method="post" action="{{ url_for('english_tag_bulk_generate') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="bank-button" type="submit" {% if not stats.pending_parts or (latest and latest.status in ['queued','running']) %}disabled{% endif %}>
+      {% if latest and latest.status in ['queued','running'] %}批量标签正在后台生成…{% else %}后台生成待处理英语标签{% endif %}
+    </button>
+    <span class="muted small">预计 {{ stats.pending_mothers }} 次母题请求；一次请求包含该母题全部可处理小问。AI 用量将记录到系统用量台账。</span>
+  </form>
+  {% endif %}
+</section>
+
+<form method="get" class="filter-form english-tag-review-filter">
+  <label>词条状态
+    <select name="state">
+      <option value="pending_dedup" {% if result.status=='pending_dedup' %}selected{% endif %}>待查重</option>
+      <option value="distinct" {% if result.status=='distinct' %}selected{% endif %}>已确认独立</option>
+      <option value="merged" {% if result.status=='merged' %}selected{% endif %}>已合并</option>
+      <option value="rejected" {% if result.status=='rejected' %}selected{% endif %}>已拒绝</option>
+    </select>
+  </label>
+  <label>搜索标签 / 定义
+    <input name="q" value="{{ result.query }}" maxlength="120" placeholder="例如：现在完成时、定语从句">
+  </label>
+  <button class="bank-button bank-button-secondary" type="submit">筛选</button>
+  <span class="muted small">第 {{ result.page }} / {{ result.pages }} 页 · {{ result.total }} 个标签词条</span>
+</form>
+
+<div class="english-tag-review-list">
+{% for tag in result["items"] %}
+  <article class="card english-tag-review-item english-generated-tag-card">
+    <header class="english-tag-review-item-head">
+      <strong>{{ tag.label }}</strong>
+      <span class="tag">{{ tag.dimension }} · {{ tag.dedup_status }} · {{ tag.part_count }} 个小问</span>
+      {% if tag.canonical_id %}<code>{{ tag.canonical_id }}</code>{% endif %}
+    </header>
+    {% if tag.definition %}<p class="english-generated-tag-definition">{{ tag.definition }}</p>{% endif %}
+    {% for example in tag.examples %}
+      <details class="english-generated-tag-example" {% if loop.first %}open{% endif %}>
+        <summary>{{ example.paper_title }} · {{ example.question_no or example.part_key }} · {{ example.part_key }}</summary>
+        <p>{{ example.stem or '（无文字题干）' }}</p>
+        {% if example.answer %}<p><b>参考答案：</b>{{ example.answer }}</p>{% endif %}
+        {% if example.solution %}<p class="muted small"><b>原题解析：</b>{{ example.solution }}</p>{% endif %}
+        {% if example.grammar_focus %}<p><b>语法考点：</b>{{ example.grammar_focus }}</p>{% endif %}
+        {% if example.sentence_structure %}<p><b>句型结构：</b>{{ example.sentence_structure }}</p>{% endif %}
+        {% if example.question_format %}<p><b>题型：</b>{{ example.question_format }}</p>{% endif %}
+        <p class="muted small"><b>证据：</b>{{ example.evidence_quote }} · 置信度 {{ (example.confidence*100)|round|int }}%</p>
+      </details>
+    {% else %}<p class="muted small">当前没有匹配试卷版本的例题（可能源题已更新）。</p>{% endfor %}
+
+    {% if result.status=='pending_dedup' %}
+    <div class="english-tag-review-actions english-generated-tag-actions">
+      <form method="post" action="{{ url_for('english_tag_bulk_decision') }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="tag_id" value="{{ tag.id }}">
+        <input type="hidden" name="decision" value="distinct">
+        <button class="bank-button" type="submit">确认独立标签</button>
+      </form>
+      <form method="post" action="{{ url_for('english_tag_bulk_decision') }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="tag_id" value="{{ tag.id }}">
+        <input type="hidden" name="decision" value="merge">
+        <label>重复于
+          <select name="target_tag_id" required>
+            <option value="">选择同维度保留标签…</option>
+            {% for target in result.merge_targets %}
+              {% if target.id != tag.id and target.dimension == tag.dimension %}
+              <option value="{{ target.id }}">{{ target.label }} · {{ target.part_count }} 题</option>
+              {% endif %}
+            {% endfor %}
+          </select>
+        </label>
+        <button class="bank-button bank-button-secondary" type="submit">合并词条</button>
+      </form>
+      <form method="post" action="{{ url_for('english_tag_bulk_decision') }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="tag_id" value="{{ tag.id }}">
+        <input type="hidden" name="decision" value="reject">
+        <button class="bank-button bank-button-secondary" type="submit">不采用此标签</button>
+      </form>
+    </div>
+    {% elif tag.dedup_status=='merged' %}
+      <p class="english-tag-current-mapping">已合并到：{% for target in result.merge_targets if target.id==tag.merged_into_tag_id %}{{ target.label }}{% endfor %}</p>
+    {% endif %}
+  </article>
+{% else %}
+  <div class="card bank-empty"><h2>当前没有此状态的标签词条</h2><p class="muted">运行后台生成任务后，标签会按词条聚合，并附上母题下的小题例子供查重。</p></div>
+{% endfor %}
+</div>
+
+{% if result.pages>1 %}<nav class="bank-pagination" aria-label="生成标签分页">
+  {% if result.page>1 %}<a href="{{ url_for('english_tag_bulk_page',state=result.status,q=result.query or None,page=result.page-1) }}">← 上一页</a>{% endif %}
+  <span>第 {{ result.page }} / {{ result.pages }} 页</span>
+  {% if result.page<result.pages %}<a href="{{ url_for('english_tag_bulk_page',state=result.status,q=result.query or None,page=result.page+1) }}">下一页 →</a>{% endif %}
+</nav>{% endif %}
+{% endblock %}

@@ -57,6 +57,7 @@ from application.security import (ajax_request as _ajax_request,
 import ai_routes
 import system_bank_routes
 import english_tag_review_routes
+import english_tag_generation_routes
 import anki_routes
 import student_bank_routes
 import student_school_routes
@@ -10196,10 +10197,15 @@ def _register_application_routes(application):
     english_tag_review_routes.register(routes, {
         "role_required": role_required,
         "get_db": lambda: get_db(),
+    })
+    english_tag_generation_routes.register(routes, {
+        "role_required": role_required,
+        "get_db": lambda: get_db(),
         "ai_endpoint": lambda uid: _ai_endpoint(uid),
         "offpeak": lambda uid: _offpeak_block_if_enabled(uid),
-        "start_operation": lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
+        "submit_task": lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs),
         "finish_operation": lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        "progress": lambda *args, **kwargs: _log_ai_progress(*args, **kwargs),
     })
     student_bank_routes.register(routes, role_required)
     student_school_routes.register(routes, role_required)

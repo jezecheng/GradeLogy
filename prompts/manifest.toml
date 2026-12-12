@@ -120,6 +120,12 @@ active = true
 variables = ["assignments", "catalog"]
 schema = "english_tag_suggestions_v1"
 
+[prompts."system_bank.english_tag_generate_batch_v1"]
+file = "system_bank/english_tag_generate_batch_v1.md"
+active = true
+variables = ["catalog", "parts"]
+schema = "english_tag_generate_batch_v1"
+
 [prompts."subjects.chinese.analysis"]
 file = "subjects/chinese/analysis.md"
 active = true

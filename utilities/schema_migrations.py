@@ -21,7 +21,8 @@ from utilities.prompt_schema_migrations import remove_prompt_kind_check
 from utilities.tag_schema_migrations import ensure_tag_sync_schema
 from utilities.legacy_data_migrations import import_legacy_teacher_memberships_and_ai_keys
 from utilities.canonical_tag_migrations import (
-    ensure_canonical_tag_schema, ensure_canonical_tag_suggestion_schema)
+    ensure_canonical_tag_schema, ensure_canonical_tag_suggestion_schema,
+    ensure_english_bulk_tag_schema)
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,8 @@ MIGRATIONS = (
               ensure_canonical_tag_schema, repair=True),
     Migration(21, "canonical-tag-ai-suggestions-and-review-events",
               ensure_canonical_tag_suggestion_schema, repair=True),
+    Migration(22, "english-bulk-tag-generation-and-label-dedup",
+              ensure_english_bulk_tag_schema, repair=True),
 )
 
 
