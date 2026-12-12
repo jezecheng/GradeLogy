@@ -64,3 +64,12 @@ def add_core_application_columns(db):
         ("active", "INTEGER NOT NULL DEFAULT 1"),
     ))
     _add_columns(db, "ai_api_keys", (("model", "TEXT DEFAULT ''"),))
+
+
+def add_student_variant_metadata(db):
+    """Add explicit exercise type and selected-concept provenance to AI variants."""
+    _add_columns(db, "student_variant_questions", (
+        ("question_type", "TEXT NOT NULL DEFAULT ''"),
+        ("tested_concepts_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("source_parts_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ))

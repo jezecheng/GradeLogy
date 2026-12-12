@@ -107,13 +107,18 @@ def _snapshot_bank_question(question):
 
 def _snapshot_variant(variant, idx, tag_list):
     """AI 变式题的快照。"""
+    tested_concepts = list(variant.get("tested_concepts") or tag_list)[:30]
+    type_label = variant.get("question_type_label") or "题型待标注"
     return {
         "stem": (variant.get("stem") or "")[:6000],
         "answer": (variant.get("answer") or "")[:4000],
         "solution": (variant.get("solution") or "")[:8000],
-        "tags": list(tag_list)[:30],
+        "tags": tested_concepts,
+        "question_type": variant.get("question_type") or "",
+        "question_type_label": type_label,
+        "tested_concepts": tested_concepts,
         "source_label": "AI 变式题",
-        "source_meta": f"情境迁移变式 {idx}",
+        "source_meta": f"{type_label} · 情境迁移变式 {idx}",
         "variant_title": variant.get("title") or f"变式 {idx}",
     }
 

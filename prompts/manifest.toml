@@ -104,9 +104,15 @@ schema = "legacy"
 
 [prompts."student.variants.english"]
 file = "student/variants/english.md"
-active = true
+active = false
 variables = []
 schema = "variant_questions_v1"
+
+[prompts."student.variants.english.v2"]
+file = "student/variants/english_v2.md"
+active = true
+variables = ["mother_context", "selected_parts", "stem", "tags"]
+schema = "variant_questions_v2"
 
 [prompts."subjects.chinese.analysis"]
 file = "subjects/chinese/analysis.md"

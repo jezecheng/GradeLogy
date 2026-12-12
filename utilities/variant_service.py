@@ -1,11 +1,18 @@
 """按学生错题生成结构化变式题；所有模型输出都按固定 schema 校验。"""
 import json
 
-from .prompt_registry import get_prompt_text
+from .prompt_registry import render_prompt_text
 from utilities import llm
+from utilities.student_variant_types import QUESTION_TYPE_LABELS
 
 
-VARIANT_PROMPT = get_prompt_text("student.variants.english")
+VARIANT_PROMPT_ID = "student.variants.english.v2"
+
+
+def _clean_tags(values):
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(str(tag).strip() for tag in values if str(tag).strip()))
 
 
 def supports_subject(subject):
@@ -19,21 +26,28 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
         return [], "错题变式题目前仅开放英语学科"
     if not isinstance(stem, str) or not stem.strip():
         return [], "题干为空，无法生成变式题"
-    tag_list = [str(tag).strip() for tag in (tags or []) if str(tag).strip()][:12]
-    if selected_parts is not None and not tag_list:
-        return [], "所选小问没有已确认的考点标签，暂不能生成定向变式"
-    targets = selected_parts if isinstance(selected_parts, list) and selected_parts else [{
-        "part_key": "", "stem": stem.strip(), "tags": tag_list,
-    }]
+    tag_list = _clean_tags(tags)
+    if selected_parts is None:
+        targets = [{"part_key": "", "stem": stem.strip(), "tags": tag_list}]
+    elif isinstance(selected_parts, list):
+        targets = selected_parts
+    else:
+        return [], "所选小问格式无效，暂不能生成定向变式"
     if len(targets) > 12:
         return [], "本次选中小问较多，请缩小范围后再生成变式"
     targets = [{
         "part_key": str(part.get("part_key") or ""),
         "stem": str(part.get("stem") or "").strip()[:6000],
-        "tags": [str(tag).strip() for tag in (part.get("tags") or []) if str(tag).strip()][:12],
+        "tags": _clean_tags(part.get("tags")),
     } for part in targets if isinstance(part, dict)]
     if not targets:
         return [], "没有可用于变式生成的已选小问"
+    if selected_parts is not None:
+        tag_list = list(dict.fromkeys(tag for part in targets for tag in part["tags"]))
+    if not tag_list:
+        return [], "所选小问没有已确认的考点标签，暂不能生成定向变式"
+    if len(tag_list) > 60:
+        return [], "本次目标考点标签较多，请缩小已选小问范围后再生成变式"
     reference = mother_context if isinstance(mother_context, dict) else {
         "role": "reference_only", "stem": str(mother_context or ""), "tags": []}
     reference_parts = [{
@@ -45,7 +59,8 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
     } for part in (reference.get("parts") or []) if isinstance(part, dict)]
     reference = {"role": "reference_only", "parts": reference_parts,
                  "stem": str(reference.get("stem") or "")[:6000], "tags": [], "method_tags": []}
-    prompt = VARIANT_PROMPT.format(
+    prompt = render_prompt_text(
+        VARIANT_PROMPT_ID,
         stem=stem.strip()[:8000], tags="、".join(tag_list) or "未匹配到明确考点",
         selected_parts=json.dumps(targets, ensure_ascii=False),
         mother_context=json.dumps(reference, ensure_ascii=False))
@@ -61,10 +76,21 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
     raw = data.get("variants") if isinstance(data, dict) else None
     if not isinstance(raw, list) or len(raw) != 3:
         return [], "AI 未返回恰好 3 道结构完整的变式题"
+    allowed_concepts = set(tag_list)
     variants = []
     for index, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             return [], "变式题格式无效，请重试"
+        question_type = str(item.get("question_type") or "").strip().lower()
+        if question_type not in QUESTION_TYPE_LABELS:
+            return [], "变式题缺少有效的英语题型标记"
+        tested_raw = item.get("tested_concepts")
+        if not isinstance(tested_raw, list) or not tested_raw:
+            return [], "变式题没有说明实际考查的选中考点"
+        tested_concepts = list(dict.fromkeys(
+            str(tag).strip() for tag in tested_raw if isinstance(tag, str) and str(tag).strip()))
+        if not tested_concepts or not set(tested_concepts).issubset(allowed_concepts):
+            return [], "变式题考点超出本次选中的标签范围"
         title, question, answer, solution = [
             str(item.get(field) or "").strip()
             for field in ("title", "stem", "answer", "solution")]
@@ -74,5 +100,8 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
         variants.append({
             "title": title[:80] or f"变式{index}", "stem": question,
             "answer": answer, "solution": solution,
+            "question_type": question_type,
+            "question_type_label": QUESTION_TYPE_LABELS[question_type],
+            "tested_concepts": tested_concepts,
         })
     return variants, ""

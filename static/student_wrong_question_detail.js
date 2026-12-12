@@ -34,6 +34,10 @@
         var card = document.createElement('article');
         card.className = 'variant-card';
         appendText(card, 'h3', '', variant.title || ('变式' + (index + 1)));
+        if (variant.question_type_label) appendText(card, 'span', 'variant-question-type', variant.question_type_label);
+        if (Array.isArray(variant.tested_concepts) && variant.tested_concepts.length) {
+          appendText(card, 'p', 'muted small variant-tested-concepts', '考点：' + variant.tested_concepts.join('、'));
+        }
         appendText(card, 'div', 'variant-card-stem question-stem', variant.stem);
         var disclosure = document.createElement('details');
         var summary = document.createElement('summary');

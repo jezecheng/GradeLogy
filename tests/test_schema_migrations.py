@@ -263,7 +263,7 @@ def test_restored_legacy_database_copy_migrates_without_mutating_backup(
     assert tuple(submission) == (77, 55, "legacy.pdf")
     assert prompt == (8, "report", "旧报告", "保留提示")
     assert "homeworks" not in names and "schema_migrations" in names
-    assert applied_versions == list(range(1, 19))
+    assert applied_versions == list(range(1, 20))
     assert "homeworks" in backup_names and "schema_migrations" not in backup_names
     assert "CHECK" in backup_prompt_sql.upper()
 
@@ -453,4 +453,29 @@ def test_legacy_settings_and_course_teacher_import_are_one_time():
     db.execute("DELETE FROM ai_api_keys WHERE teacher_id=3")
     assert apply_pending(db, (migration,)) == []
     assert db.execute("SELECT COUNT(*) FROM ai_api_keys").fetchone()[0] == 0
+    db.close()
+
+
+def test_student_variant_metadata_migration_preserves_existing_generated_rows():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE student_variant_questions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL,
+            source_type TEXT NOT NULL, source_record_id INTEGER NOT NULL,
+            subject TEXT NOT NULL DEFAULT '英语', title TEXT NOT NULL DEFAULT '',
+            stem TEXT NOT NULL, answer TEXT NOT NULL, solution TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '', generated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            saved_at TEXT NOT NULL DEFAULT '');
+        INSERT INTO student_variant_questions
+            (student_id,source_type,source_record_id,subject,title,stem,answer,solution,model)
+        VALUES(3,'bank',17,'英语','旧变式','题干','答案','解析','model-v1');
+    """)
+    migration = MIGRATIONS[-1]
+
+    assert apply_pending(db, (migration,)) == [19]
+    assert db.execute(
+        "SELECT question_type,tested_concepts_json,source_parts_json,stem,answer,solution "
+        "FROM student_variant_questions WHERE id=1"
+    ).fetchone() == ("", "[]", "[]", "题干", "答案", "解析")
+    assert apply_pending(db, (migration,)) == []
     db.close()

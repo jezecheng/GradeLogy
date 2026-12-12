@@ -8,6 +8,8 @@
 <article class="card variant-card">
   <div class="paper-eyebrow">英语 · AI 生成</div>
   <h2>{{ question.title or '英语变式题' }}</h2>
+  {% if question.question_type_label %}<span class="variant-question-type">{{ question.question_type_label }}</span>{% endif %}
+  {% if question.tested_concepts %}<p class="muted small">考点：{{ question.tested_concepts|join('、') }}</p>{% endif %}
   <div class="question-stem">{{ question.stem }}</div>
   <details class="wq-answer" open><summary>参考答案与解析</summary>
     <p><b>答案：</b>{{ question.answer }}</p>

@@ -50,7 +50,9 @@ def test_wrong_question_card_content_uses_selected_tags_and_parent_as_reference_
 def test_variant_prompt_keeps_parent_as_reference_and_targets_selected_leaf(monkeypatch):
     captured = {}
     response = {"variants": [
-        {"title": str(index), "stem": f"Question {index}", "answer": "答案", "solution": "解析"}
+        {"title": str(index), "question_type": "grammar",
+         "tested_concepts": ["被动语态"], "stem": f"Question {index}",
+         "answer": "答案", "solution": "解析"}
         for index in range(1, 4)]}
 
     def fake_chat(*args, **kwargs):
@@ -59,7 +61,8 @@ def test_variant_prompt_keeps_parent_as_reference_and_targets_selected_leaf(monk
 
     monkeypatch.setattr(variant_service.llm, "chat", fake_chat)
     variants, error = variant_service.generate_variant_questions(
-        "第二小问", ["被动语态"], "英语", "https://offline.example/v1", "key", "model",
+        "第二小问", ["被动语态", "母题汇总标签", "未选兄弟标签"], "英语",
+        "https://offline.example/v1", "key", "model",
         selected_parts=[{"part_key": "q0.2", "stem": "第二小问", "tags": ["被动语态"]}],
         mother_context={"role": "reference_only", "stem": "母题共同条件",
                         "tags": ["母题汇总标签"],
@@ -68,9 +71,12 @@ def test_variant_prompt_keeps_parent_as_reference_and_targets_selected_leaf(monk
 
     assert not error and len(variants) == 3
     assert "被动语态" in captured["content"]
+    assert '{"role": "reference_only"' in captured["content"]
+    assert "未选兄弟标签" not in captured["content"]
     assert "母题共同条件" in captured["content"]
     assert "母题汇总标签" not in captured["content"]
     assert "名词复数" not in captured["content"]
+    assert all(item["tested_concepts"] == ["被动语态"] for item in variants)
 
 
 def test_variant_does_not_fall_back_to_mother_tags_when_selected_leaf_has_no_tags(monkeypatch):

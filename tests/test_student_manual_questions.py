@@ -1,5 +1,6 @@
 """学生自主录题、知识图谱匹配与薄弱点联动。"""
 import io
+import json
 from unittest import mock
 
 import app as a
@@ -31,17 +32,39 @@ def test_kg_node_auto_association_matches_question_phrase(teaching_app):
 
 
 def test_variant_service_mock_generation_returns_three_validated_questions(monkeypatch):
-    import json
-
     response = {"variants": [
-        {"title": f"变式{i}", "stem": f"题干{i}", "answer": f"答案{i}", "solution": f"解析{i}"}
-        for i in range(1, 4)]}
+        {"title": f"变式{i}", "question_type": question_type,
+         "tested_concepts": ["现在完成时"], "stem": f"题干{i}",
+         "answer": f"答案{i}", "solution": f"解析{i}"}
+        for i, question_type in enumerate(("grammar", "reading", "zh_to_en"), 1)]}
     monkeypatch.setattr(manual.llm, "chat", lambda *args, **kwargs: (json.dumps(response), "stop", ""))
     variants, error = variant_service.generate_variant_questions(
         "She has lived here since 2020. Choose the correct tense.", ["现在完成时"], "英语",
         "https://offline.example/v1", "not-a-real-key", "test-model")
     assert not error and len(variants) == 3
     assert variants[0]["stem"] == "题干1" and variants[2]["solution"] == "解析3"
+    assert [item["question_type"] for item in variants] == ["grammar", "reading", "zh_to_en"]
+    assert all(item["tested_concepts"] == ["现在完成时"] for item in variants)
+
+
+def test_variant_service_rejects_unknown_type_or_unselected_concept(monkeypatch):
+    response = {"variants": [
+        {"title": f"变式{i}", "question_type": "grammar",
+         "tested_concepts": ["现在完成时"], "stem": f"题干{i}",
+         "answer": f"答案{i}", "solution": f"解析{i}"}
+        for i in range(1, 4)]}
+    monkeypatch.setattr(variant_service.llm, "chat", lambda *args, **kwargs: (
+        json.dumps(response), "stop", ""))
+    response["variants"][1]["tested_concepts"] = ["母题汇总标签"]
+    variants, error = variant_service.generate_variant_questions(
+        "原题", ["现在完成时"], "英语", "https://offline.example/v1", "key", "model")
+    assert not variants and "超出本次选中的标签范围" in error
+
+    response["variants"][1]["tested_concepts"] = ["现在完成时"]
+    response["variants"][2]["question_type"] = "essay"
+    variants, error = variant_service.generate_variant_questions(
+        "原题", ["现在完成时"], "英语", "https://offline.example/v1", "key", "model")
+    assert not variants and "有效的英语题型标记" in error
 
 
 def test_variant_endpoint_rate_limit_blocks_extra_generation(teaching_app, client_for, monkeypatch):
@@ -151,7 +174,9 @@ def test_english_variant_generation_can_be_saved_to_personal_practice_bank(teach
             "VALUES(3,10,'英语','She has lived here since 2020.','present perfect','since 表示持续至今')").lastrowid
         db.commit()
     client = client_for(3)
-    variants = [{"title": f"英语变式{i}", "stem": f"English question {i}", "answer": "has worked", "solution": "since 表示持续到现在。"}
+    variants = [{"title": f"英语变式{i}", "question_type": "grammar",
+                 "tested_concepts": ["现在完成时"], "stem": f"English question {i}",
+                 "answer": "has worked", "solution": "since 表示持续到现在。"}
                 for i in range(1, 4)]
     with mock.patch.object(a, "_student_manual_ai_teacher",
                            return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
@@ -167,6 +192,7 @@ def test_english_variant_generation_can_be_saved_to_personal_practice_bank(teach
     page = client.get("/student/practice-questions")
     assert page.status_code == 200 and "English question 1" in page.text
     assert "vision-model" in page.text and "present perfect" not in page.text
+    assert "语法辨析" in page.text and "现在完成时" in page.text
 
 
 

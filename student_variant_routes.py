@@ -57,7 +57,10 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             finish_operation(operation, "failed", generation_error)
             return jsonify(ok=False, error=generation_error), 502
         stored = variant_store.save_generated_variants(
-            db, student_id, source_type, record_id, "英语", model, variants)
+            db, student_id, source_type, record_id, "英语", model, variants,
+            target_tags=(question.get("target_tags") if "target_tags" in question
+                         else question.get("tags") or []),
+            selected_parts=question.get("target_parts") or [])
         finish_operation(operation, "success", result={"variant_count": len(stored)})
         return jsonify(ok=True, variants=stored, count=len(stored))
 

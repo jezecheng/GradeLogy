@@ -1,4 +1,13 @@
 """Persistence and rate-limit rules for variants generated from notebook cards."""
+import json
+
+from utilities.student_variant_types import QUESTION_TYPE_LABELS
+
+
+def _clean_tags(values):
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(str(tag).strip() for tag in values if str(tag).strip()))
 
 
 def reserve_request(db, student_id, source_type, record_id):
@@ -20,28 +29,62 @@ def reserve_request(db, student_id, source_type, record_id):
     return True
 
 
-def save_generated_variants(db, student_id, source_type, record_id, subject, model, variants):
+def save_generated_variants(db, student_id, source_type, record_id, subject, model, variants,
+                            *, target_tags=None, selected_parts=None):
+    if isinstance(selected_parts, list):
+        target_tags = [tag for part in selected_parts if isinstance(part, dict)
+                       for tag in (part.get("tags") or [])
+                       if isinstance(part.get("tags"), list)]
+    target_tags = _clean_tags(target_tags)
+    source_parts = [{
+        "part_key": str(part.get("part_key") or ""),
+        "source_no": str(part.get("source_no") or ""),
+        "tags": _clean_tags(part.get("tags")),
+    } for part in (selected_parts or []) if isinstance(part, dict)]
     stored = []
     for variant in variants:
+        question_type = str(variant.get("question_type") or "").strip()
+        tested_concepts = list(dict.fromkeys(str(tag).strip() for tag in
+                                              (variant.get("tested_concepts") or [])
+                                              if str(tag).strip()))
         cursor = db.execute(
-            "INSERT INTO student_variant_questions(student_id,source_type,source_record_id,subject,title,stem,answer,solution,model) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (student_id, source_type, record_id, subject, variant["title"], variant["stem"],
+            "INSERT INTO student_variant_questions(student_id,source_type,source_record_id,subject,title,"
+            "question_type,tested_concepts_json,source_parts_json,stem,answer,solution,model) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (student_id, source_type, record_id, subject, variant["title"], question_type,
+             json.dumps(tested_concepts, ensure_ascii=False),
+             json.dumps(source_parts, ensure_ascii=False), variant["stem"],
              variant["answer"], variant["solution"], model))
         generated_at = db.execute(
             "SELECT generated_at FROM student_variant_questions WHERE id=?",
             (cursor.lastrowid,)).fetchone()["generated_at"]
         stored.append({**variant, "id": cursor.lastrowid, "model": model,
-                       "generated_at": generated_at})
+                       "question_type_label": QUESTION_TYPE_LABELS.get(question_type, "题型待标注"),
+                       "target_tags": target_tags, "generated_at": generated_at})
     db.commit()
     return stored
 
 
 def list_saved_variants(db, student_id):
-    return [dict(row) for row in db.execute(
-        "SELECT id,subject,title,stem,answer,solution,model,generated_at,saved_at "
-        "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
-        "ORDER BY saved_at DESC,id DESC", (student_id,))]
+    result = []
+    for row in db.execute(
+            "SELECT id,subject,title,question_type,tested_concepts_json,source_parts_json,"
+            "stem,answer,solution,model,generated_at,saved_at "
+            "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
+            "ORDER BY saved_at DESC,id DESC", (student_id,)):
+        item = dict(row)
+        try:
+            item["tested_concepts"] = json.loads(item.pop("tested_concepts_json") or "[]")
+        except (TypeError, ValueError):
+            item["tested_concepts"] = []
+        try:
+            item["source_parts"] = json.loads(item.pop("source_parts_json") or "[]")
+        except (TypeError, ValueError):
+            item["source_parts"] = []
+        item["question_type_label"] = QUESTION_TYPE_LABELS.get(
+            item["question_type"], "题型待标注")
+        result.append(item)
+    return result
 
 
 def save_variant(db, student_id, variant_id):

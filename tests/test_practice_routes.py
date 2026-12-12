@@ -16,6 +16,18 @@ def test_practice_dedup_uses_real_edit_distance_and_preserves_distinct_questions
     assert len(practice_service._dedupe(items)) == 2
 
 
+def test_variant_practice_snapshot_uses_question_type_and_only_tested_concepts():
+    snapshot = practice_service._snapshot_variant({
+        "title": "阅读迁移", "stem": "Read and choose.", "answer": "A",
+        "solution": "解析", "question_type": "reading",
+        "question_type_label": "阅读练习", "tested_concepts": ["现在完成时"],
+    }, 2, ["现在完成时", "被动语态"])
+    assert snapshot["question_type"] == "reading"
+    assert snapshot["question_type_label"] == "阅读练习"
+    assert snapshot["tags"] == snapshot["tested_concepts"] == ["现在完成时"]
+    assert "阅读练习" in snapshot["source_meta"]
+
+
 def _prepare_sources(application):
     questions = [{"key": "q0", "no": "1", "source_no": "1", "stem": "校内公开题干",
                  "answer": "校内参考答案", "solution": "校内解析", "tags": ["力学"],

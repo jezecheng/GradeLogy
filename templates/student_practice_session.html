@@ -58,7 +58,9 @@
       <span class="pp-question-index">第 {{ idx }} 题 / 共 {{ stat.total }} 题</span>
       <span><span class="pp-source pp-source-{% if item.source=='bank' %}bank{% elif item.source=='school' %}school{% else %}ai{% endif %}">{{ snapshot.source_label or '题目' }}</span>
         <span class="muted">· {{ snapshot.source_meta or '' }}</span></span>
+      {% if snapshot.question_type_label %}<span class="variant-question-type">{{ snapshot.question_type_label }}</span>{% endif %}
     </div>
+    {% if snapshot.tested_concepts %}<p class="muted small">考点：{{ snapshot.tested_concepts|join('、') }}</p>{% endif %}
 
     <div class="pp-question-stem math-render">{{ snapshot.stem }}</div>
 
