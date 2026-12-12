@@ -11,6 +11,7 @@ from utilities import llm
 
 MAX_MATCHES = 8
 MAX_SUGGESTIONS = 3
+MAX_PROMPT_PARTS = 12
 AI_MATCH_CONFIDENCE = 0.8
 
 MATCH_PROMPT = get_prompt_text("legacy.card_suggestions.match_prompt")
@@ -43,6 +44,48 @@ def _tag_set(tags):
     return {str(tag).strip().lower() for tag in parts if str(tag).strip()}
 
 
+def _target_value(question, target_key, fallback_key):
+    """Prefer explicit selected-part fields; an intentionally empty target stays empty."""
+    if target_key in question:
+        return question.get(target_key)
+    return question.get(fallback_key)
+
+
+def _prompt_parts(question):
+    parts = question.get("target_parts")
+    if not isinstance(parts, list) or not parts:
+        parts = [{
+            "part_key": "",
+            "stem": _target_value(question, "target_stem", "stem") or "",
+            "tags": _target_value(question, "target_tags", "tags") or [],
+        }]
+    return [{
+        "part_key": str(part.get("part_key") or "")[:200],
+        "stem": str(part.get("stem") or "")[:6000],
+        "tags": [str(tag).strip()[:120] for tag in (part.get("tags") or [])
+                 if str(tag).strip()][:6],
+        "answer": str(part.get("answer") or "")[:2000],
+        "solution": str(part.get("solution") or "")[:4000],
+    } for part in parts[:MAX_PROMPT_PARTS] if isinstance(part, dict)]
+
+
+def _mother_context(question):
+    context = question.get("mother_context")
+    if isinstance(context, dict):
+        parts = context.get("parts") or []
+        safe_parts = [{
+            "part_key": str(part.get("part_key") or "")[:200],
+            "stem": str(part.get("stem") or "")[:6000],
+            "answer": str(part.get("answer") or "")[:2000],
+            "solution": str(part.get("solution") or "")[:4000],
+            "role": "reference_only",
+        } for part in parts[:12] if isinstance(part, dict)]
+        return {"role": "reference_only", "parts": safe_parts,
+                "stem": str(context.get("stem") or "")[:6000], "tags": [], "method_tags": []}
+    return {"role": "reference_only", "parts": [], "stem": str(context or ""),
+            "tags": [], "method_tags": []}
+
+
 def normalize_tags(tags, limit=flashcard_utils.MAX_TAGS_CHARS):
     parts = re.split(r"[\s,，、;；]+", " ".join(tags) if isinstance(tags, (list, tuple, set)) else str(tags or ""))
     cleaned, seen = [], set()
@@ -61,10 +104,13 @@ def question_fingerprint(question, note):
     """Stable check that the wrong question/answer did not change between AI steps."""
     payload = {
         "subject": question.get("subject") or "",
-        "stem": question.get("stem") or "",
-        "tags": question.get("tags") or [],
-        "answer": question.get("answer") or "",
-        "solution": question.get("solution") or "",
+        "stem": _target_value(question, "target_stem", "stem") or "",
+        "tags": _target_value(question, "target_tags", "tags") or [],
+        "target_parts": _prompt_parts(question),
+        "selected_part_keys": question.get("selected_part_keys") or [],
+        "mother_context": _mother_context(question),
+        "answer": _target_value(question, "target_answer", "answer") or "",
+        "solution": _target_value(question, "target_solution", "solution") or "",
         "student_answer": note.get("student_answer") or "",
         "error_reason": note.get("error_reason") or "",
         "figure_complexity": question.get("figure_complexity") or "",
@@ -145,11 +191,15 @@ def match_system_cards(db, student_id, subject, tags, stem, answer="", limit=MAX
 
 def judge_system_card_matches(question, note, candidates, api_url, api_key, model, *, usage_hook=None):
     """AI-semantic classification of locally retrieved system-card candidates."""
+    if len(question.get("target_parts") or []) > MAX_PROMPT_PARTS:
+        return [], [], "本次选中小问较多，请缩小范围后再做卡片查重"
     by_id = {item["card_id"]: item for item in candidates}
     reference = "；".join(
-        value for value in ((question.get("answer") or "").strip(),
-                            (question.get("solution") or "").strip()) if value
+        value for value in ((_target_value(question, "target_answer", "answer") or "").strip(),
+                            (_target_value(question, "target_solution", "solution") or "").strip()) if value
     )[:4000]
+    target_stem = str(_target_value(question, "target_stem", "stem") or "").strip()
+    target_tags = _target_value(question, "target_tags", "tags") or []
     candidate_text = "\n".join(
         f"- card_id={card_id}; 卡组={item['deck_name']}; 正面={item['front'][:500]}; "
         f"背面={item['back'][:800]}; 标签={item['tags']}"
@@ -157,9 +207,12 @@ def judge_system_card_matches(question, note, candidates, api_url, api_key, mode
     ) or "当前本地召回范围内没有候选卡；请明确列出需要生成的核心知识点/错因。"
     prompt = MATCH_PROMPT.format(
         subject=(str(question.get("subject") or "学科").strip()[:40] or "学科"),
-        stem=(question.get("stem") or "").strip()[:8000],
-        tags="、".join(str(tag).strip() for tag in (question.get("tags") or [])
+        stem=target_stem[:8000],
+        tags="、".join(str(tag).strip() for tag in target_tags
                        if str(tag).strip())[:1000] or "未匹配到明确考点",
+        selected_parts=json.dumps(_prompt_parts(question), ensure_ascii=False),
+        mother_context=json.dumps(_mother_context(question), ensure_ascii=False),
+        student_answer_part_key=str(note.get("part_key") or "未指定")[:200],
         student_answer=(note.get("student_answer") or "未填写")[:2000],
         error_reason=(note.get("error_reason") or "未填写")[:1000],
         reference=reference or "未提供",
@@ -227,12 +280,16 @@ def judge_system_card_matches(question, note, candidates, api_url, api_key, mode
 def generate_card_suggestions(question, note, matches, api_url, api_key, model, *,
                               usage_hook=None, uncovered_points=None):
     """调用 AI 生成候选卡；返回 (cards, error)。"""
-    stem = (question.get("stem") or "").strip()
+    if len(question.get("target_parts") or []) > MAX_PROMPT_PARTS:
+        return [], "本次选中小问较多，请缩小范围后再生成卡片"
+    stem = str(_target_value(question, "target_stem", "stem") or "").strip()
     if not stem:
         return [], "题干为空，无法生成建卡建议"
-    tag_list = [str(tag).strip() for tag in (question.get("tags") or []) if str(tag).strip()][:12]
+    selected_tags = _target_value(question, "target_tags", "tags") or []
+    tag_list = [str(tag).strip() for tag in selected_tags if str(tag).strip()][:12]
     reference = "；".join(
-        value for value in ((question.get("answer") or "").strip(), (question.get("solution") or "").strip())
+        value for value in ((_target_value(question, "target_answer", "answer") or "").strip(),
+                            (_target_value(question, "target_solution", "solution") or "").strip())
         if value)[:4000]
     match_text = "\n".join(
         f"- 查重判定={item.get('ai_coverage','candidate')}；正面：{item['front'][:300]}"
@@ -243,6 +300,9 @@ def generate_card_suggestions(question, note, matches, api_url, api_key, model, 
         subject=(str(question.get("subject") or "学科").strip()[:40] or "学科"),
         stem=stem[:8000],
         tags="、".join(tag_list) or "未匹配到明确考点",
+        selected_parts=json.dumps(_prompt_parts(question), ensure_ascii=False),
+        mother_context=json.dumps(_mother_context(question), ensure_ascii=False),
+        student_answer_part_key=str(note.get("part_key") or "未指定")[:200],
         student_answer=(note.get("student_answer") or "未填写")[:2000],
         error_reason=(note.get("error_reason") or "未填写")[:1000],
         reference=reference or "未提供",

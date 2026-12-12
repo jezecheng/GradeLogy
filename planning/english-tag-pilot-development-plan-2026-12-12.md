@@ -239,3 +239,19 @@ concept = 英语词汇形态变化
 - 不覆盖原始题库 JSON、题目答案、教师确认标签或学生已有卡片调度。
 - 不在 Prompt 工作尚未完成时把火山 `Responses + web_search` 密钥写到当前 `/chat/completions` 全站 AI 配置。
 - 不将学生题目自动上传到第三方 LaTeX 服务；先做本地源 ZIP 和隐私告知。
+
+## 8. 开发进度
+
+### Batch 1 — 已选小问成为 AI 唯一目标（本地实现，未发布）
+
+- 新增 `student_bank.selected_leaf_payload()`：将当前收录范围解析成 selected leaf parts、`target_tags` 和 `mother_context(reference_only)`；父题/祖先文本可作上下文，但不把父题标签加入目标 tags。整母题选中时逐叶扩展；选中中间节点时扩展其叶子后代。
+- 统一错题卡片构建改为暴露 `target_parts / target_tags / target_stem / target_answer / target_solution / selected_part_keys / mother_context`；银行题和校内题标签筛选/展示只使用选中叶子标签。学生自主录题和已发布作业映射成单目标 part。
+- system-bank 勾选产生的个人薄弱点标签改为只同步本次已选叶子标签，不再扫入未选兄弟题的标签。
+- 英语变式 Prompt、卡片查重 Prompt、卡片生成 Prompt、学生伴学 system prompt 明确 `mother_context` 只能作为语料参考；变式及卡片代码只把 selected target tags 作为考点。薄弱点练习包寻找 seed 时也分开叶子题干与 ancestor reference。
+- 所选叶子没有已确认标签时，变式生成不再回退使用母题标签；返回明确提示而不触发 AI。
+- 对 AI 单次上下文限制最多 12 个目标小问；过多时给出可理解错误，不静默截断目标标签。母题/目标字段在 Prompt 构造前重新剔除母题 tags 并限长。
+- 错题答案/错因笔记当前按母题记录，不存 `part_key`。新 Prompt 要求没有明确 part 归属时不得把笔记当作某一子题的已证实错因；后续若要做逐小问错因诊断，应再给笔记增加选中小问归属。
+- 定向回归：学生选题、校内发布快照、统一错题卡片、卡片建议、英语变式、练习包共 **90 项通过**。本地全量回归 **1551 passed / 2 failed**；两项均为学生截止状态测试断言当前首页不存在的旧文案，不在本批改动文件内。
+- 按“批次完成才推送”的要求，本批改动仍只在本地，暂未提交/推送/部署到 7000。
+
+**尚未完成**：规范 concept ID/题型维度和旧标签迁移、错误证据账本/个人 Lift 聚类、按标签簇选择题型的变式、私人卡片自动/选择性生成、跨卷 LaTeX ZIP。下一批建议先完成标签目录 + 题型/知识点分离的迁移预览与回滚，再接入簇和生成流程。

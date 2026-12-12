@@ -38,29 +38,29 @@ def review_for(db, student_id, question):
 
 
 def notebook_card_content(question):
-    """为统一错题卡片生成母题上下文 + 已选小问的题干、标签、配图与答案。"""
-    root = question["data"]
-    review = question.get("review") or {}
-    keys = set(review.get("keys") or [])
-    whole = not keys or root.get("key") in keys
-    parts = list(bank.walk_parts(root))
-    visible = [part for part in parts if whole or part is root
-               or part.get("review_open") or part.get("key") in keys]
-    stems, tags, answers, solutions, images = [], [], [], [], []
-    for part in visible:
-        selected = part is root or whole or part.get("key") in keys
-        if part.get("stem") and selected:
-            stems.append(str(part["stem"]))
-        for tag in bank.tag_names(part.get("tags")):
-            if tag not in tags:
-                tags.append(tag)
-        if part.get("answer") and selected:
-            answers.append(str(part["answer"]))
-        if part.get("solution") and selected:
-            solutions.append(str(part["solution"]))
-        images.extend(part.get("stem_images") or [])
-    return {"stem": "\n".join(stems), "tags": tags, "answer": "\n".join(answers),
-            "solution": "\n".join(solutions), "image_name": next(iter(images), "")}
+    """Build notebook content with selected-leaf tags and separate parent reference text."""
+    scope = selected_leaf_payload(question, question.get("review") or {})
+    parts_by_key = {part.get("key"): part for part in bank.walk_parts(question["data"])}
+    images = []
+    for part in scope["target_parts"]:
+        images.extend((parts_by_key.get(part["part_key"]) or {}).get("stem_images") or [])
+    for part in scope["mother_context"]["parts"]:
+        images.extend((parts_by_key.get(part["part_key"]) or {}).get("stem_images") or [])
+    stem = "\n".join(filter(None, [scope["mother_context"]["stem"], scope["target_stem"]]))
+    return {
+        "stem": stem,
+        "tags": scope["target_tags"],
+        "target_tags": scope["target_tags"],
+        "target_method_tags": scope["target_method_tags"],
+        "target_parts": scope["target_parts"],
+        "target_stem": scope["target_stem"],
+        "target_answer": scope["target_answer"],
+        "target_solution": scope["target_solution"],
+        "mother_context": scope["mother_context"],
+        "answer": scope["target_answer"],
+        "solution": scope["target_solution"],
+        "image_name": next(iter(dict.fromkeys(images)), ""),
+    }
 
 
 def covered_part_keys(question, keys):
@@ -76,6 +76,89 @@ def covered_part_keys(question, keys):
 
     walk(question["data"])
     return covered
+
+
+def selected_leaf_payload(question, review):
+    """Return selected leaf parts as targets and ancestors as reference-only context.
+
+    A collected parent means all of its descendants are selected. Ancestor tags
+    are deliberately excluded from ``target_tags``; their prose can still help
+    resolve shared conditions or pronouns in a child's stem.
+    """
+    data = question.get("data") or {}
+    parts = list(bank.walk_parts(data))
+    keys = set((review or {}).get("keys") or [])
+    root_key = data.get("key")
+    whole = not keys or root_key in keys
+    covered = ({part.get("key") for part in parts} if whole
+               else covered_part_keys({"data": data}, keys))
+    leaves = [part for part in parts if not (part.get("subquestions") or [])]
+    targets = [part for part in leaves if part.get("key") in covered]
+    target_keys = {part.get("key") for part in targets}
+
+    context_parts, context_seen = [], set()
+
+    def collect_context(part, ancestors=()):
+        children = part.get("subquestions") or []
+        if children:
+            for child in children:
+                collect_context(child, (*ancestors, part))
+            return
+        if part.get("key") not in target_keys:
+            return
+        for ancestor in ancestors:
+            key = ancestor.get("key")
+            if key in context_seen or key in target_keys:
+                continue
+            context_seen.add(key)
+            stem = str(ancestor.get("stem") or "").strip()
+            answer = str(ancestor.get("answer") or "").strip()
+            solution = str(ancestor.get("solution") or "").strip()
+            if stem or answer or solution:
+                context_parts.append({
+                    "part_key": key,
+                    "stem": stem,
+                    "answer": answer,
+                    "solution": solution,
+                    "role": "reference_only",
+                })
+
+    if targets:
+        collect_context(data)
+
+    selected_parts, target_tags, target_method_tags = [], [], []
+    for part in targets:
+        tags = bank.tag_names(part.get("tags"))
+        methods = bank.tag_names(part.get("method_tags"))
+        target_tags.extend(tag for tag in tags if tag not in target_tags)
+        target_method_tags.extend(tag for tag in methods if tag not in target_method_tags)
+        selected_parts.append({
+            "part_key": str(part.get("key") or ""),
+            "source_no": str(part.get("source_no") or part.get("no") or ""),
+            "stem": str(part.get("stem") or "").strip(),
+            "tags": tags,
+            "method_tags": methods,
+            "answer": str(part.get("answer") or "").strip(),
+            "solution": str(part.get("solution") or "").strip(),
+        })
+
+    mother_context = {
+        "role": "reference_only",
+        "parts": context_parts,
+        "stem": "\n".join(item["stem"] for item in context_parts),
+        "tags": [],
+        "method_tags": [],
+    }
+    return {
+        "selected_part_keys": [part["part_key"] for part in selected_parts],
+        "target_parts": selected_parts,
+        "target_tags": target_tags,
+        "target_method_tags": target_method_tags,
+        "target_stem": "\n".join(part["stem"] for part in selected_parts if part["stem"]),
+        "target_answer": "\n".join(part["answer"] for part in selected_parts if part["answer"]),
+        "target_solution": "\n".join(part["solution"] for part in selected_parts if part["solution"]),
+        "mother_context": mother_context,
+    }
 
 
 def decorate_parts(question, review, *, reviewing=False, focus_key=""):

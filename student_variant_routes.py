@@ -26,6 +26,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         question = questions[0]
         if not variant_service.supports_subject(question.get("subject")):
             return jsonify(ok=False, error="错题变式题目前仅开放英语学科"), 403
+        if len(question.get("target_parts") or []) > 12:
+            return jsonify(ok=False, error="一次最多为 12 个已选小问生成变式，请缩小选择范围"), 400
         teacher_id, endpoint, config_error = ai_course(db, student_id, question)
         if config_error:
             return jsonify(ok=False, error=config_error), 503
@@ -40,8 +42,12 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             resource_key=f"wrong-question:{source_type}:{record_id}")
         try:
             variants, generation_error = variant_service.generate_variant_questions(
-                question["stem"], question.get("tags") or [], question.get("subject") or "学科",
-                api_url, api_key, model, usage_hook=operation.get("usage_hook"))
+                (question.get("target_stem") if "target_stem" in question else question["stem"]),
+                question.get("target_tags") if "target_tags" in question else question.get("tags") or [],
+                question.get("subject") or "学科", api_url, api_key, model,
+                usage_hook=operation.get("usage_hook"),
+                selected_parts=question.get("target_parts"),
+                mother_context=question.get("mother_context"))
         except Exception as exc:
             log.exception("学生错题变式生成异常 student=%s source=%s id=%s",
                           student_id, source_type, record_id)

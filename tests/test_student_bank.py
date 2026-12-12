@@ -136,10 +136,10 @@ def test_select_child_auto_links_parent_and_collapses_only_unselected(student_pa
         db = a.get_db()
         assert db.execute("SELECT COUNT(*) FROM student_bank_question_reviews WHERE question_id=?", (qid,)).fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 3
-        # 主动勾选题库错题后，题目的知识点标签会同步到薄弱点（新功能）
+        # 只把已选小问的知识点标签同步到薄弱点；母题/兄弟小问不串入。
         wp_tags = {r["tag"] for r in db.execute(
             "SELECT tag FROM student_weak_points WHERE student_id=?", (3,)).fetchall()}
-        assert wp_tags == {"欧姆定律", "电功率"}
+        assert wp_tags == {"欧姆定律"}
 
 
 def test_nested_selection_expands_ancestors_but_not_siblings(student_paper, client_for, route_url):

@@ -97,14 +97,9 @@ def register(registry, role_required):
                 (g.user["id"], subject)).fetchone()
             if course_row:
                 course_id = course_row["id"]
-                # 收集所有子题的 tags（母题 + 各级 subquestion）
-                all_tags = set()
-                for part in bank.walk_parts(question.get("data", {})):
-                    for tag in (part.get("tags") or []):
-                        name = tag["tag"] if isinstance(tag, dict) else str(tag)
-                        if name:
-                            all_tags.add(name)
-                for tag_name in all_tags:
+                # 只把本次实际选中的叶子小问标签纳入个人薄弱点；母题标签仅是上下文。
+                selected_scope = student.selected_leaf_payload(question, review)
+                for tag_name in selected_scope["target_tags"]:
                     db.execute(
                         "INSERT INTO student_weak_points(student_id,course_id,graph_id,node_id,tag,"
                         "node_name,definition,source_submission_id,status,status_lecture_id,"

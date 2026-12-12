@@ -172,7 +172,7 @@ def _fetch_bank_items(db, tag_list, limit):
 # ----- AI 变式题 -----
 
 def _fetch_variant_items(*, seed_stem, tag_list, subject, api_url, api_key, model,
-                        usage_hook=None):
+                        usage_hook=None, selected_parts=None, mother_context=None):
     """生成 AI 变式题；所有 AI 异常静默降级。"""
     if not seed_stem:
         return [], "no_seed"
@@ -180,7 +180,8 @@ def _fetch_variant_items(*, seed_stem, tag_list, subject, api_url, api_key, mode
         variants, error = variant_service.generate_variant_questions(
             stem=seed_stem, tags=tag_list, subject=subject,
             api_url=api_url, api_key=api_key, model=model,
-            usage_hook=usage_hook,
+            usage_hook=usage_hook, selected_parts=selected_parts,
+            mother_context=mother_context,
         )
     except Exception:
         return [], "error"
@@ -241,20 +242,28 @@ def _fetch_school_items(db, student_id, course_id, tag_list, limit):
 
 # ----- 找 AI 变式种子 -----
 
-def find_seed_stem(db, student_id, course_id, group_key, tag_list):
-    """只从学生本人的已发布错题或自主错题中，寻找当前薄弱点的变式题种子。"""
+def find_seed_context(db, student_id, course_id, group_key, tag_list):
+    """Return a selected leaf as the target and its ancestors as reference-only text."""
     if str(group_key or "").startswith("n:"):
         try:
             _prefix, graph_id, node_id = str(group_key).split(":", 2)
             manual = db.execute(
-                "SELECT q.stem FROM student_manual_wrong_questions q "
+                "SELECT q.id,q.source_no,q.stem FROM student_manual_wrong_questions q "
                 "JOIN student_manual_question_nodes n ON n.question_id=q.id "
                 "WHERE q.student_id=? AND q.course_id=? AND q.dismissed=0 "
                 "AND n.graph_id=? AND n.node_id=? AND TRIM(q.stem)<>'' "
                 "ORDER BY q.updated_at DESC,q.id DESC LIMIT 1",
                 (student_id, course_id, int(graph_id), int(node_id))).fetchone()
             if manual:
-                return str(manual["stem"])[:8000]
+                tags = list(dict.fromkeys(str(tag).strip() for tag in tag_list if str(tag).strip()))
+                stem = str(manual["stem"])[:8000]
+                return {
+                    "target_stem": stem,
+                    "target_tags": tags,
+                    "selected_parts": [{"part_key": str(manual["source_no"] or manual["id"]),
+                                        "stem": stem, "tags": tags}],
+                    "mother_context": {"role": "reference_only", "parts": [], "stem": "", "tags": []},
+                }
         except (TypeError, ValueError):
             return None
 
@@ -281,13 +290,21 @@ def find_seed_stem(db, student_id, course_id, group_key, tag_list):
         if not isinstance(candidates, list):
             continue
         tagged = db.execute(
-            "SELECT DISTINCT qt.question_key,qt.question_no FROM question_tags qt "
+            "SELECT DISTINCT qt.question_key,qt.question_no,qt.tag FROM question_tags qt "
             "JOIN questions q ON q.submission_id=? AND q.no=qt.question_no "
             "WHERE qt.lecture_id=? AND q.verdict IN ('错','半对') AND qt.tag IN (" +
             placeholders + ")",
             (submission["id"], submission["lecture_id"], *sorted(wanted))).fetchall()
-        keys = {str(row["question_key"]) for row in tagged if row["question_key"]}
-        numbers = {str(row["question_no"]) for row in tagged if row["question_no"]}
+        tags_by_key, tags_by_number = {}, {}
+        for row in tagged:
+            tag = str(row["tag"] or "").strip()
+            if not tag:
+                continue
+            if row["question_key"]:
+                tags_by_key.setdefault(str(row["question_key"]), set()).add(tag)
+            if row["question_no"]:
+                tags_by_number.setdefault(str(row["question_no"]), set()).add(tag)
+        keys, numbers = set(tags_by_key), set(tags_by_number)
 
         def walk(nodes, parents=()):
             for node in nodes or []:
@@ -301,18 +318,39 @@ def find_seed_stem(db, student_id, course_id, group_key, tag_list):
                 number = str(node.get("source_no") or node.get("no") or "")
                 if key not in keys and number not in numbers:
                     continue
-                stems = []
-                for part in (*parents, node):
-                    stem = str(part.get("stem") or part.get("combined_stem") or "").strip()
-                    if stem and stem not in stems:
-                        stems.append(stem)
-                if stems:
-                    yield "\n\n".join(stems)
+                leaf_stem = str(node.get("stem") or node.get("combined_stem") or "").strip()
+                parent_parts, parent_seen = [], set()
+                for part in parents:
+                    parent_stem = str(part.get("stem") or part.get("combined_stem") or "").strip()
+                    parent_key = str(part.get("key") or "")
+                    if parent_stem and parent_stem not in parent_seen:
+                        parent_seen.add(parent_stem)
+                        parent_parts.append({"part_key": parent_key, "stem": parent_stem,
+                                             "role": "reference_only"})
+                matched_tags = sorted(tags_by_key.get(key, set()) | tags_by_number.get(number, set()))
+                if leaf_stem:
+                    yield {
+                        "target_stem": leaf_stem,
+                        "target_tags": matched_tags,
+                        "selected_parts": [{"part_key": key, "source_no": number,
+                                            "stem": leaf_stem, "tags": matched_tags}],
+                        "mother_context": {
+                            "role": "reference_only", "parts": parent_parts,
+                            "stem": "\n".join(part["stem"] for part in parent_parts),
+                            "tags": [],
+                        },
+                    }
 
         seed = next(walk(candidates), None)
         if seed:
-            return seed[:8000]
+            return seed
     return None
+
+
+def find_seed_stem(db, student_id, course_id, group_key, tag_list):
+    """Compatibility wrapper; returns the target leaf, never parent labels/text."""
+    context = find_seed_context(db, student_id, course_id, group_key, tag_list)
+    return context["target_stem"] if context else None
 
 
 # ----- 限流检查 -----
@@ -394,12 +432,20 @@ def prepare_session(db, student_id, course_id, group_key, group_title,
 
         variant_items, variant_error = [], ""
         if api_endpoint:
-            seed = seed_stem or find_seed_stem(db, student_id, course_id, group_key, tag_list)
-            if seed:
+            seed_context = ({"target_stem": seed_stem, "target_tags": list(tag_list),
+                             "selected_parts": [{"stem": seed_stem, "tags": list(tag_list)}],
+                             "mother_context": {"role": "reference_only", "parts": [],
+                                                "stem": "", "tags": []}}
+                            if seed_stem else
+                            find_seed_context(db, student_id, course_id, group_key, tag_list))
+            if seed_context:
                 variant_items, variant_error = _fetch_variant_items(
-                    seed_stem=seed, tag_list=tag_list, subject=subject,
+                    seed_stem=seed_context["target_stem"],
+                    tag_list=seed_context.get("target_tags") or [], subject=subject,
                     api_url=api_endpoint[0], api_key=api_endpoint[1], model=api_endpoint[2],
                     usage_hook=usage_hook,
+                    selected_parts=seed_context.get("selected_parts"),
+                    mother_context=seed_context.get("mother_context"),
                 )
             else:
                 variant_error = "未找到本人已发布错题题干，未生成 AI 变式题"

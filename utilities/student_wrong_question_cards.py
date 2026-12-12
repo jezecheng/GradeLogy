@@ -5,30 +5,29 @@ from flask import url_for
 from utilities import tags as tag_utils
 
 
-def _structured_content(data, review, bank_service):
-    """Reduce a paper question and its selected parts to safe card content."""
-    parts = list(bank_service.walk_parts(data))
-    selected = set((review or {}).get("keys") or [])
-    root_key = data.get("key")
-    if not selected or root_key in selected:
-        visible = parts
-    else:
-        visible = [part for part in parts if part is data or part.get("key") in selected]
-    tags, stems, answers, solutions, images = [], [], [], [], []
-    for part in visible:
-        if part.get("stem") and (part is data or part.get("key") in selected or root_key in selected):
-            stems.append(str(part["stem"]))
-        if part.get("answer") and (part is data or part.get("key") in selected or root_key in selected):
-            answers.append(str(part["answer"]))
-        if part.get("solution") and (part is data or part.get("key") in selected or root_key in selected):
-            solutions.append(str(part["solution"]))
-        for tag in bank_service.tag_names(part.get("tags")):
-            if tag not in tags:
-                tags.append(tag)
-        images.extend(part.get("stem_images") or [])
-    return {"stem": "\n".join(stems), "answer": "\n".join(answers),
-            "solution": "\n".join(solutions), "tags": tags,
-            "image_name": next(iter(images), "")}
+def _structured_content(data, review, bank_service, selection_service):
+    """Return selected leaves as targets; keep mother prose in reference-only context."""
+    scope = selection_service.selected_leaf_payload({"data": data}, review)
+    parts_by_key = {part.get("key"): part for part in bank_service.walk_parts(data)}
+    image_names = []
+    for part in scope["target_parts"]:
+        image_names.extend((parts_by_key.get(part["part_key"]) or {}).get("stem_images") or [])
+    for part in scope["mother_context"]["parts"]:
+        image_names.extend((parts_by_key.get(part["part_key"]) or {}).get("stem_images") or [])
+    stem = "\n".join(filter(None, [scope["mother_context"]["stem"], scope["target_stem"]]))
+    return {
+        "stem": stem,
+        "target_stem": scope["target_stem"],
+        "target_parts": scope["target_parts"],
+        "selected_part_keys": scope["selected_part_keys"],
+        "mother_context": scope["mother_context"],
+        "answer": scope["target_answer"],
+        "solution": scope["target_solution"],
+        "tags": scope["target_tags"],
+        "target_tags": scope["target_tags"],
+        "target_method_tags": scope["target_method_tags"],
+        "image_name": next(iter(dict.fromkeys(image_names)), ""),
+    }
 
 
 def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
@@ -56,7 +55,13 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
                     "context": f"{group['name']} · {lecture['title']}", "no": question["no"],
                     "verdict": question["verdict"], "status": question.get("student_status", "open"),
                     "date": question.get("submitted_at") or "", "stem": question.get("stem") or question.get("ocr_text") or "",
-                    "tags": question.get("tags") or [], "image_url": question.get("source_page_url", ""),
+                    "tags": question.get("tags") or [], "target_tags": question.get("tags") or [],
+                    "target_stem": question.get("stem") or question.get("ocr_text") or "",
+                    "target_parts": [{"part_key": str(question.get("no") or ""),
+                                      "stem": question.get("stem") or question.get("ocr_text") or "",
+                                      "tags": question.get("tags") or []}],
+                    "mother_context": {"role": "reference_only", "parts": [], "stem": "", "tags": []},
+                    "image_url": question.get("source_page_url", ""),
                     "image_title": f"第 {question['no']} 题原始试卷页",
                     "detail_url": url_for("student_lecture_page", hid=lecture["id"]) + f"#question-{question['id']}",
                     "source_url": question.get("source_pdf_url", ""), "source_page_no": question.get("source_page_no"),
@@ -72,7 +77,7 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
         db, student_id, subject=subject_filter, q=search, page=1, per_page=30)
     for question in bank_result["rows"]:
         review = question.get("review") or {}
-        content = _structured_content(question["data"], review, bank_service)
+        content = _structured_content(question["data"], review, bank_service, student_bank_service)
         image_url = (url_for("student_bank_file", pid=question["paper_id"],
                              filename=content["image_name"]) if content["image_name"] else "")
         cards.append({
@@ -81,7 +86,10 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "context": " · ".join(filter(None, [question.get("paper_title"), str(question.get("year") or "")])),
             "no": question.get("question_no") or question.get("source_key"), "verdict": "自主收录",
             "status": review.get("status", "open"), "date": review.get("created_at") or "",
-            "stem": content["stem"], "tags": content["tags"], "image_url": image_url,
+            "stem": content["stem"], "tags": content["tags"], "target_tags": content["target_tags"],
+            "target_stem": content["target_stem"], "target_parts": content["target_parts"],
+            "selected_part_keys": content["selected_part_keys"], "mother_context": content["mother_context"],
+            "image_url": image_url,
             "image_title": "题库试题图片", "detail_url": url_for("student_bank_question", qid=question["id"]),
             "source_url": "", "answer": content["answer"], "solution": content["solution"],
         })
@@ -90,7 +98,7 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
         db, student_id, subject=subject_filter, q=search, page=1, per_page=30)
     for question in school_result["rows"]:
         review, publication = question.get("review") or {}, question["publication"]
-        content = _structured_content(question["data"], review, bank_service)
+        content = _structured_content(question["data"], review, bank_service, student_bank_service)
         image_url = (url_for("student_school_file", pid=publication["id"],
                              filename=content["image_name"]) if content["image_name"] else "")
         cards.append({
@@ -100,7 +108,10 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "no": question.get("question_no") or question.get("ordinal"),
             "verdict": "自主收录", "status": review.get("status", "open"),
             "date": review.get("created_at") or "", "stem": content["stem"],
-            "tags": content["tags"], "image_url": image_url, "image_title": "校内真题图片",
+            "tags": content["tags"], "target_tags": content["target_tags"],
+            "target_stem": content["target_stem"], "target_parts": content["target_parts"],
+            "selected_part_keys": content["selected_part_keys"], "mother_context": content["mother_context"],
+            "image_url": image_url, "image_title": "校内真题图片",
             "detail_url": url_for("student_school_question", pid=publication["id"], key=question["source_key"]),
             "source_url": "", "answer": content["answer"], "solution": content["solution"],
             "paper_title": publication.get("title", ""), "course_id": publication.get("course_id"),
@@ -132,7 +143,13 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "source_label": "自主录题", "subject": question["subject"],
             "context": question["course_name"], "no": question["source_no"] or question["id"],
             "verdict": "自主录入", "status": question["status"], "date": question["created_at"],
-            "stem": question["stem"], "tags": tags, "image_url": manual_image_url,
+            "stem": question["stem"], "tags": tags, "target_tags": tags,
+            "target_stem": question["stem"],
+            "target_parts": [{"part_key": str(question["source_no"] or question["id"]),
+                              "stem": question["stem"], "tags": tags}],
+            "selected_part_keys": [str(question["source_no"] or question["id"])],
+            "mother_context": {"role": "reference_only", "parts": [], "stem": "", "tags": []},
+            "image_url": manual_image_url,
             "image_title": "自主上传题图",
             "detail_url": url_for("student_wrong_questions", source="manual") + f"#manual-{question['id']}",
             "source_url": url_for("uploaded_file", filename=question["image_path"]) if manual_is_pdf else "",

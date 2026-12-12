@@ -34,6 +34,8 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
         if error or not questions:
             return jsonify(ok=False, error=error or "题目当前不可见"), 404
         question = questions[0]
+        if len(question.get("target_parts") or []) > card_suggestions.MAX_PROMPT_PARTS:
+            return jsonify(ok=False, error="一次最多为 12 个已选小问生成卡片建议，请缩小选择范围"), 400
         decks = suggestion_decks(db, student_id)
         default_deck_id = decks[0]["id"] if decks else 0
         note = question.get("answer_note") or {}
@@ -44,8 +46,13 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
                            notice="这道题图形较复杂，暂不支持自动建卡；答案已保存")
 
         matches, catalog_fingerprint = card_suggestions.match_system_cards(
-            db, student_id, question.get("subject"), question.get("tags") or [],
-            question.get("stem") or "", question.get("answer") or "",
+            db, student_id, question.get("subject"),
+            (question.get("target_tags") if "target_tags" in question
+             else question.get("tags") or []),
+            (question.get("target_stem") if "target_stem" in question
+             else question.get("stem") or ""),
+            (question.get("target_answer") if "target_answer" in question
+             else question.get("answer") or ""),
             include_catalog_fingerprint=True)
         teacher_id, endpoint, config_error = ai_course(db, student_id, question)
         if config_error:
