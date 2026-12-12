@@ -24,7 +24,8 @@ def register(registry, deps):
             page=request.args.get("page", 1, type=int) or 1)
         return render_template("english_tag_bulk.html", catalog=catalog,
             stats=english_tag_generation.generation_stats(db,catalog["version"]),
-            label_stats=english_tag_generation.generated_tag_stats(db,catalog["version"]),
+            label_stats=english_tag_generation.generated_tag_stats(
+                db,catalog["version"],viewer_id=g.user["id"],is_admin=g.user["role"]=="admin"),
             result=result)
 
     @registry.route("/system-bank/english-tags/bulk/generate", methods=["POST"])
@@ -33,6 +34,9 @@ def register(registry, deps):
         db = deps["get_db"]()
         catalog = english_tag_catalog.load_catalog()
         try:
+            paper_id=request.form.get("paper_id",type=int)
+            if paper_id is None:
+                raise english_tag_generation.TagGenerationError("请先选择一张英语试卷")
             block = deps["offpeak"](g.user["id"])
             if block:
                 raise english_tag_generation.TagGenerationError(block)
@@ -40,7 +44,8 @@ def register(registry, deps):
             if config_error:
                 raise english_tag_generation.TagGenerationError(config_error)
             batch_id, summary = english_tag_generation.create_generation_batch(
-                db,catalog_version=catalog["version"],model=model,created_by=g.user["id"])
+                db,catalog_version=catalog["version"],paper_id=paper_id,
+                model=model,created_by=g.user["id"])
             db.commit()
         except (english_tag_generation.TagGenerationError,sqlite3.Error) as exc:
             db.rollback()
@@ -70,7 +75,7 @@ def register(registry, deps):
         try:
             operation,error=deps["submit_task"](
                 g.user["id"],"english_bulk_tag_generation",model=model,runner=runner,
-                resource_key=f"english-tags:{catalog['version']}",
+                resource_key=f"english-tags:{catalog['version']}:paper:{summary['paper_id']}:batch:{batch_id}",
                 dedup_key=f"english-bulk-tag-generation|{catalog['version']}")
         except Exception as exc:
             log.exception("英语批量标签任务入队失败 batch=%s",batch_id)
@@ -82,7 +87,8 @@ def register(registry, deps):
             db.commit()
             flash(error or "批量标签任务入队失败。")
         else:
-            flash(f"英语标签生成已进入后台：{summary['mother_count']} 个母题、"
+            flash(f"试卷「{summary['paper_title']}」标签生成已进入后台："
+                  f"{summary['mother_count']} 个母题、"
                   f"{summary['total_parts']} 个小问；跳过听力 {summary['skipped_listening']}、"
                   f"作文 {summary['skipped_writing']}。可离开页面，任务不会逐题等待教师确认。")
         return redirect(url_for("english_tag_bulk_page"))

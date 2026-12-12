@@ -200,7 +200,40 @@ def test_v22_adds_mother_batch_tagging_and_label_level_dedup_tables():
             "english_generated_tag_reviews"} <= tables
     assert db.execute("SELECT COUNT(*) FROM english_tag_generation_batches").fetchone()[0]==0
     assert db.execute("SELECT COUNT(*) FROM english_generated_tags").fetchone()[0]==0
+    db.execute("INSERT INTO canonical_tag_catalog_versions(subject,version,status) "
+               "VALUES('英语','en-bulk-test','draft')")
+    db.execute("""INSERT INTO english_tag_generation_batches
+        (catalog_version,status,prompt_version,total_parts)
+        VALUES('en-bulk-test','running','en-bulk-test-v1',5)""")
+    db.execute("""INSERT INTO english_generated_tags
+        (catalog_version,dimension,label,normalized_label)
+        VALUES('en-bulk-test','question_format','单项选择','单项选择')""")
+    db.execute("CREATE TABLE ai_operations(operation_type TEXT,status TEXT,finished_at TEXT,error TEXT)")
+    db.execute("INSERT INTO ai_operations VALUES('english_bulk_tag_generation','running',NULL,'')")
     assert apply_pending(db,(_migration(22),))==[]
+    recovered=db.execute("SELECT status,error FROM english_tag_generation_batches").fetchone()
+    assert recovered[0]=="partial" and "服务重启" in recovered[1]
+    assert db.execute("SELECT dedup_status FROM english_generated_tags WHERE dimension='question_format'")\
+        .fetchone()[0]=="rejected"
+    assert db.execute("SELECT status FROM ai_operations WHERE operation_type='english_bulk_tag_generation'")\
+        .fetchone()[0]=="failed"
+    db.close()
+
+
+def test_v23_adds_paper_scope_without_rewriting_existing_batch_records():
+    db=_legacy_db()
+    apply_pending(db,(_migration(20),_migration(21),_migration(22)))
+    db.execute("INSERT INTO canonical_tag_catalog_versions(subject,version,status) "
+               "VALUES('英语','en-paper-test','draft')")
+    batch_id=db.execute("""INSERT INTO english_tag_generation_batches
+        (catalog_version,status,prompt_version,total_parts)
+        VALUES('en-paper-test','partial','en-paper-test-prompt',7)""").lastrowid
+    assert apply_pending(db,(_migration(23),))==[23]
+    assert "paper_id" in {row[1] for row in db.execute(
+        "PRAGMA table_info(english_tag_generation_batches)")}
+    assert tuple(db.execute("SELECT paper_id,total_parts FROM english_tag_generation_batches "
+                            "WHERE id=?",(batch_id,)).fetchone())==(None,7)
+    assert apply_pending(db,(_migration(23),))==[]
     db.close()
 
 
@@ -344,7 +377,7 @@ def test_ai_suggestions_are_candidate_only_until_teacher_accepts_them(monkeypatc
 
 def test_bulk_tag_generation_sends_one_mother_once_and_tags_leaf_parts_independently(monkeypatch):
     db=_legacy_db()
-    apply_pending(db,(_migration(20),_migration(21),_migration(22)))
+    apply_pending(db,(_migration(20),_migration(21),_migration(22),_migration(23)))
     catalog=english_tag_catalog.load_catalog()
     english_tag_review.publish_approved_catalog(db,catalog,reviewer_id=1)
     db.execute("INSERT INTO system_bank_question_tags VALUES(101,'q0.2','被动语态','knowledge')")
@@ -354,17 +387,17 @@ def test_bulk_tag_generation_sends_one_mother_once_and_tags_leaf_parts_independe
     assert skipped["listening"]==skipped["writing"]==0
     assert mothers[0]["mother_context"]["role"]=="reference_only"
     batch_id,summary=english_tag_generation.create_generation_batch(
-        db,catalog_version=catalog["version"],model="mock-model",created_by=1)
+        db,catalog_version=catalog["version"],paper_id=10,model="mock-model",created_by=1)
     captured={}
-    def response_item(part_ref,grammar,structure,evidence):
+    def response_item(part_ref,grammar,structure,evidence,question_format=None):
         return {"part_ref":part_ref,
             "grammar_focus":{"label":grammar,"definition":"针对目标语法形式","confidence":0.96,
                              "evidence_quote":evidence},
             "sentence_structure":{"label":structure,"definition":"句型结构模式",
                                    "confidence":0.9,"evidence_quote":evidence},
-            "question_format":None}
+            "question_format":question_format}
     output={"items":[
-        response_item("101:q0.1","名词复数","several + 可数名词复数","proofs"),
+        response_item("101:q0.1","名词复数","several + 可数名词复数","proofs","给词适当形式填空"),
         response_item("101:q0.2","被动语态","主语 + be + 过去分词","was built"),
     ]}
     calls=[]
@@ -383,16 +416,24 @@ def test_bulk_tag_generation_sends_one_mother_once_and_tags_leaf_parts_independe
     assert len(question_payload["items"])==2
     assert question_payload["mother_context"]["role"]=="reference_only"
     assert {item["part_ref"] for item in question_payload["items"]}=={"101:q0.1","101:q0.2"}
-    assert "词性转换" not in captured["prompt"]
+    assert all("raw_tags" not in item for item in question_payload["items"])
     assert db.execute("SELECT COUNT(*) FROM english_generated_tag_parts").fetchone()[0]==2
     assert db.execute("SELECT COUNT(*) FROM english_generated_tags").fetchone()[0]==4
     assert db.execute("SELECT COUNT(*) FROM english_generated_tag_assignments").fetchone()[0]==4
+    assert db.execute("SELECT COUNT(*) FROM english_generated_tags WHERE dimension='question_format'")\
+        .fetchone()[0]==0
+    assert db.execute("SELECT question_format FROM english_generated_tag_parts WHERE part_key='q0.1'")\
+        .fetchone()[0]=="给词适当形式填空"
     assert db.execute("SELECT COUNT(*) FROM system_bank_canonical_tag_assignments").fetchone()[0]==0
     assert db.execute("SELECT * FROM system_bank_question_tags ORDER BY part_key,tag").fetchall()==raw_before
     page=english_tag_generation.list_generated_labels(db,catalog_version=catalog["version"])
     plural=next(item for item in page["items"] if item["label"]=="名词复数")
     assert plural["part_count"]==1 and "several" in plural["examples"][0]["sentence_structure"]
     assert plural["examples"][0]["answer"]=="proofs"
+    assert plural["examples"][0]["prompt_version"].endswith("_v2")
+    passive=next(item for item in page["items"] if item["label"]=="被动语态")
+    assert passive["raw_exact_match_count"]==1
+    assert passive["prompt_comparison"][0]["generated_parts"]==1
     decision=english_tag_generation.decide_generated_tag(
         db,tag_id=plural["id"],reviewer_id=1,action="distinct")
     assert decision=={"tag_id":plural["id"],"action":"distinct","target_tag_id":None}
@@ -425,3 +466,17 @@ def test_bulk_generation_skips_listening_and_writing_leaves():
     mothers,skipped=english_tag_generation.collect_pending_mothers(db,catalog["version"])
     assert mothers==[] and skipped["listening"]==2
     db.close()
+
+
+def test_generic_question_format_is_metadata_not_a_mergeable_knowledge_tag():
+    mother={"parts":[{"part_ref":"200:q1","stem":"Choose the best answer.",
+        "answer":"A","solution":"","question_id":200,"part_key":"q1"}]}
+    model_output={"items":[{"part_ref":"200:q1",
+        "grammar_focus":{"label":"单项选择","definition":"题型","confidence":0.99,
+                         "evidence_quote":"Choose the best answer"},
+        "sentence_structure":None,"question_format":"单项选择"}]}
+    result=english_tag_generation._validate_mother_output(
+        json.dumps(model_output,ensure_ascii=False),mother,{})["200:q1"]
+    assert result["tags"]==[]
+    assert result["grammar_focus"]==""
+    assert result["question_format"]=="单项选择"

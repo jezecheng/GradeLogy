@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}英语批量标签与查重{% endblock %}
 {% block body_class %}bank-workspace english-tag-bulk-workspace{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='system_bank.css') }}"><script src="{{ url_for('static', filename='english_tag_bulk.js') }}" defer></script>{% endblock %}
 {% block content %}
 {% if g.user.role == 'admin' %}{% include "_admin_tabs.html" %}{% endif %}
 <nav class="back-navigation"><a class="back-button" href="{{ url_for('system_bank') }}">← 返回系统题库</a></nav>
 <div class="bank-heading">
-  <div><h1>英语批量标签与查重</h1><p class="muted">按母题一次发送；母题下每个可处理小题独立标注语法考点、句型结构和题型。</p></div>
+  <div><h1>英语批量标签与查重</h1><p class="muted">按母题一次发送；母题下每个可处理小题独立标注语法考点和句型结构，题型仅作元数据。</p></div>
 </div>
 
 <section class="english-tag-review-summary" aria-label="批量生成概览">
@@ -18,10 +18,23 @@
 </section>
 
 <section class="card english-tag-bulk-controls">
-  <p><strong>自动生成，不逐题待审。</strong>后台对每个母题发起一次模型请求，并在该请求中逐小题输出标签；听力和作文小题跳过。生成标签按词条聚合并附代表例题，教师只需标记独立或合并重复词条。精确匹配已批准 concept 且通过词条查重的标签进入 reviewed concept 视图；新概念仍需后续加入目录。题库 raw tags 不改写；学生变式生成不受此流程阻塞。</p>
+  <p><strong>自动生成，不逐题待审。</strong>每次手动选择一张试卷，后台对该卷每个母题各发起一次请求，并在请求内逐小题输出语法/句型标签；题型仅保存在小题元数据，不进入标签查重池。听力和作文小题跳过。生成标签按词条聚合并附代表例题，教师只需标记独立或合并重复词条。精确匹配已批准 concept 且通过词条查重的标签进入 reviewed concept 视图；新概念仍需后续加入目录。题库 raw tags 不改写；学生变式生成不受此流程阻塞。</p>
   {% set latest = label_stats.latest_batch %}
   {% if latest %}
-  <p class="muted small">最近批次 #{{ latest.id }} · {{ latest.status }} · 已处理 {{ latest.processed_parts }}/{{ latest.total_parts }} 小问 · 标签关联 {{ latest.generated_assignments }} · 失败母题 {{ latest.failed_mothers }}{% if latest.error %}<br>错误摘要：{{ latest.error }}{% endif %}</p>
+  <p class="muted small">最近批次 #{{ latest.id }}{% if latest.paper_title %} · {{ latest.paper_title }} · {{ latest.paper_year }} · {{ latest.paper_exam_type }}{% endif %} · {% if latest.status=='running' %}运行中{% elif latest.status=='queued' %}排队中{% elif latest.status=='completed' %}已完成{% elif latest.status=='partial' %}部分完成{% elif latest.status=='failed' %}失败{% else %}{{ latest.status }}{% endif %} · 已处理 {{ latest.processed_parts }}/{{ latest.total_parts }} 小问 · 生成关联记录 {{ latest.generated_assignments }} · 失败母题 {{ latest.failed_mothers }}{% if latest.error %}<br>错误摘要：{{ latest.error }}{% endif %}</p>
+  {% if label_stats.latest_operation %}
+  {% set live = latest.status in ['queued','running'] and label_stats.latest_operation.status in ['queued','running'] %}
+  <section class="english-tag-live-progress" {% if live %}data-english-bulk-progress data-status-url="{{ url_for('ai_operation_status',operation_id=label_stats.latest_operation.id) }}"{% endif %}>
+    <div class="english-tag-live-progress-head">
+      <strong>AI 活动 #{{ label_stats.latest_operation.id }} · 英语母题批量考点/句型标签生成{% if live %} · 自动刷新{% endif %}</strong>
+      <span data-progress-status>{% if latest.status=='running' %}运行中{% elif latest.status=='queued' %}排队中{% elif latest.status=='completed' %}已完成{% elif latest.status=='partial' %}部分完成{% else %}{{ latest.status }}{% endif %}</span>
+      <span data-progress-summary>已处理 {{ latest.processed_parts }}/{{ latest.total_parts }} 小问</span>
+    </div>
+    <progress data-progress-bar max="{{ latest.total_parts or 1 }}" value="{{ latest.processed_parts }}"></progress>
+    <pre data-progress-log>{{ label_stats.latest_operation.progress_log or '任务已排队，等待开始处理母题…' }}</pre>
+    <p class="muted small" data-progress-error></p>
+  </section>
+  {% endif %}
   {% endif %}
   {% if not stats.catalog_installed %}
   <form method="post" action="{{ url_for('english_tag_catalog_publish') }}">
@@ -31,10 +44,18 @@
   {% else %}
   <form method="post" action="{{ url_for('english_tag_bulk_generate') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="english-tag-paper-picker">本次试卷
+      <select name="paper_id" required {% if not stats.paper_options or (latest and latest.status in ['queued','running']) %}disabled{% endif %}>
+        <option value="">选择一张待处理试卷…</option>
+        {% for paper in stats.paper_options %}
+        <option value="{{ paper.paper_id }}">{{ paper.title }} · {{ paper.year }} · {{ paper.exam_type }} · {{ paper.pending_mothers }} 个母题 / {{ paper.pending_parts }} 个小题</option>
+        {% endfor %}
+      </select>
+    </label>
     <button class="bank-button" type="submit" {% if not stats.pending_parts or (latest and latest.status in ['queued','running']) %}disabled{% endif %}>
       {% if latest and latest.status in ['queued','running'] %}批量标签正在后台生成…{% else %}后台生成待处理英语标签{% endif %}
     </button>
-    <span class="muted small">预计 {{ stats.pending_mothers }} 次母题请求；一次请求包含该母题全部可处理小问。AI 用量将记录到系统用量台账。</span>
+    <span class="muted small">单次只处理所选试卷；如果部分母题失败，再选同一试卷即可只重试剩余小题。AI 活动、逐次请求及进度日志都记入统一台账。</span>
   </form>
   {% endif %}
 </section>
@@ -64,12 +85,16 @@
       {% if tag.canonical_id %}<code>{{ tag.canonical_id }}</code>{% endif %}
     </header>
     {% if tag.definition %}<p class="english-generated-tag-definition">{{ tag.definition }}</p>{% endif %}
+    <p class="english-generated-tag-raw-overlap"><b>与原始标签对照：</b>同名精确重合 {{ tag.raw_exact_match_count }}/{{ tag.part_count }} 个小问；共现原标签 {% for raw in tag.raw_tag_overlap %}{{ raw.tag }}（{{ raw.part_count }}）{% if not loop.last %}、{% endif %}{% else %}无{% endfor %}。原始标签只读，未被改写。</p>
+    {% if tag.prompt_comparison %}<p class="muted small"><b>按 Prompt 对照：</b>{% for comparison in tag.prompt_comparison %}{{ comparison.prompt_version|replace('system_bank.english_tag_generate_batch_','') }}：{{ comparison.exact_raw_matches }}/{{ comparison.generated_parts }} 小问与 raw tag 同名{% if not loop.last %}；{% endif %}{% endfor %}</p>{% endif %}
     {% for example in tag.examples %}
       <details class="english-generated-tag-example" {% if loop.first %}open{% endif %}>
         <summary>{{ example.paper_title }} · {{ example.question_no or example.part_key }} · {{ example.part_key }}</summary>
+        <p class="muted small">生成 Prompt：{{ example.prompt_version|replace('system_bank.english_tag_generate_batch_','') }}</p>
         <p>{{ example.stem or '（无文字题干）' }}</p>
         {% if example.answer %}<p><b>参考答案：</b>{{ example.answer }}</p>{% endif %}
         {% if example.solution %}<p class="muted small"><b>原题解析：</b>{{ example.solution }}</p>{% endif %}
+        <p class="muted small"><b>该小问原始标签：</b>{{ example.raw_tags|map(attribute='tag')|join('、') or '无' }}</p>
         {% if example.grammar_focus %}<p><b>语法考点：</b>{{ example.grammar_focus }}</p>{% endif %}
         {% if example.sentence_structure %}<p><b>句型结构：</b>{{ example.sentence_structure }}</p>{% endif %}
         {% if example.question_format %}<p><b>题型：</b>{{ example.question_format }}</p>{% endif %}

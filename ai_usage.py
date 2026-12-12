@@ -37,6 +37,7 @@ AI_OPERATION_LABEL = {
     "bank_generate": "系统题库资料生成",
     "paper_generate": "英语智能出题",
     "question_tagging": "知识点标注",
+    "english_bulk_tag_generation": "英语母题批量考点/句型标签生成",
     "tag_horizontal": "横向知识点分析",
     "tag_vertical": "纵向知识点分析",
     "kg_build": "知识图谱构建",

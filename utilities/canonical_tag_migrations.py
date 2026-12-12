@@ -307,6 +307,22 @@ def ensure_english_bulk_tag_schema(db):
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_english_tag_batch_one_active "
                "ON english_tag_generation_batches(subject,catalog_version) "
                "WHERE status IN ('queued','running')")
+    # Question formats are metadata, not reviewable knowledge-point labels.
+    db.execute("""UPDATE english_generated_tags SET dedup_status='rejected',
+        updated_at=CURRENT_TIMESTAMP WHERE dimension='question_format'
+        AND dedup_status='pending_dedup'""")
+    # The task queue is process-local. After a container restart, any persisted
+    # queued/running batch has no worker; per-mother commits make it safe to resume.
+    db.execute("""UPDATE english_tag_generation_batches SET status='partial',
+        finished_at=CURRENT_TIMESTAMP,
+        error=CASE WHEN TRIM(error)='' THEN '服务重启中断了后台任务；已完成母题保留，可续跑剩余小问'
+                   ELSE error || char(10) || '服务重启中断了后台任务；可续跑剩余小问' END
+        WHERE status IN ('queued','running') AND finished_at=''""")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_operations'").fetchone():
+        db.execute("""UPDATE ai_operations SET status='failed',finished_at=CURRENT_TIMESTAMP,
+            error=CASE WHEN TRIM(COALESCE(error,''))='' THEN '服务重启中断了母题批量标签任务；已完成母题结果保留'
+                       ELSE error || ' | 服务重启中断了母题批量标签任务' END
+            WHERE operation_type='english_bulk_tag_generation' AND status IN ('queued','running')""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_english_tag_parts_source "
                "ON english_generated_tag_parts(question_id,part_key,source_revision)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_english_generated_tags_dedup "
@@ -347,3 +363,14 @@ def ensure_english_bulk_tag_schema(db):
           AND NOT EXISTS(SELECT 1 FROM canonical_tag_entries child
                          WHERE child.subject=e.subject AND child.catalog_version=e.catalog_version
                            AND child.parent_id=e.canonical_id)""")
+
+
+def ensure_english_tag_batch_paper_scope(db):
+    """Make each manually launched generation batch target one system-bank paper."""
+    columns={row[1] for row in db.execute("PRAGMA table_info(english_tag_generation_batches)")}
+    if "paper_id" not in columns:
+        # Keep the new nullable scope column independent of paper-table rebuilds;
+        # the batch runner validates it against ready English source rows.
+        db.execute("ALTER TABLE english_tag_generation_batches ADD COLUMN paper_id INTEGER")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_english_tag_batches_paper "
+               "ON english_tag_generation_batches(paper_id,status,id DESC)")

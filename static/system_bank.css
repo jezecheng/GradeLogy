@@ -31,8 +31,16 @@
 .english-tag-unmapped-form input { max-width: 360px; }
 .english-tag-bulk-controls { display: grid; gap: 8px; margin: 12px 0 18px; }
 .english-tag-bulk-controls p { margin: 0; }
+.english-tag-paper-picker { display: grid; gap: 5px; max-width: 560px; color: #294b68; font-weight: 600; }
+.english-tag-paper-picker select { min-height: 44px; }
+.english-tag-live-progress { display: grid; gap: 8px; margin-top: 8px; padding: 12px; border: 1px solid #c9d8ee; border-radius: 8px; background: #f6f9fe; }
+.english-tag-live-progress-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: #294b68; }
+.english-tag-live-progress progress { width: 100%; height: 14px; accent-color: #1456f0; }
+.english-tag-live-progress pre { max-height: 220px; overflow: auto; margin: 0; padding: 10px; border-radius: 6px; background: #fff; color: #33485d; font: 12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.english-tag-live-progress [data-progress-error]:empty { display: none; }
 .english-generated-tag-card { display: grid; gap: 10px; }
 .english-generated-tag-definition { margin: 0; color: #43586c; }
+.english-generated-tag-raw-overlap { margin: 0; color: #50657a; font-size: 13px; }
 .english-generated-tag-example { padding: 9px 11px; border: 1px solid #e0e8f0; border-radius: 7px; background: #f8fbfe; }
 .english-generated-tag-example summary { cursor: pointer; color: #294b68; font-weight: 600; }
 .english-generated-tag-example p { margin: 7px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -4581,7 +4581,7 @@ def ai_operation_status(operation_id):
     """Generic no-cache status endpoint for queued AI forms that poll in place."""
     db = get_db()
     operation = db.execute(
-        "SELECT id,teacher_id,operation_type,course_id,resource_key,status,error "
+        "SELECT id,teacher_id,operation_type,course_id,resource_key,status,error,progress_log "
         "FROM ai_operations WHERE id=?", (operation_id,)).fetchone()
     if not operation:
         abort(404)
@@ -4613,7 +4613,8 @@ def ai_operation_status(operation_id):
                 progress = {}
             progress["run_status"] = run["status"]
     response = jsonify(ok=True, status=operation["status"],
-                       error=operation["error"] or "", progress=progress)
+                       error=operation["error"] or "", progress=progress,
+                       progress_log=operation["progress_log"] or "")
     response.headers["Cache-Control"] = "no-store"
     return response
 

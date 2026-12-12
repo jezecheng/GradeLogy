@@ -3,7 +3,8 @@ import json
 from unittest import mock
 
 import app as a
-from utilities import english_tag_review
+from ai_usage import AI_OPERATION_LABEL
+from utilities import english_tag_review, english_tag_generation
 
 
 def test_teacher_can_open_review_workspace_without_sync_or_ai_calls(teaching_app, client_for):
@@ -114,12 +115,16 @@ def test_bulk_tag_route_queues_one_background_job_without_question_level_gate(
     monkeypatch.setattr(queue,"submit",fake_submit)
 
     response=client.post("/system-bank/english-tags/bulk/generate",
-        data={"_csrf":"regression-token"},headers={"X-CSRF-Token":"regression-token"},
+        data={"_csrf":"regression-token","paper_id":str(paper_id)},
+        headers={"X-CSRF-Token":"regression-token"},
         follow_redirects=True)
     assert response.status_code==200
     assert "1 个母题、1 个小问" in response.text
+    assert "批量标签合成试卷" in response.text
     assert submitted["operation_type"]=="english_bulk_tag_generation"
-    assert submitted["resource_key"]=="english-tags:en-tag-catalog-v1"
+    assert AI_OPERATION_LABEL[submitted["operation_type"]]=="英语母题批量考点/句型标签生成"
+    assert submitted["resource_key"].startswith(
+        "english-tags:en-tag-catalog-v1:paper:"+str(paper_id)+":batch:")
     with teaching_app.app_context():
         db=a.get_db()
         batch=db.execute("SELECT status,total_parts FROM english_tag_generation_batches "
@@ -129,3 +134,46 @@ def test_bulk_tag_route_queues_one_background_job_without_question_level_gate(
         assert db.execute("SELECT COUNT(*) FROM system_bank_canonical_tag_assignments").fetchone()[0]==0
         assert db.execute("SELECT question_id,part_key,tag FROM system_bank_question_tags "
                           "WHERE question_id=?",(question_id,)).fetchall()==[]
+
+
+def test_ai_activity_status_exposes_batch_progress_log(teaching_app,client_for):
+    with teaching_app.app_context():
+        db=a.get_db()
+        operation_id=db.execute("""INSERT INTO ai_operations
+            (teacher_id,operation_type,model,status,started_at,progress_log)
+            VALUES(2,'english_bulk_tag_generation','progress-mock','running',
+                   '2026-12-12 12:00:00','[12:00:01] 母题 1/120：已生成 8/1007 个小问标签；失败母题 0')""").lastrowid
+        db.commit()
+    response=client_for(2).get(f"/ai-operations/{operation_id}/status")
+    assert response.status_code==200
+    assert response.json["status"]=="running"
+    assert "母题 1/120" in response.json["progress_log"]
+
+
+def test_bulk_workspace_displays_and_polls_ai_activity_log(teaching_app,client_for):
+    with teaching_app.app_context():
+        db=a.get_db()
+        db.execute("""INSERT OR IGNORE INTO canonical_tag_catalog_versions
+            (subject,version,catalog_sha256,status,created_by,approved_by,approved_at)
+            VALUES('英语','en-tag-catalog-v1','test-hash','approved',2,2,'2026-12-12')""")
+        batch_id=db.execute("""INSERT INTO english_tag_generation_batches
+            (catalog_version,status,model,prompt_version,created_by,total_parts,processed_parts)
+            VALUES('en-tag-catalog-v1','running','progress-mock',
+                   'system_bank.english_tag_generate_batch_v1',2,1007,21)""").lastrowid
+        operation_id=db.execute("""INSERT INTO ai_operations
+            (teacher_id,operation_type,resource_key,model,status,started_at,progress_log)
+            VALUES(2,'english_bulk_tag_generation','english-tags:en-tag-catalog-v1',
+                   'progress-mock','running','2026-12-12 12:00:00',
+                    '[12:00:01] 母题 18/120：已生成 21/1007 个小问标签；失败母题 1')""").lastrowid
+        db.commit()
+        stats=english_tag_generation.generated_tag_stats(
+            db,"en-tag-catalog-v1",viewer_id=2,is_admin=False)
+        assert stats["latest_operation"],stats
+    client=client_for(2)
+    page=client.get("/system-bank/english-tags/bulk")
+    assert page.status_code==200
+    assert "AI 活动 #1" in page.text and "母题 18/120" in page.text, \
+        page.text[page.text.find("最近批次")-200:page.text.find("词条状态")]
+    assert f"/ai-operations/{operation_id}/status" in page.text
+    assert "data-english-bulk-progress" in page.text
+    assert batch_id>0

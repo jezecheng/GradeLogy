@@ -6,6 +6,7 @@ vocabulary by label and example, never approve every question individually.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timezone
 import json
 import math
@@ -16,11 +17,17 @@ from utilities.english_tag_catalog import normalize_label
 from utilities.prompt_registry import render_prompt_text
 
 
-PROMPT_ID = "system_bank.english_tag_generate_batch_v1"
+PROMPT_ID = "system_bank.english_tag_generate_batch_v2"
 DIMENSIONS = {
     "grammar": "concept",
     "sentence_structure": "concept",
-    "question_format": "question_format",
+}
+GENERIC_FORMAT_LABELS = {
+    normalize_label(label) for label in (
+        "单项选择","单项选择题","选择题","给词适当形式填空","语法填空",
+        "句型改写","句型转换","首字母填空","连词成句","开放性语篇补全",
+        "选词填空","完形填空","阅读理解","任务型阅读","听力理解",
+        "词形转换","词性转换","词性变化","写作","作文")
 }
 LISTENING_RE = re.compile(
     r"听力|听录音|听到的|听对话|听短文|听音频|听音|listening\s+(?:comprehension|section|test)|"
@@ -119,9 +126,13 @@ def _source_rows(db):
 
 
 def _existing_part_keys(db, catalog_version):
-    return {(row[0], row[1], row[2]) for row in db.execute(
-        "SELECT question_id,part_key,source_revision FROM english_generated_tag_parts "
-        "WHERE subject='英语' AND catalog_version=?", (catalog_version,))}
+    return {(row[0], row[1], row[2]) for row in db.execute("""SELECT p.question_id,p.part_key,p.source_revision
+        FROM english_generated_tag_parts p WHERE p.subject='英语' AND p.catalog_version=?
+          AND (p.prompt_version=? OR EXISTS(
+              SELECT 1 FROM english_generated_tag_assignments a
+              JOIN english_generated_tags t ON t.id=a.tag_id
+              WHERE a.part_analysis_id=p.id AND t.dedup_status IN ('distinct','merged')))""",
+        (catalog_version,PROMPT_ID))}
 
 
 def _raw_tags_by_question(db):
@@ -143,8 +154,11 @@ def collect_pending_mothers(db, catalog_version):
     raw_tags = _raw_tags_by_question(db)
     mothers = []
     skipped = {"listening": 0, "writing": 0, "no_text": 0, "already_done": 0}
+    skipped_by_paper={}
 
     for source in _source_rows(db):
+        paper_skipped=skipped_by_paper.setdefault(source["paper_id"],{
+            "listening":0,"writing":0,"no_text":0,"already_done":0})
         try:
             root = json.loads(source["question_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
@@ -159,18 +173,21 @@ def collect_pending_mothers(db, catalog_version):
             revision_key = (source["question_id"], part_key, source["source_revision"])
             if revision_key in existing:
                 skipped["already_done"] += 1
+                paper_skipped["already_done"] += 1
                 continue
             part_raw_tags = raw_tags.get((source["question_id"], part_key), [])
             raw_label_text = " ".join(str(tag.get("tag") or "") for tag in part_raw_tags)
             reason = _eligible_leaf(node, ancestors, raw_label_text)
             if reason:
                 skipped[reason] += 1
+                paper_skipped[reason] += 1
                 continue
             stem = _clean(node.get("stem"), 1800)
             answer = _clean(node.get("answer"), 900)
             solution = _clean(node.get("solution"), 1200)
             if not any((stem, answer, solution)):
                 skipped["no_text"] += 1
+                paper_skipped["no_text"] += 1
                 continue
             local_context = []
             for parent in ancestors[1:][-2:]:
@@ -180,6 +197,7 @@ def collect_pending_mothers(db, catalog_version):
             part_ref = f"{source['question_id']}:{part_key}"
             parts.append({
                 "part_ref": part_ref,
+                "paper_id": source["paper_id"],
                 "question_id": source["question_id"],
                 "source_key": source["source_key"],
                 "part_key": part_key,
@@ -197,14 +215,18 @@ def collect_pending_mothers(db, catalog_version):
         if parts:
             root_stem = _clean(root.get("stem") or root.get("hint"), 1200)
             mothers.append({
+                "paper_id": source["paper_id"],
                 "question_id": source["question_id"],
                 "source_key": source["source_key"],
                 "paper_title": source["paper_title"],
+                "year": source["year"],
+                "exam_type": source["exam_type"],
                 "source_revision": source["source_revision"],
                 "mother_context": {"role":"reference_only",
                     "parts":[{"role":"reference_only","stem":root_stem}] if root_stem else []},
                 "parts": parts,
             })
+    skipped["by_paper"]=skipped_by_paper
     return mothers, skipped
 
 
@@ -215,8 +237,17 @@ def generation_stats(db, catalog_version="en-tag-catalog-v1"):
         mothers, skipped = collect_pending_mothers(db, catalog_version)
     else:
         mothers=[]
-        skipped={"listening":0,"writing":0,"no_text":0,"already_done":0}
+        skipped={"listening":0,"writing":0,"no_text":0,"already_done":0,"by_paper":{}}
     pending_parts = sum(len(mother["parts"]) for mother in mothers)
+    grouped_papers={}
+    for mother in mothers:
+        group=grouped_papers.setdefault(mother["paper_id"],{
+            "paper_id":mother["paper_id"],"title":mother["paper_title"],
+            "year":mother["year"],"exam_type":mother["exam_type"],
+            "pending_mothers":0,"pending_parts":0})
+        group["pending_mothers"]+=1
+        group["pending_parts"]+=len(mother["parts"])
+    paper_options=sorted(grouped_papers.values(),key=lambda item:(item["title"],item["year"]))
     generated_tags = db.execute("SELECT COUNT(*) FROM english_generated_tags "
         "WHERE subject='英语' AND catalog_version=?", (catalog_version,)).fetchone()[0]
     pending_dedup = db.execute("SELECT COUNT(*) FROM english_generated_tags "
@@ -225,31 +256,41 @@ def generation_stats(db, catalog_version="en-tag-catalog-v1"):
     latest = _dict_row(db, "SELECT * FROM english_tag_generation_batches "
         "WHERE subject='英语' AND catalog_version=? ORDER BY id DESC LIMIT 1", (catalog_version,))
     return {"catalog_version": catalog_version,
-            "catalog_installed":bool(installed and installed["status"]=="approved"),
-            "pending_parts": pending_parts,
-            "pending_mothers": len(mothers), "skipped": skipped,
-            "generated_tags": generated_tags, "pending_dedup": pending_dedup,
-            "latest_batch": latest}
+             "catalog_installed":bool(installed and installed["status"]=="approved"),
+             "pending_parts": pending_parts,
+             "pending_mothers": len(mothers), "skipped": skipped,
+             "paper_options":paper_options,
+             "generated_tags": generated_tags, "pending_dedup": pending_dedup,
+             "latest_batch": latest}
 
 
-def create_generation_batch(db, *, catalog_version, model, created_by):
+def create_generation_batch(db, *, catalog_version, paper_id, model, created_by):
     active=_dict_row(db,"SELECT id FROM english_tag_generation_batches WHERE subject='英语' "
         "AND catalog_version=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",
         (catalog_version,))
     if active:
         raise TagGenerationError(f"英语批量标签任务 #{active['id']} 正在后台运行，请稍后查看进度")
     mothers, skipped = collect_pending_mothers(db, catalog_version)
+    try:
+        paper_id=int(paper_id)
+    except (TypeError,ValueError):
+        raise TagGenerationError("请选择一张要处理的英语试卷")
+    mothers=[mother for mother in mothers if mother["paper_id"]==paper_id]
     total = sum(len(mother["parts"]) for mother in mothers)
     if not total:
-        raise TagGenerationError("没有尚未生成标签的可处理英语小问（听力和作文已跳过）")
+        raise TagGenerationError("所选试卷没有尚未生成标签的可处理小问（听力和作文已跳过）")
+    paper_skipped=skipped["by_paper"].get(paper_id,{"listening":0,"writing":0})
     cursor = db.execute("""INSERT INTO english_tag_generation_batches
-        (subject,catalog_version,status,model,prompt_version,created_by,total_parts,
+        (subject,catalog_version,paper_id,status,model,prompt_version,created_by,total_parts,
          skipped_listening,skipped_writing)
-        VALUES('英语',?, 'queued',?,?,?, ?,?,?)""",
-        (catalog_version, model, PROMPT_ID, created_by, total,
-         skipped["listening"], skipped["writing"]))
-    return cursor.lastrowid, {"total_parts": total,"mother_count": len(mothers),
-        "skipped_listening": skipped["listening"],"skipped_writing": skipped["writing"]}
+        VALUES('英语',?,?,'queued',?,?,?, ?,?,?)""",
+        (catalog_version,paper_id,model,PROMPT_ID,created_by,total,
+         paper_skipped["listening"], paper_skipped["writing"]))
+    selected_paper=mothers[0]
+    return cursor.lastrowid, {"paper_id":paper_id,"paper_title":selected_paper["paper_title"],
+        "total_parts": total,"mother_count": len(mothers),
+        "skipped_listening": paper_skipped["listening"],
+        "skipped_writing": paper_skipped["writing"]}
 
 
 def _approved_catalog_candidates(db, catalog_version):
@@ -313,10 +354,13 @@ def _validate_mother_output(reply, mother, canonical_by_dimension):
         direct_text = " ".join((expected[part_ref]["stem"], expected[part_ref]["answer"],
                                  expected[part_ref]["solution"]))
         generated = []
+        validated_fields = {}
         for field, dimension in (("grammar_focus", "grammar"),
-                                 ("sentence_structure", "sentence_structure"),
-                                 ("question_format", "question_format")):
+                                 ("sentence_structure", "sentence_structure")):
             value = _field_value(item, field, direct_text)
+            if value and value["normalized_label"] in GENERIC_FORMAT_LABELS:
+                value = None
+            validated_fields[field] = value
             if not value:
                 continue
             canonical_dimension = DIMENSIONS[dimension]
@@ -326,12 +370,14 @@ def _validate_mother_output(reply, mother, canonical_by_dimension):
                 "canonical_id":canonical["canonical_id"] if canonical else None,
                 "canonical_dimension":canonical_dimension if canonical else ""})
         results[part_ref] = {
-            "grammar_focus": _clean((item.get("grammar_focus") or {}).get("label"), 160)
-                if isinstance(item.get("grammar_focus"), dict) else "",
-            "sentence_structure": _clean((item.get("sentence_structure") or {}).get("label"), 220)
-                if isinstance(item.get("sentence_structure"), dict) else "",
-            "question_format": _clean((item.get("question_format") or {}).get("label"), 120)
-                if isinstance(item.get("question_format"), dict) else "",
+            "grammar_focus": validated_fields["grammar_focus"]["label"]
+                if validated_fields["grammar_focus"] else "",
+            "sentence_structure": validated_fields["sentence_structure"]["label"]
+                if validated_fields["sentence_structure"] else "",
+            "question_format": _clean(
+                (item.get("question_format") or {}).get("label")
+                if isinstance(item.get("question_format"),dict)
+                else item.get("question_format"),120),
             "tags": generated,
         }
     if set(results) != set(expected):
@@ -347,7 +393,7 @@ def _store_mother(db, mother, results, *, batch_id, catalog_version, model, crea
     try:
         for part in mother["parts"]:
             result = results[part["part_ref"]]
-            cursor = db.execute("""INSERT OR IGNORE INTO english_generated_tag_parts
+            db.execute("""INSERT OR IGNORE INTO english_generated_tag_parts
                 (subject,question_id,source_key,part_key,source_revision,catalog_version,batch_id,
                  grammar_focus,sentence_structure,question_format,model,prompt_version,created_by,
                  created_at)
@@ -356,12 +402,26 @@ def _store_mother(db, mother, results, *, batch_id, catalog_version, model, crea
                  part["source_revision"],catalog_version,batch_id,result["grammar_focus"],
                  result["sentence_structure"],result["question_format"],model,PROMPT_ID,
                  created_by,timestamp))
+            db.execute("""UPDATE english_generated_tag_parts SET batch_id=?,grammar_focus=?,
+                sentence_structure=?,question_format=?,model=?,prompt_version=?,created_by=?,created_at=?
+                WHERE question_id=? AND part_key=? AND source_revision=? AND catalog_version=?""",
+                (batch_id,result["grammar_focus"],result["sentence_structure"],
+                 result["question_format"],model,PROMPT_ID,created_by,timestamp,
+                 part["question_id"],part["part_key"],part["source_revision"],catalog_version))
             row = _dict_row(db, "SELECT id FROM english_generated_tag_parts WHERE question_id=? "
                 "AND part_key=? AND source_revision=? AND catalog_version=?",
                 (part["question_id"],part["part_key"],part["source_revision"],catalog_version))
             if not row:
                 raise TagGenerationError("保存小问分析记录失败")
             analysis_id = row["id"]
+            reviewed=db.execute("""SELECT COUNT(*) FROM english_generated_tag_assignments a
+                JOIN english_generated_tags t ON t.id=a.tag_id
+                WHERE a.part_analysis_id=? AND t.dedup_status IN ('distinct','merged')""",
+                (analysis_id,)).fetchone()[0]
+            if reviewed:
+                raise TagGenerationError("该小问已有教师完成的标签级查重，未覆盖原生成结果")
+            db.execute("DELETE FROM english_generated_tag_assignments WHERE part_analysis_id=?",
+                       (analysis_id,))
             for tag in result["tags"]:
                 db.execute("""INSERT OR IGNORE INTO english_generated_tags
                     (subject,catalog_version,dimension,label,normalized_label,definition,
@@ -395,7 +455,7 @@ def _generate_one_mother(db, mother, *, catalog_version, endpoint, batch_id,
     prompt_parts = {
         "mother_context": mother["mother_context"],
         "items": [{key:part[key] for key in (
-            "part_ref","question_no","stem","answer","solution","raw_tags","local_context")}
+            "part_ref","question_no","stem","answer","solution","local_context")}
             for part in mother["parts"]],
     }
     prompt = render_prompt_text(PROMPT_ID,
@@ -422,15 +482,25 @@ def run_generation_batch(db, batch_id, *, endpoint, usage_hook=None, progress=No
     catalog_version = batch["catalog_version"]
     model = endpoint[2]
     mothers,skipped = collect_pending_mothers(db,catalog_version)
+    if batch["paper_id"] is not None:
+        mothers=[mother for mother in mothers if mother["paper_id"]==batch["paper_id"]]
+        skipped=skipped.get("by_paper",{}).get(batch["paper_id"],
+            {"listening":0,"writing":0,"no_text":0,"already_done":0})
     total_parts = sum(len(m["parts"]) for m in mothers)
     db.execute("""UPDATE english_tag_generation_batches SET status='running',model=?,
         total_parts=?,skipped_listening=?,skipped_writing=?,started_at=? WHERE id=?""",
         (model,total_parts,skipped["listening"],skipped["writing"],_now(),batch_id))
     db.commit()
+    if progress:
+        progress(f"开始母题级标签生成：{len(mothers)} 个母题、{total_parts} 个小问；"
+                 f"跳过听力 {skipped['listening']}、作文 {skipped['writing']}")
     done_parts = 0
     assignment_count = 0
     failures = []
     for index,mother in enumerate(mothers,1):
+        if progress:
+            progress(f"提交母题 {index}/{len(mothers)}：{mother['paper_title']} "
+                     f"{mother['source_key']}，{len(mother['parts'])} 个小问")
         try:
             count = _generate_one_mother(db,mother,catalog_version=catalog_version,
                 endpoint=endpoint,batch_id=batch_id,generated_by=batch["created_by"],
@@ -451,6 +521,11 @@ def run_generation_batch(db, batch_id, *, endpoint, usage_hook=None, progress=No
 
     status = "partial" if failures else "completed"
     error = "\n".join(failures[-20:])
+    db.execute("""UPDATE english_generated_tags SET dedup_status='rejected',
+        updated_at=CURRENT_TIMESTAMP WHERE subject='英语' AND catalog_version=?
+          AND dedup_status='pending_dedup'
+          AND NOT EXISTS(SELECT 1 FROM english_generated_tag_assignments a WHERE a.tag_id=english_generated_tags.id)""",
+        (catalog_version,))
     db.execute("UPDATE english_tag_generation_batches SET status=?,finished_at=?,error=? WHERE id=?",
                (status,_now(),error,batch_id))
     db.commit()
@@ -484,8 +559,9 @@ def list_generated_labels(db, *, catalog_version="en-tag-catalog-v1", status="pe
         (*params,per_page,(page-1)*per_page))
     for tag in labels:
         tag["examples"] = _rows(db,"""SELECT p.grammar_focus,p.sentence_structure,p.question_format,
-            a.confidence,a.evidence_quote,p.part_key,q.question_no,paper.title AS paper_title,
-            q.question_json
+            p.prompt_version,
+            a.confidence,a.evidence_quote,p.id AS part_analysis_id,p.question_id,
+            p.part_key,q.question_no,paper.title AS paper_title,q.question_json
             FROM english_generated_tag_assignments a
             JOIN english_generated_tag_parts p ON p.id=a.part_analysis_id
             JOIN system_bank_questions q ON q.id=p.question_id
@@ -495,6 +571,36 @@ def list_generated_labels(db, *, catalog_version="en-tag-catalog-v1", status="pe
         for example in tag["examples"]:
             source=_part_source_fields(example.pop("question_json"),example["part_key"])
             example.update(source)
+            example["raw_tags"]=_rows(db,"""SELECT tag,category FROM system_bank_question_tags
+                WHERE question_id=? AND part_key=? ORDER BY tag""",
+                (example["question_id"],example["part_key"]))
+        overlap_rows=_rows(db,"""SELECT p.prompt_version,p.id AS part_analysis_id,raw.tag,raw.category
+            FROM english_generated_tag_assignments a
+            JOIN english_generated_tag_parts p ON p.id=a.part_analysis_id
+            JOIN system_bank_questions q ON q.id=p.question_id
+            JOIN system_bank_papers paper ON paper.id=q.paper_id
+            LEFT JOIN system_bank_question_tags raw ON raw.question_id=p.question_id
+              AND raw.part_key=p.part_key
+            WHERE a.tag_id=? AND p.source_revision=paper.content_hash
+            ORDER BY p.prompt_version,raw.tag""",
+            (tag["id"],))
+        by_prompt=defaultdict(lambda:{"parts":set(),"exact":set()})
+        raw_parts=defaultdict(set)
+        for overlap in overlap_rows:
+            summary=by_prompt[overlap["prompt_version"]]
+            summary["parts"].add(overlap["part_analysis_id"])
+            if overlap["tag"]:
+                raw_parts[(overlap["tag"],overlap["category"] or "")].add(
+                    overlap["part_analysis_id"])
+                if normalize_label(overlap["tag"])==tag["normalized_label"]:
+                    summary["exact"].add(overlap["part_analysis_id"])
+        tag["prompt_comparison"]=[{"prompt_version":version,
+            "generated_parts":len(summary["parts"]),"exact_raw_matches":len(summary["exact"])}
+            for version,summary in sorted(by_prompt.items())]
+        tag["raw_tag_overlap"]=sorted([{"tag":raw,"category":category,
+            "part_count":len(parts)} for (raw,category),parts in raw_parts.items()],
+            key=lambda row:(-row["part_count"],row["tag"]))[:8]
+        tag["raw_exact_match_count"]=sum(len(summary["exact"]) for summary in by_prompt.values())
     targets = _rows(db,"""SELECT t.id,t.label,t.dimension,COUNT(DISTINCT a.part_analysis_id) AS part_count
         FROM english_generated_tags t LEFT JOIN english_generated_tag_assignments a ON a.tag_id=t.id
         WHERE t.subject='英语' AND t.catalog_version=? AND t.dedup_status IN ('pending_dedup','distinct')
@@ -521,12 +627,26 @@ def _part_source_fields(question_json, part_key):
     return found[0] if found else {"stem":"","answer":"","solution":""}
 
 
-def generated_tag_stats(db,catalog_version="en-tag-catalog-v1"):
+def generated_tag_stats(db,catalog_version="en-tag-catalog-v1",*,viewer_id=None,is_admin=False):
     counts={row[0]:row[1] for row in db.execute("SELECT dedup_status,COUNT(*) FROM english_generated_tags "
         "WHERE subject='英语' AND catalog_version=? GROUP BY dedup_status",(catalog_version,))}
     batch=_dict_row(db,"SELECT * FROM english_tag_generation_batches WHERE subject='英语' "
         "AND catalog_version=? ORDER BY id DESC LIMIT 1",(catalog_version,))
-    return {"tag_counts":counts,"latest_batch":batch,"catalog_version":catalog_version}
+    if batch and batch.get("paper_id"):
+        paper=_dict_row(db,"SELECT title,year,exam_type FROM system_bank_papers WHERE id=?",
+            (batch["paper_id"],))
+        if paper:
+            batch["paper_title"]=paper["title"]
+            batch["paper_year"]=paper["year"]
+            batch["paper_exam_type"]=paper["exam_type"]
+    operation=None
+    if batch and (is_admin or batch["created_by"]==viewer_id):
+        operation=_dict_row(db,"""SELECT id,status,error,progress_log FROM ai_operations
+            WHERE teacher_id=? AND operation_type='english_bulk_tag_generation'
+              AND resource_key LIKE ? ORDER BY id DESC LIMIT 1""",
+            (batch["created_by"],f"english-tags:{catalog_version}%"))
+    return {"tag_counts":counts,"latest_batch":batch,"latest_operation":operation,
+            "catalog_version":catalog_version}
 
 
 def decide_generated_tag(db, *, tag_id, reviewer_id, action, target_tag_id=None, note=""):
