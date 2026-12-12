@@ -1,0 +1,86 @@
+{
+  "schema": "english-tag-catalog",
+  "version": "en-tag-catalog-v1",
+  "subject": "英语",
+  "status": "review_draft",
+  "description": "首批英语题型、考点与方法目录；未审核标签只作候选，不用于自动迁移或个人 Lift。",
+  "dimensions": {
+    "question_format": {
+      "lift_eligible": false,
+      "items": [
+        {"id": "en.format.given_word_form_fill", "label": "给词适当形式填空", "description": "题目给出词根并要求根据句子空格填写合适形式；格式本身不是考点。", "aliases": []},
+        {"id": "en.format.grammar_fill", "label": "语法填空", "description": "在句子或短文中完成语法形式填空。", "aliases": []},
+        {"id": "en.format.word_bank_fill", "label": "选词填空", "description": "从提供的词库中选择或变形词语填入语境。", "aliases": []},
+        {"id": "en.format.cloze", "label": "完形填空", "description": "在连贯短文中根据语境完成一个或多个空格。", "aliases": []},
+        {"id": "en.format.reading_comprehension", "label": "阅读理解", "description": "阅读文本后回答问题；不代表其考点一定是阅读策略。", "aliases": []},
+        {"id": "en.format.sentence_transformation", "label": "句型改写", "description": "按指定要求转换或改写句子。", "aliases": []},
+        {"id": "en.format.zh_to_en", "label": "中译英", "description": "根据中文和给定语境翻译为英语。", "aliases": []},
+        {"id": "en.format.error_correction", "label": "短文改错", "description": "定位并订正文段中的语言错误。", "aliases": []}
+      ]
+    },
+    "concept": {
+      "lift_eligible": true,
+      "items": [
+        {"id": "en.concept.morphology", "label": "英语词汇形态变化", "parent_id": null, "description": "词的形式或构词结构变化总类；仅用于目录分组，不直接计为学生薄弱点。", "score_eligible": false},
+        {"id": "en.concept.morphology.inflection", "label": "词形屈折变化", "parent_id": "en.concept.morphology", "description": "词类不变的语法形式变化；需落到具体词法点。", "score_eligible": false},
+        {"id": "en.concept.morphology.noun_plural", "label": "名词复数", "parent_id": "en.concept.morphology.inflection", "description": "名词单复数形式及规则/不规则复数拼写，如 proof→proofs。", "score_eligible": true},
+        {"id": "en.concept.morphology.verb_third_person_singular", "label": "动词第三人称单数形式", "parent_id": "en.concept.morphology.inflection", "description": "一般现在时第三人称单数谓语的 -s/-es 形式。", "score_eligible": true},
+        {"id": "en.concept.morphology.adjective_comparison", "label": "形容词比较级和最高级", "parent_id": "en.concept.morphology.inflection", "description": "形容词比较级、最高级及其拼写形式；需由句中比较结构提供证据。", "score_eligible": true},
+        {"id": "en.concept.morphology.personal_pronoun_case", "label": "人称代词格", "parent_id": "en.concept.morphology.inflection", "description": "人称代词主格、宾格或物主形式的选择。", "score_eligible": true},
+        {"id": "en.concept.morphology.reflexive_pronoun", "label": "反身代词", "parent_id": "en.concept.morphology.inflection", "description": "按句法和指代关系选择反身代词，如 they→themselves。", "score_eligible": true},
+        {"id": "en.concept.morphology.present_participle", "label": "现在分词形式", "parent_id": "en.concept.morphology.inflection", "description": "需要动词 -ing 形式的词法考点；不能仅凭它出现在进行时结构中推断独立弱点。", "score_eligible": true},
+        {"id": "en.concept.morphology.past_participle", "label": "过去分词形式", "parent_id": "en.concept.morphology.inflection", "description": "需要过去分词形式的词法考点；不能仅凭被动或完成结构标签替代具体证据。", "score_eligible": true},
+        {"id": "en.concept.morphology.derivation", "label": "构词与词类派生", "parent_id": "en.concept.morphology", "description": "通过词缀或其他构词方式形成新词或改变词类；必须标出可验证的具体方向。", "score_eligible": false},
+        {"id": "en.concept.morphology.noun_to_adjective", "label": "名词派生为形容词", "parent_id": "en.concept.morphology.derivation", "description": "由名词词根构成适配形容词句法位置的形式，如 luck→lucky。", "score_eligible": true},
+        {"id": "en.concept.morphology.adjective_to_adverb", "label": "形容词派生为副词", "parent_id": "en.concept.morphology.derivation", "description": "由形容词构成适配副词句法位置的形式，如 unlucky→unluckily。", "score_eligible": true},
+        {"id": "en.concept.morphology.noun_to_verb", "label": "名词派生为动词", "parent_id": "en.concept.morphology.derivation", "description": "名词词根形成动词，如 reality→realize；需结合目标空的谓语证据。", "score_eligible": true},
+        {"id": "en.concept.morphology.verb_to_noun", "label": "动词派生为名词", "parent_id": "en.concept.morphology.derivation", "description": "动词词根形成名词，如 excite→excitement；需结合名词槽位和答案形式。", "score_eligible": true},
+        {"id": "en.concept.morphology.adjective_to_noun", "label": "形容词派生为名词", "parent_id": "en.concept.morphology.derivation", "description": "形容词词根形成名词，如 long→length；需结合句法位置和具体词形。", "score_eligible": true},
+        {"id": "en.concept.morphology.negative_prefix", "label": "否定前缀派生", "parent_id": "en.concept.morphology.derivation", "description": "依据词义和词项搭配选择否定前缀形式；不是任意添加 un-。", "score_eligible": true},
+        {"id": "en.concept.morphology.zero_derivation", "label": "零派生", "parent_id": "en.concept.morphology.derivation", "description": "词形不变而在语境中转换词类；必须由句法位置及词义共同证明。", "score_eligible": true}
+      ]
+    },
+    "method": {
+      "lift_eligible": false,
+      "items": [
+        {"id": "en.method.identify_syntactic_slot", "label": "判断句法位置", "description": "先判断目标空在句中的成分和句法功能。", "aliases": []},
+        {"id": "en.method.check_time_expression", "label": "寻找时间状语", "description": "定位明确时间表达并结合上下文确定时间形式。", "aliases": []},
+        {"id": "en.method.check_subject_verb_agreement", "label": "检查主谓一致", "description": "核对谓语形式与真实主语的人称和数。", "aliases": []},
+        {"id": "en.method.infer_part_of_speech", "label": "根据句法判断词性", "description": "由空格前后结构推断所需词类；方法标签不作为概念 Lift。", "aliases": []},
+        {"id": "en.method.check_collocation", "label": "核对固定搭配", "description": "结合可靠语境和词义核对自然搭配。", "aliases": []}
+      ]
+    },
+    "collocation": {
+      "lift_eligible": true,
+      "items": []
+    }
+  },
+  "aliases": [],
+  "ambiguous_raw_labels": [
+    {
+      "raw_label": "词形转换",
+      "candidate_targets": [
+        {"dimension": "question_format", "id": "en.format.given_word_form_fill"},
+        {"dimension": "concept", "id": "en.concept.morphology"}
+      ],
+      "auto_assign": false,
+      "reason": "可指给词适当形式这一题型，也可能被宽泛用作形态变化总称；必须结合题干、答案及小问层级审核。"
+    },
+    {
+      "raw_label": "词性转换",
+      "candidate_targets": [
+        {"dimension": "question_format", "id": "en.format.given_word_form_fill"},
+        {"dimension": "concept", "id": "en.concept.morphology.derivation"}
+      ],
+      "auto_assign": false,
+      "reason": "可能是大题格式，也可能指词类派生；不是“词形转换”的全局同义词。需根据具体小问的目标词词类变化判定。"
+    }
+  ],
+  "migration_policy": {
+    "preserve_raw_assignments": true,
+    "write_assignments": false,
+    "write_aliases": false,
+    "unreviewed_assignments_eligible_for_lift": false,
+    "matching": "exact-label-only; no fuzzy or semantic auto-merge"
+  }
+}

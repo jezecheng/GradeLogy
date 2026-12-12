@@ -263,7 +263,7 @@ def test_restored_legacy_database_copy_migrates_without_mutating_backup(
     assert tuple(submission) == (77, 55, "legacy.pdf")
     assert prompt == (8, "report", "旧报告", "保留提示")
     assert "homeworks" not in names and "schema_migrations" in names
-    assert applied_versions == list(range(1, 20))
+    assert applied_versions == list(range(1, 21))
     assert "homeworks" in backup_names and "schema_migrations" not in backup_names
     assert "CHECK" in backup_prompt_sql.upper()
 
@@ -470,7 +470,7 @@ def test_student_variant_metadata_migration_preserves_existing_generated_rows():
             (student_id,source_type,source_record_id,subject,title,stem,answer,solution,model)
         VALUES(3,'bank',17,'英语','旧变式','题干','答案','解析','model-v1');
     """)
-    migration = MIGRATIONS[-1]
+    migration = next(item for item in MIGRATIONS if item.version == 19)
 
     assert apply_pending(db, (migration,)) == [19]
     assert db.execute(
