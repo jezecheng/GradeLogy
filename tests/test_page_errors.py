@@ -252,6 +252,13 @@ class TestAdminPages:
         assert 'id="portal-more"' in html
         assert '系统管理' in html
 
+    def test_about_dialog_closes_open_more_menu_before_showing(self, admin_client):
+        html = admin_client.get('/admin/prompts').get_data(as_text=True)
+        assert "btn.closest('dialog')" in html
+        assert "document.getElementById('portal-more')" in html
+        assert "document.getElementById('teacher-more')" in html
+        assert "if (!dlg.open) dlg.showModal();" in html
+
 
 class TestTeacherPages:
     """测试教师页面（client fixture 已登录为 teacher）。"""

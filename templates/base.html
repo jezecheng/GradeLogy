@@ -105,7 +105,18 @@
   var dlg = document.getElementById('about-dialog');
   if (!dlg) return;
   document.querySelectorAll('[data-about-open]').forEach(function (btn) {
-    btn.addEventListener('click', function () { dlg.showModal(); });
+    btn.addEventListener('click', function () {
+      // About is a modal, not a child modal. Close its menu/containing dialog
+      // first so the portal/teacher menu cannot remain stacked behind it.
+      var menus = [btn.closest('dialog'), document.getElementById('portal-more'),
+                   document.getElementById('teacher-more')];
+      menus.forEach(function (menu, index) {
+        if (!menu || menu === dlg || !menu.open || menus.indexOf(menu) !== index) return;
+        if (typeof menu.close === 'function') menu.close();
+        else { menu.removeAttribute('open'); menu.classList.remove('is-fallback-open'); }
+      });
+      if (!dlg.open) dlg.showModal();
+    });
   });
   dlg.querySelectorAll('[data-about-close]').forEach(function (btn) {
     btn.addEventListener('click', function () { dlg.close(); });
