@@ -158,3 +158,55 @@ def ensure_canonical_tag_schema(db):
              AND NOT EXISTS(SELECT 1 FROM canonical_tag_entries child
                             WHERE child.subject=e.subject AND child.catalog_version=e.catalog_version
                               AND child.parent_id=e.canonical_id)""")
+
+
+def ensure_canonical_tag_suggestion_schema(db):
+    """Store model-ranked candidates and append-only teacher decisions separately."""
+    db.execute("""CREATE TABLE IF NOT EXISTS system_bank_canonical_tag_suggestions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assignment_id INTEGER NOT NULL
+            REFERENCES system_bank_canonical_tag_assignments(id) ON DELETE CASCADE,
+        subject TEXT NOT NULL,
+        catalog_version TEXT NOT NULL,
+        suggestion_kind TEXT NOT NULL DEFAULT 'candidate'
+            CHECK(suggestion_kind IN ('candidate','new_concept','no_match')),
+        candidate_id TEXT DEFAULT NULL,
+        candidate_dimension TEXT NOT NULL
+            CHECK(candidate_dimension IN ('question_format','concept','method','collocation','misconception')),
+        candidate_label TEXT NOT NULL DEFAULT '',
+        confidence REAL CHECK(confidence IS NULL OR (confidence>=0 AND confidence<=1)),
+        evidence_quote TEXT NOT NULL DEFAULT '',
+        rationale TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        prompt_version TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending','accepted','rejected','superseded')),
+        generated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        reviewer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY(subject,catalog_version)
+            REFERENCES canonical_tag_catalog_versions(subject,version) ON DELETE RESTRICT,
+        FOREIGN KEY(candidate_id,subject,candidate_dimension,catalog_version)
+            REFERENCES canonical_tag_entries(canonical_id,subject,dimension,catalog_version) ON DELETE RESTRICT,
+        CHECK((suggestion_kind='candidate' AND candidate_id IS NOT NULL)
+           OR (suggestion_kind='new_concept' AND candidate_id IS NULL AND TRIM(candidate_label)<>'')
+           OR (suggestion_kind='no_match' AND candidate_id IS NULL)),
+        CHECK(status<>'accepted' OR (reviewer_id IS NOT NULL AND reviewed_at<>'')))""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_bank_tag_suggestions_queue "
+               "ON system_bank_canonical_tag_suggestions(status,assignment_id,confidence DESC)")
+    db.execute("""CREATE TABLE IF NOT EXISTS canonical_tag_assignment_reviews(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assignment_id INTEGER NOT NULL
+            REFERENCES system_bank_canonical_tag_assignments(id) ON DELETE CASCADE,
+        suggestion_id INTEGER REFERENCES system_bank_canonical_tag_suggestions(id) ON DELETE SET NULL,
+        reviewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        decision TEXT NOT NULL CHECK(decision IN ('approve','reject','unmapped','propose_new')),
+        target_id TEXT DEFAULT NULL,
+        target_dimension TEXT NOT NULL DEFAULT ''
+            CHECK(target_dimension IN ('','question_format','concept','method','collocation','misconception')),
+        evidence_quote TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_canonical_tag_reviews_assignment "
+               "ON canonical_tag_assignment_reviews(assignment_id,id)")

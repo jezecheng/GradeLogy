@@ -263,7 +263,7 @@ def test_restored_legacy_database_copy_migrates_without_mutating_backup(
     assert tuple(submission) == (77, 55, "legacy.pdf")
     assert prompt == (8, "report", "旧报告", "保留提示")
     assert "homeworks" not in names and "schema_migrations" in names
-    assert applied_versions == list(range(1, 21))
+    assert applied_versions == list(range(1, 22))
     assert "homeworks" in backup_names and "schema_migrations" not in backup_names
     assert "CHECK" in backup_prompt_sql.upper()
 

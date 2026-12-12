@@ -114,6 +114,12 @@ active = true
 variables = ["mother_context", "selected_parts", "stem", "tags"]
 schema = "variant_questions_v2"
 
+[prompts."system_bank.english_tag_suggest_v1"]
+file = "system_bank/english_tag_suggest_v1.md"
+active = true
+variables = ["assignments", "catalog"]
+schema = "english_tag_suggestions_v1"
+
 [prompts."subjects.chinese.analysis"]
 file = "subjects/chinese/analysis.md"
 active = true

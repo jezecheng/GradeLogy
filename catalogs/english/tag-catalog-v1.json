@@ -2,8 +2,8 @@
   "schema": "english-tag-catalog",
   "version": "en-tag-catalog-v1",
   "subject": "英语",
-  "status": "review_draft",
-  "description": "首批英语题型、考点与方法目录；未审核标签只作候选，不用于自动迁移或个人 Lift。",
+  "status": "approved",
+  "description": "经用户批准的首批英语题型、考点与方法目录；仅已审核映射可用于个人 Lift，未映射原始标签保持原样。",
   "dimensions": {
     "question_format": {
       "lift_eligible": false,
