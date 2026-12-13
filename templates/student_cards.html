@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}我的卡片{% endblock %}
+{% block title %}我的专属卡片{% endblock %}
 {% block body_class %}fc-page{% if queue %} fc-reviewing{% endif %}{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='student_cards.css') }}">{% endblock %}
 {% block content %}
-<header class="page-heading"><div><h1>我的卡片</h1>
+<header class="page-heading"><div><h1>我的专属卡片</h1>
   <p class="muted">默认聚焦一个卡组，学完再切换；需要跨卡组复习时可显式开启混合模式。复习时先回忆正面，翻面核对后再评分。</p></div></header>
 
 <div class="fc-summary">

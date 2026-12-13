@@ -626,7 +626,7 @@
       if (variantResults.items.some(function (item) { return item.saved; })) {
         const link = document.createElement('a');
         link.href = variantResults.practiceUrl;
-        link.textContent = '去个人练习题库';
+        link.textContent = '去我的专属题库';
         link.className = 'assistant-variant-practice-link';
         section.appendChild(link);
       }
@@ -637,7 +637,7 @@
         saveAllButton.type = 'button';
         saveAllButton.className = 'btn-link';
         saveAllButton.textContent = results.savingAll
-          ? '正在逐题保存…' : '全部保存到我的练习题库';
+          ? '正在逐题保存…' : '全部保存到我的专属题库';
         saveAllButton.disabled = !!results.savingAll || !!results.generating
           || results.items.some(function (item) { return item.saving; });
         saveAllButton.addEventListener('click', function () { saveAllVariants(results); });
@@ -673,7 +673,7 @@
         saveRow.className = 'assistant-variant-save-row';
         const saveButton = document.createElement('button');
         saveButton.type = 'button';
-        saveButton.textContent = item.saved ? '已存入我的练习题库' : '存入我的练习题库';
+        saveButton.textContent = item.saved ? '已存入我的专属题库' : '存入我的专属题库';
         saveButton.disabled = !!results.savingAll || !!results.generating || !!item.saved
           || results.items.some(function (savingItem) { return savingItem.saving; });
         const receipt = textElement('span', 'assistant-variant-save-receipt', item.receipt || '');
@@ -712,7 +712,7 @@
       const data = await response.json().catch(function () { return {}; });
       if (!response.ok || !data.ok) throw new Error(data.error || ('保存失败（' + response.status + '）'));
       item.saved = true;
-      item.receipt = '已成功存入我的练习题库。';
+      item.receipt = '已成功存入我的专属题库。';
       succeeded = true;
     } catch (error) {
       item.receipt = error.message || '保存失败，请稍后重试。';
@@ -744,7 +744,7 @@
       const unsavedCount = results.items.filter(function (item) { return !item.saved; }).length;
       results.bulkNotice = unsavedCount
         ? '已处理 ' + attempted + ' 道；' + unsavedCount + ' 道未保存成功，可单题重试或再次批量保存。'
-        : '全部变式已成功存入我的练习题库。';
+        : '全部变式已成功存入我的专属题库。';
     } finally {
       results.savingAll = false;
       if (isActiveVariantResults(results)) appendVariantOutput();

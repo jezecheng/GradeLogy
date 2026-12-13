@@ -60,7 +60,7 @@
     });
     saveAllButton.textContent = bulkSaving
       ? '正在顺序保存…' : (remaining === total
-        ? '全部保存到我的练习题库' : '重试保存剩余 ' + remaining + ' 道');
+        ? '全部保存到我的专属题库' : '重试保存剩余 ' + remaining + ' 道');
     if (remaining === 0 && total > 0) {
       bulkBankLink.hidden = isGenerating;
       if (!bulkSaving && !isGenerating) bulkSaveStatus.textContent = '全部 ' + total + ' 道变式题已保存。';
@@ -94,9 +94,9 @@
     saveQueue = request.then(function () {}, function () {});
     state.savePromise = request.then(function () {
       state.saved = true;
-      state.button.textContent = '✓ 已存入练习题库';
+      state.button.textContent = '✓ 已存入我的专属题库';
       state.button.disabled = true;
-      state.receipt.textContent = '已保存到个人练习题库';
+      state.receipt.textContent = '已保存到我的专属题库';
       updateBulkSaveUi();
     }, function (exception) {
       state.button.disabled = false;
@@ -167,7 +167,7 @@
         var saveButton = document.createElement('button');
         saveButton.type = 'button';
         saveButton.className = 'ghost small';
-        saveButton.textContent = '存入我的练习题库';
+        saveButton.textContent = '存入我的专属题库';
         var saveReceipt = appendText(card, 'p', 'muted small', '');
         var state = { variant: variant, button: saveButton, receipt: saveReceipt,
           saved: false, savePromise: null };

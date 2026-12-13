@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}我的练习题库{% endblock %}
+{% block title %}我的专属题库{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_variant_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation"><a href="{{ url_for('student_home') }}">← 返回我的学习</a></nav>
 <main class="variant-practice-library" data-variant-practice-library data-student-id="{{ g.user.id }}">
   <header class="variant-practice-heading">
-    <div class="page-heading"><h1>我的练习题库</h1></div>
+    <div class="page-heading"><h1>我的专属题库</h1></div>
     <p class="muted">这里仅保存你主动收录的英语 AI 变式题。请先独立作答，再提交并展开参考答案自我核对；系统不自动评分，练习不会影响错题、成绩或薄弱点。</p>
   </header>
   <section class="variant-practice-list" aria-label="个人练习题">
@@ -45,7 +45,7 @@
       </footer>
     </article>
     {% else %}
-    <p class="muted variant-practice-empty">练习题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的练习题库」。</p>
+    <p class="muted variant-practice-empty">我的专属题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的专属题库」。</p>
     {% endfor %}
   </section>
 </main>

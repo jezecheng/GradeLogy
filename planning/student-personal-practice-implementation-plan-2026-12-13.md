@@ -43,18 +43,18 @@
 
 **Phase 0 提交内容**：仅上述两个计划文档。
 
-### Phase 1 — 导航与命名（3 切片，当前启动）
+### Phase 1 — 导航与命名（3 切片，已实现）
 
 **冻结名称与桌面顺序**：
 `我的学习` → `校内试卷` → `校外题库` → `我的错题本` → `我的专属题库` → `我的专属卡片`；原“薄弱点”保留为之后的入口，不删除。
 
 | 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
 |---|---|---|---|---|
-| 1A 桌面/移动导航 | 桌面侧栏按冻结顺序与名称；移动栏保留 5 项容量，选高频项并在“更多”保持全入口；endpoint 不变 | 协调者独占 `templates/_portal_nav.html` | 保留已有导航/全站样式改动；不改 endpoint、主页业务内容 | 与 1B、1C 文件互斥，可并行 |
-| 1B 页面/助手名称一致 | 专属题库、专属卡片页面标题及学生助手快捷链接统一为冻结名称 | GPT-6 Luna owner 独占 `templates/student_variant_bank.html`、`templates/student_cards.html`、`templates/_assistant.html`、`templates/student_wrong_question_detail.html`、`static/assistant.js`、`static/student_wrong_question_detail.js` 和明确需要更新的现有断言 | 不改 `_portal_nav.html`、student_home、后端/API、通用 Markdown 链接行为 | 与 1A、1C 并行；须完整列出测试断言文件后开工 |
+| 1A 桌面/移动导航 | 桌面侧栏按冻结顺序与名称；移动栏保留 5 项容量，使用“学习/校内/校外/错题/专属题库”，其他入口仍在“更多”；endpoint 不变 | 协调者独占 `templates/_portal_nav.html` | 保留 `student_home.html` 现有未提交改版；不改 endpoint 或页面业务逻辑 | 与 1B、1C 文件互斥，可并行 |
+| 1B 页面/助手名称一致 | 题库/校内试卷、专属题库、专属卡片及助手快捷链接统一显示名；仅改文案，不改内容/权限/API | GPT-6 Luna owner 独占 `templates/student_bank.html`、`templates/student_bank_paper.html`、`templates/student_bank_question.html`、`templates/student_school_exams.html`、`templates/system_bank.html`、`templates/student_variant_bank.html`、`templates/student_cards.html`、`templates/student_cards_import.html`、`templates/student_wrong_question_detail.html`、`templates/_assistant.html`、`templates/report.html`、`static/assistant.js`、`static/student_wrong_question_detail.js`、`static/student_card_suggestions.js`、`tests/test_page_errors.py` | 不改 `_portal_nav.html`、`student_home.html`、后端/API、通用 Markdown 链接行为；忽略纯操作语境下“加入/移出我的卡片”旧术语 | 与 1A、1C 并行；只做冻结的 label 替换 |
 | 1C 导航回归 | 验证学生角色导航顺序、endpoint、更多菜单和关键页面标题；检查教师/管理员没有学生专属入口 | GPT-6 Luna owner 独占新 `tests/test_student_learning_navigation.py` | 不改模板/JS、其他测试文件 | 与 1A、1B 并行；只新增独立测试文件 |
 
-Phase 1 定向测试：`tests/test_student_learning_navigation.py`、`tests/test_assistant_tools.py` 中相关模板/角色测试（开工时按实际 fixture 确认）；不跑全量。
+Phase 1 定向测试：`tests/test_student_learning_navigation.py` 与 `tests/test_page_errors.py::TestStudentPages`；当前共 7 项通过。不跑全量；`tests/test_assistant_tools.py` 无对应导航/标签断言。
 
 ### Phase 2 — 错题本翻卡（3 切片）
 
@@ -132,6 +132,6 @@ Phase 1 定向测试：`tests/test_student_learning_navigation.py`、`tests/test
 
 ## 5. 当前执行状态
 
-- Phase 0 设计稿已写：`student-personal-practice-and-flashcard-design-2026-12-13.md`。
-- 本计划共 9 阶段、29 切片；**Phase 1 处于 ready**。下一步并行实现导航文件包、学生入口文案包和独立导航回归包，之后由协调者串行集成测试并提交一次 Phase 1。
+- Phase 0 设计稿与本计划已在 `f312b1c` 提交。
+- 本计划共 9 阶段、29 切片；Phase 1 的桌面/移动导航、学生页面入口命名和角色回归测试均已实现，定向测试 7 项通过。协调者将在范围核对后一次性提交 Phase 1；之后启动 Phase 2 错题本翻卡。
 - 不安排 Phase 8 真实 API 调用，等用户将目标部署到 7000 端口并在统一在线 UI 审计时单独授权。

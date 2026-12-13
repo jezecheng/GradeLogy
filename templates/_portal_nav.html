@@ -10,10 +10,23 @@
   {% set primary = [
     ('student_home', '我的学习'),
     ('student_school_exams', '校内试卷'),
-    ('student_wrong_questions', '错题本'),
-    ('student_practice_questions', '我的练习题库'),
-    ('student_bank', '题库练习'),
-    ('student_cards', '我的卡片')] %}
+    ('student_bank', '校外题库'),
+    ('student_wrong_questions', '我的错题本'),
+    ('student_practice_questions', '我的专属题库'),
+    ('student_cards', '我的专属卡片'),
+    ('student_weak_points', '薄弱点'),
+  ] %}
+{% endif %}
+{% if g.user.role == 'student' %}
+  {% set mobile_primary = [
+    ('student_home', '学习'),
+    ('student_school_exams', '校内'),
+    ('student_bank', '校外'),
+    ('student_wrong_questions', '错题'),
+    ('student_practice_questions', '专属题库')]
+  %}
+{% else %}
+  {% set mobile_primary = primary %}
 {% endif %}
 <aside class="portal-sidebar">
   <a class="portal-brand" href="{{ url_for('index') }}">
@@ -39,7 +52,7 @@
   </div>
 </header>
 <nav class="portal-bottom-nav" aria-label="手机导航">
-  {% for ep, label in primary %}
+  {% for ep, label in mobile_primary %}
   <a href="{{ url_for(ep) }}" {% if endpoint == ep %}aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
   <button type="button" data-portal-more>更多</button>

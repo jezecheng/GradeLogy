@@ -102,7 +102,7 @@
         adopt(item, { system_card_id: match.card_id });
       });
       actions.appendChild(copy);
-      showStatus('已加入「' + (match.deck_name || '系统卡组') + '」，系统卡会出现在“我的卡片”中。', false);
+      showStatus('已加入「' + (match.deck_name || '系统卡组') + '」，系统卡会出现在“我的专属卡片”中。', false);
     }).catch(function (error) {
       showStatus(error.message, true);
       joinButton.disabled = false;

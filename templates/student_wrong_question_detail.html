@@ -62,7 +62,7 @@
         </section>
         {% if variants_enabled %}
         <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-bank-url="{{ url_for('student_practice_questions') }}" data-csrf="{{ csrf_token() }}">
-          <div class="variant-panel-head"><div><span class="practice-origin-badge is-ai">AI 新生成</span><h3>英语变式练习</h3><p class="muted small">按已选小问的考点生成语法、阅读、选词、完形或中译英练习；每题标注题型和实际考点。可选保存到个人练习题库。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
+          <div class="variant-panel-head"><div><span class="practice-origin-badge is-ai">AI 新生成</span><h3>英语变式练习</h3><p class="muted small">按已选小问的考点生成语法、阅读、选词、完形或中译英练习；每题标注题型和实际考点。可选保存到我的专属题库。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
           <div class="variant-options" aria-label="变式练习选项">
             <label class="variant-option">题型
               <select data-variant-question-type>
@@ -93,12 +93,12 @@
           </div>
           <div class="variant-error" role="status" hidden></div>
           <div class="variant-bulk-actions" data-variant-bulk-actions hidden>
-            <button type="button" class="paper-generate-button" data-save-all-variants hidden>全部保存到我的练习题库</button>
+            <button type="button" class="paper-generate-button" data-save-all-variants hidden>全部保存到我的专属题库</button>
             <span class="muted small" data-bulk-save-status role="status" aria-live="polite"></span>
-            <a class="practice-bank-link" data-bulk-bank-link href="{{ url_for('student_practice_questions') }}" hidden>去个人练习题库</a>
+            <a class="practice-bank-link" data-bulk-bank-link href="{{ url_for('student_practice_questions') }}" hidden>去我的专属题库</a>
           </div>
           <div class="variant-results" aria-live="polite"></div>
-          <p class="muted small practice-bank-link"><a href="{{ url_for('student_practice_questions') }}">查看我的练习题库</a></p>
+          <p class="muted small practice-bank-link"><a href="{{ url_for('student_practice_questions') }}">查看我的专属题库</a></p>
         </section>
         {% else %}
         <section class="card variant-panel variant-disabled-panel" aria-labelledby="variant-disabled-title">

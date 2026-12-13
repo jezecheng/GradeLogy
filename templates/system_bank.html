@@ -70,7 +70,7 @@
     <div class="card bank-empty"><h2>{{ '尚未收录试卷' if not stats.papers else '没有找到匹配的试卷' }}</h2><p class="muted">{{ '管理员和教师可从 ZIP 或单试卷 PDF 导入，所有教师共享浏览与编辑。' if not stats.papers else '请更换搜索词，或清除分类筛选。' }}</p>{% if not stats.papers %}<a class="bank-button" href="{{ url_for('system_bank_pdf_import') }}">导入第一份单试卷 PDF</a>{% endif %}</div>
     {% endfor %}
     {% if result.pages > 1 %}<nav class="bank-pagination" aria-label="试卷分页">{% if result.page > 1 %}<a href="{{ bank_url(page=result.page-1) }}" rel="prev">← 上一页</a>{% endif %}<span>第 {{ result.page }} / {{ result.pages }} 页</span>{% if result.page < result.pages %}<a href="{{ bank_url(page=result.page+1) }}" rel="next">下一页 →</a>{% endif %}</nav>{% endif %}
-    <p class="muted small bank-future-note">学生检索与收录使用独立的「题库练习」入口，可勾选小问加入个人错题本；试题 / 答案疑点进入「学生问题留言」供核实。</p>
+    <p class="muted small bank-future-note">学生检索与收录使用独立的「校外题库」入口，可勾选小问加入个人错题本；试题 / 答案疑点进入「学生问题留言」供核实。</p>
   </section>
 </div>
 {% endblock %}

@@ -3,7 +3,7 @@
 {% block body_class %}bank-workspace student-bank{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='system_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}">{% endblock %}
 {% block content %}
-<div class="bank-heading"><div><span class="sb-eyebrow">自己的课程 · 校内考试</span><h1>题库练习</h1><p class="muted">复习所在课程的考试真题，将需要巩固的小问收录到个人错题本。</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_school_notebook') }}">校内考试错题 · {{ counts.total }}</a></div>
+<div class="bank-heading"><div><span class="sb-eyebrow">自己的课程 · 校内考试</span><h1>校内试卷</h1><p class="muted">复习所在课程的考试真题，将需要巩固的小问收录到个人错题本。</p></div><a class="bank-button bank-button-secondary" href="{{ url_for('student_school_notebook') }}">校内考试错题 · {{ counts.total }}</a></div>
 {% include "_student_bank_sources.html" %}
 <div class="sb-context-note">仅显示你已加入课程的考试。老师导入的考题可直接浏览，勾选需要巩固的小问收录到个人错题本；答案与解析不会展示。</div>
 <form class="card sb-notebook-filter" method="get" role="search"><label>搜索校内考试<input type="search" name="q" maxlength="200" value="{{ filters.q }}" placeholder="考试名称或课程名称"></label><label>所在课程<select name="course"><option value="">全部课程</option>{% for course in courses %}<option value="{{ course.id }}" {% if course_filter == course.id %}selected{% endif %}>{{ course.name }}</option>{% endfor %}</select></label><button type="submit">筛选</button></form>

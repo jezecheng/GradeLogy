@@ -351,7 +351,7 @@ class TestStudentPages:
         assert 'portal-sidebar' in html
         assert 'portal-bottom-nav' in html
         assert 'id="portal-more"' in html
-        assert '我的卡片' in html
+        assert '我的专属卡片' in html
         assert 'aria-current="page"' in html
 
 
