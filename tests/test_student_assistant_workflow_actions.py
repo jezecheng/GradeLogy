@@ -110,6 +110,47 @@ def test_my_pending_builds_signed_links_only_from_server_resolved_assignments():
                     {"course_name": "物理", "title": "外部链接"}]
 
 
+def test_my_report_action_requires_published_result_and_safe_server_url():
+    seen = []
+
+    def report_href(item):
+        seen.append(item)
+        return "/student/lecture/40.signature"
+
+    trace = [trace_step("my_report", {
+        "course": " 合成课程 ", "lecture": "合成作业", "published": True,
+        "score": "2/2",
+    })]
+    actions = build_student_workflow_actions(trace, report_href=report_href)
+
+    assert actions == [{"type": "navigate", "href": "/student/lecture/40.signature",
+                        "label": "查看已发布批改：合成课程 · 合成作业"}]
+    assert seen == [{"course": "合成课程", "lecture": "合成作业"}]
+    assert build_student_workflow_actions([
+        trace_step("my_report", {"course": "合成课程", "lecture": "合成作业",
+                                  "published": False})], report_href=report_href) == []
+    assert build_student_workflow_actions([
+        trace_step("my_report", {"course": "合成课程", "lecture": "合成作业",
+                                  "published": True})],
+        report_href=lambda item: "https://example.test/student/lecture/40.signature") == []
+
+
+def test_my_courses_only_adds_a_fixed_student_coursework_landing_action():
+    trace = [trace_step("my_courses", {"courses": [
+        {"name": "合成物理课", "lectures": 2},
+        {"name": "合成英语课", "lectures": 1},
+    ]})]
+
+    assert build_student_workflow_actions(trace) == [{
+        "type": "navigate", "href": "/student#student-homework",
+        "label": "查看我的课程与作业",
+    }]
+    assert build_student_workflow_actions([
+        trace_step("my_courses", {"courses": []})]) == []
+    assert build_student_workflow_actions([
+        trace_step("my_courses", {"error": "无课程", "courses": []})]) == []
+
+
 def test_my_course_papers_builds_only_safe_course_list_actions():
     trace = [trace_step("my_course_papers", {"papers": [
         {"url": "/student/bank/school?course=12", "course_name": "  物理  "},

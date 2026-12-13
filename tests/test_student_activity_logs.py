@@ -160,6 +160,29 @@ def test_structured_workflow_actions_are_only_returned_for_students(teaching_app
             assert "actions" not in payload
 
 
+def test_my_courses_workflow_action_is_student_scoped(teaching_app, client_for):
+    trace = [{"tool": "my_courses", "args": {}, "round": 1,
+              "result": json.dumps({"courses": [{"name": "合成课程"}]},
+                                   ensure_ascii=False)}]
+    for user_id, role in ((3, "student"), (2, "teacher")):
+        with mock.patch.object(a.llm, "resolve_config",
+                               return_value={"api_url": "http://offline.test",
+                                             "api_key": "test-key", "model": "test-model"}), \
+                mock.patch.object(a.assistant, "reply", return_value=("你有一门课程。", trace, "")):
+            response = client_for(user_id).post(
+                "/assistant/chat", json={"messages": [{"role": "user", "content": "我有哪些课程和作业？"}]},
+                headers={"X-CSRF-Token": "regression-token"})
+        assert response.status_code == 200
+        payload = response.get_json()
+        if role == "student":
+            assert payload["actions"] == [{
+                "type": "navigate", "href": "/student#student-homework",
+                "label": "查看我的课程与作业",
+            }]
+        else:
+            assert "actions" not in payload
+
+
 def test_student_pending_results_link_to_owned_unsubmitted_homework(teaching_app, client_for):
     with teaching_app.app_context():
         db = a.get_db()
@@ -190,6 +213,28 @@ def test_student_pending_results_link_to_owned_unsubmitted_homework(teaching_app
     actions = response.get_json()["actions"]
     assert len(actions) == 1
     assert actions[0]["label"] == f"{pending['course_name']} · {pending['title']}"
+    assert actions[0]["href"].startswith("/student/lecture/")
+    assert client_for(3).get(actions[0]["href"]).status_code == 200
+
+
+def test_student_published_report_result_links_back_to_owned_homework(teaching_app, client_for):
+    trace = [{"tool": "my_report", "args": {}, "round": 1,
+              "result": json.dumps({"course": "合成课程", "lecture": "01_合成作业",
+                                    "published": True, "score": "2/2"},
+                                   ensure_ascii=False)}]
+    with mock.patch.object(a.llm, "resolve_config",
+                           return_value={"api_url": "http://offline.test",
+                                         "api_key": "test-key", "model": "test-model"}), \
+            mock.patch.object(a.assistant, "reply", return_value=("作业已发布，得分 2/2。", trace, "")):
+        response = client_for(3).post(
+            "/assistant/chat", json={"messages": [{"role": "user", "content": "查看我的作业批改结果"}]},
+            headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    actions = response.get_json()["actions"]
+    assert len(actions) == 1
+    assert actions[0]["type"] == "navigate"
+    assert actions[0]["label"] == "查看已发布批改：合成课程 · 01_合成作业"
     assert actions[0]["href"].startswith("/student/lecture/")
     assert client_for(3).get(actions[0]["href"]).status_code == 200
 

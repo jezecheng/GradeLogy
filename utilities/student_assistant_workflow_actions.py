@@ -6,12 +6,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 ALLOWED_TOOLS = frozenset({
+    "my_courses",
     "my_wrong_questions",
     "my_similar_questions",
     "search_my_library_questions",
     "my_library_question",
     "my_lectures",
     "my_pending",
+    "my_report",
     "my_course_papers",
 })
 MAX_ACTIONS = 6
@@ -178,6 +180,20 @@ def _question_action(tool, item):
             "context": context}
 
 
+def _safe_lecture_href(href):
+    if not isinstance(href, str) or len(href) > MAX_HREF_LENGTH or _has_control(href):
+        return None
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
+    match = _HOMEWORK_TOOL_URL_RE.fullmatch(parsed.path)
+    if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not match
+            or match.group(1).isdigit()):
+        return None
+    return href
+
+
 def _lecture_action(item, lecture_href):
     if not isinstance(item, dict) or not callable(lecture_href):
         return None
@@ -192,18 +208,10 @@ def _lecture_action(item, lecture_href):
     if not title:
         return None
     try:
-        href = lecture_href(int(lecture_id))
+        href = _safe_lecture_href(lecture_href(int(lecture_id)))
     except Exception:
         return None
-    if not isinstance(href, str) or len(href) > MAX_HREF_LENGTH or _has_control(href):
-        return None
-    try:
-        parsed = urlsplit(href)
-    except ValueError:
-        return None
-    match = _HOMEWORK_TOOL_URL_RE.fullmatch(parsed.path)
-    if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not match
-            or match.group(1).isdigit()):
+    if href is None:
         return None
     return {"type": "navigate", "href": href, "label": title}
 
@@ -216,21 +224,32 @@ def _pending_action(item, pending_href):
     if not course_name or not title:
         return None
     try:
-        href = pending_href({"course_name": course_name, "title": title})
+        href = _safe_lecture_href(
+            pending_href({"course_name": course_name, "title": title}))
     except Exception:
         return None
-    if not isinstance(href, str) or len(href) > MAX_HREF_LENGTH or _has_control(href):
-        return None
-    try:
-        parsed = urlsplit(href)
-    except ValueError:
-        return None
-    match = _HOMEWORK_TOOL_URL_RE.fullmatch(parsed.path)
-    if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not match
-            or match.group(1).isdigit()):
+    if href is None:
         return None
     return {"type": "navigate", "href": href,
             "label": f"{course_name} · {title}"}
+
+
+def _report_action(result, report_href):
+    if not isinstance(result, dict) or result.get("published") is not True \
+            or not callable(report_href):
+        return None
+    course = _text(result.get("course"), 200)
+    lecture = _text(result.get("lecture"), 200)
+    if not course or not lecture:
+        return None
+    try:
+        href = _safe_lecture_href(report_href({"course": course, "lecture": lecture}))
+    except Exception:
+        return None
+    if href is None:
+        return None
+    return {"type": "navigate", "href": href,
+            "label": f"查看已发布批改：{course} · {lecture}"}
 
 
 def _course_paper_action(item):
@@ -254,7 +273,18 @@ def _course_paper_action(item):
     return {"type": "navigate", "href": value, "label": label}
 
 
-def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=None):
+def _courses_action(result):
+    courses = result.get("courses") if isinstance(result, dict) else None
+    if not isinstance(courses, list) or not any(
+            isinstance(course, dict) and _text(course.get("name"), 200)
+            for course in courses):
+        return None
+    return {"type": "navigate", "href": "/student#student-homework",
+            "label": "查看我的课程与作业"}
+
+
+def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=None,
+                                   report_href=None):
     """Extract at most six deduplicated navigation actions from allowed tool results."""
     if not isinstance(trace, list):
         return []
@@ -269,7 +299,9 @@ def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=Non
             continue
         candidates = []
         tool = step["tool"]
-        if tool == "my_lectures":
+        if tool == "my_courses":
+            candidates = [_courses_action(data)]
+        elif tool == "my_lectures":
             lectures = data.get("lectures")
             if isinstance(lectures, list):
                 candidates = [_lecture_action(item, lecture_href) for item in lectures]
@@ -277,6 +309,8 @@ def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=Non
             pending = data.get("pending")
             if isinstance(pending, list):
                 candidates = [_pending_action(item, pending_href) for item in pending]
+        elif tool == "my_report":
+            candidates = [_report_action(data, report_href)]
         elif tool == "my_course_papers":
             papers = data.get("papers")
             if isinstance(papers, list):

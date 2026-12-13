@@ -6239,13 +6239,31 @@ def assistant_chat():
             return None
         return url_for("student_lecture_page", hid=rows[0]["id"])
 
+    def published_report_lecture_href(item):
+        course, title = item.get("course"), item.get("lecture")
+        if not isinstance(course, str) or not isinstance(title, str):
+            return None
+        rows = get_db().execute(
+            "SELECT DISTINCT h.id FROM lectures h "
+            "JOIN courses c ON c.id=h.course_id "
+            "JOIN enrollments e ON e.course_id=c.id "
+            "JOIN submissions s ON s.lecture_id=h.id AND s.student_id=e.student_id "
+            "WHERE e.student_id=? AND c.name=? AND h.title=? AND s.report_published=1 "
+            "AND s.id=(SELECT MAX(s2.id) FROM submissions s2 "
+            "         WHERE s2.lecture_id=h.id AND s2.student_id=e.student_id) "
+            "ORDER BY h.id LIMIT 2", (g.user["id"], course, title)).fetchall()
+        # Link only to an unambiguous latest report that is already visible to this student.
+        if len(rows) != 1:
+            return None
+        return url_for("student_lecture_page", hid=rows[0]["id"])
+
     if err:
         response = {"error": err, "trace": trace}
         if role == "student":
             response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
                 # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
                 trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
-                pending_href=pending_lecture_href)
+                pending_href=pending_lecture_href, report_href=published_report_lecture_href)
         return jsonify(response), 502
     answer_model = next((event.get("model") for event in reversed(usage_events)
                          if event.get("status") == "success" and event.get("model")), model)
@@ -6263,7 +6281,7 @@ def assistant_chat():
         response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
             # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
             trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
-            pending_href=pending_lecture_href)
+            pending_href=pending_lecture_href, report_href=published_report_lecture_href)
     return jsonify(response)
 
 
