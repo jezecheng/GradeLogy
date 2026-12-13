@@ -183,6 +183,16 @@ def test_my_courses_workflow_action_is_student_scoped(teaching_app, client_for):
             assert "actions" not in payload
 
 
+def test_student_assistant_shortcuts_include_weak_points(teaching_app, client_for, route_url):
+    response = client_for(3).get(route_url("student_home"))
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert (f'class="ghost assistant-workflow-link" href="{route_url("student_weak_points")}">'
+            "查看薄弱点</a>") in html
+    assert client_for(3).get(route_url("student_weak_points")).status_code == 200
+
+
 def test_student_pending_results_link_to_owned_unsubmitted_homework(teaching_app, client_for):
     with teaching_app.app_context():
         db = a.get_db()
@@ -217,6 +227,35 @@ def test_student_pending_results_link_to_owned_unsubmitted_homework(teaching_app
     assert client_for(3).get(actions[0]["href"]).status_code == 200
 
 
+def test_student_pending_action_is_omitted_for_ambiguous_or_stale_results(teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.executemany(
+            "INSERT INTO lectures(id,course_id,title,scope_candidates,scope_selected) "
+            "VALUES(?,10,?,'[]','[]')",
+            [(22, "重复名称待交作业"), (23, "重复名称待交作业"), (24, "已提交作业")])
+        db.execute(
+            "INSERT INTO submissions(id,lecture_id,student_id,file_path,status) "
+            "VALUES(33,24,3,'','已提交')")
+        db.commit()
+    trace = [{"tool": "my_pending", "args": {}, "round": 1,
+              "result": json.dumps({"pending": [
+                  {"course_name": "合成课程", "title": "重复名称待交作业"},
+                  {"course_name": "合成课程", "title": "已提交作业"},
+              ]}, ensure_ascii=False)}]
+
+    with mock.patch.object(a.llm, "resolve_config",
+                           return_value={"api_url": "http://offline.test",
+                                         "api_key": "test-key", "model": "test-model"}), \
+            mock.patch.object(a.assistant, "reply", return_value=("还有作业需要确认。", trace, "")):
+        response = client_for(3).post(
+            "/assistant/chat", json={"messages": [{"role": "user", "content": "我还有什么作业没交？"}]},
+            headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    assert response.get_json()["actions"] == []
+
+
 def test_student_published_report_result_links_back_to_owned_homework(teaching_app, client_for):
     trace = [{"tool": "my_report", "args": {}, "round": 1,
               "result": json.dumps({"course": "合成课程", "lecture": "01_合成作业",
@@ -237,6 +276,40 @@ def test_student_published_report_result_links_back_to_owned_homework(teaching_a
     assert actions[0]["label"] == "查看已发布批改：合成课程 · 01_合成作业"
     assert actions[0]["href"].startswith("/student/lecture/")
     assert client_for(3).get(actions[0]["href"]).status_code == 200
+
+
+def test_student_report_action_is_omitted_when_stale_or_ambiguous(teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute(
+            "INSERT INTO submissions(id,lecture_id,student_id,file_path,status,report_published) "
+            "VALUES(33,20,3,'','已提交',0)")
+        db.executemany(
+            "INSERT INTO lectures(id,course_id,title,scope_candidates,scope_selected) "
+            "VALUES(?,10,'同名已发布作业','[]','[]')", [(22,), (23,)])
+        db.executemany(
+            "INSERT INTO submissions(id,lecture_id,student_id,file_path,status,report_published) "
+            "VALUES(?,?,3,'','已批改',1)", [(34, 22), (35, 23)])
+        db.commit()
+    trace = [
+        {"tool": "my_report", "args": {}, "round": 1,
+         "result": json.dumps({"course": "合成课程", "lecture": "01_合成作业",
+                               "published": True, "score": "2/2"}, ensure_ascii=False)},
+        {"tool": "my_report", "args": {}, "round": 1,
+         "result": json.dumps({"course": "合成课程", "lecture": "同名已发布作业",
+                               "published": True, "score": "2/2"}, ensure_ascii=False)},
+    ]
+
+    with mock.patch.object(a.llm, "resolve_config",
+                           return_value={"api_url": "http://offline.test",
+                                         "api_key": "test-key", "model": "test-model"}), \
+            mock.patch.object(a.assistant, "reply", return_value=("批改记录需要核对。", trace, "")):
+        response = client_for(3).post(
+            "/assistant/chat", json={"messages": [{"role": "user", "content": "查看我的作业批改结果"}]},
+            headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    assert response.get_json()["actions"] == []
 
 
 def _parse_overview_numbers(html):

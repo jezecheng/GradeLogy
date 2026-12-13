@@ -79,7 +79,7 @@
 
 ### P1 — 扩展常用只读与引导式流程
 
-- 盘点学生端高频入口（作业待办、提交状态、批改/成绩、错题、校内试卷、个人练习），为每个流程登记承接等级和入口。
+- 盘点学生端高频入口（作业待办、提交状态、批改/成绩、错题、薄弱点、校内试卷、个人练习），为每个流程登记承接等级和入口。
 - 优先扩展助手内只读查询、带链接的结果卡片、澄清问题和“在页面继续”按钮。
 - 对复杂前台流程（选文件、填长答案、批量勾选、打印/组卷）先做上下文准备和明确跳转，不急于把整套页面重造为聊天。
 - 在助手内加入服务端生成的前台快捷入口（如错题本、个人练习）及已授权当前错题的“回到前台继续”动作；从 `my_wrong_questions`、`my_similar_questions`、`search_my_library_questions`、`my_library_question` 的真实只读工具结果提取有限的“当前标签查看”按钮。工作流动作同标签导航，聊天正文中的普通 Markdown/题目资源链接仍保持新标签；只接受服务端 trace 中经路径白名单验证的目标，不将模型 Markdown URL 自动改为同页动作。
@@ -134,6 +134,7 @@
 | 5B. 未交作业接力 | `my_pending` 结果提供未提交作业的同标签动作；服务端按当前学生、课程、作业名重新解析，只有唯一且仍未提交的匹配才生成签名链接 | 后端 owner 独占 `app.py` pending resolver、workflow action helper/test；前端沿用现有 `/student/lecture/<签名>` allowlist | 不改 `utilities/assistant.py`/MCP；测试串行，歧义匹配不生成动作 |
 | 5C. 已发布批改接力 | `my_report` 仅在结果明确已发布时提供作业页动作；按当前学生重新核验唯一匹配的最新已发布提交后签名链接 | 后端 owner 独占 `app.py` report resolver、workflow action helper/test；前端沿用作业页 allowlist | 未发布、歧义或权限失效时不生成动作；不改 `assistant.py`/MCP |
 | 5D. 我的课程入口接力 | `my_courses` 有有效本人课程结果时提供固定 `/student#student-homework` 动作；前端仅允许该精确路径/片段并清除旧题上下文 | workflow action helper/test + `app.py` role-gate 集成测试；前端 `static/assistant.js` allowlist | 不携带课程 ID、不接受模型 URL；目标是学生自己的课程作业区 |
+| 5E. 薄弱点快捷入口 | 学生助手快捷链接可直达本人薄弱点页；保留现有错题本/个人练习入口，只在学生角色模板块显示 | `templates/_assistant.html` + 学生页渲染测试 | 纯前台只读导航，不改模型工具或共享 Markdown 链接行为 |
 | 5. 扩展 | 按高频程度为作业、成绩、校内试卷等登记承接等级，逐项上线只读问答、接力跳转，再评估低风险写操作 | 每个工作流一个 owner/文件清单；共享 assistant 入口由协调者集成 | 并行只在不同 workflow adapter 与测试文件之间；公共 assistant core 单点集成 |
 
 ### 阶段 3 前端练习 DOM 契约
@@ -187,7 +188,7 @@
 - Homebrew 在机器上不可用（PATH 与标准安装路径均未发现）；本次 Python 依赖都有 wheel，未为测试额外安装系统级 Homebrew。
 - 使用项目 `.venv/bin/python` 串行复验定向测试通过：相似题 API 3 passed；题库/错题详情集 33 passed；学生讨论/助手工具集 63 passed、16 subtests；手动错题/变式/练习集 19 passed（添加助手桥接断言后该文件复跑 7 passed）；校内/小问集 26 passed。
 - 阶段 2B 结构化动作 helper 与 `/assistant/chat` 集成后新增回归串行通过：`test_student_assistant_workflow_actions.py` + `test_student_activity_logs.py` 共 12 passed；学生路由动作来自白名单只读 trace，教师/管理员不返回 actions。
-- 受影响 Python 文件 `py_compile`、前端 JS `node --check`、目标文件 `git diff --check` 和 4/4 助手桥接属性检查通过。阶段 5D 完成后串行全量测试 `./.venv/bin/python -m pytest -q`：1609 passed、172 subtests passed；无外部 AI 的隔离浏览器 E2E 已验证课程作业跳转，390×844 视口下首页、错题详情/助手、练习库无水平溢出。真实模型质量/生产环境验收仍未运行，发布验收仍暂缓。
+- 受影响 Python 文件 `py_compile`、前端 JS `node --check`、目标文件 `git diff --check` 和 4/4 助手桥接属性检查通过。阶段 5D 与待交/批改动作负向回归后串行全量测试 `./.venv/bin/python -m pytest -q`：1611 passed、172 subtests passed；无外部 AI 的隔离浏览器 E2E 已验证课程作业跳转，390×844 视口下首页、错题详情/助手、练习库无水平溢出。真实模型质量/生产环境验收仍未运行，发布验收仍暂缓。
 - 当前工作树包含其他未提交改动，不创建不含这些基线改动的隔离 worktree；本轮只在同一树中并行修改互不重叠的文件。集成后由协调者串行执行上节定向测试，再决定是否跑全量测试。
 - 阶段 2A 助手内变式已完成隔离实现：详情 4 个触发器都传递经服务端生成的同源 variants/save/practice 路由；助手只对规范化后的英语错题上下文显示生成按钮，用户确认后调用现有 endpoint，结果在面板中展示并逐题保存。未保存结果离开/切换题目前会提示；非英语解释限制。没有改 `app.py`、`utilities/assistant.py`、MCP 或变式后端。
 - 2A 静态检查及相关定向 Python 测试通过；之后已用隔离合成环境覆盖错题入口、助手生成/保存和练习揭示，真实模型质量仍未浏览器验收。
@@ -196,9 +197,11 @@
 - 阶段 3 的渲染/路由回归 `test_student_manual_questions.py`：7 passed；隔离浏览器验证确认答案先隐藏、提交非空作答后揭示，完成状态不回写服务端。
 - 阶段 4A/4B/4C 均已完成：后端参数/Prompt、错题详情设置控件、助手设置控件共用 `mixed/similar/3` 默认及题型/难度/数量契约；非法设置在额度预留前拒绝，指定题型结果逐题校验。
 - 阶段 4D 批量保存已完成：详情页与助手都可一键顺序保存未保存变式，保留单题保存/失败重试，全部成功后提供个人练习入口；多题请求不并发写 SQLite，重新生成时旧题目结果保留。
-- 阶段 4 定向集合 `test_student_variant_options.py`、`test_student_manual_questions.py`、`test_student_selected_part_prompts.py`、`test_student_assistant_workflow_actions.py`、`test_student_activity_logs.py`、`test_practice_routes.py`、`test_student_practice.py` 串行通过：44 passed；阶段 5D 集成后全量测试通过：1609 passed、172 subtests passed。无外部 AI 的隔离浏览器 E2E 已完成，真实模型质量/生产环境验收尚未运行。
+- 阶段 4 定向集合 `test_student_variant_options.py`、`test_student_manual_questions.py`、`test_student_selected_part_prompts.py`、`test_student_assistant_workflow_actions.py`、`test_student_activity_logs.py`、`test_practice_routes.py`、`test_student_practice.py` 串行通过：44 passed；阶段 5D 与动作边界负向回归后全量测试通过：1611 passed、172 subtests passed。无外部 AI 的隔离浏览器 E2E 已完成，真实模型质量/生产环境验收尚未运行。
 - 阶段 5A 已实现：`my_course_papers` 只为本人课程生成白名单 `/student/bank/school?course=<本人课程 ID>` action，重复/未知 query 拒绝；助手前端在当前标签打开并清理旧题目上下文。`test_student_assistant_workflow_actions.py` + `/assistant/chat` 角色回归 `test_student_activity_logs.py` 串行通过：13 passed。
 - 阶段 5B 已实现：`my_pending` 只读结果按当前学生重新解析到仍未提交的唯一课程作业，再由 `url_for` 签名；重复/歧义、已提交或外部链接不会生成动作。前端允许普通签名作业页同标签跳转。action helper + `/assistant/chat` 集成测试串行通过：15 passed；JS 语法与工作流目标路由运行时检查通过。
-- 阶段 5C 已实现：仅从已发布的 `my_report` 结果生成回到课程作业页的动作；服务端重新校验学生、课程、作业和最新已发布提交。helper + `/assistant/chat` 集成回归 17 passed；全量测试 1607 passed、172 subtests passed。
+- 阶段 5C 已实现：仅从已发布的 `my_report` 结果生成回到课程作业页的动作；服务端重新校验学生、课程、作业和最新已发布提交。现有测试覆盖未发布、过期和歧义匹配时拒绝跳转。
 - 阶段 5D 已实现：`my_courses` 只读结果提供固定 `/student#student-homework` 同标签入口，点击时清除旧题目上下文；helper 与角色门禁回归共 19 passed，前端精确路由 allowlist 运行时检查通过。浏览器验证动作进入本人课程作业区。
+- 阶段 5E 已实现：学生助手增加直达本人薄弱点页的快捷入口，不扩展 AI 工具或写操作；`test_student_activity_logs.py` + `test_assistant_tools.py` 串行通过：67 passed、16 subtests passed。
+- 阶段 5B/5C 动作边界回归 `test_student_assistant_workflow_actions.py` + `test_student_activity_logs.py` 串行通过：21 passed，覆盖重复名称、提交状态过期、最新报告未发布及未授权角色。
 - 助手/变式闭环无外部 AI 的隔离浏览器 E2E 已完成：`/private/var/folders/ms/hth0clgn7m3fjszhn71m7t600000gn/T/opencode/gradeology-assistant-e2e-8tfs2pue/handoff.md` 与 `manifest.json` 记录合成环境、零外部 AI 调用、课程作业跳转、桌面/390px 流程结果及截图；既有 5001 服务及仓库默认数据库未访问。

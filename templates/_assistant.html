@@ -93,7 +93,7 @@
     <div class="assistant-body" id="assistant-body">
       <p class="assistant-hint">{{ _hint }}</p>
     </div>
-    {% if _role == 'student' %}<div class="assistant-study-prompts" aria-label="错题复习快捷提问"><button type="button" class="ghost" data-assistant-prompt="请查询我自己的错题，区分主动收录和老师判错，按知识点汇总待复习内容并提供链接。">汇总我的错题</button><button type="button" class="ghost" data-assistant-prompt="我允许你从系统题库针对当前讨论的库内题查找3道相似练习；未选题时使用最近收录题。请调用相似题工具，提供真实题目链接、试卷出处和匹配理由。">找相似练习</button><a class="ghost assistant-workflow-link" href="{{ url_for('student_wrong_questions') }}">打开错题本</a><a class="ghost assistant-workflow-link" href="{{ url_for('student_practice_questions') }}">个人练习题库</a></div>{% endif %}
+    {% if _role == 'student' %}<div class="assistant-study-prompts" aria-label="错题复习快捷提问"><button type="button" class="ghost" data-assistant-prompt="请查询我自己的错题，区分主动收录和老师判错，按知识点汇总待复习内容并提供链接。">汇总我的错题</button><button type="button" class="ghost" data-assistant-prompt="我允许你从系统题库针对当前讨论的库内题查找3道相似练习；未选题时使用最近收录题。请调用相似题工具，提供真实题目链接、试卷出处和匹配理由。">找相似练习</button><a class="ghost assistant-workflow-link" href="{{ url_for('student_wrong_questions') }}">打开错题本</a><a class="ghost assistant-workflow-link" href="{{ url_for('student_weak_points') }}">查看薄弱点</a><a class="ghost assistant-workflow-link" href="{{ url_for('student_practice_questions') }}">个人练习题库</a></div>{% endif %}
     <form class="assistant-form" id="assistant-form">
       <textarea id="assistant-input" rows="2" placeholder="{% if _role == 'student' %}问学科知识，或说说题号、思路和疑问…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
