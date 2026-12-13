@@ -53,6 +53,16 @@
     {% endif %}
   </section>
   {% endif %}
+  {% if practice_state_counts %}
+  <section class="variant-practice-mastery-summary" aria-label="个人练习掌握进度">
+    <span><b>{{ practice_state_counts.active }}</b> 待练 / 到期维护</span>
+    <span><b>{{ practice_state_counts.mastered }}</b> 已掌握</span>
+    <span><b>{{ practice_state_counts.faded }}</b> 暂时淡出（到期可回来）</span>
+    {% if practice_mastery_policy.mastery_enabled %}
+    <p>“已掌握”依据你的间隔自评：至少 {{ practice_mastery_policy.min_successes }} 次“良好 / 简单”、覆盖 {{ practice_mastery_policy.min_days }} 个日期且间隔达到 {{ practice_mastery_policy.mature_interval_days|int }} 天。AI 批改结果不会自动更新掌握状态。</p>
+    {% else %}<p>掌握淡出当前已暂停；所有练习题仍可查看，AI 批改不会更新掌握状态。</p>{% endif %}
+  </section>
+  {% endif %}
   {% if pending_error_events %}
   <section class="variant-error-review-queue" aria-labelledby="variant-error-review-title">
     <h2 id="variant-error-review-title">待你复核的个人练习错因</h2>
@@ -118,6 +128,11 @@
       {% if filters.variant_id %}<input type="hidden" name="variant_id" value="{{ filters.variant_id }}">{% endif %}
       {% if filters.practice_error_category %}<input type="hidden" name="practice_error_category" value="{{ filters.practice_error_category }}">{% endif %}
       {% if filters.practice_error_concept %}<input type="hidden" name="practice_error_concept" value="{{ filters.practice_error_concept }}">{% endif %}
+      <label>掌握状态
+        <select name="mastery">
+          {% for value, label in mastery_status_options %}<option value="{{ value }}" {% if filters.mastery == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
       <label>学科
         <select name="subject">
           <option value="">全部学科</option>
@@ -150,7 +165,7 @@
         </select>
       </label>
       <button type="submit">筛选</button>
-      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status or None, source_record_id=filters.source_record_id or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept else request.path }}">{% if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept %}清除其他筛选{% else %}清除筛选{% endif %}</a>
+      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status or None, source_record_id=filters.source_record_id or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept or filters.mastery != 'active' else request.path }}">{% if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept or filters.mastery != 'active' %}清除其他筛选{% else %}清除筛选{% endif %}</a>
     </form>
   </section>
   <section class="variant-practice-list" aria-label="个人练习题">
@@ -166,6 +181,10 @@
         </div>
         {% if question.question_type_label %}<span class="variant-question-type">{{ question.question_type_label }}</span>{% endif %}
       </header>
+      <p class="variant-practice-mastery" data-practice-state="{{ question.practice_state }}">
+        <b>{{ question.practice_state_label }}</b> · 下次：{{ question.practice_due_label }}
+        {% if question.practice_success_days %} · 跨 {{ question.practice_success_days }} 个日期的良好 / 简单：{{ question.practice_success_count }} 次{% endif %}
+      </p>
       {% if question.tested_concepts %}<p class="variant-practice-concepts"><b>考点：</b>{{ question.tested_concepts|join('、') }}</p>{% endif %}
       {% if question.latest_attempt and question.latest_attempt.error_event and question.latest_attempt.error_event.status == 'pending' %}
       <aside class="variant-card-error-candidate">
@@ -203,6 +222,17 @@
           <p><b>解析：</b><span data-reference-solution>{{ question.solution }}</span></p>
         </div>
       </details>
+      <section class="variant-practice-scheduler" data-variant-scheduler
+               data-review-url="{{ url_for('student_practice_variant_review', variant_id=question.id) }}">
+        <p>完成独立练习或核对参考答案后，再按自己的回忆情况自评。此自评不会读取或修改 AI 批改结论。</p>
+        <div class="variant-practice-rating-actions" role="group" aria-label="自评掌握情况">
+          <button type="button" data-practice-rating="again">忘记</button>
+          <button type="button" data-practice-rating="hard">困难</button>
+          <button type="button" data-practice-rating="good">良好</button>
+          <button type="button" data-practice-rating="easy">简单</button>
+        </div>
+        <p class="variant-practice-scheduler-status" data-practice-scheduler-status role="status" aria-live="polite"></p>
+      </section>
       <section class="variant-related">
         <button type="button" class="variant-related-toggle" data-variant-related
                 data-related-url="{{ url_for('student_variant_related', variant_id=question.id) }}"
@@ -241,14 +271,14 @@
   {% if pagination.pages > 1 %}
   <nav class="variant-bank-pagination" aria-label="题库分页">
     {% if pagination.has_previous %}
-      <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="prev">上一页</a>
+      <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, variant_id=filters.variant_id or None, mastery=filters.mastery, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="prev">上一页</a>
     {% else %}<span aria-disabled="true">上一页</span>{% endif %}
     <span class="variant-bank-page-count">第 {{ pagination.page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 道</span>
     {% if pagination.has_next %}
-      <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="next">下一页</a>
+      <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, variant_id=filters.variant_id or None, mastery=filters.mastery, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="next">下一页</a>
     {% else %}<span aria-disabled="true">下一页</span>{% endif %}
   </nav>
   {% endif %}
 </main>
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script><script defer src="{{ url_for('static',filename='student_practice_card_suggestions.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script><script defer src="{{ url_for('static',filename='student_practice_card_suggestions.js') }}"></script><script defer src="{{ url_for('static',filename='student_practice_scheduler.js') }}"></script>{% endblock %}

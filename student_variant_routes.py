@@ -1,13 +1,15 @@
 """HTTP adapters for generating and saving practice variants from student notebook cards."""
 
 import logging
+import time
 
-from flask import jsonify, render_template, request, url_for
+from flask import current_app, jsonify, render_template, request, url_for
 
 from utilities import student_practice_attempts as attempt_store
 from utilities import student_practice_error_analytics as error_analytics
 from utilities import student_practice_errors as errors
 from utilities import student_practice_grader as practice_grader
+from utilities import student_practice_scheduler as practice_scheduler
 from utilities import student_variant_related as related_service
 from utilities import student_wrong_question_variants as variant_store
 from utilities import variant_service
@@ -148,6 +150,7 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         practice_error_concept = request.args.get("practice_error_concept", "")
         raw_source_record_id = request.args.get("source_record_id") or None
         raw_variant_id = request.args.get("variant_id") or None
+        mastery_status = request.args.get("mastery", "active") or "active"
         raw_page = request.args.get("page", "1")
         if len(subject) > 40:
             return "筛选参数无效", 400
@@ -156,6 +159,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         if source and source not in {option[0] for option in SOURCE_OPTIONS}:
             return "筛选参数无效", 400
         if practice_status and practice_status not in _PRACTICE_STATUSES:
+            return "筛选参数无效", 400
+        if mastery_status not in ("active", "mastered", "all"):
             return "筛选参数无效", 400
         if (practice_error_category and
                 practice_error_category not in errors.ERROR_CATEGORIES - {"unclassified"}):
@@ -170,19 +175,43 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
                 or (raw_variant_id is not None and variant_id is None)):
             return "筛选参数无效", 400
 
+        now_ts = int(time.time())
+        mastery_policy = {
+            "mastery_enabled": bool(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_ENABLED", True)),
+            "min_successes": int(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_MIN_SUCCESSES",
+                practice_scheduler.MASTERY_MIN_SUCCESSES)),
+            "min_days": int(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_MIN_DAYS", practice_scheduler.MASTERY_MIN_DAYS)),
+            "mature_interval_days": float(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_INTERVAL_DAYS",
+                practice_scheduler.MASTERED_INTERVAL_DAYS)),
+        }
+        query_mastery_status = mastery_status
+        if not mastery_policy["mastery_enabled"] and mastery_status == "active":
+            query_mastery_status = "all"
         result = variant_store.list_saved_variant_page(
             db, student_id, subject=subject, question_type=question_type,
             source_type=source, source_record_id=source_record_id,
             practice_status=practice_status,
             practice_error_category=practice_error_category,
             practice_error_concept=practice_error_concept,
-            variant_id=variant_id, page=page)
+            variant_id=variant_id, mastery_status=query_mastery_status, now=now_ts, page=page)
         questions = result["items"]
         latest_attempts = attempt_store.latest_attempt_summaries(
             db, student_id, [question["id"] for question in questions])
         events_by_attempt = _events_by_attempt(db, student_id)
         for question in questions:
             question["latest_attempt"] = latest_attempts.get(question["id"])
+            question["practice_state_label"] = {
+                "new": "待练习", "learning": "学习中", "review": "间隔复习",
+                "mastered": "已掌握 · 维护复习", "lapsed": "需重新学习",
+            }.get(question["practice_state"], "待练习")
+            question["practice_due_label"] = practice_scheduler.flashcards.due_text(
+                question["practice_due_at"], now_ts)
+            question["practice_is_due"] = (
+                question["practice_due_at"] is None or question["practice_due_at"] <= now_ts)
             latest_attempt = question["latest_attempt"]
             if latest_attempt is not None:
                 latest_attempt["error_event"] = _owned_event_for_attempt(
@@ -210,10 +239,12 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             "source": source,
             "source_record_id": source_record_id or "",
             "variant_id": variant_id or "",
+            "mastery": mastery_status,
             "practice_status": practice_status,
             "practice_error_category": practice_error_category,
             "practice_error_concept": practice_error_concept,
             "active": bool(subject or question_type or source or source_record_id or variant_id
+                            or mastery_status != "active"
                             or practice_status or practice_error_category
                             or practice_error_concept),
         }
@@ -227,6 +258,10 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             db, student_id, status="pending", subject=filters["subject"] or None,
             question_type=filters["question_type"] or None)
         confirmed_error_events = errors.list_recent_confirmed_events(db, student_id)
+        practice_state_counts = practice_scheduler.state_counts(db, student_id, now_ts)
+        if not mastery_policy["mastery_enabled"]:
+            practice_state_counts["active"] = practice_state_counts["total"]
+            practice_state_counts["faded"] = 0
         error_summary = error_analytics.summary(
             db, student_id, subject=filters["subject"],
             question_type=filters["question_type"])
@@ -238,8 +273,55 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             error_category_options=ERROR_CATEGORY_OPTIONS,
             pending_error_events=pending_error_events,
             confirmed_error_events=confirmed_error_events,
+            practice_state_counts=practice_state_counts,
+            practice_mastery_policy=mastery_policy,
+            mastery_status_options=(
+                ("active", "待练 / 到期维护"),
+                ("mastered", "已掌握（含未到期维护）"),
+                ("all", "全部题目"),
+            ),
             error_summary=error_summary,
             filters=filters, pagination=pagination)
+
+    @registry.route(
+        "/student/practice-questions/<int:variant_id>/review", methods=["POST"])
+    @role_required("student")
+    def student_practice_variant_review(variant_id):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or set(payload) != {"rating"}:
+            return _private_json({"ok": False, "error": "复习请求格式无效"}, 400)
+        rating = payload.get("rating")
+        if not isinstance(rating, str) or rating not in practice_scheduler.flashcards.RATINGS:
+            return _private_json({"ok": False, "error": "复习评分无效"}, 400)
+        db = get_db()
+        student_id = get_student_id()
+        mastery_policy = {
+            "mastery_enabled": bool(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_ENABLED", True)),
+            "min_successes": int(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_MIN_SUCCESSES",
+                practice_scheduler.MASTERY_MIN_SUCCESSES)),
+            "min_days": int(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_MIN_DAYS", practice_scheduler.MASTERY_MIN_DAYS)),
+            "mature_interval_days": float(current_app.config.get(
+                "STUDENT_PRACTICE_MASTERY_INTERVAL_DAYS",
+                practice_scheduler.MASTERED_INTERVAL_DAYS)),
+        }
+        result = practice_scheduler.review_variant(
+            db, student_id, variant_id, rating, int(time.time()),
+            mastery_policy=mastery_policy)
+        if result is None:
+            return _private_json({"ok": False, "error": "个人练习题不存在或无权访问"}, 404)
+        return _private_json({
+            "ok": True,
+            "state": result["state"],
+            "due_at": result["due_at"],
+            "interval_days": result["interval_days"],
+            "reps": result["reps"],
+            "lapses": result["lapses"],
+            "success_days": result["success_days"],
+            "reset_for_content_change": result["reset_for_content_change"],
+        })
 
     @registry.route("/student/practice-questions/<int:variant_id>/attempts", methods=["POST"])
     @role_required("student")

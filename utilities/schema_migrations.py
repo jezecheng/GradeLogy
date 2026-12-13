@@ -25,7 +25,7 @@ from utilities.canonical_tag_migrations import (
     ensure_english_bulk_tag_schema, ensure_english_tag_batch_paper_scope)
 from utilities.student_practice_migrations import (
     add_student_practice_error_card_lineage, create_student_practice_attempts,
-    create_student_practice_error_events)
+    create_student_practice_error_events, create_student_practice_variant_scheduler)
 
 
 @dataclass(frozen=True)
@@ -103,6 +103,8 @@ MIGRATIONS = (
               create_student_practice_error_events, repair=True),
     Migration(26, "personal-error-card-lineage-and-staging",
               add_student_practice_error_card_lineage, repair=True),
+    Migration(27, "student-practice-variant-spaced-scheduler",
+              create_student_practice_variant_scheduler, repair=True),
 )
 
 

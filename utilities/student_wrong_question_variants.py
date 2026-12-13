@@ -1,5 +1,6 @@
 """Persistence and rate-limit rules for variants generated from notebook cards."""
 import json
+import time
 
 from utilities.student_variant_types import QUESTION_TYPE_LABELS
 from utilities.student_practice_error_analytics import DEFAULT_WINDOW_DAYS
@@ -92,7 +93,8 @@ def list_saved_variants(db, student_id):
 def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
                            source_type=None, source_record_id=None, practice_status=None,
                            practice_error_category=None, practice_error_concept=None,
-                           variant_id=None, page=1, page_size=20):
+                           variant_id=None, mastery_status="active", now=None,
+                           page=1, page_size=20):
     """Return one stable page of variants saved by this student only."""
     if (not isinstance(page, int) or isinstance(page, bool) or page < 1
             or not isinstance(page_size, int) or isinstance(page_size, bool)
@@ -111,6 +113,12 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
             not isinstance(variant_id, int) or isinstance(variant_id, bool)
             or variant_id < 1):
         raise ValueError("variant_id must be a positive integer")
+    if mastery_status not in ("active", "mastered", "all"):
+        raise ValueError("unsupported mastery_status")
+    if now is None:
+        now = int(time.time())
+    if not isinstance(now, int) or isinstance(now, bool) or now < 0:
+        raise ValueError("now must be a non-negative integer")
     if practice_status not in (None, "", "not_started", "pending", "completed",
                                "uncertain", "failed"):
         raise ValueError("unsupported practice_status")
@@ -123,7 +131,7 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
             or len(practice_error_concept) > 120):
         raise ValueError("unsupported practice_error_concept")
 
-    conditions = ["student_id=?", "saved_at<>''"]
+    conditions = ["student_variant_questions.student_id=?", "saved_at<>''"]
     parameters = [student_id]
     if subject not in (None, ""):
         conditions.append("subject=?")
@@ -142,6 +150,17 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
     if variant_id is not None:
         conditions.append("id=?")
         parameters.append(variant_id)
+    state_exists = (
+        "SELECT 1 FROM student_practice_variant_states state "
+        "WHERE state.student_id=student_variant_questions.student_id "
+        "AND state.variant_id=student_variant_questions.id")
+    if mastery_status == "active":
+        conditions.append(
+            "(NOT EXISTS(" + state_exists + " AND state.state='mastered' "
+            "AND state.due_at>?))")
+        parameters.append(now)
+    elif mastery_status == "mastered":
+        conditions.append("EXISTS(" + state_exists + " AND state.state='mastered')")
     latest_status = (
         "SELECT latest.status FROM student_variant_attempts latest "
         "WHERE latest.student_id=? AND latest.variant_id=student_variant_questions.id "
@@ -206,10 +225,27 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
     offset = (page - 1) * page_size
     rows = db.execute(
         "SELECT id,source_type,source_record_id,subject,title,question_type,tested_concepts_json,"
-        "source_parts_json,stem,answer,solution,model,generated_at,saved_at "
-        f"FROM student_variant_questions WHERE {where_sql} "
-        "ORDER BY saved_at DESC,id DESC LIMIT ? OFFSET ?",
-        (*parameters, page_size, offset))
+        "source_parts_json,stem,answer,solution,model,generated_at,saved_at,"
+        "COALESCE(practice_state.state,'new') AS practice_state,"
+        "practice_state.due_at AS practice_due_at,"
+        "COALESCE(practice_state.interval_days,0) AS practice_interval_days,"
+        "COALESCE(practice_state.reps,0) AS practice_reps,"
+        "COALESCE(practice_state.lapses,0) AS practice_lapses,"
+        "COALESCE(practice_state.success_count,0) AS practice_success_count,"
+        "COALESCE(practice_state.success_days,0) AS practice_success_days "
+        "FROM student_variant_questions "
+        "LEFT JOIN student_practice_variant_states practice_state "
+        "ON practice_state.student_id=student_variant_questions.student_id "
+        "AND practice_state.variant_id=student_variant_questions.id "
+        f"WHERE {where_sql} "
+        "ORDER BY CASE "
+        "WHEN practice_state.due_at<=? AND practice_state.state IN "
+        "('learning','review','mastered','lapsed') THEN 0 "
+        "WHEN COALESCE(practice_state.state,'new')='new' THEN 1 "
+        "WHEN practice_state.state='mastered' THEN 4 ELSE 2 END,"
+        "CASE WHEN practice_state.due_at IS NULL THEN 0 ELSE practice_state.due_at END,"
+        "saved_at DESC,id DESC LIMIT ? OFFSET ?",
+        (*parameters, now, page_size, offset))
 
     items = []
     for row in rows:

@@ -246,7 +246,7 @@
           <td class="fc-cell-front"><div class="fc-content">{{ c.front_html|safe }}</div></td>
           <td>{{ c.deck_name }}{% if c.subject %}<span class="muted small"> · {{ c.subject }}</span>{% endif %}</td>
           <td><span class="fc-deck-badge {{ 'is-system' if c.deck_scope == 'system' else 'is-personal' }}">{{ c.source_label }}</span>
-            {% if c.lineage_source_type == 'practice_error' and c.source_variant_id %}<a class="fc-lineage-link" href="{{ url_for('student_practice_questions', variant_id=c.source_variant_id) }}#variant-{{ c.source_variant_id }}">返回来源练习</a>{% endif %}
+            {% if c.lineage_source_type == 'practice_error' and c.source_variant_id %}<a class="fc-lineage-link" href="{{ url_for('student_practice_questions', variant_id=c.source_variant_id, mastery='all') }}#variant-{{ c.source_variant_id }}">返回来源练习</a>{% endif %}
           </td>
           <td><span class="fc-category-badge">{{ c.category_label }}</span></td>
           <td>{% for t in c.tag_list %}<span class="fc-tag">{{ t }}</span>{% endfor %}</td>

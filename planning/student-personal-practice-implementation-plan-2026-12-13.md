@@ -115,9 +115,9 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 
 | 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
 |---|---|---|---|---|
-| 7A variant spaced state | 新增 owner-scoped learning state，复用 `utilities/flashcards.schedule`；显式 Again/Hard/Good/Easy 学生自评驱动，不以 AI correct 自动算掌握；旧变式初始化为 new | 协调者独占 migration、`utilities/student_practice_scheduler.py` 与 pure scheduler test | 不改 attempt 原始 verdict、错因事件或教师成绩；state 可 reset/replay | 先冻结 rating/status/due contract |
-| 7B 到期/淡出 UI | 增加 due 优先排序与 `new/learning/mastered/lapsed` 分区；成熟题淡出/折叠但不删除；到期复现并可手动再练；保持现有筛选 | GPT-6 Luna owner 独占题库 query/template/CSS/JS | 不在过期时自动删除/写正式错题；阈值可配置并保守 | 依赖 7A contract |
-| 7C 调度/整体验收 | 同日重复、跨日成功、lapse 回退、题目 hash 变化、换学生/清历史、高负荷 due queue；Phase7 完成时唯一一次串行跑全量测试并提交 | GPT-6 Luna owner 独占新 integration tests；协调者执行全量与提交 | 不改既有用户数据/不 reset 数据库；失败阈值先用 stub clock | 依赖 7A/7B |
+| 7A variant spaced state | migration v27 新增 owner-scoped state/review ledger；复用 `utilities/flashcards.schedule`；显式 Again/Hard/Good/Easy 自评驱动；题目内容 hash 变化重置旧证据；阈值从 app config 可调 | `utilities/student_practice_migrations.py`、`utilities/schema_migrations.py`、`utilities/student_practice_scheduler.py`、`student_variant_routes.py` 与 pure/store tests | 不改 attempt verdict、错因事件或教师成绩；AI verdict 不调用 scheduler；history 不存答案 | 完成 |
+| 7B 到期/淡出 UI | due 优先排序；默认队列淡出未到期 mastered、到期重现；可切换 mastered/all；Again/Hard/Good/Easy 明确为学生自评并展示状态与下一次时间 | `utilities/student_wrong_question_variants.py`、题库 `student_variant_routes.py` / template / CSS / scheduler JS 与 UI tests | 不因淡出删除题目；不以 AI correct 计算掌握；disabled feature 时不淡出 | 完成；依赖 7A contract |
+| 7C 调度/整体验收 | 同日重复、跨日成功、lapse 回退、题目 hash 变化、换学生/清历史、due-first/high-load；完成一次串行全量测试 | scheduler integration 与 migration regression tests | 不改既有用户数据/不 reset 数据库；测试只用合成数据与 stub clock | 完成：定向 159 项通过；全量首跑 1,733 passed/1 个旧 migration 计数断言失败/172 subtests 通过，更新为依据 registry 长度断言后 migration suite 15 项通过 |
 
 阈值先由配置/feature flag 控制，首批真实留存数据审阅后再校准；不在 Phase 7 自动写成绩或正式错题本。
 
@@ -145,5 +145,6 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 ## 5. 当前执行状态
 
 - Phase 0 设计稿与本计划已在 `f312b1c` 提交。
-- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）、Phase 3（筛选/关联，29 项通过）和 Phase 4（`373c7e3`，75 项通过）已提交。Phase 5 错因 ledger、学生确认、本人聚合与界面已提交（`d711f21`，45 项通过）。Phase 6 schema、两阶段查重/建议 API、显式采纳、个人类别筛选/来源回链已提交，跨卡片练习/记忆卡回归 148 项通过；接下来进入 Phase 7。当前仍未访问 7000，也未调用真实模型。
+- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）、Phase 3（筛选/关联，29 项通过）和 Phase 4（`373c7e3`，75 项通过）已提交。Phase 5 错因 ledger、学生确认、本人聚合与界面已提交（`d711f21`，45 项通过）。Phase 6 schema、两阶段查重/建议 API、显式采纳、个人类别筛选/来源回链已提交，跨卡片练习/记忆卡回归 148 项通过。Phase 7 的 v27 自评调度、三次跨日/21 天掌握门槛、题目版本回退、到期优先队列和成熟题淡出已提交；Phase 8 是下一步。当前仍未访问 7000，也未调用真实模型。
+- Phase 7 定向回归 159 项通过。全量测试串行执行 1 次，发现并修正迁移版本断言对新增迁移数量的硬编码；其余 1,733 项通过、172 个 subtests 通过，之后迁移 suite 15 项复测全通过。Phase 8 仍等待 Phase 0–7 全部提交、推送和部署。
 - Phase 8 已获用户授权在部署后执行一条真实 AI E2E；须等 Phase 0–7 全部提交、推送并按要求等待 10 分钟后再开始，当前开发阶段仍只用离线 mock/stub。

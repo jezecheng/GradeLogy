@@ -127,3 +127,52 @@ def add_student_practice_error_card_lineage(db):
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_student_practice_card_stage_expiry "
         "ON student_practice_card_suggestion_stages(expires_at)")
+
+
+def create_student_practice_variant_scheduler(db):
+    """Create owner-scoped spaced-repetition state and review history."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS student_practice_variant_states (
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            variant_id INTEGER NOT NULL REFERENCES student_variant_questions(id)
+                ON DELETE CASCADE,
+            state TEXT NOT NULL DEFAULT 'new'
+                CHECK(state IN ('new','learning','review','mastered','lapsed')),
+            step INTEGER NOT NULL DEFAULT 0 CHECK(step >= 0),
+            interval_days REAL NOT NULL DEFAULT 0 CHECK(interval_days >= 0),
+            ease REAL NOT NULL DEFAULT 2.5 CHECK(ease >= 1.3),
+            due_at INTEGER DEFAULT NULL,
+            reps INTEGER NOT NULL DEFAULT 0 CHECK(reps >= 0),
+            lapses INTEGER NOT NULL DEFAULT 0 CHECK(lapses >= 0),
+            success_count INTEGER NOT NULL DEFAULT 0 CHECK(success_count >= 0),
+            success_days INTEGER NOT NULL DEFAULT 0 CHECK(success_days >= 0),
+            last_success_day INTEGER DEFAULT NULL,
+            first_reviewed_at INTEGER DEFAULT NULL,
+            last_reviewed_at INTEGER DEFAULT NULL,
+            mastered_at INTEGER DEFAULT NULL,
+            content_hash TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(student_id,variant_id)
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_state_due "
+        "ON student_practice_variant_states(student_id,state,due_at,variant_id)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS student_practice_variant_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            variant_id INTEGER NOT NULL REFERENCES student_variant_questions(id)
+                ON DELETE CASCADE,
+            rating TEXT NOT NULL CHECK(rating IN ('again','hard','good','easy')),
+            state_before TEXT NOT NULL,
+            state_after TEXT NOT NULL,
+            interval_before REAL NOT NULL DEFAULT 0,
+            interval_after REAL NOT NULL DEFAULT 0,
+            content_hash TEXT NOT NULL,
+            reviewed_at INTEGER NOT NULL
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_reviews_owner_variant_time "
+        "ON student_practice_variant_reviews(student_id,variant_id,reviewed_at,id)")
