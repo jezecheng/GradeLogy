@@ -1618,25 +1618,6 @@
 })();
 </script>
 
-{# exam-header 里的"编辑"按钮打开弹窗 #}
-<script>
-(function () {
-  var btn = document.querySelector('[data-dialog-open="exam-edit-dialog"]');
-  var dlg = document.getElementById('exam-edit-dialog');
-  if (btn && dlg) {
-    btn.addEventListener('click', function () {
-      dlg.showModal();
-      var first = dlg.querySelector('input:not([type=hidden])');
-      if (first) first.focus();
-    });
-    dlg.querySelectorAll('[data-dialog-close]').forEach(function (b) {
-      b.addEventListener('click', function () { dlg.close(); });
-    });
-    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
-  }
-})();
-</script>
-
 {# 题目清单：按母题折叠/展开小问 #}
 {% if candidates %}
 <script>
@@ -1697,4 +1678,22 @@
     </div>
   </form>
 </dialog>
+{# 绑定脚本必须位于弹窗 DOM 之后，否则首屏解析时 dlg 为 null。 #}
+<script>
+(function () {
+  var btn = document.querySelector('[data-dialog-open="exam-edit-dialog"]');
+  var dlg = document.getElementById('exam-edit-dialog');
+  if (btn && dlg) {
+    btn.addEventListener('click', function () {
+      dlg.showModal();
+      var first = dlg.querySelector('input:not([type=hidden])');
+      if (first) first.focus();
+    });
+    dlg.querySelectorAll('[data-dialog-close]').forEach(function (b) {
+      b.addEventListener('click', function () { dlg.close(); });
+    });
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+  }
+})();
+</script>
 {% endblock %}

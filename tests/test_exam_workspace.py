@@ -181,6 +181,15 @@ class ExamWorkspaceTest(unittest.TestCase):
         self.assertIn("exam_workspace.css", response.text)
         self.assertIn("PDF 连续页面，可滚动翻页", response.text)
 
+    def test_exam_edit_dialog_listener_runs_after_dialog_markup(self):
+        response = self.client.get("/exam/20")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-dialog-open="exam-edit-dialog"', html)
+        dialog_position = html.index('<dialog id="exam-edit-dialog"')
+        listener_position = html.index("var dlg = document.getElementById('exam-edit-dialog')")
+        self.assertLess(dialog_position, listener_position)
+
     def test_capture_buttons_remain_visible_but_disabled_without_pdf(self):
         with self.app.app_context():
             db = a.get_db()
