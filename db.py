@@ -1256,6 +1256,12 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
                     "finished_at=datetime('now','+8 hours') WHERE status IN ('queued','running') "
                     "AND operation_type NOT IN ('kg_build','kg_dedup','kg_relevance','kg_cycle','exam_scope','exam_analysis')",
                     ("服务重启，后台 AI 任务已中断，请重新提交",))
+        # Student practice answers are persisted independently from the generic
+        # AI operation. If a worker disappeared during restart, keep the private
+        # attempt but make its retryable failure visible to the student.
+        con.execute(
+            "UPDATE student_variant_attempts SET status='failed',error_code='interrupted',"
+            "completed_at=datetime('now','+8 hours') WHERE status IN ('queued','running')")
         # 智能出题的草稿包不会自动恢复，重启后标记失败并提示重新发起，避免一直停在「出题中」。
         con.execute("UPDATE exams SET parse_status='failed', "
                     "parse_error='服务重启，出题任务已中断，请重新发起智能出题' "

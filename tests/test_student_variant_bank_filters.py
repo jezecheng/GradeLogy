@@ -5,6 +5,7 @@ import pytest
 import app as a
 import student_variant_routes
 from utilities import student_wrong_question_variants as variant_store
+from utilities import student_practice_attempts as attempt_store
 
 
 def _insert_variant(db, student_id, title, *, subject="英语", question_type="grammar",
@@ -118,7 +119,7 @@ def test_route_passes_filter_options_and_pagination_context(variant_bank, client
         lambda _template, **context: context)
     response = client_for(3).get(
         "/student/practice-questions?subject=%E6%95%B0%E5%AD%A6&question_type=unknown"
-        "&source=homework&source_record_id=703&page=8")
+        "&source=homework&source_record_id=703&practice_status=not_started&page=8")
 
     assert response.status_code == 200
     context = response.json
@@ -127,14 +128,46 @@ def test_route_passes_filter_options_and_pagination_context(variant_bank, client
     assert ("unknown", "题型待标注") in [tuple(option)
                                          for option in context["question_type_options"]]
     assert len(context["source_options"]) == 4
+    assert ("not_started", "未开始") in [tuple(option)
+                                          for option in context["practice_status_options"]]
     assert context["filters"] == {
         "subject": "数学", "question_type": "unknown", "source": "homework",
-        "source_record_id": 703, "active": True,
+        "source_record_id": 703, "practice_status": "not_started", "active": True,
     }
+    assert context["questions"][0]["latest_attempt"] is None
     assert context["pagination"] == {
         "page": 1, "page_size": 20, "total": 1, "pages": 1,
         "has_previous": False, "has_next": False,
     }
+
+
+def test_practice_status_context_includes_latest_safe_attempt(variant_bank, teaching_app,
+                                                              client_for, monkeypatch):
+    with teaching_app.app_context():
+        db = a.get_db()
+        variant_id = db.execute(
+            "SELECT id FROM student_variant_questions WHERE student_id=3 "
+            "AND title='英语语法手动题'").fetchone()["id"]
+        created = attempt_store.create_attempt(
+            db, 3, variant_id, "filter-context-key", "context-only answer")
+        db.commit()
+    monkeypatch.setattr(
+        student_variant_routes, "render_template",
+        lambda _template, **context: context)
+
+    response = client_for(3).get("/student/practice-questions?practice_status=pending")
+
+    assert response.status_code == 200
+    context = response.json
+    assert [item["title"] for item in context["questions"]] == ["英语语法手动题"]
+    assert context["filters"] == {
+        "subject": "", "question_type": "", "source": "",
+        "source_record_id": "", "practice_status": "pending", "active": True,
+    }
+    latest = context["questions"][0]["latest_attempt"]
+    assert latest["id"] == created["attempt"]["id"]
+    assert latest["status"] == "queued"
+    assert "answer_text" not in latest and "operation_id" not in latest
 
 
 @pytest.mark.parametrize("query", [

@@ -4,7 +4,7 @@
 >
 > 总体拆分：**9 个阶段（Phase 0–8），29 个切片**。每阶段集成验收后只提交一次；不按单个切片逐次提交。
 >
-> AI 约束：Phase 0–7 仅用离线 mock/stub 验证；真实 API、模型质量和费用审计只在用户指定的 7000 端口环境统一 UI 审计时开展。未经该阶段单独确认，不连接生产/在线环境。
+> AI 约束：Phase 0–7 仅用离线 mock/stub 验证；Phase 8 在所有阶段提交并推送、部署完成后执行。用户已授权在 7000 端做一条完整 E2E 使用真实 AI；不做额外探索性调用，失败后停止而不手动反复重试。
 
 ## 1. 执行规则
 
@@ -15,7 +15,7 @@
 5. 当前工作树已有多项与本计划无关的未提交/未跟踪工作。保留其内容；阶段提交仅包含下表明确列出的实现文件和本计划规定的新测试。
 6. **减少全量测试**：每阶段先跑变更相关的定向集合；Phase 1–6 不逐阶段跑全量。Phase 7 完成时串行跑一次全量基线；Phase 8 在线审计执行其专属小集合和 UI 检查，不重复全量，除非发现公共基础代码回归。
 7. Phase 4 的 AI grader 所有测试通过 stub/mock，无外部请求；阶段中间件、答案内容和测试 fixture 不使用真实学生数据。
-8. Phase 8 的 7000 真实 API/在线审计必须确认隔离/测试账号、模型配置和一次调用费用上限；本计划不授权提前连接，也不将真实 Key 写入代码、文档或截图。
+8. Phase 8 只能在 Phase 0–7 全部完成并推送后开展；等待部署 10 分钟再核实版本、权限和测试学生。用户授权一条完整 E2E 流程使用真实 AI；不得开展额外探索性调用或手动重复失败请求；检查/记录实际调用数、延迟和费用，异常时停止。真实 Key 不得写入代码、文档或截图。
 
 ## 2. 阶段与切片总览
 
@@ -25,11 +25,11 @@
 | 1. 导航与命名 | 3 | 按指定次序调整桌面导航，并统一题库/卡片/助手中的入口名称；保留薄弱点入口 | 角色、移动导航和路由渲染定向测试通过 |
 | 2. 错题本翻卡 | 3 | 错题正面/背面展示；翻面直接显示当前学生可见的答案、解析/步骤，不触发 AI | 权限、空答案、未核验答案、键盘/触屏翻转测试通过 |
 | 3. 专属题库筛选与关联 | 4 | 学科/题型/原题来源筛选与分页；同源题、相似系统题和已保存变式建立可解释关联 | 过滤契约、相似题权限和不自动复制的回归通过 |
-| 4. 作答记录与 AI 批改 | 5 | 逐次保存个人作答；点击翻面后运行异步友好的结构化评分；有练习状态筛选、加载、失败、不确定、重试状态 | 模拟器覆盖 verdict/超时/重复请求；隐私、CSRF、限额测试通过 |
+| 4. 作答记录与 AI 批改 | 5 | 逐次保存个人作答；异步结构化评分；按未练/批改中/已完成/失败筛选 | 模拟器覆盖 verdict/超时/重复请求；隐私、CSRF、限额测试通过；不自动标记掌握 |
 | 5. 错因事件与个人分析 | 4 | 错误成为可确认/驳回的个人练习候选；按学科、题型、考点和错因汇总 | 与老师成绩/官方错题隔离；小样本抑制与跨学生隔离通过 |
 | 6. 错题抽取专属知识卡 | 4 | 复用现有查重/建议/采纳流程，为学生个人卡组增加错题血缘、学科与类别 | 系统订阅卡只读、个人卡归属、重复卡、来源失效回归通过 |
 | 7. 掌握淡出与调度 | 3 | 为专属题库提供可逆的学习状态和到期维护；从主列表逐渐淡出但不删除 | 不同日期连续正确、错误回退、过期再现和全量测试通过 |
-| 8. 在线统一 UI 审计 | 2 | 在未来指定 7000 环境审查真实 AI 延迟、质量、费用、移动 UI 与权限 | 获用户确认的隔离/账号/单次费用门槛；完成审计记录；之后评估是否发布 |
+| 8. 在线统一 UI 审计 | 2 | 全部阶段推送部署后，等待 10 分钟，在 `:7000` 用一个合成学生执行一条完整端到端流程并截图 | 用户已授权流程内真实 AI；只执行一条路径、记录调用/费用/延迟；异常停止，不手动重试 |
 
 **总计：9 阶段、29 切片。** 计划的 Phase 8 只在用户指定 7000 环境准备好后开展；现在的实现启动从 Phase 1 开始。
 
@@ -79,48 +79,52 @@ Phase 2 定向测试：`tests/test_student_wrong_question_flashcards.py`、错�
 
 Phase 3 定向测试：题库筛选/分页、同源关联脱敏、owner 权限/来源失效、既有生成与保存流程共 29 项通过；`static/student_variant_practice.js` Node 语法检查通过。不跑全量测试，不调用真实 AI。
 
-### Phase 4 — 作答记录与 AI 批改（5 切片）
+### Phase 4 — 作答记录与 AI 批改（5 切片，已实现）
 
 | 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
 |---|---|---|---|---|
-| 4A attempt schema | 新增逐次作答、幂等键和 grader 状态迁移；多学生/多题外键和可删除策略 | 协调者独占 `db.py`/迁移 test | 不改 grader/UI；只新增字段/表，不重写旧变式存储 |
-| 4B grader service | 确定性选项评分适配器和开放题严格 JSON grader contract；stub 可覆盖全部 verdict | GPT-6 Luna owner 独占新增 `utilities/student_practice_grader.py` 和 service test | 不改 DB/API/Prompt 其他目录；无外部网络调用 |
-| 4C attempt API | POST 新 attempt、本人权限/CSRF/频率限制/幂等、background/operation 状态与回读 API | 协调者独占 `student_variant_routes.py` 与 route test | 不改 `utilities/assistant.py`/MCP 和前端模板 |
-| 4D 卡片作答 UI | 输入/翻面提交、loading 动画、成功/不确定/失败状态实时更新、断网保留答案；在服务端 attempt 状态基础上增加“待练/学习中/暂时掌握”等练习筛选 | GPT-6 Luna owner 独占题库模板/`static/student_variant_practice.js`；不得与 Phase 3 同时写这些文件 | 只消费冻结 attempt schema；不得在 page load 调 grader |
-| 4E 整体安全回归 | 答案不跨学生、未提交无请求、双击幂等、超时重试不丢答案、不改教师成绩 | GPT-6 Luna owner 独占新增 integration test | 不改业务代码；协调者合并后串行定向测试 |
+| 4A attempt schema/store | 新增逐次作答、幂等键、request hash、grader 状态、私有作答文本和限额查询；多学生/变式外键与删除级联；冻结 store API；重启时将中断队列任务同步标失败 | 协调者独占 `db.py` 恢复逻辑、新 schema migration、`utilities/schema_migrations.py` 注册、`utilities/deletion.py` 清除学生个人 attempt/变式、新 `utilities/student_practice_attempts.py` 与 migration/service test | 不改 grader/API/UI；只新增 owner-scoped 表与访问，不重写旧变式存储 |
+| 4B grader service | `grade_answer(question, student_answer, api_url, api_key, model, usage_hook)` 返回结构化 verdict/confidence/score/feedback；受控选项确定性评分；低置信映射 `uncertain`；provider 调用只用 mock/stub 验证 | GPT-6 Luna owner 独占新 `utilities/student_practice_grader.py`、专用 prompt 文件/`prompts/manifest.toml` 条目和 grader service test | 不改 DB/API/模板；隐私安全 usage hook 仅记录 token/延迟，不保存原始学生答案/请求/响应；无真实模型调用 |
+| 4C attempt API | `POST /student/practice-questions/<variant_id>/attempts` 接受本人作答+idempotency key，返回 202/已有 attempt 与 `status_url`；用现有 AI task queue 入后台；`GET /student/practice-attempts/<attempt_id>` 只读本人状态/反馈；latest 状态枚举 `not_started/pending/completed/uncertain/failed` | GPT-6 Luna owner 独占 `student_variant_routes.py`、`app.py` 队列注入、`utilities/student_wrong_question_variants.py` 查询更新、`ai_usage.py` 操作标签与 route test | 不改 `utilities/assistant.py`/MCP 和前端模板；不写教师成绩/错题正式判定 |
+| 4D 作答与反馈 UI | 输入/显式提交、轮询 `status_url`、loading/成功/不确定/失败/重试；服务端筛选未练/批改中/已完成/不确定/失败；断网保留输入和幂等 key；结果可在本人卡片回看 | GPT-6 Luna owner 独占题库模板、`static/student_variant_bank.css`、`static/student_variant_practice.js` 和 UI tests；Phase 3 已结束后可复用这些文件 | 只消费冻结 attempt schema/API；不自动产生掌握状态；page load 不启动 grader，只可按需读回已存在 attempt |
+| 4E 整体安全回归 | 作答/结果不跨学生、空答不提交、重复 POST 幂等、队列/模型失败不丢答案、不改教师成绩；检查 AI usage 无原始题答载荷 | GPT-6 Luna owner 独占新增 `tests/test_student_practice_attempt_flow.py` | 不改业务代码；协调者合并后串行定向测试 |
+
+Phase 4 定向测试：attempt schema/store、prompt/grader、异步 route/idempotency、状态筛选、UI contract、官方成绩隔离共 75 项通过；`static/student_variant_practice.js` Node 语法检查通过。所有 grader/provider tests 使用 mock/stub，无真实模型调用。
 
 ### Phase 5 — 错因事件与个人汇总（4 切片）
 
-1. 5A：定义错误类别和 confirmed/pending/dismissed 事件 schema，绑定 attempt 和 concept/source；独占错误 ledger service/测试。
-2. 5B：确认/更正/驳回接口，始终 owner-scoped；错误事件不能写入教师判分；独占 route/test。
-3. 5C：按学科/题型/概念/时间窗做本地统计，低样本标“数据不足”；不调用模型；独占 aggregation service/test。
-4. 5D：页面汇总卡与点击回到相关题；独占 summary template/JS/CSS/test。
-
-5A–5D 文件所有权在每阶段开始前逐项登记，禁止多个 owner 编辑同一共享文件；统计默认只用已确认个人练习错误，教师错题和学生主动收录单独展示。
+| 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
+|---|---|---|---|---|
+| 5A 私人错因 ledger | migration v25；每个错误 attempt 最多一条 pending event，保存候选文案、受控 category、student correction、`pending/confirmed/dismissed` 状态；不修改 attempt 原始反馈 | 协调者独占 `utilities/student_practice_migrations.py`、`utilities/schema_migrations.py`；GPT-6 Luna owner 独占新 `utilities/student_practice_errors.py`、store test | 只有 `partially_correct/incorrect` 且有 possible_error 才自动建候选；不写错题官方结果/教师成绩 | schema/状态 contract 冻结后可与 5C 分文件并行 |
+| 5B 学生确认 API | 作答完成后创建候选；本人可确认、改写分类或驳回；不确定/低置信结果不自动变成已确认错误 | 协调者独占 `student_variant_routes.py` 的候选/确认接口；GPT-6 Luna owner 独占新 API test | owner-only/CSRF/idempotent；仅更新个人 error event，绝不写 `questions.verdict`、`exam_scores` 或现有 teacher report | 依赖 5A store contract；之后再接 UI |
+| 5C 本地错因分析 | 按学科/题型/考点/category/时间窗聚合当前学生的 confirmed event；至少 3 条后才显示趋势，小样本明确显示“数据不足” | GPT-6 Luna owner 独占新 `utilities/student_practice_error_analytics.py` 与 aggregation tests | 不调用模型；pending/dismissed 不进入确认趋势；禁止跨学生 join/聚合 | 可与 5A 并行；依赖 5A schema |
+| 5D 学习汇总 UI | 显示 pending review 数、已确认的个人错因分布与样本数；点分类可返回相应筛选题目；提供候选确认/更正/驳回控件 | GPT-6 Luna owner 独占题库 template/JS/CSS 关联面板和 UI tests | 明确标“个人练习/AI 候选”，教师正式错题/成绩另行展示；不自动改掌握 | 依赖 5B API 和 5C 聚合 contract |
 
 ### Phase 6 — 从错题创建个人知识卡（4 切片）
 
-1. 6A：卡片 `category` + `source_type/source_id/part_key/source_hash` 血缘迁移，旧系统/个人卡数据不改坏。
-2. 6B：扩展现有 `student_card_suggestion_routes.py` / `utilities/card_suggestions.py`，把错误候选转成学生可编辑建议；沿用两阶段查重 token、quota 和显式 adopt，不自动建卡。
-3. 6C：卡片建议预览、学科/类别选择、来源回链和“加入我的专属卡片”按钮；系统卡继续只读。
-4. 6D：去重、权限、归属、原错题失效、误删来源后仍保留已采纳卡片的回归测试。
-
-同一阶段如服务文件与 UI 文件清单互斥，可使用 GPT-6 Luna 并行；迁移先合并并序列测试后，再集成 UI。
+| 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
+|---|---|---|---|---|
+| 6A 血缘与类别 schema | flashcard note 增加受控 category 与 `source_type/source_id/part_key/source_hash/source_snapshot`；旧系统/个人卡默认值不变，个人卡源失效不级联删除 | 协调者独占 `utilities/schema_migrations.py`、学生/卡片 migration 与 schema test | 不改系统订阅权限或旧卡内容；不得把 attempt 答案写到系统卡 | 先完成 migration/store contract |
+| 6B 错因候选建卡 service/API | 只从本人 confirmed event 创建可编辑建议；复用本地查重、两阶段 token、quota 和明确 adopt；没有新错误时可从学生显式选择的错题候选开始 | GPT-6 Luna owner 独占 `student_card_suggestion_routes.py`、`utilities/card_suggestions.py` 与 service/API tests | 系统卡只读；模型建议不得自动写 flashcards；不调用 teacher grading 或改 official rows | schema 冻结后可与 6C 分文件并行 |
+| 6C 卡片预览/采纳 UI | 可编辑正反面、学科/category/个人卡组选择、来源错题/attempt 回链；显式按钮采纳到“我的专属卡片” | GPT-6 Luna owner 独占个人卡片 template/partial、`static/student_card_suggestions.js` 和对应 CSS/UI tests | 不改 6B route/service；系统订阅卡继续只读 | API contract freeze 后可与 6B 并行 |
+| 6D 血缘/重复/删除回归 | 验证跨学生拒绝、语义重复提示、source失效仍保留已采纳卡、同卡组精确 hash 去重与老数据默认类别 | GPT-6 Luna owner 独占新 integration regression test | 不改业务代码；协调者合并后串行定向测试 | 依赖 6A–6C 集成 |
 
 ### Phase 7 — 掌握淡出与调度（3 切片）
 
-1. 7A：复用 `utilities/flashcards.schedule` 并为题库 attempt state 加可回退的 spaced state；对旧题初始化为 new，不自动判掌握。
-2. 7B：到期队列、学习中/暂时掌握/错误待确认/已掌握分区与“再练一次”；成熟卡折叠淡出而非删除。
-3. 7C：模拟同日重复、跨日成功、lapse 回退、编辑题目 hash 变化、换学生/清历史和高负荷队列；阶段完成时跑一次全量测试并提交 Phase 7。
+| 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
+|---|---|---|---|---|
+| 7A variant spaced state | 新增 owner-scoped learning state，复用 `utilities/flashcards.schedule`；显式 Again/Hard/Good/Easy 学生自评驱动，不以 AI correct 自动算掌握；旧变式初始化为 new | 协调者独占 migration、`utilities/student_practice_scheduler.py` 与 pure scheduler test | 不改 attempt 原始 verdict、错因事件或教师成绩；state 可 reset/replay | 先冻结 rating/status/due contract |
+| 7B 到期/淡出 UI | 增加 due 优先排序与 `new/learning/mastered/lapsed` 分区；成熟题淡出/折叠但不删除；到期复现并可手动再练；保持现有筛选 | GPT-6 Luna owner 独占题库 query/template/CSS/JS | 不在过期时自动删除/写正式错题；阈值可配置并保守 | 依赖 7A contract |
+| 7C 调度/整体验收 | 同日重复、跨日成功、lapse 回退、题目 hash 变化、换学生/清历史、高负荷 due queue；Phase7 完成时唯一一次串行跑全量测试并提交 | GPT-6 Luna owner 独占新 integration tests；协调者执行全量与提交 | 不改既有用户数据/不 reset 数据库；失败阈值先用 stub clock | 依赖 7A/7B |
 
 阈值先由配置/feature flag 控制，首批真实留存数据审阅后再校准；不在 Phase 7 自动写成绩或正式错题本。
 
-### Phase 8 — 7000 真实 API / 统一 UI 审计（2 切片，延后）
+### Phase 8 — 7000 真实 API / 统一 UI 审计（2 切片，待 Phase 0–7 推送部署）
 
-1. 8A 预检：核实 7000 的代码版本、测试账号、数据隔离、模型配置和单次费用上限；无隔离/授权则停止。
-2. 8B 在线 UI 审计：仅按用户届时批准的一次/有限次调用覆盖题型、答案标准、部分正确、不确定、长耗时/失败、保存与反馈；审计后记录可接受率、教师纠错率、延迟/费用、真实截图和回滚策略。
+1. 8A 预检：Phase 0–7 全部提交并 push 后等待 10 分钟；核实 7000 的部署版本、测试账号、数据隔离与模型配置；目标版本/账号不符则停止。
+2. 8B 在线 UI 审计：用户已授权用真实 AI 完成一条合成学生端到端路径；只走一次流程，不做额外探索或手动重试。记录调用数、模型/延迟/费用、反馈状态与截图；检查权限、数据隔离和回滚策略。
 
-这两个切片现在标记为 **deferred / not authorized yet**；不因本轮文档或之前的 stub E2E 而预先触发在线调用。
+这两个切片现在标记为 **deferred until Phase 0–7 commit/push and deploy**；当前仍不访问 7000，也不发真实 API 请求。
 
 ## 4. 并行开发模板与每阶段提交规范
 
@@ -131,7 +135,7 @@ Phase 3 定向测试：题库筛选/分页、同源关联脱敏、owner 权限/�
 模型全名：GPT-6 Luna（provider/model：hai-openai/gpt-6-luna）
 ```
 
-- 并行建议只限：1A 与 1B/1C；2B 与 2C；Phase 3 在查询/关联/模板契约冻结后并行 3A、3B、3C，3D 的 route/DOM 集成必须等前三者完成；Phase 4 中 service、route、frontend 在 contract freeze 后的互斥文件包；Phase 5–6 每次只并行 service/UI/test 的不同文件 owner。
+- 并行建议只限：1A 与 1B/1C；2B 与 2C；Phase 3 在查询/关联/模板契约冻结后并行 3A、3B、3C，3D 的 route/DOM 集成必须等前三者完成；Phase 4 的 4A schema/store 与 4B grader/prompt 可并行，4C API 依赖二者，4D UI 依赖冻结后的 API/DOM；Phase 5–6 每次只并行 service/UI/test 的不同文件 owner。
 - 主协调者负责 `templates/_portal_nav.html`（该文件已有其他未提交改动）和阶段集成；任何 agent 不得重排/清理其他无关改动。
 - 不允许 agent 启动全量 pytest、在线服务、真实模型或共享 DB。所有定向测试单进程执行；全量测试按上述门槛集中执行。
 - 每阶段 commit 前：检查 `git diff --check`；明确 `git add` 文件清单；不暂存 `Papers/`、`outputs/` 或他人计划文件；阶段 commit message 以 `feat/fix/docs: ...` 命名。
@@ -139,5 +143,5 @@ Phase 3 定向测试：题库筛选/分页、同源关联脱敏、owner 权限/�
 ## 5. 当前执行状态
 
 - Phase 0 设计稿与本计划已在 `f312b1c` 提交。
-- 本计划共 9 阶段、29 切片；Phase 1 导航与命名已提交（`205fa74`，7 项通过），Phase 2 只读错题翻卡已提交（`0826f64`，9 项通过）。Phase 3 的学科/题型/来源筛选与只读关联已实现，定向测试 29 项通过；协调者将在范围核对后一次性提交 Phase 3。之后进入 Phase 4 attempt 持久化，届时再加练习状态筛选与 mock AI 批改。
-- 不安排 Phase 8 真实 API 调用，等用户将目标部署到 7000 端口并在统一在线 UI 审计时单独授权。
+- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）和 Phase 3（筛选/关联，29 项通过）已提交。Phase 4A–4E 已实现，定向测试 75 项通过；按一阶段一提交将统一归入 Phase 4 提交，之后进入 Phase 5 错因事件与个人汇总。当前仍未访问 7000，也未调用真实模型。
+- Phase 8 已获用户授权在部署后执行一条真实 AI E2E；须等 Phase 0–7 全部提交、推送并按要求等待 10 分钟后再开始，当前开发阶段仍只用离线 mock/stub。

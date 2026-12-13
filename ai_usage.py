@@ -53,6 +53,7 @@ AI_OPERATION_LABEL = {
     "connection_test": "接口连接测试",
     "student_manual_question": "学生自主错题识别与解析",
     "student_variants": "学生错题举一反三",
+    "student_practice_grade": "学生专属题库练习批改",
     "student_card_suggestions": "学生错题建卡建议",
     "model_sync": "模型清单同步",
 }

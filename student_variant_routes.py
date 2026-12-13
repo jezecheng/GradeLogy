@@ -4,6 +4,8 @@ import logging
 
 from flask import jsonify, render_template, request, url_for
 
+from utilities import student_practice_attempts as attempt_store
+from utilities import student_practice_grader as practice_grader
 from utilities import student_variant_related as related_service
 from utilities import student_wrong_question_variants as variant_store
 from utilities import variant_service
@@ -18,6 +20,12 @@ SOURCE_OPTIONS = (
     ("homework", "作业错题"), ("bank", "题库收录"),
     ("school", "校内真题"), ("manual", "自主录题"),
 )
+PRACTICE_STATUS_OPTIONS = (
+    ("", "全部"), ("not_started", "未开始"), ("pending", "批改中"),
+    ("completed", "已完成"), ("uncertain", "待核对"), ("failed", "批改失败"),
+)
+_PRACTICE_STATUSES = {option[0] for option in PRACTICE_STATUS_OPTIONS}
+_SAFE_ATTEMPT_ERROR = "练习批改暂时不可用，请稍后重试"
 
 
 def _positive_query_integer(value):
@@ -30,8 +38,16 @@ def _positive_query_integer(value):
     return number if 0 < number <= 9223372036854775807 else None
 
 
+def _private_json(payload, status=200):
+    response = jsonify(payload)
+    response.status_code = status
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 def register(registry, role_required, *, get_db, get_student_id, normalize_items,
-             item_exists, selected_cards, ai_course, start_operation, finish_operation):
+             item_exists, selected_cards, ai_course, start_operation, finish_operation,
+             submit_task=None):
     @registry.route("/student/wrong-question/<source_type>/<int:record_id>/variants", methods=["POST"])
     @role_required("student")
     def student_wrong_question_variants(source_type, record_id):
@@ -57,8 +73,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         if len(question.get("target_parts") or []) > 12:
             return jsonify(ok=False, error="一次最多为 12 个已选小问生成变式，请缩小选择范围"), 400
         teacher_id, endpoint, config_error = ai_course(db, student_id, question)
-        if config_error:
-            return jsonify(ok=False, error=config_error), 503
+        if config_error or not endpoint:
+            return jsonify(ok=False, error=config_error or "AI 配置暂不可用"), 503
         if not variant_store.reserve_request(
                 db, student_id, source_type, record_id):
             return jsonify(ok=False, error="变式题生成次数已达上限，请稍后再试"), 429
@@ -100,6 +116,7 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         subject = request.args.get("subject", "")
         question_type = request.args.get("question_type", "")
         source = request.args.get("source", "")
+        practice_status = request.args.get("practice_status", "")
         raw_source_record_id = request.args.get("source_record_id") or None
         raw_page = request.args.get("page", "1")
         if len(subject) > 40:
@@ -107,6 +124,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         if question_type and question_type not in {option[0] for option in QUESTION_TYPE_OPTIONS}:
             return "筛选参数无效", 400
         if source and source not in {option[0] for option in SOURCE_OPTIONS}:
+            return "筛选参数无效", 400
+        if practice_status and practice_status not in _PRACTICE_STATUSES:
             return "筛选参数无效", 400
         page = _positive_query_integer(raw_page)
         source_record_id = (None if raw_source_record_id is None else
@@ -116,8 +135,13 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
 
         result = variant_store.list_saved_variant_page(
             db, student_id, subject=subject, question_type=question_type,
-            source_type=source, source_record_id=source_record_id, page=page)
+            source_type=source, source_record_id=source_record_id,
+            practice_status=practice_status, page=page)
         questions = result["items"]
+        latest_attempts = attempt_store.latest_attempt_summaries(
+            db, student_id, [question["id"] for question in questions])
+        for question in questions:
+            question["latest_attempt"] = latest_attempts.get(question["id"])
         source_labels = {"homework": "作业错题", "bank": "题库收录",
                          "school": "校内真题", "manual": "自主录题"}
         source_urls = {}
@@ -140,7 +164,9 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             "question_type": question_type,
             "source": source,
             "source_record_id": source_record_id or "",
-            "active": bool(subject or question_type or source or source_record_id),
+            "practice_status": practice_status,
+            "active": bool(subject or question_type or source or source_record_id
+                            or practice_status),
         }
         pagination = {
             "page": result["page"], "page_size": result["page_size"],
@@ -151,7 +177,154 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         return render_template(
             "student_variant_bank.html", questions=questions,
             subjects=result["subjects"], question_type_options=QUESTION_TYPE_OPTIONS,
-            source_options=SOURCE_OPTIONS, filters=filters, pagination=pagination)
+            source_options=SOURCE_OPTIONS,
+            practice_status_options=PRACTICE_STATUS_OPTIONS,
+            filters=filters, pagination=pagination)
+
+    @registry.route("/student/practice-questions/<int:variant_id>/attempts", methods=["POST"])
+    @role_required("student")
+    def student_variant_attempt_submit(variant_id):
+        db = get_db()
+        student_id = get_student_id()
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _private_json({"ok": False, "error": "请求格式无效"}, 400)
+        idempotency_key = payload.get("idempotency_key")
+        answer = payload.get("answer")
+        if (not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 80
+                or not idempotency_key.strip() or not isinstance(answer, str)
+                or not answer.strip() or len(answer.strip()) > 8000):
+            return _private_json({"ok": False, "error": "作答或请求标识无效"}, 400)
+
+        variant = db.execute(
+            "SELECT id,subject FROM student_variant_questions "
+            "WHERE id=? AND student_id=? AND COALESCE(saved_at,'')<>''",
+            (variant_id, student_id)).fetchone()
+        if variant is None:
+            return _private_json(
+                {"ok": False, "error": "练习题不存在或无权访问"}, 404)
+        if not callable(submit_task):
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        course = db.execute(
+            "SELECT c.id FROM courses c JOIN enrollments e ON e.course_id=c.id "
+            "WHERE e.student_id=? ORDER BY CASE WHEN c.subject=? THEN 0 "
+            "WHEN instr(c.subject,?)>0 OR instr(?,c.subject)>0 THEN 1 ELSE 2 END,c.id LIMIT 1",
+            (student_id, variant["subject"] or "", variant["subject"] or "",
+             variant["subject"] or "")).fetchone()
+        course_id = course["id"] if course else None
+        try:
+            teacher_id, endpoint, config_error = ai_course(
+                db, student_id,
+                {"subject": variant["subject"] or "", "course_id": course_id})
+        except Exception:
+            log.warning("学生专属练习 AI 配置读取失败 variant=%s", variant_id)
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        if config_error or not endpoint:
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        try:
+            api_url, api_key, model = endpoint
+        except (TypeError, ValueError):
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        if not all(isinstance(value, str) and value.strip()
+                   for value in (api_url, api_key, model)):
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+
+        result = attempt_store.create_attempt(
+            db, student_id, variant_id, idempotency_key, answer)
+        outcome = result["outcome"]
+        if outcome == "invalid":
+            return _private_json({"ok": False, "error": "作答或请求标识无效"}, 400)
+        if outcome == "not_found":
+            return _private_json(
+                {"ok": False, "error": "练习题不存在或无权访问"}, 404)
+        if outcome == "conflict":
+            return _private_json({"ok": False, "error": "请求标识已用于不同作答"}, 409)
+        if outcome == "rate_limited":
+            return _private_json({"ok": False, "error": "练习次数已达上限，请稍后再试"}, 429)
+
+        attempt = result["attempt"]
+        status_url = url_for("student_practice_attempt_status", attempt_id=attempt["id"])
+        if outcome == "existing":
+            return _private_json(
+                {"ok": True, "attempt": attempt, "status_url": status_url})
+
+        def runner(runner_db, operation):
+            def fail(code="grading_unavailable"):
+                attempt_store.mark_failed(runner_db, attempt["id"], code)
+                finish_operation(operation, "failed", _SAFE_ATTEMPT_ERROR)
+
+            try:
+                if not attempt_store.mark_running(runner_db, attempt["id"]):
+                    attempt_store.mark_failed(runner_db, attempt["id"],
+                                              "grading_unavailable")
+                    finish_operation(operation, "failed", _SAFE_ATTEMPT_ERROR)
+                    return
+                row = runner_db.execute(
+                    "SELECT a.student_id,a.answer_text,v.title,v.question_type,v.stem,"
+                    "v.answer,v.solution FROM student_variant_attempts a "
+                    "JOIN student_variant_questions v ON v.id=a.variant_id "
+                    "AND v.student_id=a.student_id AND COALESCE(v.saved_at,'')<>'' "
+                    "WHERE a.id=? AND a.student_id=?",
+                    (attempt["id"], student_id)).fetchone()
+                if row is None:
+                    fail("question_unavailable")
+                    return
+                grade, grade_error = practice_grader.grade_answer(
+                    {field: row[field] or "" for field in
+                     ("title", "question_type", "stem", "answer", "solution")},
+                    row["answer_text"], api_url, api_key, model,
+                    usage_hook=operation.get("usage_hook"))
+                if grade_error or not isinstance(grade, dict):
+                    fail()
+                    return
+                if not attempt_store.mark_completed(runner_db, attempt["id"], grade):
+                    fail()
+                    return
+                finish_operation(operation, "success", result={
+                    "attempt_id": attempt["id"], "verdict": grade["verdict"]})
+            except Exception as exc:
+                log.warning("学生专属练习批改任务失败 attempt=%s error_type=%s",
+                            attempt["id"], type(exc).__name__)
+                try:
+                    fail()
+                except Exception:
+                    log.warning("学生专属练习失败状态写入失败 attempt=%s", attempt["id"])
+                    try:
+                        finish_operation(operation, "failed", _SAFE_ATTEMPT_ERROR)
+                    except Exception:
+                        pass
+
+        try:
+            if not callable(submit_task):
+                raise RuntimeError("task queue unavailable")
+            operation, queue_error = submit_task(
+                teacher_id, "student_practice_grade", model=model, runner=runner,
+                course_id=course_id,
+                resource_key=f"student-practice-attempt:{attempt['id']}",
+                dedup_key=f"student-practice-attempt:{attempt['id']}")
+        except Exception:
+            log.warning("学生专属练习任务入队失败 attempt=%s", attempt["id"])
+            attempt_store.mark_failed(db, attempt["id"], "queue_unavailable")
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        if queue_error or operation is None:
+            attempt_store.mark_failed(db, attempt["id"], "queue_unavailable")
+            return _private_json({"ok": False, "error": _SAFE_ATTEMPT_ERROR}, 503)
+        try:
+            attempt_store.set_operation_id(db, attempt["id"], operation["id"])
+        except Exception:
+            log.warning("学生专属练习操作关联失败 attempt=%s", attempt["id"])
+        latest = attempt_store.get_attempt(db, student_id, attempt["id"])
+        return _private_json(
+            {"ok": True, "attempt": latest or attempt, "status_url": status_url}, 202)
+
+    @registry.route("/student/practice-attempts/<int:attempt_id>")
+    @role_required("student")
+    def student_practice_attempt_status(attempt_id):
+        attempt = attempt_store.get_attempt(get_db(), get_student_id(), attempt_id)
+        if attempt is None:
+            return _private_json(
+                {"ok": False, "error": "练习批改记录不存在或无权访问"}, 404)
+        return _private_json({"ok": True, "attempt": attempt})
 
     @registry.route("/student/practice-questions/<int:variant_id>/related")
     @role_required("student")

@@ -6,7 +6,7 @@
 <main class="variant-practice-library" data-variant-practice-library data-student-id="{{ g.user.id }}">
   <header class="variant-practice-heading">
     <div class="page-heading"><h1>我的专属题库</h1></div>
-    <p class="muted">这里仅保存你主动收录的英语 AI 变式题。请先独立作答，再提交并展开参考答案自我核对；系统不自动评分，练习不会影响错题、成绩或薄弱点。</p>
+    <p class="muted">这里仅保存你主动收录的英语 AI 变式题。提交作答后，答案会发送给当前配置的 AI，用于生成仅供个人练习的反馈；不会影响教师正式成绩、错题判断或薄弱点，也不代表已经掌握。</p>
   </header>
   <section class="variant-bank-controls" aria-label="题库筛选与分页">
     {% if filters.source_record_id %}
@@ -38,8 +38,15 @@
           {% endfor %}
         </select>
       </label>
+      <label>练习状态
+        <select name="practice_status">
+          {% for value, label in practice_status_options %}
+          <option value="{{ value }}" {% if filters.practice_status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <button type="submit">筛选</button>
-      <a class="variant-bank-clear" href="{{ request.path }}">清除筛选</a>
+      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status, source_record_id=filters.source_record_id) if filters.practice_status or filters.source_record_id else request.path }}">{% if filters.practice_status or filters.source_record_id %}清除其他筛选{% else %}清除筛选{% endif %}</a>
     </form>
   </section>
   <section class="variant-practice-list" aria-label="个人练习题">
@@ -54,22 +61,27 @@
       </header>
       {% if question.tested_concepts %}<p class="variant-practice-concepts"><b>考点：</b>{{ question.tested_concepts|join('、') }}</p>{% endif %}
       <div class="variant-practice-stem">{{ question.stem }}</div>
-      <div class="variant-practice-answer-area">
+      <form class="variant-practice-answer-area" data-variant-attempt-form method="post"
+            action="{{ url_for('student_variant_attempt_submit', variant_id=question.id) }}"
+            data-latest-attempt='{{ question.latest_attempt|tojson if question.latest_attempt else "null" }}'
+            data-status-url="{% if question.latest_attempt %}{{ url_for('student_practice_attempt_status', attempt_id=question.latest_attempt.id) }}{% endif %}">
         <label class="variant-practice-answer-label" for="variant-answer-{{ question.id }}">我的作答</label>
-        <textarea id="variant-answer-{{ question.id }}" data-variant-answer rows="4"
+        <textarea id="variant-answer-{{ question.id }}" data-variant-answer rows="4" aria-describedby="variant-privacy-{{ question.id }}"
           placeholder="{% if question.question_type == 'grammar' %}选择题请先写选项字母，例如 A。{% elif question.question_type == 'word_bank' %}按题号填写选词答案；若为选择题，请填写选项字母。{% elif question.question_type == 'cloze' %}按题号写下你的完形答案；选择题填写选项字母。{% elif question.question_type == 'reading' %}写下题号和答案；选择题请填写选项字母。{% elif question.question_type == 'zh_to_en' %}请写出完整英文译文。{% else %}先写下你的答案或解题思路。{% endif %}"></textarea>
+        <p id="variant-privacy-{{ question.id }}" class="variant-practice-privacy">点击提交后，你的作答会发送给当前配置的 AI 生成私人练习反馈；不影响教师正式成绩或错题判断。请勿填写不必要的个人敏感信息。</p>
         <div class="variant-practice-actions">
-          <button type="button" class="variant-practice-submit" data-variant-submit>提交作答并查看参考答案</button>
+          <button type="submit" class="variant-practice-submit" data-variant-submit disabled>提交作答并获取 AI 练习反馈</button>
+          <button type="button" class="variant-practice-query" data-variant-query hidden>继续查询练习状态</button>
           <button type="button" class="variant-practice-retry" data-variant-retry hidden>再练一次</button>
         </div>
-        <p class="variant-practice-status" data-variant-status role="status">请先作答；提交后可展开答案与解析进行自我核对。</p>
-        <p class="variant-practice-feedback" data-variant-feedback aria-live="polite"></p>
-      </div>
+        <p class="variant-practice-status" data-variant-status role="status" aria-live="polite">请先独立作答；提交后才会将答案发送给 AI。</p>
+        <div class="variant-practice-feedback" data-variant-feedback aria-live="polite"></div>
+      </form>
       <details class="variant-practice-reference" data-variant-reference hidden>
         <summary>参考答案与解析（提交后自我核对）</summary>
         <div class="variant-practice-reference-content">
-          <p><b>答案：</b>{{ question.answer }}</p>
-          <p><b>解析：</b>{{ question.solution }}</p>
+          <p><b>答案：</b><span data-reference-answer>{{ question.answer }}</span></p>
+          <p><b>解析：</b><span data-reference-solution>{{ question.solution }}</span></p>
         </div>
       </details>
       <section class="variant-related">
@@ -110,11 +122,11 @@
   {% if pagination.pages > 1 %}
   <nav class="variant-bank-pagination" aria-label="题库分页">
     {% if pagination.has_previous %}
-    <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id) }}" rel="prev">上一页</a>
+     <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id, practice_status=filters.practice_status) }}" rel="prev">上一页</a>
     {% else %}<span aria-disabled="true">上一页</span>{% endif %}
     <span class="variant-bank-page-count">第 {{ pagination.page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 道</span>
     {% if pagination.has_next %}
-    <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id) }}" rel="next">下一页</a>
+     <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id, practice_status=filters.practice_status) }}" rel="next">下一页</a>
     {% else %}<span aria-disabled="true">下一页</span>{% endif %}
   </nav>
   {% endif %}

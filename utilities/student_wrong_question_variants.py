@@ -88,7 +88,8 @@ def list_saved_variants(db, student_id):
 
 
 def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
-                           source_type=None, source_record_id=None, page=1, page_size=20):
+                           source_type=None, source_record_id=None, practice_status=None,
+                           page=1, page_size=20):
     """Return one stable page of variants saved by this student only."""
     if (not isinstance(page, int) or isinstance(page, bool) or page < 1
             or not isinstance(page_size, int) or isinstance(page_size, bool)
@@ -103,6 +104,9 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
             not isinstance(source_record_id, int) or isinstance(source_record_id, bool)
             or source_record_id < 1):
         raise ValueError("source_record_id must be a positive integer")
+    if practice_status not in (None, "", "not_started", "pending", "completed",
+                               "uncertain", "failed"):
+        raise ValueError("unsupported practice_status")
 
     conditions = ["student_id=?", "saved_at<>''"]
     parameters = [student_id]
@@ -120,6 +124,34 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
     if source_record_id is not None:
         conditions.append("source_record_id=?")
         parameters.append(source_record_id)
+    latest_status = (
+        "SELECT latest.status FROM student_variant_attempts latest "
+        "WHERE latest.student_id=? AND latest.variant_id=student_variant_questions.id "
+        "ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1")
+    latest_verdict = (
+        "SELECT latest.verdict FROM student_variant_attempts latest "
+        "WHERE latest.student_id=? AND latest.variant_id=student_variant_questions.id "
+        "ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1")
+    if practice_status == "not_started":
+        conditions.append(
+            "NOT EXISTS(SELECT 1 FROM student_variant_attempts attempt "
+            "WHERE attempt.student_id=? AND attempt.variant_id=student_variant_questions.id)")
+        parameters.append(student_id)
+    elif practice_status:
+        if practice_status == "pending":
+            conditions.append(f"({latest_status}) IN ('queued','running')")
+            parameters.append(student_id)
+        elif practice_status == "completed":
+            conditions.append(
+                f"({latest_status})='completed' "
+                f"AND COALESCE(({latest_verdict}),'')<>'uncertain'")
+            parameters.extend((student_id, student_id))
+        elif practice_status == "uncertain":
+            conditions.append(f"({latest_status})='completed' AND ({latest_verdict})='uncertain'")
+            parameters.extend((student_id, student_id))
+        else:
+            conditions.append(f"({latest_status})='failed'")
+            parameters.append(student_id)
     where_sql = " AND ".join(conditions)
 
     subjects = [row[0] for row in db.execute(

@@ -10404,7 +10404,8 @@ def _register_application_routes(application):
             *args, **kwargs),
         ai_course=_student_wrong_question_ai_course,
         start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
-        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs),
+        submit_task=lambda *args, **kwargs: _ai_task_queue.submit(*args, **kwargs))
     student_card_suggestion_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_student_id=lambda: g.user["id"], payload=_wrong_question_payload,
