@@ -1,0 +1,123 @@
+.wq-flip-card {
+  min-width: 0;
+  border-radius: 12px;
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
+
+.wq-flip-card.is-flipped {
+  background: #f8fbff;
+  box-shadow: 0 0 0 1px #dbeafe;
+}
+
+.wq-flip-card [hidden],
+.wq-flip-card[hidden] {
+  display: none !important;
+}
+
+.wq-flip-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 10px;
+}
+
+.wq-flip-actions p {
+  margin: 0;
+}
+
+.wq-flip-button,
+.wq-flip-return {
+  display: inline-flex;
+  min-height: 44px;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 13px;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.wq-flip-button:hover,
+.wq-flip-return:hover {
+  border-color: #93c5fd;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.wq-flip-back {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: #f8fbff;
+  overflow-wrap: anywhere;
+}
+
+.wq-flip-back-title {
+  margin: 0 0 12px;
+  color: #1e3a5f;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.wq-flip-back .wq-block:first-of-type {
+  margin-top: 0;
+}
+
+.wq-flip-back .wq-text {
+  max-width: 100%;
+}
+
+.wq-flip-return {
+  margin-top: 8px;
+  background: #fff;
+}
+
+.wq-flip-button:focus-visible,
+.wq-flip-return:focus-visible,
+.wq-flip-back:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 3px;
+}
+
+.wq-flip-unavailable {
+  margin: 9px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 480px) {
+  .wq-flip-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .wq-flip-button,
+  .wq-flip-return {
+    width: 100%;
+  }
+
+  .wq-flip-back {
+    padding: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wq-flip-card,
+  .wq-flip-button,
+  .wq-flip-return {
+    transition: none;
+  }
+}

@@ -56,13 +56,15 @@
 
 Phase 1 定向测试：`tests/test_student_learning_navigation.py` 与 `tests/test_page_errors.py::TestStudentPages`；当前共 7 项通过。不跑全量；`tests/test_assistant_tools.py` 无对应导航/标签断言。
 
-### Phase 2 — 错题本翻卡（3 切片）
+### Phase 2 — 错题本翻卡（3 切片，已实现）
 
 | 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
 |---|---|---|---|---|
-| 2A DOM/可见数据契约 | 冻结错题卡正反面、答案/步骤/未核验标记与缺答案状态；只输出当前学生已授权内容 | GPT-6 Luna owner 独占 `templates/student_wrong_questions.html` 或隔离新 partial（开工前二选一） | 不改来源授权/API、`student_wrong_question_routes.py` | 先完成；冻结 DOM/schema 后再并行 |
-| 2B 翻转交互/响应式 | 翻卡按钮、键盘 Space/Enter、焦点和减少动画；翻面不调用 AI、不改掌握状态 | GPT-6 Luna owner 独占新增 `static/student_wrong_question_flashcards.js` 与对应 CSS 文件 | 不改 2A 模板、错误数据服务 | 依赖 2A DOM 契约；可与 2C 并行 |
-| 2C 模板/交互回归 | 授权数据呈现、答案揭示、图片/小问和键盘翻面验证 | GPT-6 Luna owner 独占新错题翻卡测试文件 | 不改模板/JS/API | 依赖冻结契约；可与 2B 并行 |
+| 2A DOM/可见数据契约 | 冻结错题卡正反面、已有答案/解析、未核验标记与缺答案状态；只输出当前学生已授权内容，提供无 JS 原生 `<details>` 回退 | 协调者独占 `templates/student_wrong_questions.html`；DOM 契约为 `.wq-flip-card[data-wq-flip-card]`、`[data-wq-flip-front]`、`[data-wq-flip-back]`、`button[data-wq-flip-open]`（初始 `hidden`，含 `aria-controls`/`aria-expanded`）与 `button[data-wq-flip-close]`；背面只用现有 `q.answer`/`q.solution` | 不改来源授权/API、`student_wrong_question_routes.py` 或已有卡片交互脚本 | 已完成 DOM 冻结；随后可并行 |
+| 2B 翻转交互/响应式 | 加载后启用翻面按钮；隐藏/显示两面、同步 `aria-expanded`、转移并还原焦点；原生 button 支持 Space/Enter/触屏；减少动态效果；无请求 | GPT-6 Luna owner 独占新增 `static/student_wrong_question_flashcards.js`、`static/student_wrong_question_flashcards.css` | 不改模板、其他 JS/CSS、错误数据服务；不得添加 fetch、AI 调用或掌握状态写入 | 依赖 2A DOM 契约；可与 2C 并行 |
+| 2C 模板/交互回归 | 验证有/无答案、核验标记、背面默认隐藏、键盘/触屏原生按钮语义、当前学生数据隔离与翻卡脚本无网络请求 | GPT-6 Luna owner 独占新 `tests/test_student_wrong_question_flashcards.py` | 不改模板/JS/CSS/API，不运行服务或全量测试 | 依赖冻结 DOM；可与 2B 并行 |
+
+Phase 2 定向测试：`tests/test_student_wrong_question_flashcards.py`、错题本列表渲染、学生数据隔离与答案展示回归共 9 项通过；翻卡 JS 语法检查通过。不跑全量测试，不触发 AI。
 
 ### Phase 3 — 专属题库筛选与关联（4 切片）
 
@@ -133,5 +135,5 @@ Phase 1 定向测试：`tests/test_student_learning_navigation.py` 与 `tests/te
 ## 5. 当前执行状态
 
 - Phase 0 设计稿与本计划已在 `f312b1c` 提交。
-- 本计划共 9 阶段、29 切片；Phase 1 的桌面/移动导航、学生页面入口命名和角色回归测试均已实现，定向测试 7 项通过。协调者将在范围核对后一次性提交 Phase 1；之后启动 Phase 2 错题本翻卡。
+- 本计划共 9 阶段、29 切片；Phase 1 导航与命名已提交，定向测试 7 项通过。Phase 2 只读错题翻卡已实现，定向测试 9 项通过；协调者将在范围核对后一次性提交 Phase 2，之后启动 Phase 3 专属题库筛选与关联。
 - 不安排 Phase 8 真实 API 调用，等用户将目标部署到 7000 端口并在统一在线 UI 审计时单独授权。

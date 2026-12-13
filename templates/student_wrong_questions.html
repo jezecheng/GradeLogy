@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}错题本 - 我的学习{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_bank.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_question_flashcards.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a>
@@ -99,47 +99,79 @@
         <button type="button" class="wq-btn-dismiss" title="移出错题本" aria-label="移出第 {{ q.no }} 题" data-csrf="{{ csrf_token() }}">🗑</button>
       </header>
       <div class="wq-card-body">
-        <div class="wq-question-no"><a href="{{ q.detail_url }}">第 {{ q.no }} {{ '小问' if '.' in (q.no | string) else '题' }} ↗</a></div>
-        {% if q.image_url %}
-        <button type="button" class="wq-card-img-wrap" data-lightbox-src="{{ q.image_url }}" aria-label="放大原始试题图片">
-          <img src="{{ q.image_url }}" alt="{{ q.image_title }}" loading="lazy">
-          <span class="wq-img-zoom-hint">⌕ 点击放大原题</span>
-        </button>
-        {% else %}
-        <div class="wq-card-stem question-stem">{{ q.stem or '暂未提取到题干，可打开题目详情查看。' }}</div>
-        {% endif %}
-        {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
-          {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
-        </div>{% endif %}
-        {% set note = q.answer_note %}
-        <div class="wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
-          <div class="wq-my-answer-head">
-            <span class="wq-label">我的答案（当时）</span>
-            <button type="button" class="btn-link wq-answer-open" data-answer-open>{{ '编辑我的答案' if note else '＋ 补录我的答案' }}</button>
-          </div>
-          <div class="wq-my-answer-body">
-            {% if note %}
-              {% if note.recall_status == 'blank' %}<p class="muted small">当时没有作答 / 空白。</p>{% elif note.recall_status == 'unsure' %}<p class="muted small">回忆不太准确，以下内容仅供参考。</p>{% endif %}
-              {% if note.student_answer %}<pre class="wq-text">{{ note.student_answer }}</pre>{% endif %}
-              {% if note.answer_image_url %}<img class="wq-my-answer-image" src="{{ note.answer_image_url }}" alt="我当时的答案照片" loading="lazy">{% endif %}
-              {% if note.error_reason %}<p class="muted small">错因：{{ note.error_reason }}</p>{% endif %}
-              {% if not note.student_answer and not note.answer_image_url %}<p class="muted small">（没有填写文字或照片）</p>{% endif %}
+        <div class="wq-flip-card" data-wq-flip-card>
+          <div class="wq-flip-face wq-flip-front" data-wq-flip-front>
+            <div class="wq-question-no"><a href="{{ q.detail_url }}">第 {{ q.no }} {{ '小问' if '.' in (q.no | string) else '题' }} ↗</a></div>
+            {% if q.image_url %}
+            <button type="button" class="wq-card-img-wrap" data-lightbox-src="{{ q.image_url }}" aria-label="放大原始试题图片">
+              <img src="{{ q.image_url }}" alt="{{ q.image_title }}" loading="lazy">
+              <span class="wq-img-zoom-hint">⌕ 点击放大原题</span>
+            </button>
             {% else %}
-              <p class="muted small">还没有补录当时的答案。补充后才能标记“学习中”或“已掌握”。</p>
+            <div class="wq-card-stem question-stem">{{ q.stem or '暂未提取到题干，可打开题目详情查看。' }}</div>
+            {% endif %}
+            {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
+              {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
+            </div>{% endif %}
+            {% set note = q.answer_note %}
+            <div class="wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
+              <div class="wq-my-answer-head">
+                <span class="wq-label">我的答案（当时）</span>
+                <button type="button" class="btn-link wq-answer-open" data-answer-open>{{ '编辑我的答案' if note else '＋ 补录我的答案' }}</button>
+              </div>
+              <div class="wq-my-answer-body">
+                {% if note %}
+                  {% if note.recall_status == 'blank' %}<p class="muted small">当时没有作答 / 空白。</p>{% elif note.recall_status == 'unsure' %}<p class="muted small">回忆不太准确，以下内容仅供参考。</p>{% endif %}
+                  {% if note.student_answer %}<pre class="wq-text">{{ note.student_answer }}</pre>{% endif %}
+                  {% if note.answer_image_url %}<img class="wq-my-answer-image" src="{{ note.answer_image_url }}" alt="我当时的答案照片" loading="lazy">{% endif %}
+                  {% if note.error_reason %}<p class="muted small">错因：{{ note.error_reason }}</p>{% endif %}
+                  {% if not note.student_answer and not note.answer_image_url %}<p class="muted small">（没有填写文字或照片）</p>{% endif %}
+                {% else %}
+                  <p class="muted small">还没有补录当时的答案。补充后才能标记“学习中”或“已掌握”。</p>
+                {% endif %}
+              </div>
+              <p class="wq-geometry-note"{% if q.figure_complexity != 'complex' %} hidden{% endif %}>这道题图形较复杂，暂不支持自动生成复习卡片；答案会先保存。</p>
+            </div>
+            {% if q.answer or q.solution %}
+            <div class="wq-flip-actions">
+              <button type="button" class="wq-flip-button" data-wq-flip-open
+                      aria-controls="wq-reference-{{ q.source_type }}-{{ q.record_id }}"
+                      aria-expanded="false" hidden>{% if q.answer and q.solution %}翻面看已有答案与解析{% elif q.answer %}翻面看已有答案{% else %}翻面看现有解析{% endif %}</button>
+              <p class="muted small">只展示当前已保存的内容，不会触发 AI。</p>
+            </div>
+            {% else %}
+            <p class="wq-flip-unavailable" data-wq-answer-missing role="status">暂无可翻阅的答案或解析。</p>
             {% endif %}
           </div>
-          <p class="wq-geometry-note"{% if q.figure_complexity != 'complex' %} hidden{% endif %}>这道题图形较复杂，暂不支持自动生成复习卡片；答案会先保存。</p>
+          {% if q.answer or q.solution %}
+          <section class="wq-flip-face wq-flip-back" data-wq-flip-back
+                   id="wq-reference-{{ q.source_type }}-{{ q.record_id }}" tabindex="-1"
+                   aria-labelledby="wq-reference-title-{{ q.source_type }}-{{ q.record_id }}" hidden>
+            <h3 class="wq-flip-back-title" id="wq-reference-title-{{ q.source_type }}-{{ q.record_id }}">已有参考内容</h3>
+            {% if q.answer %}<section class="wq-block">
+              <span class="wq-label">{% if q.answer_unverified %}AI 参考答案（未核验）{% elif q.source_type == 'homework' %}标准答案{% else %}参考答案{% endif %}</span>
+              <pre class="wq-text question-comment">{{ q.answer }}</pre>
+            </section>{% endif %}
+            {% if q.solution %}<section class="wq-block">
+              <span class="wq-label">解析</span>
+              <pre class="wq-text question-comment">{{ q.solution }}</pre>
+            </section>{% endif %}
+            <button type="button" class="wq-flip-return" data-wq-flip-close>返回题目</button>
+          </section>
+          {% endif %}
         </div>
       </div>
       <details class="wq-detail">
-        <summary>查看完整题干与原始页 · 答案与学习记录 <span>展开</span></summary>
+        <summary>查看完整题干与原始页 · 学习记录 <span>展开</span></summary>
         <div class="wq-detail-content">
           <p><a class="wq-source-link" href="{{ q.detail_page_url }}">打开沉浸式详情与 AI 伴学 →</a></p>
           {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
           {% if q.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ q.ocr_text }}</pre></section>{% endif %}
           {% if q.ai_comment or q.note %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ q.ai_comment or q.note }}</p></section>{% endif %}
-          {% if q.answer %}<details class="wq-answer"><summary>{% if q.answer_unverified %}AI 参考答案（未核验）{% elif q.source_type == 'homework' %}查看标准答案{% else %}查看参考答案{% endif %}</summary><pre class="wq-text question-comment">{{ q.answer }}</pre></details>{% endif %}
-          {% if q.solution %}<details class="wq-answer"><summary>查看解析</summary><pre class="wq-text question-comment">{{ q.solution }}</pre></details>{% endif %}
+          <noscript>
+            {% if q.answer %}<details class="wq-answer"><summary>{% if q.answer_unverified %}AI 参考答案（未核验）{% elif q.source_type == 'homework' %}查看标准答案{% else %}查看参考答案{% endif %}</summary><pre class="wq-text question-comment">{{ q.answer }}</pre></details>{% endif %}
+            {% if q.solution %}<details class="wq-answer"><summary>查看解析</summary><pre class="wq-text question-comment">{{ q.solution }}</pre></details>{% endif %}
+          </noscript>
           {% if q.image_url %}<a class="wq-source-link" href="{{ q.image_url }}" target="_blank" rel="noopener">原始页{% if q.source_page_no %}（第 {{ q.source_page_no }} 页）{% else %} · 打开题图{% endif %}</a>{% endif %}
           {% if q.source_url %}<p><a class="wq-source-link" href="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-toggle data-pdf-src="{{ q.source_url }}{% if q.source_is_pdf and q.source_page_no %}#page={{ q.source_page_no }}{% endif %}" data-pdf-title="原始{{ 'PDF' if q.source_is_pdf else '图片' }}">查看原始{{ 'PDF' if q.source_is_pdf else '图片' }}</a></p>{% endif %}
           {% if q.source_type == 'homework' %}
@@ -192,4 +224,4 @@
 {% include "_pdf_panel.html" %}
 {% include "_student_upload_modal.html" %}
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_answer.js') }}"></script><script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_upload.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_answer.js') }}"></script><script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_wrong_question_flashcards.js') }}"></script><script defer src="{{ url_for('static',filename='student_upload.js') }}"></script>{% endblock %}
