@@ -72,3 +72,58 @@ def create_student_practice_error_events(db):
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_student_practice_error_owner_concept "
         "ON student_practice_error_events(student_id,subject,question_type,category)")
+
+
+def add_student_practice_error_card_lineage(db):
+    """Add personal-card classification/provenance and private suggestion stages."""
+    existing = {row[1] for row in db.execute("PRAGMA table_info(flashcard_notes)")}
+    additions = (
+        ("category", "TEXT NOT NULL DEFAULT 'unclassified' CHECK(category IN "
+         "('unclassified','core_concept','formula_condition','solution_step',"
+         "'common_mistake','vocabulary','strategy'))"),
+        ("source_type", "TEXT NOT NULL DEFAULT ''"),
+        ("source_id", "INTEGER DEFAULT NULL"),
+        ("part_key", "TEXT NOT NULL DEFAULT ''"),
+        ("source_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("source_snapshot_json", "TEXT NOT NULL DEFAULT '{}'"),
+    )
+    for name, definition in additions:
+        if name not in existing:
+            db.execute(f"ALTER TABLE flashcard_notes ADD COLUMN {name} {definition}")
+            existing.add(name)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_flashcard_notes_lineage "
+        "ON flashcard_notes(source_type,source_id,part_key)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_flashcard_notes_category "
+        "ON flashcard_notes(category)")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS student_practice_card_suggestion_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            error_event_id INTEGER NOT NULL REFERENCES student_practice_error_events(id)
+                ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_card_suggestion_quota "
+        "ON student_practice_card_suggestion_requests(student_id,error_event_id,created_at)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS student_practice_card_suggestion_stages (
+            token_hash TEXT PRIMARY KEY,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            error_event_id INTEGER NOT NULL REFERENCES student_practice_error_events(id)
+                ON DELETE CASCADE,
+            input_hash TEXT NOT NULL,
+            candidate_hash TEXT NOT NULL,
+            decisions_json TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_card_stage_expiry "
+        "ON student_practice_card_suggestion_stages(expires_at)")

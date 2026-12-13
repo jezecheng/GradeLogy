@@ -218,3 +218,24 @@ def list_events(db, student_id, *, status=None, subject=None, question_type=None
         params,
     ).fetchall()
     return [_safe_event(row) for row in rows]
+
+
+def list_recent_confirmed_events(db, student_id, *, limit=20):
+    """Return a bounded recent confirmed-error list for follow-on personal actions."""
+    if (not _valid_id(student_id) or not isinstance(limit, int)
+            or isinstance(limit, bool) or not 1 <= limit <= 100):
+        return []
+    rows = db.execute(
+        "SELECT e.id,v.title FROM student_practice_error_events e "
+        "JOIN student_variant_questions v ON v.id=e.variant_id AND v.student_id=e.student_id "
+        "WHERE e.student_id=? AND e.status='confirmed' "
+        "ORDER BY e.confirmed_at DESC,e.id DESC LIMIT ?",
+        (student_id, limit),
+    ).fetchall()
+    result = []
+    for row in rows:
+        event = _read_event(db, student_id, row["id"])
+        if event is not None:
+            event["variant_title"] = row["title"] or "个人练习题"
+            result.append(event)
+    return result

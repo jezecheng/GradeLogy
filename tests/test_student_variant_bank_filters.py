@@ -134,7 +134,7 @@ def test_route_passes_filter_options_and_pagination_context(variant_bank, client
                                           for option in context["practice_status_options"]]
     assert context["filters"] == {
         "subject": "数学", "question_type": "unknown", "source": "homework",
-        "source_record_id": 703, "practice_status": "not_started",
+        "source_record_id": 703, "variant_id": "", "practice_status": "not_started",
         "practice_error_category": "", "practice_error_concept": "", "active": True,
     }
     assert context["questions"][0]["latest_attempt"] is None
@@ -165,7 +165,7 @@ def test_practice_status_context_includes_latest_safe_attempt(variant_bank, teac
     assert [item["title"] for item in context["questions"]] == ["英语语法手动题"]
     assert context["filters"] == {
         "subject": "", "question_type": "", "source": "",
-        "source_record_id": "", "practice_status": "pending",
+        "source_record_id": "", "variant_id": "", "practice_status": "pending",
         "practice_error_category": "", "practice_error_concept": "", "active": True,
     }
     latest = context["questions"][0]["latest_attempt"]

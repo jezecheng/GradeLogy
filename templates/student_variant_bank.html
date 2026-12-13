@@ -89,12 +89,33 @@
     </div>
   </section>
   {% endif %}
+  {% if confirmed_error_events %}
+  <section class="variant-error-review-queue variant-confirmed-error-cards" aria-labelledby="variant-confirmed-card-title">
+    <h2 id="variant-confirmed-card-title">已确认错因 · 个人知识卡</h2>
+    <p class="variant-error-review-intro">以下是最近确认的个人练习错因。可查重、编辑建议后再采纳；源题不可用时，已采纳卡片仍会保留。</p>
+    <div class="variant-error-review-list">
+      {% for event in confirmed_error_events %}
+      <article class="variant-confirmed-error-card-item">
+        <div>
+          <h3>{{ event.variant_title }}</h3>
+          <p>{% for value, label in error_category_options %}{% if value == event.category %}{{ label }}{% endif %}{% endfor %}{% if event.student_text %}：{{ event.student_text }}{% elif event.candidate_text %}：{{ event.candidate_text }}{% endif %}</p>
+        </div>
+        {% set error_event_id = event.id %}{% include "_student_practice_card_tools.html" %}
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
   <section class="variant-bank-controls" aria-label="题库筛选与分页">
     {% if filters.source_record_id %}
     <p class="variant-bank-source-hint" role="status">当前正在查看原题记录 #{{ filters.source_record_id }} 关联的变式题。</p>
     {% endif %}
+    {% if filters.variant_id %}
+    <p class="variant-bank-source-hint" role="status">当前正在查看卡片来源的个人练习题 #{{ filters.variant_id }}。</p>
+    {% endif %}
     <form class="variant-bank-filters" method="get" action="{{ request.path }}">
       {% if filters.source_record_id %}<input type="hidden" name="source_record_id" value="{{ filters.source_record_id }}">{% endif %}
+      {% if filters.variant_id %}<input type="hidden" name="variant_id" value="{{ filters.variant_id }}">{% endif %}
       {% if filters.practice_error_category %}<input type="hidden" name="practice_error_category" value="{{ filters.practice_error_category }}">{% endif %}
       {% if filters.practice_error_concept %}<input type="hidden" name="practice_error_concept" value="{{ filters.practice_error_concept }}">{% endif %}
       <label>学科
@@ -129,7 +150,7 @@
         </select>
       </label>
       <button type="submit">筛选</button>
-      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status or None, source_record_id=filters.source_record_id or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) if filters.practice_status or filters.source_record_id or filters.practice_error_category or filters.practice_error_concept else request.path }}">{% if filters.practice_status or filters.source_record_id or filters.practice_error_category or filters.practice_error_concept %}清除其他筛选{% else %}清除筛选{% endif %}</a>
+      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status or None, source_record_id=filters.source_record_id or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept else request.path }}">{% if filters.practice_status or filters.source_record_id or filters.variant_id or filters.practice_error_category or filters.practice_error_concept %}清除其他筛选{% else %}清除筛选{% endif %}</a>
     </form>
   </section>
   <section class="variant-practice-list" aria-label="个人练习题">
@@ -230,4 +251,4 @@
   {% endif %}
 </main>
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script><script defer src="{{ url_for('static',filename='student_practice_card_suggestions.js') }}"></script>{% endblock %}

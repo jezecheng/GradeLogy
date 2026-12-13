@@ -78,6 +78,8 @@ import lecture_insight_routes
 import student_wrong_question_routes
 import student_variant_routes
 import student_card_suggestion_routes
+import student_practice_card_routes
+from utilities import student_practice_error_cards as practice_error_cards
 import course_routes
 import course_analytics_routes
 import course_tag_routes
@@ -6553,7 +6555,9 @@ def _load_student_cards(db, student_id, deck_ids):
     rows = db.execute(
         "SELECT c.id, c.front_html, c.back_html, c.template, "
         " d.id AS deck_id, d.name AS deck_name, d.scope AS deck_scope, "
-        " d.subject, d.stage, n.tags, "
+        " d.subject, d.stage, n.tags, n.category, n.source_type AS lineage_source_type, "
+        " n.source_id AS lineage_source_id, n.part_key AS lineage_part_key, "
+        " n.source_hash AS lineage_source_hash, n.source_snapshot_json, "
         " COALESCE(s.state,'new') AS state, COALESCE(s.step,0) AS step, "
         " COALESCE(s.interval_days,0) AS interval_days, COALESCE(s.ease,2.5) AS ease, "
         " s.due_at, COALESCE(s.reps,0) AS reps, COALESCE(s.lapses,0) AS lapses, "
@@ -6574,7 +6578,17 @@ def _card_view(item, now):
     item["state_class"] = flashcard_utils.state_class(item)
     item["due_text"] = flashcard_utils.due_text(item["due_at"], now)
     item["editable"] = item["deck_scope"] == "personal"
-    item["source_label"] = "系统" if item["deck_scope"] == "system" else "自导入"
+    labels = dict(practice_error_cards.CARD_CATEGORY_OPTIONS)
+    item["category_label"] = labels.get(item.get("category"), "待分类")
+    try:
+        snapshot = json.loads(item.get("source_snapshot_json") or "{}")
+    except (TypeError, ValueError):
+        snapshot = {}
+    item["lineage_snapshot"] = snapshot if isinstance(snapshot, dict) else {}
+    item["source_variant_id"] = item["lineage_snapshot"].get("variant_id")
+    item["source_label"] = (
+        "系统" if item["deck_scope"] == "system" else
+        "错因知识卡" if item.get("lineage_source_type") == "practice_error" else "个人卡片")
     return item
 
 
@@ -6687,6 +6701,10 @@ def student_cards():
     mode = _flashcard_arg("mode", 12)
     if mode != "mixed":
         mode = ""
+    card_category = _flashcard_arg("card_category", 32)
+    if (card_category not in practice_error_cards.CARD_CATEGORIES
+            or source == "system"):
+        card_category = ""
 
     all_decks = _discover_decks(db, sid)
     decks = _filter_decks(all_decks, source, stage, subject, course_id, deck_id)
@@ -6695,6 +6713,9 @@ def student_cards():
     now = int(time.time())
     cards = [_card_view(item, now)
              for item in _load_student_cards(db, sid, active_ids)]
+    if card_category:
+        cards = [card for card in cards
+                 if card["deck_scope"] == "personal" and card.get("category") == card_category]
 
     # 聚焦卡组：显式 deck 优先；混合模式不聚焦；否则按到期、新卡、卡片总量推荐。
     def _focus_rank(deck):
@@ -6793,6 +6814,8 @@ def student_cards():
         focus_deck=dict(focus_deck) if focus_deck else None,
         focus_deck_id=focus_deck["id"] if focus_deck else deck_id,
         mode=mode, total_cards=len(cards),
+        card_category=card_category,
+        card_category_options=practice_error_cards.CARD_CATEGORY_OPTIONS,
         stats=stats, sample_card=_sample_card(), sample_tsv=flashcard_utils.SAMPLE_TSV)
 
 
@@ -10417,6 +10440,14 @@ def _register_application_routes(application):
         personal_decks=_personal_decks,
         ensure_personal_deck=_ensure_personal_deck,
         can_access_card=_student_can_access_card,
+        start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
+        finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+    student_practice_card_routes.register(
+        routes, role_required, get_db=lambda: get_db(),
+        get_student_id=lambda: g.user["id"],
+        ai_course=_student_wrong_question_ai_course,
+        personal_decks=_personal_decks,
+        ensure_personal_deck=_ensure_personal_deck,
         start_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
         finish_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
     course_routes.register(

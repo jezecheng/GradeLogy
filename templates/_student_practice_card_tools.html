@@ -1,0 +1,42 @@
+<section class="practice-error-card-tools" data-practice-card-tools>
+  <button type="button" data-error-card-start
+          data-suggest-url="{{ url_for('practice_error_card_suggestions', error_event_id=error_event_id) }}"
+          data-generate-url="{{ url_for('practice_error_card_suggestion_generate', error_event_id=error_event_id) }}"
+          data-adopt-url="{{ url_for('practice_error_card_adopt', error_event_id=error_event_id) }}">
+    从已确认错因创建个人知识卡
+  </button>
+  <p data-error-card-status role="status" aria-live="polite"></p>
+  <div data-error-card-workspace hidden>
+    <div data-error-card-matches aria-label="可参考的系统卡"></div>
+    <button type="button" data-error-card-generate hidden>AI 查重完成，生成可编辑建议</button>
+    <form data-error-card-editor hidden>
+      <label>AI 建议
+        <select data-error-card-suggestion></select>
+      </label>
+      <label>正面
+        <textarea data-error-card-front rows="3" maxlength="1000" required></textarea>
+      </label>
+      <label>背面
+        <textarea data-error-card-back rows="5" maxlength="4000" required></textarea>
+      </label>
+      <label>类别
+        <select data-error-card-category required>
+          <option value="core_concept">核心概念</option>
+          <option value="formula_condition">公式 / 适用条件</option>
+          <option value="solution_step">解题步骤</option>
+          <option value="common_mistake">易错辨析</option>
+          <option value="vocabulary">词汇 / 固定搭配</option>
+          <option value="strategy">题型策略</option>
+        </select>
+      </label>
+      <label>个人卡组
+        <select data-error-card-deck><option value="0">新建 / 默认「错因知识卡」</option></select>
+      </label>
+      <label>标签
+        <input type="text" data-error-card-tags maxlength="240">
+      </label>
+      <button type="submit">确认采纳到我的专属卡片</button>
+    </form>
+    <a data-error-card-result-link href="{{ url_for('student_cards', source='personal') }}" hidden>查看我的专属卡片</a>
+  </div>
+</section>

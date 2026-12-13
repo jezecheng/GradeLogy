@@ -106,10 +106,10 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 
 | 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 |
 |---|---|---|---|---|
-| 6A 血缘与类别 schema | flashcard note 增加受控 category 与 `source_type/source_id/part_key/source_hash/source_snapshot`；旧系统/个人卡默认值不变，个人卡源失效不级联删除 | 协调者独占 `utilities/schema_migrations.py`、学生/卡片 migration 与 schema test | 不改系统订阅权限或旧卡内容；不得把 attempt 答案写到系统卡 | 先完成 migration/store contract |
-| 6B 错因候选建卡 service/API | 只从本人 confirmed event 创建可编辑建议；复用本地查重、两阶段 token、quota 和明确 adopt；没有新错误时可从学生显式选择的错题候选开始 | GPT-6 Luna owner 独占 `student_card_suggestion_routes.py`、`utilities/card_suggestions.py` 与 service/API tests | 系统卡只读；模型建议不得自动写 flashcards；不调用 teacher grading 或改 official rows | schema 冻结后可与 6C 分文件并行 |
-| 6C 卡片预览/采纳 UI | 可编辑正反面、学科/category/个人卡组选择、来源错题/attempt 回链；显式按钮采纳到“我的专属卡片” | GPT-6 Luna owner 独占个人卡片 template/partial、`static/student_card_suggestions.js` 和对应 CSS/UI tests | 不改 6B route/service；系统订阅卡继续只读 | API contract freeze 后可与 6B 并行 |
-| 6D 血缘/重复/删除回归 | 验证跨学生拒绝、语义重复提示、source失效仍保留已采纳卡、同卡组精确 hash 去重与老数据默认类别 | GPT-6 Luna owner 独占新 integration regression test | 不改业务代码；协调者合并后串行定向测试 | 依赖 6A–6C 集成 |
+| 6A 血缘与类别 schema | migration v26；`flashcard_notes` 增加受控 category 与 `source_type/source_id/part_key/source_hash/source_snapshot`；新增 practice-error 两阶段 token/quota 表；旧卡默认值不变，source 失效不级联删已采纳卡，删学生账号时显式清除其个人卡与建议 stage | 协调者独占 `utilities/schema_migrations.py`、`utilities/student_practice_migrations.py`、`utilities/deletion.py` 与 migration test | 不改系统订阅权限或旧卡内容；不把 attempt answer 写到系统卡；lineage source id 不设外键以保留快照 | 完成 |
+| 6B 错因候选建卡 service/API | 仅从本人 confirmed event 生成可编辑建议；复用 `card_suggestions` 本地召回/语义判重/缺口生成；独立两阶段 token 绑定用户/session/event/input+catalog fingerprint，quota 按 event；只有显式 adopt 才写卡；系统卡完整覆盖时不再建议重复卡 | 新 `utilities/student_practice_error_cards.py`、`student_practice_card_routes.py`、`app.py` 注册与 route/service tests | 系统卡只读；候选不自动写 flashcards；不调用 teacher grading 或改 official rows；原题失效时用 event/variant snapshot | 完成；依赖 6A |
+| 6C 卡片预览/采纳 UI | 可编辑正反面、category/个人卡组选择、来源错误事件/attempt 回链；显式按钮采纳到“我的专属卡片”；个人卡页可按受控 category 筛选并展示血缘，可按 variant_id 精确返回来源练习 | 个人卡片 template/partial、`student_variant_bank.html`、`student_cards.html`、`student_variant_routes.py`、variant query、`static/student_practice_card_suggestions.js`、相关 CSS 与 UI tests | 不改 6B route/service；系统订阅卡继续只读；必须用户显式点击采纳 | 完成；依赖 6B API |
+| 6D 血缘/重复/删除回归 | 验证跨学生拒绝、语义重复提示、source 删除仍保留已采纳卡、同卡组精确 hash 去重、删学生时清理个人卡且保留系统卡、老数据默认类别 | 新 migration/API/UI integration tests | 不改业务代码；协调者集成后串行定向测试 | 完成；Phase 6 集成定向 148 项通过 |
 
 ### Phase 7 — 掌握淡出与调度（3 切片）
 
@@ -145,5 +145,5 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 ## 5. 当前执行状态
 
 - Phase 0 设计稿与本计划已在 `f312b1c` 提交。
-- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）、Phase 3（筛选/关联，29 项通过）和 Phase 4（`373c7e3`，75 项通过）已提交。Phase 5A–5D 错因 ledger、学生确认、本人聚合与界面已实现，定向测试 45 项通过；按一阶段一提交将统一归入 Phase 5 提交，之后进入 Phase 6 个人知识卡。当前仍未访问 7000，也未调用真实模型。
+- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）、Phase 3（筛选/关联，29 项通过）和 Phase 4（`373c7e3`，75 项通过）已提交。Phase 5 错因 ledger、学生确认、本人聚合与界面已提交（`d711f21`，45 项通过）。Phase 6 schema、两阶段查重/建议 API、显式采纳、个人类别筛选/来源回链已提交，跨卡片练习/记忆卡回归 148 项通过；接下来进入 Phase 7。当前仍未访问 7000，也未调用真实模型。
 - Phase 8 已获用户授权在部署后执行一条真实 AI E2E；须等 Phase 0–7 全部提交、推送并按要求等待 10 分钟后再开始，当前开发阶段仍只用离线 mock/stub。

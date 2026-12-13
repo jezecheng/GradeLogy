@@ -24,7 +24,8 @@ from utilities.canonical_tag_migrations import (
     ensure_canonical_tag_schema, ensure_canonical_tag_suggestion_schema,
     ensure_english_bulk_tag_schema, ensure_english_tag_batch_paper_scope)
 from utilities.student_practice_migrations import (
-    create_student_practice_attempts, create_student_practice_error_events)
+    add_student_practice_error_card_lineage, create_student_practice_attempts,
+    create_student_practice_error_events)
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,8 @@ MIGRATIONS = (
               create_student_practice_attempts, repair=True),
     Migration(25, "student-practice-personal-error-events",
               create_student_practice_error_events, repair=True),
+    Migration(26, "personal-error-card-lineage-and-staging",
+              add_student_practice_error_card_lineage, repair=True),
 )
 
 

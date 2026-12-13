@@ -78,9 +78,19 @@ def delete_user(db, user_id, administrator_id):
             db.execute("UPDATE courses SET teacher_id=? WHERE id=?", (heir[0], course[0]))
         else:
             delete_course(db, course[0])
-    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_wrong_question_undo", "student_manual_question_attempts", "student_variant_requests", "student_practice_error_events", "student_variant_attempts", "student_variant_questions", "student_weak_points", "question_corrections"):
+    for table in ("enrollments", "exam_scores", "exam_tag_results", "student_question_reviews", "student_bank_question_reviews", "student_exam_question_reviews", "student_wrong_question_undo", "student_manual_question_attempts", "student_variant_requests", "student_practice_card_suggestion_stages", "student_practice_card_suggestion_requests", "student_practice_error_events", "student_variant_attempts", "student_variant_questions", "student_weak_points", "question_corrections"):
         db.execute(f"DELETE FROM {table} WHERE student_id=?", (user_id,))
     db.execute("DELETE FROM tag_analyses WHERE student_id=?", (user_id,))
+    db.execute("DELETE FROM student_flashcard_reviews WHERE student_id=?", (user_id,))
+    db.execute("DELETE FROM student_flashcard_states WHERE student_id=?", (user_id,))
+    db.execute("DELETE FROM student_deck_subscriptions WHERE student_id=?", (user_id,))
+    personal_decks = [row[0] for row in db.execute(
+        "SELECT id FROM flashcard_decks WHERE scope='personal' AND owner_id=?", (user_id,))]
+    if personal_decks:
+        marks = ",".join("?" for _ in personal_decks)
+        db.execute(f"DELETE FROM flashcards WHERE deck_id IN ({marks})", personal_decks)
+        db.execute(f"DELETE FROM flashcard_notes WHERE deck_id IN ({marks})", personal_decks)
+        db.execute(f"DELETE FROM flashcard_decks WHERE id IN ({marks})", personal_decks)
     for table in ("settings", "ai_api_keys", "model_sync", "model_sync_state"):
         db.execute(f"DELETE FROM {table} WHERE teacher_id=?", (user_id,))
     for column in ("grade_prompt_id", "report_prompt_id", "tag_horizontal_prompt_id", "tag_vertical_prompt_id"):

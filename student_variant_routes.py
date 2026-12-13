@@ -147,6 +147,7 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         practice_error_category = request.args.get("practice_error_category", "")
         practice_error_concept = request.args.get("practice_error_concept", "")
         raw_source_record_id = request.args.get("source_record_id") or None
+        raw_variant_id = request.args.get("variant_id") or None
         raw_page = request.args.get("page", "1")
         if len(subject) > 40:
             return "筛选参数无效", 400
@@ -164,7 +165,9 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         page = _positive_query_integer(raw_page)
         source_record_id = (None if raw_source_record_id is None else
                             _positive_query_integer(raw_source_record_id))
-        if page is None or (raw_source_record_id is not None and source_record_id is None):
+        variant_id = None if raw_variant_id is None else _positive_query_integer(raw_variant_id)
+        if (page is None or (raw_source_record_id is not None and source_record_id is None)
+                or (raw_variant_id is not None and variant_id is None)):
             return "筛选参数无效", 400
 
         result = variant_store.list_saved_variant_page(
@@ -172,7 +175,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             source_type=source, source_record_id=source_record_id,
             practice_status=practice_status,
             practice_error_category=practice_error_category,
-            practice_error_concept=practice_error_concept, page=page)
+            practice_error_concept=practice_error_concept,
+            variant_id=variant_id, page=page)
         questions = result["items"]
         latest_attempts = attempt_store.latest_attempt_summaries(
             db, student_id, [question["id"] for question in questions])
@@ -205,10 +209,11 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             "question_type": question_type,
             "source": source,
             "source_record_id": source_record_id or "",
+            "variant_id": variant_id or "",
             "practice_status": practice_status,
             "practice_error_category": practice_error_category,
             "practice_error_concept": practice_error_concept,
-            "active": bool(subject or question_type or source or source_record_id
+            "active": bool(subject or question_type or source or source_record_id or variant_id
                             or practice_status or practice_error_category
                             or practice_error_concept),
         }
@@ -221,6 +226,7 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         pending_error_events = errors.list_events(
             db, student_id, status="pending", subject=filters["subject"] or None,
             question_type=filters["question_type"] or None)
+        confirmed_error_events = errors.list_recent_confirmed_events(db, student_id)
         error_summary = error_analytics.summary(
             db, student_id, subject=filters["subject"],
             question_type=filters["question_type"])
@@ -231,6 +237,7 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             practice_status_options=PRACTICE_STATUS_OPTIONS,
             error_category_options=ERROR_CATEGORY_OPTIONS,
             pending_error_events=pending_error_events,
+            confirmed_error_events=confirmed_error_events,
             error_summary=error_summary,
             filters=filters, pagination=pagination)
 

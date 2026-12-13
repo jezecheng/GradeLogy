@@ -92,7 +92,7 @@ def list_saved_variants(db, student_id):
 def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
                            source_type=None, source_record_id=None, practice_status=None,
                            practice_error_category=None, practice_error_concept=None,
-                           page=1, page_size=20):
+                           variant_id=None, page=1, page_size=20):
     """Return one stable page of variants saved by this student only."""
     if (not isinstance(page, int) or isinstance(page, bool) or page < 1
             or not isinstance(page_size, int) or isinstance(page_size, bool)
@@ -107,6 +107,10 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
             not isinstance(source_record_id, int) or isinstance(source_record_id, bool)
             or source_record_id < 1):
         raise ValueError("source_record_id must be a positive integer")
+    if variant_id is not None and (
+            not isinstance(variant_id, int) or isinstance(variant_id, bool)
+            or variant_id < 1):
+        raise ValueError("variant_id must be a positive integer")
     if practice_status not in (None, "", "not_started", "pending", "completed",
                                "uncertain", "failed"):
         raise ValueError("unsupported practice_status")
@@ -135,6 +139,9 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
     if source_record_id is not None:
         conditions.append("source_record_id=?")
         parameters.append(source_record_id)
+    if variant_id is not None:
+        conditions.append("id=?")
+        parameters.append(variant_id)
     latest_status = (
         "SELECT latest.status FROM student_variant_attempts latest "
         "WHERE latest.student_id=? AND latest.variant_id=student_variant_questions.id "

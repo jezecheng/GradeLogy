@@ -23,6 +23,9 @@
 .variant-error-review-intro{margin-bottom:12px}
 .variant-error-review-list{display:grid;gap:10px}
 .variant-error-review-item{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:14px;padding:13px;border:1px solid #e2e8f0;border-radius:12px;background:#fff}
+.variant-confirmed-error-card-item{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:14px;padding:13px;border:1px solid #dcfce7;border-radius:12px;background:#fff}
+.variant-confirmed-error-card-item h3{margin:0;color:#166534;font-size:13px}
+.variant-confirmed-error-card-item>div>p{margin:5px 0 0;color:#475569;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
 .variant-error-review-item h3{margin:0;color:#92400e;font-size:13px}
 .variant-error-candidate-text,.variant-error-confirmed-text{margin:6px 0 0;color:#475569;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
 .variant-error-review-form{display:grid;gap:8px}
@@ -42,6 +45,22 @@
 .variant-card-confirmed-error{border-left-color:#86efac;background:#f0fdf4;color:#166534}
 .variant-card-error-candidate p,.variant-card-confirmed-error p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .variant-card-error-candidate a{color:#1d4ed8;font-weight:700}
+.practice-error-card-tools{display:grid;gap:8px;margin-top:10px}
+.practice-error-card-tools button{justify-self:start;min-height:36px;padding:7px 11px;border:1px solid #86efac;border-radius:9px;background:#fff;color:#166534;font:inherit;font-size:12px;font-weight:750;cursor:pointer}
+.practice-error-card-tools button:hover{background:#dcfce7}
+.practice-error-card-tools button:disabled{cursor:not-allowed;opacity:.6}
+.practice-error-card-tools button:focus-visible,.practice-error-card-tools select:focus-visible,.practice-error-card-tools textarea:focus-visible,.practice-error-card-tools input:focus-visible{outline:3px solid #bbf7d0;outline-offset:2px}
+.practice-error-card-tools [data-error-card-status]{margin:0;color:#475569;font-size:12px;line-height:1.55;white-space:pre-wrap}
+.practice-error-card-tools [data-error-card-workspace]{display:grid;gap:10px;padding-top:8px}
+.practice-error-card-tools [data-error-card-workspace][hidden],.practice-error-card-tools [data-error-card-editor][hidden]{display:none!important}
+.practice-error-card-tools [data-error-card-matches]{color:#475569;font-size:12px;line-height:1.6}
+.practice-error-card-tools [data-error-card-matches] p{margin:0 0 5px}
+.practice-error-card-tools [data-error-card-matches] ul{display:grid;gap:4px;margin:4px 0;padding-left:20px}
+.practice-error-card-tools [data-error-card-editor]{display:grid;gap:9px;padding:12px;border:1px solid #bbf7d0;border-radius:10px;background:#fafffb}
+.practice-error-card-tools [data-error-card-editor] label{display:grid;gap:4px;color:#475569;font-size:12px;font-weight:700}
+.practice-error-card-tools [data-error-card-editor] textarea,.practice-error-card-tools [data-error-card-editor] select,.practice-error-card-tools [data-error-card-editor] input{box-sizing:border-box;width:100%;min-height:36px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:13px;line-height:1.5}
+.practice-error-card-tools [data-error-card-editor] textarea{resize:vertical}
+.practice-error-card-tools [data-error-card-result-link]{color:#166534;font-size:12px;font-weight:700}
 .variant-practice-list{display:grid;gap:16px}
 .variant-practice-card[hidden]{display:none!important}
 .variant-bank-controls{display:grid;gap:10px;margin-bottom:18px}
@@ -115,7 +134,7 @@
 @media(max-width:600px){
   .variant-practice-library{margin-top:12px}
   .variant-error-distributions{grid-template-columns:minmax(0,1fr)}
-  .variant-error-review-item{grid-template-columns:minmax(0,1fr)}
+  .variant-error-review-item,.variant-confirmed-error-card-item{grid-template-columns:minmax(0,1fr)}
   .variant-bank-filters{align-items:stretch;flex-direction:column}
   .variant-bank-filters label,.variant-bank-filters select,.variant-bank-filters button,.variant-bank-clear{box-sizing:border-box;width:100%}
   .variant-related-toggle{width:100%}
