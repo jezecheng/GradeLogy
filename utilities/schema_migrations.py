@@ -23,7 +23,8 @@ from utilities.legacy_data_migrations import import_legacy_teacher_memberships_a
 from utilities.canonical_tag_migrations import (
     ensure_canonical_tag_schema, ensure_canonical_tag_suggestion_schema,
     ensure_english_bulk_tag_schema, ensure_english_tag_batch_paper_scope)
-from utilities.student_practice_migrations import create_student_practice_attempts
+from utilities.student_practice_migrations import (
+    create_student_practice_attempts, create_student_practice_error_events)
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ MIGRATIONS = (
               ensure_english_tag_batch_paper_scope, repair=True),
     Migration(24, "student-variant-practice-attempts",
               create_student_practice_attempts, repair=True),
+    Migration(25, "student-practice-personal-error-events",
+              create_student_practice_error_events, repair=True),
 )
 
 

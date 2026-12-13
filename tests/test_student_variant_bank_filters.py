@@ -4,6 +4,8 @@ import pytest
 
 import app as a
 import student_variant_routes
+from utilities import student_practice_attempts as attempt_store
+from utilities import student_practice_errors as error_store
 from utilities import student_wrong_question_variants as variant_store
 from utilities import student_practice_attempts as attempt_store
 
@@ -132,7 +134,8 @@ def test_route_passes_filter_options_and_pagination_context(variant_bank, client
                                           for option in context["practice_status_options"]]
     assert context["filters"] == {
         "subject": "数学", "question_type": "unknown", "source": "homework",
-        "source_record_id": 703, "practice_status": "not_started", "active": True,
+        "source_record_id": 703, "practice_status": "not_started",
+        "practice_error_category": "", "practice_error_concept": "", "active": True,
     }
     assert context["questions"][0]["latest_attempt"] is None
     assert context["pagination"] == {
@@ -162,12 +165,64 @@ def test_practice_status_context_includes_latest_safe_attempt(variant_bank, teac
     assert [item["title"] for item in context["questions"]] == ["英语语法手动题"]
     assert context["filters"] == {
         "subject": "", "question_type": "", "source": "",
-        "source_record_id": "", "practice_status": "pending", "active": True,
+        "source_record_id": "", "practice_status": "pending",
+        "practice_error_category": "", "practice_error_concept": "", "active": True,
     }
     latest = context["questions"][0]["latest_attempt"]
     assert latest["id"] == created["attempt"]["id"]
     assert latest["status"] == "queued"
     assert "answer_text" not in latest and "operation_id" not in latest
+
+
+def test_confirmed_error_filters_search_attempt_history_not_only_latest(
+        variant_bank, teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        variant_id = db.execute(
+            "SELECT id FROM student_variant_questions WHERE student_id=3 "
+            "AND title='英语语法手动题'").fetchone()["id"]
+        db.execute(
+            "UPDATE student_variant_questions SET tested_concepts_json=? WHERE id=?",
+            ('["被动语态"]', variant_id))
+        old_attempt = attempt_store.create_attempt(
+            db, 3, variant_id, "confirmed-error-history", "答案一")["attempt"]
+        assert attempt_store.mark_running(db, old_attempt["id"])
+        assert attempt_store.mark_completed(db, old_attempt["id"], {
+            "verdict": "incorrect", "confidence": 0.95, "score": 0,
+            "feedback": "练习反馈", "matched_points": [],
+            "missed_points": ["被动语态"], "possible_error": "混淆了时态条件",
+        })
+        candidate = error_store.create_candidate(db, 3, old_attempt["id"])
+        confirmed = error_store.review_event(
+            db, 3, candidate["id"], "confirm", category="concept_gap",
+            student_text="没有识别持续状态")
+        assert confirmed["status"] == "confirmed"
+        # A newer correct attempt makes latest_attempt.error_event empty; the
+        # confirmed historical event must still be findable by summary filters.
+        newer = attempt_store.create_attempt(
+            db, 3, variant_id, "newer-correct-attempt", "答案二")["attempt"]
+        assert attempt_store.mark_running(db, newer["id"])
+        assert attempt_store.mark_completed(db, newer["id"], {
+            "verdict": "correct", "confidence": 0.98, "score": 100,
+            "feedback": "练习反馈", "matched_points": ["被动语态"],
+            "missed_points": [], "possible_error": "",
+        })
+        db.commit()
+
+    client = client_for(3)
+    by_category = client.get(
+        "/student/practice-questions?practice_error_category=concept_gap")
+    by_concept = client.get(
+        "/student/practice-questions?practice_error_concept=%E8%A2%AB%E5%8A%A8%E8%AF%AD%E6%80%81")
+    assert by_category.status_code == 200 and by_concept.status_code == 200
+    assert "英语语法手动题" in by_category.get_data(as_text=True)
+    assert "英语语法手动题" in by_concept.get_data(as_text=True)
+    assert client.get(
+        "/student/practice-questions?practice_error_category=unclassified").status_code == 400
+    assert client_for(4).get(
+        "/student/practice-questions?practice_error_category=concept_gap").status_code == 200
+    assert "英语语法手动题" not in client_for(4).get(
+        "/student/practice-questions?practice_error_category=concept_gap").get_data(as_text=True)
 
 
 @pytest.mark.parametrize("query", [

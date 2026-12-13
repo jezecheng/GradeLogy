@@ -2,6 +2,8 @@
 import json
 
 from utilities.student_variant_types import QUESTION_TYPE_LABELS
+from utilities.student_practice_error_analytics import DEFAULT_WINDOW_DAYS
+from utilities.student_practice_errors import ERROR_CATEGORIES
 
 
 def _clean_tags(values):
@@ -89,6 +91,7 @@ def list_saved_variants(db, student_id):
 
 def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
                            source_type=None, source_record_id=None, practice_status=None,
+                           practice_error_category=None, practice_error_concept=None,
                            page=1, page_size=20):
     """Return one stable page of variants saved by this student only."""
     if (not isinstance(page, int) or isinstance(page, bool) or page < 1
@@ -107,6 +110,14 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
     if practice_status not in (None, "", "not_started", "pending", "completed",
                                "uncertain", "failed"):
         raise ValueError("unsupported practice_status")
+    if practice_error_category not in (None, "") and (
+            not isinstance(practice_error_category, str)
+            or practice_error_category not in (ERROR_CATEGORIES - {"unclassified"})):
+        raise ValueError("unsupported practice_error_category")
+    if practice_error_concept not in (None, "") and (
+            not isinstance(practice_error_concept, str)
+            or len(practice_error_concept) > 120):
+        raise ValueError("unsupported practice_error_concept")
 
     conditions = ["student_id=?", "saved_at<>''"]
     parameters = [student_id]
@@ -152,6 +163,24 @@ def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
         else:
             conditions.append(f"({latest_status})='failed'")
             parameters.append(student_id)
+    if practice_error_category or practice_error_concept:
+        event_conditions = [
+            "event.student_id=student_variant_questions.student_id",
+            "event.variant_id=student_variant_questions.id",
+            "event.status='confirmed'",
+            "event.created_at>=datetime('now',?)",
+        ]
+        event_parameters = [f"-{DEFAULT_WINDOW_DAYS} days"]
+        if practice_error_category:
+            event_conditions.append("event.category=?")
+            event_parameters.append(practice_error_category)
+        if practice_error_concept:
+            event_conditions.append("instr(event.concepts_json,?)>0")
+            event_parameters.append(json.dumps(practice_error_concept, ensure_ascii=False))
+        conditions.append(
+            "EXISTS(SELECT 1 FROM student_practice_error_events AS event WHERE "
+            + " AND ".join(event_conditions) + ")")
+        parameters.extend(event_parameters)
     where_sql = " AND ".join(conditions)
 
     subjects = [row[0] for row in db.execute(

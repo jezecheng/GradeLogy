@@ -8,12 +8,95 @@
     <div class="page-heading"><h1>我的专属题库</h1></div>
     <p class="muted">这里仅保存你主动收录的英语 AI 变式题。提交作答后，答案会发送给当前配置的 AI，用于生成仅供个人练习的反馈；不会影响教师正式成绩、错题判断或薄弱点，也不代表已经掌握。</p>
   </header>
+  {% if error_summary %}
+  <section class="variant-error-summary" aria-labelledby="variant-error-summary-title">
+    <div class="variant-error-summary-heading">
+      <div>
+        <h2 id="variant-error-summary-title">个人练习统计</h2>
+        <p>仅统计你已确认的练习错因；AI 候选不会自动计入，也不代表已经掌握。</p>
+      </div>
+    </div>
+    {% if not error_summary.data_sufficient %}
+    <p class="variant-error-insufficient" role="status">数据不足。已确认样本 {{ error_summary.sample_count }} 条；待你确认 {{ error_summary.pending_count }} 条。</p>
+    {% else %}
+    <p class="variant-error-sample-count">近 {{ error_summary.window_days }} 天已确认样本 {{ error_summary.sample_count }} 条；待你确认 {{ error_summary.pending_count }} 条。</p>
+    <div class="variant-error-distributions">
+      <section aria-labelledby="variant-error-category-title">
+        <h3 id="variant-error-category-title">错因类别</h3>
+        {% if error_summary.category_counts %}
+        <ul>
+          {% for item in error_summary.category_counts %}
+          {% set category_label = namespace(value=item.label) %}
+          {% for value, label in error_category_options %}{% if value == item.label %}{% set category_label.value = label %}{% endif %}{% endfor %}
+          <li><a href="{{ url_for(request.endpoint, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_category=item.label) }}">{{ category_label.value }}（{{ item.count }}）</a></li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="variant-error-no-counts">暂无可显示的类别统计。</p>{% endif %}
+      </section>
+      <section aria-labelledby="variant-error-concept-title">
+        <h3 id="variant-error-concept-title">考点</h3>
+        {% if error_summary.concept_counts %}
+        <ul>
+          {% for item in error_summary.concept_counts %}
+          <li><a href="{{ url_for(request.endpoint, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_concept=item.label) }}">{{ item.label }}（{{ item.count }}）</a></li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="variant-error-no-counts">暂无可显示的考点统计。</p>{% endif %}
+      </section>
+    </div>
+    {% if filters.practice_error_category or filters.practice_error_concept %}
+    <div class="variant-error-filter-tools" id="practice-error-filter">
+      <p role="status">已筛选个人练习错因{% if filters.practice_error_category %}类别{% endif %}{% if filters.practice_error_concept %}考点「{{ filters.practice_error_concept }}」{% endif %}。</p>
+      <a class="variant-error-filter-clear" href="{{ url_for(request.endpoint, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None) }}">清除错因筛选</a>
+    </div>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if pending_error_events %}
+  <section class="variant-error-review-queue" aria-labelledby="variant-error-review-title">
+    <h2 id="variant-error-review-title">待你复核的个人练习错因</h2>
+    <p class="variant-error-review-intro">AI 提示仅作参考；没有 AI 候选文案时，也可自行补充错因。确认或驳回都需要你主动选择。</p>
+    <div class="variant-error-review-list">
+      {% for event in pending_error_events %}
+      {% if event.status == 'pending' %}
+      <article class="variant-error-review-item" id="variant-error-event-{{ event.id }}" data-error-event-item data-event-id="{{ event.id }}" data-event-category="{{ event.category }}">
+        <div>
+          <h3>{% if event.candidate_text %}AI 错因候选（待你确认）{% else %}请补充本次练习错因{% endif %}</h3>
+          {% if event.candidate_text %}<p class="variant-error-candidate-text">{{ event.candidate_text }}</p>{% endif %}
+        </div>
+        <form class="variant-error-review-form" data-error-review-form data-review-url="{{ url_for('student_practice_error_review', event_id=event.id) }}">
+          <label>错因类别
+            <select name="category" data-error-category required>
+              <option value="">请选择类别</option>
+              {% for value, label in error_category_options %}
+              <option value="{{ value }}" {% if event.category == value %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>我确认的错因（可编辑）
+            <textarea name="student_text" data-error-student-text rows="3" maxlength="500"{% if not event.candidate_text %} required{% endif %} placeholder="用自己的话说明这次练习的错因">{{ event.student_text }}</textarea>
+          </label>
+          <div class="variant-error-review-actions">
+            <button type="button" data-error-confirm>确认错因</button>
+            <button type="button" data-error-dismiss>驳回候选</button>
+          </div>
+        </form>
+        <p class="variant-error-review-status" data-error-review-status role="status" aria-live="polite"></p>
+      </article>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
   <section class="variant-bank-controls" aria-label="题库筛选与分页">
     {% if filters.source_record_id %}
     <p class="variant-bank-source-hint" role="status">当前正在查看原题记录 #{{ filters.source_record_id }} 关联的变式题。</p>
     {% endif %}
     <form class="variant-bank-filters" method="get" action="{{ request.path }}">
       {% if filters.source_record_id %}<input type="hidden" name="source_record_id" value="{{ filters.source_record_id }}">{% endif %}
+      {% if filters.practice_error_category %}<input type="hidden" name="practice_error_category" value="{{ filters.practice_error_category }}">{% endif %}
+      {% if filters.practice_error_concept %}<input type="hidden" name="practice_error_concept" value="{{ filters.practice_error_concept }}">{% endif %}
       <label>学科
         <select name="subject">
           <option value="">全部学科</option>
@@ -46,12 +129,15 @@
         </select>
       </label>
       <button type="submit">筛选</button>
-      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status, source_record_id=filters.source_record_id) if filters.practice_status or filters.source_record_id else request.path }}">{% if filters.practice_status or filters.source_record_id %}清除其他筛选{% else %}清除筛选{% endif %}</a>
+      <a class="variant-bank-clear" href="{{ url_for(request.endpoint, practice_status=filters.practice_status or None, source_record_id=filters.source_record_id or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) if filters.practice_status or filters.source_record_id or filters.practice_error_category or filters.practice_error_concept else request.path }}">{% if filters.practice_status or filters.source_record_id or filters.practice_error_category or filters.practice_error_concept %}清除其他筛选{% else %}清除筛选{% endif %}</a>
     </form>
   </section>
   <section class="variant-practice-list" aria-label="个人练习题">
     {% for question in questions %}
-    <article id="variant-{{ question.id }}" class="card variant-practice-card" data-variant-practice-card data-variant-id="{{ question.id }}">
+    <article id="variant-{{ question.id }}" class="card variant-practice-card" data-variant-practice-card data-variant-id="{{ question.id }}"
+             data-error-event-id="{{ question.latest_attempt.error_event.id if question.latest_attempt and question.latest_attempt.error_event else '' }}"
+             data-error-category="{{ question.latest_attempt.error_event.category if question.latest_attempt and question.latest_attempt.error_event and question.latest_attempt.error_event.status == 'confirmed' else '' }}"
+             data-error-concepts="{{ question.tested_concepts|join('|') if question.tested_concepts else '' }}">
       <header class="variant-practice-card-head">
         <div>
           <p class="paper-eyebrow">{{ question.subject or '英语' }} · AI 变式练习</p>
@@ -60,6 +146,18 @@
         {% if question.question_type_label %}<span class="variant-question-type">{{ question.question_type_label }}</span>{% endif %}
       </header>
       {% if question.tested_concepts %}<p class="variant-practice-concepts"><b>考点：</b>{{ question.tested_concepts|join('、') }}</p>{% endif %}
+      {% if question.latest_attempt and question.latest_attempt.error_event and question.latest_attempt.error_event.status == 'pending' %}
+      <aside class="variant-card-error-candidate">
+        <strong>{% if question.latest_attempt.error_event.candidate_text %}AI 错因候选（待你确认）{% else %}待补充个人练习错因{% endif %}</strong>
+        {% if question.latest_attempt.error_event.candidate_text %}<p>{{ question.latest_attempt.error_event.candidate_text }}</p>{% endif %}
+        <a href="#variant-error-event-{{ question.latest_attempt.error_event.id }}">前往确认或驳回</a>
+      </aside>
+      {% elif question.latest_attempt and question.latest_attempt.error_event and question.latest_attempt.error_event.status == 'confirmed' %}
+      <aside class="variant-card-confirmed-error">
+        <strong>你确认的错因</strong>
+        <p>{% for value, label in error_category_options %}{% if value == question.latest_attempt.error_event.category %}{{ label }}{% endif %}{% endfor %}{% if question.latest_attempt.error_event.student_text %}：{{ question.latest_attempt.error_event.student_text }}{% endif %}</p>
+      </aside>
+      {% endif %}
       <div class="variant-practice-stem">{{ question.stem }}</div>
       <form class="variant-practice-answer-area" data-variant-attempt-form method="post"
             action="{{ url_for('student_variant_attempt_submit', variant_id=question.id) }}"
@@ -122,11 +220,11 @@
   {% if pagination.pages > 1 %}
   <nav class="variant-bank-pagination" aria-label="题库分页">
     {% if pagination.has_previous %}
-     <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id, practice_status=filters.practice_status) }}" rel="prev">上一页</a>
+      <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="prev">上一页</a>
     {% else %}<span aria-disabled="true">上一页</span>{% endif %}
     <span class="variant-bank-page-count">第 {{ pagination.page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 道</span>
     {% if pagination.has_next %}
-     <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id, practice_status=filters.practice_status) }}" rel="next">下一页</a>
+      <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject or None, question_type=filters.question_type or None, source=filters.source or None, source_record_id=filters.source_record_id or None, practice_status=filters.practice_status or None, practice_error_category=filters.practice_error_category or None, practice_error_concept=filters.practice_error_concept or None) }}" rel="next">下一页</a>
     {% else %}<span aria-disabled="true">下一页</span>{% endif %}
   </nav>
   {% endif %}

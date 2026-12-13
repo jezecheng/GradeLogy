@@ -35,3 +35,40 @@ def create_student_practice_attempts(db):
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_student_variant_attempt_owner_status_created "
         "ON student_variant_attempts(student_id,status,created_at)")
+
+
+def create_student_practice_error_events(db):
+    """Store student-reviewed personal error candidates separately from grades."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS student_practice_error_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            attempt_id INTEGER NOT NULL REFERENCES student_variant_attempts(id)
+                ON DELETE CASCADE,
+            variant_id INTEGER NOT NULL REFERENCES student_variant_questions(id)
+                ON DELETE CASCADE,
+            subject TEXT NOT NULL DEFAULT '',
+            question_type TEXT NOT NULL DEFAULT '',
+            concepts_json TEXT NOT NULL DEFAULT '[]',
+            source_type TEXT NOT NULL DEFAULT '',
+            source_record_id INTEGER,
+            category TEXT NOT NULL DEFAULT 'unclassified'
+                CHECK(category IN ('unclassified','concept_gap','misread','method',
+                                   'calculation','language','careless','other')),
+            candidate_text TEXT NOT NULL DEFAULT '',
+            student_text TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','confirmed','dismissed')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            confirmed_at TEXT DEFAULT NULL,
+            dismissed_at TEXT DEFAULT NULL,
+            UNIQUE(student_id,attempt_id)
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_error_owner_status_created "
+        "ON student_practice_error_events(student_id,status,created_at)")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_student_practice_error_owner_concept "
+        "ON student_practice_error_events(student_id,subject,question_type,category)")

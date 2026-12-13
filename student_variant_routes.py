@@ -5,6 +5,8 @@ import logging
 from flask import jsonify, render_template, request, url_for
 
 from utilities import student_practice_attempts as attempt_store
+from utilities import student_practice_error_analytics as error_analytics
+from utilities import student_practice_errors as errors
 from utilities import student_practice_grader as practice_grader
 from utilities import student_variant_related as related_service
 from utilities import student_wrong_question_variants as variant_store
@@ -24,6 +26,15 @@ PRACTICE_STATUS_OPTIONS = (
     ("", "全部"), ("not_started", "未开始"), ("pending", "批改中"),
     ("completed", "已完成"), ("uncertain", "待核对"), ("failed", "批改失败"),
 )
+_ERROR_CATEGORY_LABELS = {
+    "unclassified": "待分类", "concept_gap": "概念不清",
+    "misread": "审题偏差", "method": "方法不当",
+    "calculation": "计算错误", "language": "语言问题",
+    "careless": "粗心疏漏", "other": "其他",
+}
+ERROR_CATEGORY_OPTIONS = tuple(
+    (category, _ERROR_CATEGORY_LABELS[category])
+    for category in sorted(errors.ERROR_CATEGORIES - {"unclassified"}))
 _PRACTICE_STATUSES = {option[0] for option in PRACTICE_STATUS_OPTIONS}
 _SAFE_ATTEMPT_ERROR = "练习批改暂时不可用，请稍后重试"
 
@@ -43,6 +54,22 @@ def _private_json(payload, status=200):
     response.status_code = status
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+def _events_by_attempt(db, student_id):
+    return {
+        event["attempt_id"]: event
+        for event in errors.list_events(db, student_id)
+    }
+
+
+def _owned_event_for_attempt(db, student_id, attempt_id, events_by_attempt=None):
+    if events_by_attempt is None:
+        events_by_attempt = _events_by_attempt(db, student_id)
+    candidate = events_by_attempt.get(attempt_id)
+    if candidate is None:
+        return None
+    return errors.get_event(db, student_id, candidate["id"])
 
 
 def register(registry, role_required, *, get_db, get_student_id, normalize_items,
@@ -117,6 +144,8 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         question_type = request.args.get("question_type", "")
         source = request.args.get("source", "")
         practice_status = request.args.get("practice_status", "")
+        practice_error_category = request.args.get("practice_error_category", "")
+        practice_error_concept = request.args.get("practice_error_concept", "")
         raw_source_record_id = request.args.get("source_record_id") or None
         raw_page = request.args.get("page", "1")
         if len(subject) > 40:
@@ -127,6 +156,11 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             return "筛选参数无效", 400
         if practice_status and practice_status not in _PRACTICE_STATUSES:
             return "筛选参数无效", 400
+        if (practice_error_category and
+                practice_error_category not in errors.ERROR_CATEGORIES - {"unclassified"}):
+            return "筛选参数无效", 400
+        if len(practice_error_concept) > 120 or "\x00" in practice_error_concept:
+            return "筛选参数无效", 400
         page = _positive_query_integer(raw_page)
         source_record_id = (None if raw_source_record_id is None else
                             _positive_query_integer(raw_source_record_id))
@@ -136,12 +170,19 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
         result = variant_store.list_saved_variant_page(
             db, student_id, subject=subject, question_type=question_type,
             source_type=source, source_record_id=source_record_id,
-            practice_status=practice_status, page=page)
+            practice_status=practice_status,
+            practice_error_category=practice_error_category,
+            practice_error_concept=practice_error_concept, page=page)
         questions = result["items"]
         latest_attempts = attempt_store.latest_attempt_summaries(
             db, student_id, [question["id"] for question in questions])
+        events_by_attempt = _events_by_attempt(db, student_id)
         for question in questions:
             question["latest_attempt"] = latest_attempts.get(question["id"])
+            latest_attempt = question["latest_attempt"]
+            if latest_attempt is not None:
+                latest_attempt["error_event"] = _owned_event_for_attempt(
+                    db, student_id, latest_attempt["id"], events_by_attempt)
         source_labels = {"homework": "作业错题", "bank": "题库收录",
                          "school": "校内真题", "manual": "自主录题"}
         source_urls = {}
@@ -165,8 +206,11 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             "source": source,
             "source_record_id": source_record_id or "",
             "practice_status": practice_status,
+            "practice_error_category": practice_error_category,
+            "practice_error_concept": practice_error_concept,
             "active": bool(subject or question_type or source or source_record_id
-                            or practice_status),
+                            or practice_status or practice_error_category
+                            or practice_error_concept),
         }
         pagination = {
             "page": result["page"], "page_size": result["page_size"],
@@ -174,11 +218,20 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
             "has_previous": result["page"] > 1,
             "has_next": result["page"] < result["pages"],
         }
+        pending_error_events = errors.list_events(
+            db, student_id, status="pending", subject=filters["subject"] or None,
+            question_type=filters["question_type"] or None)
+        error_summary = error_analytics.summary(
+            db, student_id, subject=filters["subject"],
+            question_type=filters["question_type"])
         return render_template(
             "student_variant_bank.html", questions=questions,
             subjects=result["subjects"], question_type_options=QUESTION_TYPE_OPTIONS,
             source_options=SOURCE_OPTIONS,
             practice_status_options=PRACTICE_STATUS_OPTIONS,
+            error_category_options=ERROR_CATEGORY_OPTIONS,
+            pending_error_events=pending_error_events,
+            error_summary=error_summary,
             filters=filters, pagination=pagination)
 
     @registry.route("/student/practice-questions/<int:variant_id>/attempts", methods=["POST"])
@@ -280,6 +333,11 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
                 if not attempt_store.mark_completed(runner_db, attempt["id"], grade):
                     fail()
                     return
+                try:
+                    errors.create_candidate(runner_db, student_id, attempt["id"])
+                except Exception as exc:
+                    log.warning("学生练习错误候选写入失败 attempt=%s error_type=%s",
+                                attempt["id"], type(exc).__name__)
                 finish_operation(operation, "success", result={
                     "attempt_id": attempt["id"], "verdict": grade["verdict"]})
             except Exception as exc:
@@ -320,11 +378,58 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
     @registry.route("/student/practice-attempts/<int:attempt_id>")
     @role_required("student")
     def student_practice_attempt_status(attempt_id):
-        attempt = attempt_store.get_attempt(get_db(), get_student_id(), attempt_id)
+        db = get_db()
+        student_id = get_student_id()
+        attempt = attempt_store.get_attempt(db, student_id, attempt_id)
         if attempt is None:
             return _private_json(
                 {"ok": False, "error": "练习批改记录不存在或无权访问"}, 404)
+        attempt["error_event"] = _owned_event_for_attempt(
+            db, student_id, attempt_id)
         return _private_json({"ok": True, "attempt": attempt})
+
+    @registry.route(
+        "/student/practice-errors/<int:event_id>/review", methods=["POST"])
+    @role_required("student")
+    def student_practice_error_review(event_id):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _private_json({"ok": False, "error": "请求格式无效"}, 400)
+        action = payload.get("action")
+        category = payload.get("category")
+        student_text = payload.get("student_text")
+        if set(payload) - {"action", "category", "student_text"}:
+            return _private_json({"ok": False, "error": "复核字段无效"}, 400)
+        if action not in ("confirm", "dismiss"):
+            return _private_json({"ok": False, "error": "复核操作无效"}, 400)
+        if action == "confirm":
+            if (not isinstance(category, str)
+                    or category not in errors.ERROR_CATEGORIES
+                    or category == "unclassified"):
+                return _private_json({"ok": False, "error": "错误类别无效"}, 400)
+            if student_text is not None and (
+                    not isinstance(student_text, str) or len(student_text) > 500):
+                return _private_json({"ok": False, "error": "补充说明无效"}, 400)
+        elif "category" in payload or "student_text" in payload:
+            return _private_json({"ok": False, "error": "复核字段无效"}, 400)
+
+        db = get_db()
+        student_id = get_student_id()
+        existing = errors.get_event(db, student_id, event_id)
+        if existing is None:
+            return _private_json(
+                {"ok": False, "error": "错误记录不存在或无权访问"}, 404)
+        if (action == "confirm" and not existing["candidate_text"].strip()
+                and not (student_text or "").strip()):
+            return _private_json({"ok": False, "error": "请补充你确认的错因说明"}, 400)
+        event = errors.review_event(
+            db, student_id, event_id, action,
+            category=category if action == "confirm" else None,
+            student_text=student_text if action == "confirm" else None)
+        if event is None:
+            return _private_json(
+                {"ok": False, "error": "错误记录不存在或无权访问"}, 404)
+        return _private_json({"ok": True, "event": event})
 
     @registry.route("/student/practice-questions/<int:variant_id>/related")
     @role_required("student")

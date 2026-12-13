@@ -10,10 +10,162 @@
   if (!studentId || library.__variantPracticeInitialized) return;
 
   var cards = library.querySelectorAll('[data-variant-practice-card][data-variant-id]');
-  if (!cards.length) return;
   library.__variantPracticeInitialized = true;
 
   var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+
+  function safeReviewUrl(value) {
+    if (typeof value !== 'string' || !value) return '';
+    try {
+      var url = new URL(value, window.location.href);
+      if (url.origin !== window.location.origin ||
+          !url.pathname.startsWith('/student/practice-errors/')) return '';
+      return url.href;
+    } catch (_error) {
+      return '';
+    }
+  }
+
+  function showConfirmedError(eventData, reviewItem) {
+    var categoryLabels = {};
+    library.querySelectorAll('[data-error-category] option').forEach(function (option) {
+      if (option.value) categoryLabels[option.value] = option.textContent;
+    });
+    var eventId = String(eventData.id || (reviewItem && reviewItem.getAttribute('data-event-id')) || '');
+    cards.forEach(function (card) {
+      if (card.getAttribute('data-error-event-id') !== eventId) return;
+      card.setAttribute('data-error-category', eventData.category || '');
+      var candidate = card.querySelector('.variant-card-error-candidate');
+      if (candidate) {
+        var confirmed = document.createElement('aside');
+        confirmed.className = 'variant-card-confirmed-error';
+        var title = document.createElement('strong');
+        title.textContent = '你确认的错因';
+        var text = document.createElement('p');
+        var category = categoryLabels[eventData.category] || eventData.category || '';
+        text.textContent = category + (eventData.student_text ? '：' + eventData.student_text : '');
+        confirmed.appendChild(title);
+        confirmed.appendChild(text);
+        candidate.parentNode.replaceChild(confirmed, candidate);
+      }
+    });
+    if (reviewItem) {
+      var form = reviewItem.querySelector('[data-error-review-form]');
+      var heading = reviewItem.querySelector('h3');
+      var candidateText = reviewItem.querySelector('.variant-error-candidate-text');
+      if (heading) heading.textContent = '已确认的个人练习错因';
+      if (candidateText) {
+        var confirmedText = document.createElement('p');
+        confirmedText.className = 'variant-error-confirmed-text';
+        confirmedText.textContent = (categoryLabels[eventData.category] || eventData.category || '') +
+          (eventData.student_text ? '：' + eventData.student_text : '');
+        candidateText.parentNode.replaceChild(confirmedText, candidateText);
+      }
+      if (form) form.hidden = true;
+    }
+  }
+
+  function submitErrorReview(form, action) {
+    var item = form.closest('[data-error-event-item]');
+    var status = item && item.querySelector('[data-error-review-status]');
+    var category = form.querySelector('[data-error-category]');
+    var studentText = form.querySelector('[data-error-student-text]');
+    var confirmButton = form.querySelector('[data-error-confirm]');
+    var dismissButton = form.querySelector('[data-error-dismiss]');
+    var url = safeReviewUrl(form.getAttribute('data-review-url'));
+    var selectedCategoryIsAllowed = category && Array.prototype.some.call(
+      category.options, function (option) {
+        return option.selected && !option.disabled && option.value !== '' &&
+          option.value === category.value;
+      });
+    if (action === 'confirm' && !selectedCategoryIsAllowed) {
+      if (status) status.textContent = '请先选择错因类别，再确认。';
+      if (category) category.focus();
+      return;
+    }
+    if (action === 'confirm' && item && !item.querySelector('.variant-error-candidate-text') &&
+        (!studentText || !studentText.value.trim())) {
+      if (status) status.textContent = '这条记录没有 AI 候选文案，请先补充你确认的错因。';
+      if (studentText) studentText.focus();
+      return;
+    }
+    if (action === 'confirm' && item && !item.querySelector('.variant-error-candidate-text') &&
+        (!studentText || !studentText.value.trim())) {
+      if (status) status.textContent = '这条记录没有 AI 候选文案，请先补充你确认的错因。';
+      if (studentText) studentText.focus();
+      return;
+    }
+    if (!url || !csrfMeta || !csrfMeta.content || typeof window.fetch !== 'function') {
+      if (status) status.textContent = '暂时无法安全提交，请稍后重试；你的填写内容仍保留。';
+      return;
+    }
+    [confirmButton, dismissButton].forEach(function (button) {
+      if (button) button.disabled = true;
+    });
+    if (status) status.textContent = action === 'confirm' ? '正在保存你的确认…' : '正在驳回候选…';
+    var payload = { action: action };
+    if (action === 'confirm') {
+      payload.category = category.value;
+      payload.student_text = studentText ? studentText.value.trim() : '';
+    }
+    window.fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfMeta.content
+      },
+      body: JSON.stringify(payload)
+    }).then(function (response) {
+      return response.json().then(function (data) {
+        if (!response.ok || !data || data.ok !== true) {
+          throw new Error(data && data.error ? String(data.error) : '保存失败，请重试。');
+        }
+        var eventData = data.event || data.error_event;
+        if (!eventData || (action === 'confirm' && eventData.status !== 'confirmed') ||
+            (action === 'dismiss' && eventData.status !== 'dismissed')) {
+          throw new Error('服务器返回状态无效，请重试。');
+        }
+        if (action === 'confirm') {
+          if (status) status.textContent = '已保存为你确认的个人练习错因。';
+          showConfirmedError(eventData, item);
+        } else {
+          if (item) {
+            var heading = item.querySelector('h3');
+            var candidateText = item.querySelector('.variant-error-candidate-text');
+            if (heading) heading.textContent = '候选已驳回';
+            if (candidateText) candidateText.hidden = true;
+            if (form) form.hidden = true;
+            if (status) status.textContent = '已驳回；此候选不再作为活跃错因显示。';
+          }
+          cards.forEach(function (card) {
+            if (card.getAttribute('data-error-event-id') !== String(eventData.id || '')) return;
+            var candidate = card.querySelector('.variant-card-error-candidate');
+            if (candidate) candidate.remove();
+            card.setAttribute('data-error-category', '');
+          });
+        }
+      });
+    }).catch(function (error) {
+      if (status) status.textContent = (error && error.message ? error.message : '提交失败') +
+        '；内容仍保留，可以重试。';
+      [confirmButton, dismissButton].forEach(function (button) {
+        if (button) button.disabled = false;
+      });
+    });
+  }
+
+  library.querySelectorAll('form[data-error-review-form]').forEach(function (form) {
+    var confirmButton = form.querySelector('[data-error-confirm]');
+    var dismissButton = form.querySelector('[data-error-dismiss]');
+    if (confirmButton) confirmButton.addEventListener('click', function () {
+      submitErrorReview(form, 'confirm');
+    });
+    if (dismissButton) dismissButton.addEventListener('click', function () {
+      submitErrorReview(form, 'dismiss');
+    });
+  });
 
   function newIdempotencyKey() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') {

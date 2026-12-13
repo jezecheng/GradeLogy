@@ -2,7 +2,48 @@
 .variant-practice-heading{margin-bottom:18px}
 .variant-practice-heading .page-heading{margin-bottom:6px}
 .variant-practice-heading>p{max-width:780px;margin:0;line-height:1.7}
+.variant-error-summary,.variant-error-review-queue{margin:0 0 18px;padding:16px;border:1px solid #dbeafe;border-radius:15px;background:#f8fbff}
+.variant-error-summary-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.variant-error-summary h2,.variant-error-review-queue>h2{margin:0;color:#1e293b;font-size:16px}
+.variant-error-summary-heading p,.variant-error-review-intro{margin:5px 0 0;color:#64748b;font-size:12px;line-height:1.6}
+.variant-error-insufficient,.variant-error-sample-count{margin:12px 0 0;color:#475569;font-size:13px;line-height:1.6}
+.variant-error-insufficient{padding:10px 12px;border:1px solid #fde68a;border-radius:9px;background:#fffbeb;color:#854d0e;font-weight:700}
+.variant-error-distributions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:12px}
+.variant-error-distributions section{min-width:0;padding:11px 12px;border:1px solid #e2e8f0;border-radius:11px;background:#fff}
+.variant-error-distributions h3{margin:0;color:#334155;font-size:13px}
+.variant-error-distributions ul{display:flex;gap:7px;flex-wrap:wrap;margin:9px 0 0;padding:0;list-style:none}
+.variant-error-distributions li a{display:inline-flex;padding:5px 9px;border:1px solid #bfdbfe;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:700;text-decoration:none}
+.variant-error-distributions li a:hover{background:#dbeafe;text-decoration:underline}
+.variant-error-distributions li a:focus-visible,.variant-error-filter-tools button:focus-visible,.variant-error-review-form button:focus-visible{outline:3px solid #bfdbfe;outline-offset:2px}
+.variant-error-no-counts{margin:8px 0 0;color:#64748b;font-size:12px}
+.variant-error-filter-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.variant-error-filter-tools p{margin:0;color:#475569;font-size:12px;line-height:1.5}
+.variant-error-filter-tools button{min-height:34px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.variant-error-filter-tools button[hidden]{display:none!important}
+.variant-error-review-intro{margin-bottom:12px}
+.variant-error-review-list{display:grid;gap:10px}
+.variant-error-review-item{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:14px;padding:13px;border:1px solid #e2e8f0;border-radius:12px;background:#fff}
+.variant-error-review-item h3{margin:0;color:#92400e;font-size:13px}
+.variant-error-candidate-text,.variant-error-confirmed-text{margin:6px 0 0;color:#475569;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.variant-error-review-form{display:grid;gap:8px}
+.variant-error-review-form[hidden]{display:none!important}
+.variant-error-review-form label{display:grid;gap:5px;color:#475569;font-size:12px;font-weight:700}
+.variant-error-review-form select,.variant-error-review-form textarea{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:13px;line-height:1.5}
+.variant-error-review-form textarea{min-height:72px;resize:vertical}
+.variant-error-review-form select:focus,.variant-error-review-form textarea:focus{outline:3px solid #dbeafe;border-color:#60a5fa}
+.variant-error-review-actions{display:flex;gap:8px;flex-wrap:wrap}
+.variant-error-review-actions button{min-height:38px;padding:7px 12px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#334155;font:inherit;font-size:12px;font-weight:750;cursor:pointer}
+.variant-error-review-actions button:first-child{border-color:#1d4ed8;background:#1d4ed8;color:#fff}
+.variant-error-review-actions button:first-child:hover{background:#1e40af}
+.variant-error-review-actions button:last-child{border-color:#fecaca;background:#fff7f7;color:#b91c1c}
+.variant-error-review-actions button:disabled{cursor:not-allowed;opacity:.58}
+.variant-error-review-status{grid-column:1/-1;min-height:1.4em;margin:0;color:#475569;font-size:12px;line-height:1.5}
+.variant-card-error-candidate,.variant-card-confirmed-error{margin:12px 0 0;padding:10px 12px;border-left:3px solid #fbbf24;border-radius:0 9px 9px 0;background:#fffbeb;color:#78350f;font-size:12px;line-height:1.6}
+.variant-card-confirmed-error{border-left-color:#86efac;background:#f0fdf4;color:#166534}
+.variant-card-error-candidate p,.variant-card-confirmed-error p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.variant-card-error-candidate a{color:#1d4ed8;font-weight:700}
 .variant-practice-list{display:grid;gap:16px}
+.variant-practice-card[hidden]{display:none!important}
 .variant-bank-controls{display:grid;gap:10px;margin-bottom:18px}
 .variant-bank-source-hint{margin:0;padding:10px 13px;border:1px solid #bfdbfe;border-radius:11px;background:#eff6ff;color:#1e40af;font-size:13px;line-height:1.5}
 .variant-bank-filters{display:flex;align-items:end;gap:10px;flex-wrap:wrap;padding:14px;border:1px solid #e2e8f0;border-radius:14px;background:#fff}
@@ -73,6 +114,8 @@
 .variant-practice-empty{padding:18px;border:1px dashed #cbd5e1;border-radius:14px;background:#f8fafc}
 @media(max-width:600px){
   .variant-practice-library{margin-top:12px}
+  .variant-error-distributions{grid-template-columns:minmax(0,1fr)}
+  .variant-error-review-item{grid-template-columns:minmax(0,1fr)}
   .variant-bank-filters{align-items:stretch;flex-direction:column}
   .variant-bank-filters label,.variant-bank-filters select,.variant-bank-filters button,.variant-bank-clear{box-sizing:border-box;width:100%}
   .variant-related-toggle{width:100%}
