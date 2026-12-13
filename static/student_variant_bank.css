@@ -3,6 +3,36 @@
 .variant-practice-heading .page-heading{margin-bottom:6px}
 .variant-practice-heading>p{max-width:780px;margin:0;line-height:1.7}
 .variant-practice-list{display:grid;gap:16px}
+.variant-bank-controls{display:grid;gap:10px;margin-bottom:18px}
+.variant-bank-source-hint{margin:0;padding:10px 13px;border:1px solid #bfdbfe;border-radius:11px;background:#eff6ff;color:#1e40af;font-size:13px;line-height:1.5}
+.variant-bank-filters{display:flex;align-items:end;gap:10px;flex-wrap:wrap;padding:14px;border:1px solid #e2e8f0;border-radius:14px;background:#fff}
+.variant-bank-filters label{display:grid;gap:5px;color:#475569;font-size:12px;font-weight:700}
+.variant-bank-filters select{min-width:150px;min-height:38px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1e293b;font:inherit;font-size:13px}
+.variant-bank-filters button,.variant-bank-clear,.variant-bank-pagination a,.variant-bank-pagination>span[aria-disabled="true"]{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:7px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font:inherit;font-size:13px;font-weight:700;text-decoration:none}
+.variant-bank-filters button{border-color:#1d4ed8;background:#1d4ed8;color:#fff;cursor:pointer}
+.variant-bank-filters button:hover{background:#1e40af}
+.variant-bank-clear:hover,.variant-bank-pagination a:hover{background:#f8fafc}
+.variant-bank-pagination{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:18px}
+.variant-bank-pagination>span[aria-disabled="true"]{color:#94a3b8;background:#f8fafc}
+.variant-bank-page-count{color:#64748b;font-size:13px}
+.variant-related{display:grid;gap:8px;margin-top:14px}
+.variant-related-toggle{justify-self:start;min-height:40px;padding:8px 13px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;color:#1d4ed8;font:inherit;font-size:13px;font-weight:750;cursor:pointer}
+.variant-related-toggle:hover{background:#dbeafe}
+.variant-related-toggle:focus-visible,.variant-related-link:focus-visible{outline:3px solid #bfdbfe;outline-offset:2px}
+.variant-related-toggle[hidden]{display:none!important}
+.variant-related-panel{display:grid;gap:10px;margin-top:2px;padding:13px;border:1px solid #e2e8f0;border-radius:13px;background:#fbfdff}
+.variant-related-panel[hidden],.variant-related-results[hidden]{display:none!important}
+.variant-related-panel h3,.variant-related-results h4{margin:0;color:#334155;font-size:14px}
+.variant-related-status{margin:0;color:#64748b;font-size:12px;line-height:1.55}
+.variant-related-list{display:grid;gap:8px;margin-top:8px}
+.variant-related-item{min-width:0;padding:10px 11px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}
+.variant-related-item-title{margin:0;color:#1e293b;font-size:13px;font-weight:750}
+.variant-related-item-stem{margin:5px 0 0;color:#475569;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.variant-related-source,.variant-related-reasons{margin:5px 0 0;color:#64748b;font-size:11px;line-height:1.5}
+.variant-related-reasons{display:flex;gap:5px;flex-wrap:wrap;padding:0;list-style:none}
+.variant-related-reasons li{padding:3px 7px;border-radius:999px;background:#f1f5f9}
+.variant-related-link{display:inline-flex;margin-top:7px;color:#1d4ed8;font-size:12px;font-weight:700;text-decoration:none}
+.variant-related-link:hover{text-decoration:underline}
 .variant-practice-card{min-width:0;padding:clamp(16px,3vw,24px);border:1px solid #e2e8f0;border-radius:18px;background:#fff;box-shadow:0 6px 24px rgba(15,23,42,.05)}
 .variant-practice-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}
 .variant-practice-card-head .paper-eyebrow{margin:0 0 5px}
@@ -36,6 +66,10 @@
 .variant-practice-empty{padding:18px;border:1px dashed #cbd5e1;border-radius:14px;background:#f8fafc}
 @media(max-width:600px){
   .variant-practice-library{margin-top:12px}
+  .variant-bank-filters{align-items:stretch;flex-direction:column}
+  .variant-bank-filters label,.variant-bank-filters select,.variant-bank-filters button,.variant-bank-clear{box-sizing:border-box;width:100%}
+  .variant-related-toggle{width:100%}
+  .variant-bank-pagination{gap:8px}
   .variant-practice-card-head{flex-direction:column;gap:8px}
   .variant-practice-actions{align-items:stretch;flex-direction:column}
   .variant-practice-actions button{width:100%}

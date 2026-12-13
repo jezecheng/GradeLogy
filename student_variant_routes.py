@@ -4,10 +4,30 @@ import logging
 
 from flask import jsonify, render_template, request, url_for
 
+from utilities import student_variant_related as related_service
 from utilities import student_wrong_question_variants as variant_store
 from utilities import variant_service
 
 log = logging.getLogger("gradelogy.student_variants")
+
+QUESTION_TYPE_OPTIONS = (
+    ("grammar", "语法辨析"), ("word_bank", "选词填空"), ("cloze", "完形填空"),
+    ("reading", "阅读练习"), ("zh_to_en", "中译英"), ("unknown", "题型待标注"),
+)
+SOURCE_OPTIONS = (
+    ("homework", "作业错题"), ("bank", "题库收录"),
+    ("school", "校内真题"), ("manual", "自主录题"),
+)
+
+
+def _positive_query_integer(value):
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    try:
+        number = int(value)
+    except ValueError:
+        return None
+    return number if 0 < number <= 9223372036854775807 else None
 
 
 def register(registry, role_required, *, get_db, get_student_id, normalize_items,
@@ -77,7 +97,27 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
     def student_practice_questions():
         db = get_db()
         student_id = get_student_id()
-        questions = variant_store.list_saved_variants(db, student_id)
+        subject = request.args.get("subject", "")
+        question_type = request.args.get("question_type", "")
+        source = request.args.get("source", "")
+        raw_source_record_id = request.args.get("source_record_id") or None
+        raw_page = request.args.get("page", "1")
+        if len(subject) > 40:
+            return "筛选参数无效", 400
+        if question_type and question_type not in {option[0] for option in QUESTION_TYPE_OPTIONS}:
+            return "筛选参数无效", 400
+        if source and source not in {option[0] for option in SOURCE_OPTIONS}:
+            return "筛选参数无效", 400
+        page = _positive_query_integer(raw_page)
+        source_record_id = (None if raw_source_record_id is None else
+                            _positive_query_integer(raw_source_record_id))
+        if page is None or (raw_source_record_id is not None and source_record_id is None):
+            return "筛选参数无效", 400
+
+        result = variant_store.list_saved_variant_page(
+            db, student_id, subject=subject, question_type=question_type,
+            source_type=source, source_record_id=source_record_id, page=page)
+        questions = result["items"]
         source_labels = {"homework": "作业错题", "bank": "题库收录",
                          "school": "校内真题", "manual": "自主录题"}
         source_urls = {}
@@ -95,7 +135,66 @@ def register(registry, role_required, *, get_db, get_student_id, normalize_items
                     "student_wrong_question_detail", source_type=source_type,
                     record_id=record_id) if items and item_exists(db, student_id, items[0]) else "")
             question["source_url"] = source_urls[key]
-        return render_template("student_variant_bank.html", questions=questions)
+        filters = {
+            "subject": subject,
+            "question_type": question_type,
+            "source": source,
+            "source_record_id": source_record_id or "",
+            "active": bool(subject or question_type or source or source_record_id),
+        }
+        pagination = {
+            "page": result["page"], "page_size": result["page_size"],
+            "total": result["total"], "pages": result["pages"],
+            "has_previous": result["page"] > 1,
+            "has_next": result["page"] < result["pages"],
+        }
+        return render_template(
+            "student_variant_bank.html", questions=questions,
+            subjects=result["subjects"], question_type_options=QUESTION_TYPE_OPTIONS,
+            source_options=SOURCE_OPTIONS, filters=filters, pagination=pagination)
+
+    @registry.route("/student/practice-questions/<int:variant_id>/related")
+    @role_required("student")
+    def student_variant_related(variant_id):
+        db = get_db()
+        student_id = get_student_id()
+        related = related_service.related_saved_variants(
+            db, student_id, variant_id,
+            make_url=lambda candidate_id, source_type, source_record_id: (
+                url_for("student_practice_questions", source=source_type,
+                        source_record_id=source_record_id) + f"#variant-{candidate_id}"),
+        )
+        if related is None:
+            return jsonify(ok=False, error="练习题不存在或无权访问"), 404
+
+        source_type = related["source_type"]
+        source_record_id = related["source_record_id"]
+        items = normalize_items([{"source_type": source_type, "id": source_record_id}])
+        source_visible = bool(items and item_exists(db, student_id, items[0]))
+        policy = {"version": "rules-v1", "granularity": "question",
+                  "status": "source-unavailable"}
+        similar_questions = []
+        if source_visible:
+            cards, error = selected_cards(student_id, items)
+            if error or not cards:
+                source_visible = False
+            else:
+                policy, similar_questions = related_service.related_system_questions(
+                    db, source_type, cards[0],
+                    make_url=lambda question_id, part_key="": url_for(
+                        "student_bank_question", qid=question_id,
+                        **({"part": part_key} if part_key else {})),
+                )
+
+        response = jsonify(
+            ok=True,
+            source_visible=source_visible,
+            related_variants=related["related_variants"],
+            similar_questions=similar_questions,
+            policy=policy,
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @registry.route("/student/practice-questions/<int:variant_id>/save", methods=["POST"])
     @role_required("student")

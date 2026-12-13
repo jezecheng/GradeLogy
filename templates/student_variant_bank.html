@@ -8,9 +8,43 @@
     <div class="page-heading"><h1>我的专属题库</h1></div>
     <p class="muted">这里仅保存你主动收录的英语 AI 变式题。请先独立作答，再提交并展开参考答案自我核对；系统不自动评分，练习不会影响错题、成绩或薄弱点。</p>
   </header>
+  <section class="variant-bank-controls" aria-label="题库筛选与分页">
+    {% if filters.source_record_id %}
+    <p class="variant-bank-source-hint" role="status">当前正在查看原题记录 #{{ filters.source_record_id }} 关联的变式题。</p>
+    {% endif %}
+    <form class="variant-bank-filters" method="get" action="{{ request.path }}">
+      {% if filters.source_record_id %}<input type="hidden" name="source_record_id" value="{{ filters.source_record_id }}">{% endif %}
+      <label>学科
+        <select name="subject">
+          <option value="">全部学科</option>
+          {% for subject in subjects %}
+          <option value="{{ subject }}" {% if filters.subject == subject %}selected{% endif %}>{{ subject }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>题型
+        <select name="question_type">
+          <option value="">全部题型</option>
+          {% for value, label in question_type_options %}
+          <option value="{{ value }}" {% if filters.question_type == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>原题来源
+        <select name="source">
+          <option value="">全部来源</option>
+          {% for value, label in source_options %}
+          <option value="{{ value }}" {% if filters.source == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit">筛选</button>
+      <a class="variant-bank-clear" href="{{ request.path }}">清除筛选</a>
+    </form>
+  </section>
   <section class="variant-practice-list" aria-label="个人练习题">
     {% for question in questions %}
-    <article class="card variant-practice-card" data-variant-practice-card data-variant-id="{{ question.id }}">
+    <article id="variant-{{ question.id }}" class="card variant-practice-card" data-variant-practice-card data-variant-id="{{ question.id }}">
       <header class="variant-practice-card-head">
         <div>
           <p class="paper-eyebrow">{{ question.subject or '英语' }} · AI 变式练习</p>
@@ -38,6 +72,27 @@
           <p><b>解析：</b>{{ question.solution }}</p>
         </div>
       </details>
+      <section class="variant-related">
+        <button type="button" class="variant-related-toggle" data-variant-related
+                data-related-url="{{ url_for('student_variant_related', variant_id=question.id) }}"
+                aria-expanded="false" aria-controls="variant-related-{{ question.id }}" hidden>
+          查看同源变式与相似题
+        </button>
+        <div class="variant-related-panel" id="variant-related-{{ question.id }}"
+             data-related-panel aria-labelledby="variant-related-title-{{ question.id }}"
+             hidden>
+          <h3 id="variant-related-title-{{ question.id }}">关联练习</h3>
+          <p class="variant-related-status" data-related-status role="status" aria-live="polite"></p>
+          <section class="variant-related-results" data-related-saved-results hidden>
+            <h4>同源已保存变式</h4>
+            <div class="variant-related-list" data-related-saved-list></div>
+          </section>
+          <section class="variant-related-results" data-related-system-results hidden>
+            <h4>相似系统题</h4>
+            <div class="variant-related-list" data-related-system-list></div>
+          </section>
+        </div>
+      </section>
       <footer class="variant-practice-meta">
         {% if question.source_record_id %}<span>来源错题：{% if question.source_url %}<a href="{{ question.source_url }}">{{ question.source_label }}记录 #{{ question.source_record_id }}</a>{% else %}{{ question.source_label }}记录 #{{ question.source_record_id }}（原题当前不可见）{% endif %}</span>{% endif %}
         <span>生成模型：{{ question.model or '未知' }}</span>
@@ -45,9 +100,24 @@
       </footer>
     </article>
     {% else %}
+    {% if filters.active %}
+    <p class="muted variant-practice-empty">没有符合当前筛选条件的变式题。你可以调整筛选条件或清除筛选。</p>
+    {% else %}
     <p class="muted variant-practice-empty">我的专属题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的专属题库」。</p>
+    {% endif %}
     {% endfor %}
   </section>
+  {% if pagination.pages > 1 %}
+  <nav class="variant-bank-pagination" aria-label="题库分页">
+    {% if pagination.has_previous %}
+    <a href="{{ url_for(request.endpoint, page=pagination.page - 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id) }}" rel="prev">上一页</a>
+    {% else %}<span aria-disabled="true">上一页</span>{% endif %}
+    <span class="variant-bank-page-count">第 {{ pagination.page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 道</span>
+    {% if pagination.has_next %}
+    <a href="{{ url_for(request.endpoint, page=pagination.page + 1, subject=filters.subject, question_type=filters.question_type, source=filters.source, source_record_id=filters.source_record_id) }}" rel="next">下一页</a>
+    {% else %}<span aria-disabled="true">下一页</span>{% endif %}
+  </nav>
+  {% endif %}
 </main>
 {% endblock %}
 {% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script>{% endblock %}

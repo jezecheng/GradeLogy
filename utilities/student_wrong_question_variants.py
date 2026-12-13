@@ -87,6 +87,81 @@ def list_saved_variants(db, student_id):
     return result
 
 
+def list_saved_variant_page(db, student_id, *, subject=None, question_type=None,
+                           source_type=None, source_record_id=None, page=1, page_size=20):
+    """Return one stable page of variants saved by this student only."""
+    if (not isinstance(page, int) or isinstance(page, bool) or page < 1
+            or not isinstance(page_size, int) or isinstance(page_size, bool)
+            or page_size < 1):
+        raise ValueError("page and page_size must be positive integers")
+    if question_type not in (None, "", "grammar", "word_bank", "cloze", "reading",
+                             "zh_to_en", "unknown"):
+        raise ValueError("unsupported question_type")
+    if source_type not in (None, "", "homework", "bank", "school", "manual"):
+        raise ValueError("unsupported source_type")
+    if source_record_id is not None and (
+            not isinstance(source_record_id, int) or isinstance(source_record_id, bool)
+            or source_record_id < 1):
+        raise ValueError("source_record_id must be a positive integer")
+
+    conditions = ["student_id=?", "saved_at<>''"]
+    parameters = [student_id]
+    if subject not in (None, ""):
+        conditions.append("subject=?")
+        parameters.append(subject)
+    if question_type == "unknown":
+        conditions.append("COALESCE(question_type,'')=''")
+    elif question_type:
+        conditions.append("question_type=?")
+        parameters.append(question_type)
+    if source_type:
+        conditions.append("source_type=?")
+        parameters.append(source_type)
+    if source_record_id is not None:
+        conditions.append("source_record_id=?")
+        parameters.append(source_record_id)
+    where_sql = " AND ".join(conditions)
+
+    subjects = [row[0] for row in db.execute(
+        "SELECT DISTINCT subject FROM student_variant_questions "
+        "WHERE student_id=? AND saved_at<>'' AND subject<>'' ORDER BY subject",
+        (student_id,))]
+    stored_question_types = [row[0] for row in db.execute(
+        "SELECT DISTINCT COALESCE(NULLIF(question_type,''),'unknown') "
+        "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
+        "ORDER BY COALESCE(NULLIF(question_type,''),'unknown')", (student_id,))]
+    total = db.execute(
+        f"SELECT COUNT(*) FROM student_variant_questions WHERE {where_sql}",
+        tuple(parameters)).fetchone()[0]
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    offset = (page - 1) * page_size
+    rows = db.execute(
+        "SELECT id,source_type,source_record_id,subject,title,question_type,tested_concepts_json,"
+        "source_parts_json,stem,answer,solution,model,generated_at,saved_at "
+        f"FROM student_variant_questions WHERE {where_sql} "
+        "ORDER BY saved_at DESC,id DESC LIMIT ? OFFSET ?",
+        (*parameters, page_size, offset))
+
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["tested_concepts"] = json.loads(item.pop("tested_concepts_json") or "[]")
+        except (TypeError, ValueError):
+            item["tested_concepts"] = []
+        try:
+            item["source_parts"] = json.loads(item.pop("source_parts_json") or "[]")
+        except (TypeError, ValueError):
+            item["source_parts"] = []
+        item["question_type_label"] = QUESTION_TYPE_LABELS.get(
+            item["question_type"], "题型待标注")
+        items.append(item)
+    return {"items": items, "total": total, "page": page, "page_size": page_size,
+            "pages": pages, "subjects": subjects,
+            "stored_question_types": stored_question_types}
+
+
 def save_variant(db, student_id, variant_id):
     changed = db.execute(
         "UPDATE student_variant_questions SET saved_at=COALESCE(NULLIF(saved_at,''),CURRENT_TIMESTAMP) "
