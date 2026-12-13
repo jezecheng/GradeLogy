@@ -6220,12 +6220,32 @@ def assistant_chat():
                   g.user["username"], g.user["id"], role, model or "-",
                   activity_log.assistant_summary(trace, usage_events),
                   duration_ms, err or "-")
+
+    def pending_lecture_href(item):
+        course_name, title = item.get("course_name"), item.get("title")
+        if not isinstance(course_name, str) or not isinstance(title, str):
+            return None
+        rows = get_db().execute(
+            "SELECT h.id FROM lectures h "
+            "JOIN courses c ON c.id=h.course_id "
+            "JOIN enrollments e ON e.course_id=c.id "
+            "WHERE e.student_id=? AND c.name=? AND h.title=? "
+            "AND NOT EXISTS (SELECT 1 FROM submissions s "
+            "                WHERE s.lecture_id=h.id AND s.student_id=e.student_id) "
+            "ORDER BY h.id LIMIT 2", (g.user["id"], course_name, title)).fetchall()
+        # Tool results contain display names rather than a route ID. Resolve only an
+        # unambiguous, still-pending item belonging to this logged-in student.
+        if len(rows) != 1:
+            return None
+        return url_for("student_lecture_page", hid=rows[0]["id"])
+
     if err:
         response = {"error": err, "trace": trace}
         if role == "student":
             response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
                 # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
-                trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid))
+                trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
+                pending_href=pending_lecture_href)
         return jsonify(response), 502
     answer_model = next((event.get("model") for event in reversed(usage_events)
                          if event.get("status") == "success" and event.get("model")), model)
@@ -6242,7 +6262,8 @@ def assistant_chat():
     if role == "student":
         response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
             # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
-            trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid))
+            trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
+            pending_href=pending_lecture_href)
     return jsonify(response)
 
 

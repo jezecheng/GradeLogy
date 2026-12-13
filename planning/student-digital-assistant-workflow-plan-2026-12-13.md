@@ -131,6 +131,7 @@
 | 4C. 助手生成设置 | 助手同样可选题型/难度/数量，确认后调用现有英语变式 API；逐题保存不变 | UI owner 独占 `_assistant.html`、`assistant.js`、workflow CSS；按冻结 API 参数实现 | 与 4A/4B 并行；不改 `app.py`、`utilities/assistant.py` 或 MCP |
 | 4D. 批量保存与练习入口 | 错题详情与助手结果可一键保存全部未保存变式；串行调用现有逐题保存 API，逐题显示进度/失败；成功后直达个人练习 | 前台 owner 独占详情模板/JS；助手 owner 独占 `_assistant.html`/`assistant.js`；不改后端 | 两个 UI 工作包互斥并行；内部写请求必须串行，不新增批量 API |
 | 5A. 校内试卷接力 | `my_course_papers` 结果提供服务端校验的“打开该课程校内试卷”同标签动作；课程过滤只来自本人只读工具结果，不接受模型拼接 URL | 后端 owner 独占 workflow action helper/test；前端 owner 独占 `static/assistant.js` | 固定 `/student/bank/school?course=<本人课程 ID>` 契约后并行；不改 `assistant.py`/MCP |
+| 5B. 未交作业接力 | `my_pending` 结果提供未提交作业的同标签动作；服务端按当前学生、课程、作业名重新解析，只有唯一且仍未提交的匹配才生成签名链接 | 后端 owner 独占 `app.py` pending resolver、workflow action helper/test；前端沿用现有 `/student/lecture/<签名>` allowlist | 不改 `utilities/assistant.py`/MCP；测试串行，歧义匹配不生成动作 |
 | 5. 扩展 | 按高频程度为作业、成绩、校内试卷等登记承接等级，逐项上线只读问答、接力跳转，再评估低风险写操作 | 每个工作流一个 owner/文件清单；共享 assistant 入口由协调者集成 | 并行只在不同 workflow adapter 与测试文件之间；公共 assistant core 单点集成 |
 
 ### 阶段 3 前端练习 DOM 契约
@@ -184,7 +185,7 @@
 - Homebrew 在机器上不可用（PATH 与标准安装路径均未发现）；本次 Python 依赖都有 wheel，未为测试额外安装系统级 Homebrew。
 - 使用项目 `.venv/bin/python` 串行复验定向测试通过：相似题 API 3 passed；题库/错题详情集 33 passed；学生讨论/助手工具集 63 passed、16 subtests；手动错题/变式/练习集 19 passed（添加助手桥接断言后该文件复跑 7 passed）；校内/小问集 26 passed。
 - 阶段 2B 结构化动作 helper 与 `/assistant/chat` 集成后新增回归串行通过：`test_student_assistant_workflow_actions.py` + `test_student_activity_logs.py` 共 12 passed；学生路由动作来自白名单只读 trace，教师/管理员不返回 actions。
-- 受影响 Python 文件 `py_compile`、前端 JS `node --check`、目标文件 `git diff --check` 和 4/4 助手桥接属性检查通过。全量测试和浏览器 E2E 尚未运行，发布验收仍暂缓。
+- 受影响 Python 文件 `py_compile`、前端 JS `node --check`、目标文件 `git diff --check` 和 4/4 助手桥接属性检查通过。阶段 5B 完成后串行全量测试 `./.venv/bin/python -m pytest -q`：1605 passed、172 subtests passed；浏览器 E2E 尚未运行，发布验收仍暂缓。
 - 当前工作树包含其他未提交改动，不创建不含这些基线改动的隔离 worktree；本轮只在同一树中并行修改互不重叠的文件。集成后由协调者串行执行上节定向测试，再决定是否跑全量测试。
 - 阶段 2A 助手内变式已完成隔离实现：详情 4 个触发器都传递经服务端生成的同源 variants/save/practice 路由；助手只对规范化后的英语错题上下文显示生成按钮，用户确认后调用现有 endpoint，结果在面板中展示并逐题保存。未保存结果离开/切换题目前会提示；非英语解释限制。没有改 `app.py`、`utilities/assistant.py`、MCP 或变式后端。
 - 2A 静态检查及相关定向 Python 测试通过；阶段 1/2 尚无浏览器 E2E，未发布验收。
@@ -193,5 +194,6 @@
 - 阶段 3 的渲染/路由回归 `test_student_manual_questions.py`：7 passed；浏览器级作答交互验证仍待 E2E。
 - 阶段 4A/4B/4C 均已完成：后端参数/Prompt、错题详情设置控件、助手设置控件共用 `mixed/similar/3` 默认及题型/难度/数量契约；非法设置在额度预留前拒绝，指定题型结果逐题校验。
 - 阶段 4D 批量保存已完成：详情页与助手都可一键顺序保存未保存变式，保留单题保存/失败重试，全部成功后提供个人练习入口；多题请求不并发写 SQLite，重新生成时旧题目结果保留。
-- 阶段 4 定向集合 `test_student_variant_options.py`、`test_student_manual_questions.py`、`test_student_selected_part_prompts.py`、`test_student_assistant_workflow_actions.py`、`test_student_activity_logs.py`、`test_practice_routes.py`、`test_student_practice.py` 串行通过：44 passed。JS 语法、Python 编译和目标文件 `git diff --check` 通过；全量测试和浏览器 E2E 尚未运行。
+- 阶段 4 定向集合 `test_student_variant_options.py`、`test_student_manual_questions.py`、`test_student_selected_part_prompts.py`、`test_student_assistant_workflow_actions.py`、`test_student_activity_logs.py`、`test_practice_routes.py`、`test_student_practice.py` 串行通过：44 passed；此后全量测试通过：1605 passed、172 subtests passed。浏览器 E2E 尚未运行。
 - 阶段 5A 已实现：`my_course_papers` 只为本人课程生成白名单 `/student/bank/school?course=<本人课程 ID>` action，重复/未知 query 拒绝；助手前端在当前标签打开并清理旧题目上下文。`test_student_assistant_workflow_actions.py` + `/assistant/chat` 角色回归 `test_student_activity_logs.py` 串行通过：13 passed。
+- 阶段 5B 已实现：`my_pending` 只读结果按当前学生重新解析到仍未提交的唯一课程作业，再由 `url_for` 签名；重复/歧义、已提交或外部链接不会生成动作。前端允许普通签名作业页同标签跳转。action helper + `/assistant/chat` 集成测试串行通过：15 passed；JS 语法与工作流目标路由运行时检查通过。

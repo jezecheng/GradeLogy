@@ -11,6 +11,7 @@ ALLOWED_TOOLS = frozenset({
     "search_my_library_questions",
     "my_library_question",
     "my_lectures",
+    "my_pending",
     "my_course_papers",
 })
 MAX_ACTIONS = 6
@@ -207,6 +208,31 @@ def _lecture_action(item, lecture_href):
     return {"type": "navigate", "href": href, "label": title}
 
 
+def _pending_action(item, pending_href):
+    if not isinstance(item, dict) or not callable(pending_href):
+        return None
+    course_name = _text(item.get("course_name"), 200)
+    title = _text(item.get("title"), 200)
+    if not course_name or not title:
+        return None
+    try:
+        href = pending_href({"course_name": course_name, "title": title})
+    except Exception:
+        return None
+    if not isinstance(href, str) or len(href) > MAX_HREF_LENGTH or _has_control(href):
+        return None
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
+    match = _HOMEWORK_TOOL_URL_RE.fullmatch(parsed.path)
+    if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not match
+            or match.group(1).isdigit()):
+        return None
+    return {"type": "navigate", "href": href,
+            "label": f"{course_name} · {title}"}
+
+
 def _course_paper_action(item):
     if not isinstance(item, dict):
         return None
@@ -228,7 +254,7 @@ def _course_paper_action(item):
     return {"type": "navigate", "href": value, "label": label}
 
 
-def build_student_workflow_actions(trace, *, lecture_href=None):
+def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=None):
     """Extract at most six deduplicated navigation actions from allowed tool results."""
     if not isinstance(trace, list):
         return []
@@ -247,6 +273,10 @@ def build_student_workflow_actions(trace, *, lecture_href=None):
             lectures = data.get("lectures")
             if isinstance(lectures, list):
                 candidates = [_lecture_action(item, lecture_href) for item in lectures]
+        elif tool == "my_pending":
+            pending = data.get("pending")
+            if isinstance(pending, list):
+                candidates = [_pending_action(item, pending_href) for item in pending]
         elif tool == "my_course_papers":
             papers = data.get("papers")
             if isinstance(papers, list):

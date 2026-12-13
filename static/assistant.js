@@ -527,7 +527,7 @@
 
     const lecture = /^\/student\/lecture\/([A-Za-z0-9_.-]+)$/.exec(url.pathname);
     if (lecture && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(lecture[1])
-        && !url.search && /^#question-[1-9]\d*$/.test(url.hash)) {
+        && !url.search && (!url.hash || /^#question-[1-9]\d*$/.test(url.hash))) {
       return {href: url.pathname + url.hash};
     }
     return null;

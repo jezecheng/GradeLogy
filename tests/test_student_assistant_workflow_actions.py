@@ -87,6 +87,29 @@ def test_lecture_ids_are_signed_by_server_callback_and_have_no_question_context(
     assert "context" not in actions[0]
 
 
+def test_my_pending_builds_signed_links_only_from_server_resolved_assignments():
+    seen = []
+
+    def pending_href(item):
+        seen.append(item)
+        if item["title"] == "合成作业":
+            return "/student/lecture/40.signature"
+        return "https://example.test/student/lecture/41.signature"
+
+    trace = [trace_step("my_pending", {"pending": [
+        {"course_name": "物理", "title": "合成作业", "deadline": "2026-12-20"},
+        {"course_name": "物理", "title": "外部链接"},
+        {"course_name": "\n", "title": "无效名称"},
+    ]})]
+
+    actions = build_student_workflow_actions(trace, pending_href=pending_href)
+
+    assert actions == [{"type": "navigate", "href": "/student/lecture/40.signature",
+                        "label": "物理 · 合成作业"}]
+    assert seen == [{"course_name": "物理", "title": "合成作业"},
+                    {"course_name": "物理", "title": "外部链接"}]
+
+
 def test_my_course_papers_builds_only_safe_course_list_actions():
     trace = [trace_step("my_course_papers", {"papers": [
         {"url": "/student/bank/school?course=12", "course_name": "  物理  "},

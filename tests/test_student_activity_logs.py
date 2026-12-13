@@ -160,6 +160,40 @@ def test_structured_workflow_actions_are_only_returned_for_students(teaching_app
             assert "actions" not in payload
 
 
+def test_student_pending_results_link_to_owned_unsubmitted_homework(teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute(
+            "INSERT INTO lectures(id,course_id,title,scope_candidates,scope_selected) "
+            "VALUES(22,10,'合成未交作业','[]','[]')")
+        db.commit()
+        pending = db.execute(
+            "SELECT c.name AS course_name,h.title FROM lectures h "
+            "JOIN courses c ON c.id=h.course_id "
+            "JOIN enrollments e ON e.course_id=c.id "
+            "WHERE e.student_id=3 AND NOT EXISTS ("
+            "SELECT 1 FROM submissions s WHERE s.lecture_id=h.id AND s.student_id=e.student_id) "
+            "ORDER BY h.id LIMIT 1").fetchone()
+        assert pending
+        trace = [{"tool": "my_pending", "args": {}, "round": 1,
+                  "result": json.dumps({"pending": [dict(pending)]}, ensure_ascii=False)}]
+
+    with mock.patch.object(a.llm, "resolve_config",
+                           return_value={"api_url": "http://offline.test",
+                                         "api_key": "test-key", "model": "test-model"}), \
+            mock.patch.object(a.assistant, "reply", return_value=("还有一份未交作业。", trace, "")):
+        response = client_for(3).post(
+            "/assistant/chat", json={"messages": [{"role": "user", "content": "我还有什么作业没交？"}]},
+            headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    actions = response.get_json()["actions"]
+    assert len(actions) == 1
+    assert actions[0]["label"] == f"{pending['course_name']} · {pending['title']}"
+    assert actions[0]["href"].startswith("/student/lecture/")
+    assert client_for(3).get(actions[0]["href"]).status_code == 200
+
+
 def _parse_overview_numbers(html):
     """从首页 HTML 里解析四个 overview 数字卡片。"""
     import re
