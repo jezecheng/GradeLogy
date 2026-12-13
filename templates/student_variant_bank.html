@@ -1,24 +1,53 @@
 {% extends "base.html" %}
 {% block title %}我的练习题库{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_variant_bank.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation"><a href="{{ url_for('student_home') }}">← 返回我的学习</a></nav>
-<div class="page-heading"><h1>我的练习题库</h1></div>
-<p class="muted">这里仅保存你主动收录的英语 AI 变式题。每题标明生成模型与时间，不会自动计入错题判定或薄弱点。</p>
-{% for question in questions %}
-<article class="card variant-card">
-  <div class="paper-eyebrow">英语 · AI 生成</div>
-  <h2>{{ question.title or '英语变式题' }}</h2>
-  {% if question.question_type_label %}<span class="variant-question-type">{{ question.question_type_label }}</span>{% endif %}
-  {% if question.tested_concepts %}<p class="muted small">考点：{{ question.tested_concepts|join('、') }}</p>{% endif %}
-  <div class="question-stem">{{ question.stem }}</div>
-  <details class="wq-answer" open><summary>参考答案与解析</summary>
-    <p><b>答案：</b>{{ question.answer }}</p>
-    <p><b>解析：</b>{{ question.solution }}</p>
-  </details>
-  <p class="muted small">生成模型：{{ question.model or '未知' }} · 生成时间：{{ question.generated_at }}</p>
-  <p class="muted small">来源错题编号：{{ question.source_type }} #{{ question.source_record_id }}</p>
-</article>
-{% else %}
-<p class="muted">练习题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的练习题库」。</p>
-{% endfor %}
+<main class="variant-practice-library" data-variant-practice-library data-student-id="{{ g.user.id }}">
+  <header class="variant-practice-heading">
+    <div class="page-heading"><h1>我的练习题库</h1></div>
+    <p class="muted">这里仅保存你主动收录的英语 AI 变式题。请先独立作答，再提交并展开参考答案自我核对；系统不自动评分，练习不会影响错题、成绩或薄弱点。</p>
+  </header>
+  <section class="variant-practice-list" aria-label="个人练习题">
+    {% for question in questions %}
+    <article class="card variant-practice-card" data-variant-practice-card data-variant-id="{{ question.id }}">
+      <header class="variant-practice-card-head">
+        <div>
+          <p class="paper-eyebrow">{{ question.subject or '英语' }} · AI 变式练习</p>
+          <h2>{{ question.title or '英语变式题' }}</h2>
+        </div>
+        {% if question.question_type_label %}<span class="variant-question-type">{{ question.question_type_label }}</span>{% endif %}
+      </header>
+      {% if question.tested_concepts %}<p class="variant-practice-concepts"><b>考点：</b>{{ question.tested_concepts|join('、') }}</p>{% endif %}
+      <div class="variant-practice-stem">{{ question.stem }}</div>
+      <div class="variant-practice-answer-area">
+        <label class="variant-practice-answer-label" for="variant-answer-{{ question.id }}">我的作答</label>
+        <textarea id="variant-answer-{{ question.id }}" data-variant-answer rows="4"
+          placeholder="{% if question.question_type == 'grammar' %}选择题请先写选项字母，例如 A。{% elif question.question_type == 'word_bank' %}按题号填写选词答案；若为选择题，请填写选项字母。{% elif question.question_type == 'cloze' %}按题号写下你的完形答案；选择题填写选项字母。{% elif question.question_type == 'reading' %}写下题号和答案；选择题请填写选项字母。{% elif question.question_type == 'zh_to_en' %}请写出完整英文译文。{% else %}先写下你的答案或解题思路。{% endif %}"></textarea>
+        <div class="variant-practice-actions">
+          <button type="button" class="variant-practice-submit" data-variant-submit>提交作答并查看参考答案</button>
+          <button type="button" class="variant-practice-retry" data-variant-retry hidden>再练一次</button>
+        </div>
+        <p class="variant-practice-status" data-variant-status role="status">请先作答；提交后可展开答案与解析进行自我核对。</p>
+        <p class="variant-practice-feedback" data-variant-feedback aria-live="polite"></p>
+      </div>
+      <details class="variant-practice-reference" data-variant-reference hidden>
+        <summary>参考答案与解析（提交后自我核对）</summary>
+        <div class="variant-practice-reference-content">
+          <p><b>答案：</b>{{ question.answer }}</p>
+          <p><b>解析：</b>{{ question.solution }}</p>
+        </div>
+      </details>
+      <footer class="variant-practice-meta">
+        {% if question.source_record_id %}<span>来源错题：{% if question.source_url %}<a href="{{ question.source_url }}">{{ question.source_label }}记录 #{{ question.source_record_id }}</a>{% else %}{{ question.source_label }}记录 #{{ question.source_record_id }}（原题当前不可见）{% endif %}</span>{% endif %}
+        <span>生成模型：{{ question.model or '未知' }}</span>
+        <span>生成时间：{{ question.generated_at }}</span>
+      </footer>
+    </article>
+    {% else %}
+    <p class="muted variant-practice-empty">练习题库还没有保存的变式题。英语错题详情页可生成后选择「存入我的练习题库」。</p>
+    {% endfor %}
+  </section>
+</main>
 {% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_variant_practice.js') }}"></script>{% endblock %}

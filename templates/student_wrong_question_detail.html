@@ -42,13 +42,71 @@
       {% if correction_endpoint %}<details class="wrong-detail-correction-form"><summary>＋ 添加一条订正</summary><form method="post" action="{{ correction_endpoint }}" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><label class="wq-label">文字订正<textarea name="content" class="wq-textarea" rows="3"></textarea></label><label class="wq-label">图片订正（可选）<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label><button type="submit" class="wq-submit-btn">保存订正</button></form></details>{% endif %}
     </article>
 
-    {% if variants_enabled %}
-    <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-bank-url="{{ url_for('student_practice_questions') }}" data-csrf="{{ csrf_token() }}">
-      <div class="variant-panel-head"><div><p class="paper-eyebrow">PRACTICE MORE</p><h2>英语变式练习</h2><p class="muted small">按已选小问的考点生成语法、阅读、选词、完形或中译英练习；每题标注题型和实际考点。可选保存到个人练习题库。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
-      <div class="variant-error" role="status" hidden></div><div class="variant-results" aria-live="polite"></div>
+    <section class="practice-workbench" aria-labelledby="practice-workbench-title">
+      <header class="practice-workbench-heading">
+        <p class="paper-eyebrow">PRACTICE MORE</p>
+        <h2 id="practice-workbench-title">拓展练习</h2>
+        <p class="muted small">先查看题库已有的相关真题，也可以练习 AI 新生成的变式题。</p>
+      </header>
+      <div class="practice-workbench-panels">
+        <section class="card similar-panel" data-similar-url="{{ url_for('student_wrong_question_similar', source_type=question.source_type, record_id=question.record_id) }}">
+          <div class="variant-panel-head">
+            <div><span class="practice-origin-badge">题库已有</span><h3>相似题</h3><p class="muted small">来自题库的同科目拓展题，不展示答案。</p></div>
+            <span class="similar-policy muted small" data-similar-policy></span>
+          </div>
+          <p class="similar-state" data-similar-loading role="status">正在查找相似题…</p>
+          <p class="similar-state" data-similar-empty hidden>暂未找到相似题，题库补充后可再查看。</p>
+          <p class="similar-state similar-error" data-similar-error role="alert" hidden></p>
+          <p class="similar-state similar-success" data-similar-success role="status" hidden></p>
+          <div class="similar-results" data-similar-results aria-live="polite" hidden></div>
+        </section>
+        {% if variants_enabled %}
+        <section class="card variant-panel" data-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) }}" data-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-bank-url="{{ url_for('student_practice_questions') }}" data-csrf="{{ csrf_token() }}">
+          <div class="variant-panel-head"><div><span class="practice-origin-badge is-ai">AI 新生成</span><h3>英语变式练习</h3><p class="muted small">按已选小问的考点生成语法、阅读、选词、完形或中译英练习；每题标注题型和实际考点。可选保存到个人练习题库。</p></div><button type="button" class="paper-generate-button" data-generate-variants>生成 3 道变式题</button></div>
+          <div class="variant-options" aria-label="变式练习选项">
+            <label class="variant-option">题型
+              <select data-variant-question-type>
+                <option value="mixed" selected>综合拓展</option>
+                <option value="grammar">语法选择</option>
+                <option value="word_bank">选词填空</option>
+                <option value="cloze">完形</option>
+                <option value="reading">阅读</option>
+                <option value="zh_to_en">中译英</option>
+              </select>
+            </label>
+            <label class="variant-option">难度
+              <select data-variant-difficulty>
+                <option value="easier">基础</option>
+                <option value="similar" selected>相近</option>
+                <option value="harder">进阶</option>
+              </select>
+            </label>
+            <label class="variant-option">数量
+              <select data-variant-count>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+              </select>
+            </label>
+          </div>
+          <div class="variant-error" role="status" hidden></div>
+          <div class="variant-bulk-actions" data-variant-bulk-actions hidden>
+            <button type="button" class="paper-generate-button" data-save-all-variants hidden>全部保存到我的练习题库</button>
+            <span class="muted small" data-bulk-save-status role="status" aria-live="polite"></span>
+            <a class="practice-bank-link" data-bulk-bank-link href="{{ url_for('student_practice_questions') }}" hidden>去个人练习题库</a>
+          </div>
+          <div class="variant-results" aria-live="polite"></div>
+          <p class="muted small practice-bank-link"><a href="{{ url_for('student_practice_questions') }}">查看我的练习题库</a></p>
+        </section>
+        {% else %}
+        <section class="card variant-panel variant-disabled-panel" aria-labelledby="variant-disabled-title">
+          <div class="variant-panel-head"><div><span class="practice-origin-badge is-ai">AI 新生成</span><h3 id="variant-disabled-title">库外变式</h3><p class="muted small">当前科目暂不支持 AI 变式生成；此面板已禁用，不会发送生成请求。</p></div><button type="button" class="paper-generate-button" disabled aria-disabled="true">暂不支持</button></div>
+        </section>
+        {% endif %}
+      </div>
     </section>
-    <p class="muted small"><a href="{{ url_for('student_practice_questions') }}">查看我的练习题库</a></p>
-    {% endif %}
 
     <section class="card card-suggest-panel"
              data-suggest-url="{{ url_for('student_wrong_question_card_suggestions',source_type=question.source_type,record_id=question.record_id) }}"
@@ -68,13 +126,16 @@
     <p class="muted small">助手会携带当前题目的可见题干、学科与考点上下文；图片本身不会发送给模型，请把图中关键条件补充为文字。</p>
     <button type="button" class="paper-generate-button assistant-context-open"
             data-assistant-question="{{ question.assistant_url }}"
+            data-assistant-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) if variants_enabled else '' }}"
+            data-assistant-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}"
+            data-assistant-practice-url="{{ url_for('student_practice_questions') }}"
             data-question-material="{{ question.context }}" data-question-no="{{ question.no }}"
             data-question-label="{{ question.subject }}第 {{ question.no }} 题"
             data-question-subject="{{ question.subject }}" data-question-tags='{{ question.tags|tojson }}'>打开上下文伴学</button>
     <div class="assistant-study-prompts wrong-detail-prompts" aria-label="伴学快捷提问">
-      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请结合当前题目和考点，循序渐进地提示我：这道题通常错在哪一步？先给提示，不要直接公布答案。">❓ 这题错在哪一步？</button>
-      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请根据当前题目说明涉及的核心公式、适用条件和常见误用，并用简短例子解释。">🎯 核心公式是什么？</button>
-      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请为当前题目提供一步一步的启发式解题提示，每次只给一步并等待我继续，不要一开始就给最终答案。">💡 一步一步提示</button>
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-assistant-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) if variants_enabled else '' }}" data-assistant-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-assistant-practice-url="{{ url_for('student_practice_questions') }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请结合当前题目和考点，循序渐进地提示我：这道题通常错在哪一步？先给提示，不要直接公布答案。">❓ 这题错在哪一步？</button>
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-assistant-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) if variants_enabled else '' }}" data-assistant-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-assistant-practice-url="{{ url_for('student_practice_questions') }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请根据当前题目说明涉及的核心公式、适用条件和常见误用，并用简短例子解释。">🎯 核心公式是什么？</button>
+      <button type="button" class="ghost" data-assistant-question="{{ question.assistant_url }}" data-assistant-variants-url="{{ url_for('student_wrong_question_variants',source_type=question.source_type,record_id=question.record_id) if variants_enabled else '' }}" data-assistant-save-url-template="{{ url_for('student_variant_question_save',variant_id=0) }}" data-assistant-practice-url="{{ url_for('student_practice_questions') }}" data-question-material="{{ question.context }}" data-question-no="{{ question.no }}" data-question-label="{{ question.subject }}第 {{ question.no }} 题" data-assistant-prompt="请为当前题目提供一步一步的启发式解题提示，每次只给一步并等待我继续，不要一开始就给最终答案。">💡 一步一步提示</button>
     </div>
   </aside>
 </div>

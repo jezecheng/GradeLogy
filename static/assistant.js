@@ -25,9 +25,80 @@
   const modelLabel = document.getElementById('assistant-model');
   const contextLabel = document.getElementById('assistant-question-label');
   const contextClear = document.getElementById('assistant-question-clear');
+  const generateVariantsBtn = document.getElementById('assistant-generate-variants');
+  const variantSettings = document.getElementById('assistant-variant-settings');
+  const variantQuestionType = document.getElementById('assistant-variant-question-type');
+  const variantDifficulty = document.getElementById('assistant-variant-difficulty');
+  const variantCount = document.getElementById('assistant-variant-count');
+  const openQuestionBtn = document.getElementById('assistant-open-question');
+  const variantsUnavailable = document.getElementById('assistant-variant-unavailable');
   const contextKey = key + '.question';
   let questionContext = null;
   try { questionContext = JSON.parse(sessionStorage.getItem(contextKey) || 'null'); } catch (e) { /* 忽略无效状态 */ }
+
+  function sameOriginPath(raw, pathPattern) {
+    if (typeof raw !== 'string' || !raw.trim() || /[\\\u0000-\u001f\u007f]/.test(raw)) return '';
+    try {
+      const url = new URL(raw, window.location.href);
+      if (url.origin !== window.location.origin || url.username || url.password
+          || url.search || url.hash || !pathPattern.test(url.pathname)) return '';
+      return url.origin + url.pathname;
+    } catch (e) { return ''; }
+  }
+
+  const VARIANTS_PATH = /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/variants$/;
+  const QUESTION_PATH = /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*$/;
+  const SAVE_TEMPLATE_PATH = /^\/student\/practice-questions\/0\/save$/;
+  const PRACTICE_PATH = /^\/student\/practice-questions\/?$/;
+  function normalizeQuestionContext(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const variantsUrl = sameOriginPath(value.variantsUrl, VARIANTS_PATH);
+    const saveUrlTemplate = sameOriginPath(value.saveUrlTemplate, SAVE_TEMPLATE_PATH);
+    const practiceUrl = sameOriginPath(value.practiceUrl, PRACTICE_PATH);
+    const questionUrl = sameOriginPath(value.url, QUESTION_PATH);
+    const authorized = variantsUrl && saveUrlTemplate && practiceUrl && questionUrl
+      && variantsUrl.slice(0, -'/variants'.length) === questionUrl;
+    return {
+      url: typeof value.url === 'string' ? value.url : '',
+      material: typeof value.material === 'string' ? value.material : '库内题目',
+      no: typeof value.no === 'string' ? value.no : '',
+      part_no: typeof value.part_no === 'string' ? value.part_no : '',
+      subject: typeof value.subject === 'string' ? value.subject : '',
+      tags: Array.isArray(value.tags) ? value.tags.filter(function (tag) { return typeof tag === 'string'; }) : [],
+      variantsUrl: authorized ? variantsUrl : '',
+      saveUrlTemplate: authorized ? saveUrlTemplate : '',
+      practiceUrl: authorized ? practiceUrl : ''
+    };
+  }
+  questionContext = normalizeQuestionContext(questionContext);
+  try { sessionStorage.setItem(contextKey, JSON.stringify(questionContext)); } catch (e) { /* 忽略 */ }
+
+  const VARIANT_QUESTION_TYPES = ['mixed', 'grammar', 'word_bank', 'cloze', 'reading', 'zh_to_en'];
+  const VARIANT_DIFFICULTIES = ['easier', 'similar', 'harder'];
+  function isEnglishQuestion(context) {
+    return !!(context && /^(?:(?:初中|高中))?(?:英语|english)$/i.test(context.subject.trim()));
+  }
+  function selectedVariantSettings() {
+    if (!variantQuestionType || !variantDifficulty || !variantCount) return null;
+    const questionType = variantQuestionType.value;
+    const difficulty = variantDifficulty.value;
+    const countValue = variantCount.value;
+    const count = Number(countValue);
+    if (!VARIANT_QUESTION_TYPES.includes(questionType)
+        || !VARIANT_DIFFICULTIES.includes(difficulty)
+        || !/^[1-5]$/.test(countValue) || !Number.isInteger(count) || count < 1 || count > 5) return null;
+    return {question_type: questionType, difficulty: difficulty, count: count};
+  }
+  function updateVariantButton() {
+    const settings = selectedVariantSettings();
+    if (!generateVariantsBtn) return;
+    if (settings) generateVariantsBtn.textContent = '生成 ' + settings.count + ' 道英语变式';
+    const currentResults = questionContext && variantResults
+      && variantResults.variantsUrl === questionContext.variantsUrl ? variantResults : null;
+    generateVariantsBtn.disabled = !questionContext || !questionContext.variantsUrl || !settings
+      || !!(currentResults && (currentResults.generating || currentResults.savingAll
+        || currentResults.items.some(function (item) { return item.saving; })));
+  }
 
   function showQuestionContext() {
     if (!contextLabel) return;
@@ -39,11 +110,43 @@
         + '（库内）'
       : '可讨论学科知识与解题方法；涉及卷内题时请说明试卷特征、题号或小问。';
     if (contextClear) contextClear.hidden = !questionContext;
+    if (openQuestionBtn) {
+      const questionPage = questionContext && sameOriginPath(questionContext.url, QUESTION_PATH);
+      const currentPage = sameOriginPath(window.location.pathname, QUESTION_PATH);
+      openQuestionBtn.hidden = !questionPage || questionPage === currentPage;
+    }
+    const canGenerateVariants = root.dataset.role === 'student'
+      && questionContext && questionContext.variantsUrl
+      && questionContext.saveUrlTemplate && questionContext.practiceUrl
+      && isEnglishQuestion(questionContext);
+    if (generateVariantsBtn) generateVariantsBtn.hidden = !canGenerateVariants;
+    if (variantSettings) variantSettings.hidden = !canGenerateVariants;
+    updateVariantButton();
+    if (variantsUnavailable) {
+      const wrongQuestionPath = questionContext && sameOriginPath(questionContext.url, QUESTION_PATH);
+      const english = isEnglishQuestion(questionContext);
+      variantsUnavailable.hidden = !(root.dataset.role === 'student' && wrongQuestionPath
+        && !english && !questionContext.variantsUrl);
+    }
   }
-  function setQuestionContext(value) {
-    questionContext = value;
-    try { sessionStorage.setItem(contextKey, JSON.stringify(value)); } catch (e) { /* 忽略 */ }
+  let variantResults = null;
+  let variantNotice = '';
+  let variantOutputNode = null;
+  function setQuestionContext(value, bridge) {
+    const next = value ? Object.assign({}, value, {
+      variantsUrl: bridge ? bridge.variantsUrl : '',
+      saveUrlTemplate: bridge ? bridge.saveUrlTemplate : '',
+      practiceUrl: bridge ? bridge.practiceUrl : ''
+    }) : null;
+    questionContext = normalizeQuestionContext(next);
+    if (!questionContext || !questionContext.variantsUrl
+        || !variantResults || variantResults.variantsUrl !== questionContext.variantsUrl) {
+      variantResults = null;
+      variantNotice = '';
+    }
+    try { sessionStorage.setItem(contextKey, JSON.stringify(questionContext)); } catch (e) { /* 忽略 */ }
     showQuestionContext();
+    if (body) appendVariantOutput();
   }
   async function loadModel() {
     if (!modelLabel) return;
@@ -381,6 +484,326 @@
     body.scrollTop = body.scrollHeight;
   }
 
+  function studentWorkflowTarget(raw) {
+    if (typeof raw !== 'string' || raw.length > 2048 || !raw.trim()
+        || /[\\\u0000-\u001f\u007f]/.test(raw)) return null;
+    let url;
+    try { url = new URL(raw, window.location.href); } catch (e) { return null; }
+    if (url.origin !== window.location.origin || url.username || url.password
+        || url.pathname.indexOf('%') >= 0) return null;
+
+    function queryMatches(allowed, required) {
+      const params = Array.from(url.searchParams.entries());
+      const keys = params.map(function (pair) { return pair[0]; });
+      if (new Set(keys).size !== keys.length
+          || required.some(function (key) { return !keys.includes(key); })) return false;
+      return params.every(function (pair) {
+        return allowed[pair[0]] && allowed[pair[0]].test(pair[1]);
+      });
+    }
+
+    const wrong = /^\/student\/wrong-question\/(homework|bank|school|manual)\/([1-9]\d*)$/.exec(url.pathname);
+    if (wrong && !url.hash && queryMatches({part: /^[A-Za-z0-9_.-]{1,120}$/}, [])) {
+      return {href: url.pathname + url.search};
+    }
+
+    const bank = /^\/student\/bank\/questions\/([A-Za-z0-9_.-]+)$/.exec(url.pathname);
+    if (bank && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bank[1]) && !url.hash) {
+      if (queryMatches({part: /^[A-Za-z0-9_.-]{1,120}$/, review: /^1$/}, []))
+        return {href: url.pathname + url.search};
+    }
+
+    const school = /^\/student\/bank\/school\/papers\/([A-Za-z0-9_.-]+)\/question$/.exec(url.pathname);
+    if (school && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(school[1]) && !url.hash) {
+      if (queryMatches({key: /^[A-Za-z0-9_.-]{1,120}$/, review: /^1$/}, ['key']))
+        return {href: url.pathname + url.search};
+    }
+
+    if (url.pathname === '/student/bank/school' && !url.hash
+        && /^\?course=[1-9]\d*$/.test(url.search)
+        && queryMatches({course: /^[1-9]\d*$/}, ['course'])) {
+      return {href: url.pathname + url.search, clearQuestionContext: true};
+    }
+
+    const lecture = /^\/student\/lecture\/([A-Za-z0-9_.-]+)$/.exec(url.pathname);
+    if (lecture && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(lecture[1])
+        && !url.search && /^#question-[1-9]\d*$/.test(url.hash)) {
+      return {href: url.pathname + url.hash};
+    }
+    return null;
+  }
+
+  function renderWorkflowActions(rawActions) {
+    if (root.dataset.role !== 'student' || !Array.isArray(rawActions) || !rawActions.length) return;
+    const actions = [];
+    const seen = new Set();
+    rawActions.forEach(function (action) {
+      if (!action || typeof action !== 'object' || Array.isArray(action)
+          || action.type !== 'navigate' || typeof action.label !== 'string'
+          || !action.label.trim()) return;
+      const target = studentWorkflowTarget(action.href);
+      if (!target || seen.has(target.href)) return;
+      seen.add(target.href);
+
+      let context = null;
+      const source = action.context;
+      const contextTarget = source && typeof source === 'object' && !Array.isArray(source)
+        && source.url != null ? studentWorkflowTarget(source.url) : null;
+      if (!target.clearQuestionContext
+          && source && typeof source === 'object' && !Array.isArray(source)
+          && (source.url == null || contextTarget && contextTarget.href === target.href)) {
+        const cleanString = function (value, max) {
+          return typeof value === 'string' ? value.trim().slice(0, max) : '';
+        };
+        context = {
+          url: target.href,
+          material: cleanString(source.material, 100),
+          no: cleanString(source.no, 40),
+          part_no: cleanString(source.part_no, 40),
+          subject: cleanString(source.subject, 80),
+          tags: Array.isArray(source.tags) ? source.tags.filter(function (tag) {
+            return typeof tag === 'string' && tag.trim();
+          }).slice(0, 10).map(function (tag) { return tag.trim().slice(0, 80); }) : []
+        };
+      }
+      actions.push({href: target.href, context: context,
+        clearQuestionContext: !!target.clearQuestionContext,
+        label: action.label.trim().slice(0, 160)});
+    });
+    if (!actions.length) return;
+    const box = document.createElement('div');
+    box.className = 'assistant-workflow-actions';
+    box.setAttribute('aria-label', '可在前台继续的流程');
+    actions.slice(0, 6).forEach(function (action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost assistant-workflow-action';
+      button.textContent = action.label;
+      button.addEventListener('click', function () {
+        if (action.clearQuestionContext) setQuestionContext(null);
+        else if (action.context) setQuestionContext(action.context, null);
+        else setQuestionContext(null);
+        window.location.assign(action.href);
+      });
+      box.appendChild(button);
+    });
+    body.appendChild(box);
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function textElement(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text == null ? '' : String(text);
+    return el;
+  }
+
+  function isActiveVariantResults(results) {
+    return root.dataset.role === 'student' && !!results && variantResults === results
+      && !!questionContext && questionContext.variantsUrl === results.variantsUrl;
+  }
+
+  function appendVariantOutput() {
+    if (variantOutputNode && variantOutputNode.parentNode) variantOutputNode.remove();
+    variantOutputNode = null;
+    updateVariantButton();
+    if (!questionContext || !questionContext.variantsUrl
+        || (!variantNotice && !variantResults)) return;
+    const section = document.createElement('section');
+    section.className = 'assistant-variant-output';
+    section.setAttribute('aria-live', 'polite');
+    section.appendChild(textElement('h3', '', '英语变式练习'));
+    section.appendChild(textElement('p', 'assistant-variant-disclaimer',
+      'AI 生成仅供练习与核对。未保存的变式只在当前对话页显示；请先保存，再离开或切换题目。'));
+    if (variantNotice) section.appendChild(textElement('p', 'assistant-variant-status', variantNotice));
+
+    if (variantResults && variantResults.variantsUrl === questionContext.variantsUrl) {
+      if (variantResults.items.some(function (item) { return item.saved; })) {
+        const link = document.createElement('a');
+        link.href = variantResults.practiceUrl;
+        link.textContent = '去个人练习题库';
+        link.className = 'assistant-variant-practice-link';
+        section.appendChild(link);
+      }
+      const unsavedItems = variantResults.items.filter(function (item) { return !item.saved; });
+      if (unsavedItems.length) {
+        const results = variantResults;
+        const saveAllButton = document.createElement('button');
+        saveAllButton.type = 'button';
+        saveAllButton.className = 'btn-link';
+        saveAllButton.textContent = results.savingAll
+          ? '正在逐题保存…' : '全部保存到我的练习题库';
+        saveAllButton.disabled = !!results.savingAll || !!results.generating
+          || results.items.some(function (item) { return item.saving; });
+        saveAllButton.addEventListener('click', function () { saveAllVariants(results); });
+        section.appendChild(saveAllButton);
+      }
+      if (variantResults.bulkNotice) {
+        section.appendChild(textElement('p', 'assistant-variant-status', variantResults.bulkNotice));
+      }
+      variantResults.items.forEach(function (item, index) {
+        const results = variantResults;
+        const question = item.question;
+        const card = document.createElement('article');
+        card.className = 'assistant-variant-item';
+        card.appendChild(textElement('h4', '', (index + 1) + '. ' + (question.title || '英语练习')));
+        card.appendChild(textElement('p', 'assistant-variant-stem', question.stem || '（暂无题干）'));
+        const concepts = Array.isArray(question.tested_concepts)
+          ? question.tested_concepts.filter(function (tag) { return typeof tag === 'string' && tag; })
+          : (Array.isArray(question.target_tags) ? question.target_tags : []);
+        card.appendChild(textElement('p', 'assistant-variant-meta',
+          '题型：' + (question.question_type_label || question.question_type || '待标注')
+          + ' · 考点：' + (concepts.length ? concepts.join('、') : '待标注')));
+        card.appendChild(textElement('p', 'assistant-variant-meta',
+          'AI 模型：' + (question.model || '未记录') + ' · 生成时间：' + (question.generated_at || '未记录')));
+
+        const details = document.createElement('details');
+        details.className = 'assistant-variant-answer';
+        details.appendChild(textElement('summary', '', '答案与解析（默认折叠）'));
+        details.appendChild(textElement('p', '', '答案：' + (question.answer || '未提供')));
+        details.appendChild(textElement('p', '', '解析：' + (question.solution || '未提供')));
+        card.appendChild(details);
+
+        const saveRow = document.createElement('div');
+        saveRow.className = 'assistant-variant-save-row';
+        const saveButton = document.createElement('button');
+        saveButton.type = 'button';
+        saveButton.textContent = item.saved ? '已存入我的练习题库' : '存入我的练习题库';
+        saveButton.disabled = !!results.savingAll || !!results.generating || !!item.saved
+          || results.items.some(function (savingItem) { return savingItem.saving; });
+        const receipt = textElement('span', 'assistant-variant-save-receipt', item.receipt || '');
+        saveButton.addEventListener('click', function () { saveVariant(item, results); });
+        saveRow.appendChild(saveButton);
+        saveRow.appendChild(receipt);
+        card.appendChild(saveRow);
+        section.appendChild(card);
+      });
+    }
+    body.appendChild(section);
+    variantOutputNode = section;
+  }
+
+  async function saveVariant(item, results) {
+    if (root.dataset.role !== 'student' || !results || !results.items.includes(item)
+        || results.generating || item.saving || item.saved) return false;
+    const template = sameOriginPath(results.saveUrlTemplate, SAVE_TEMPLATE_PATH);
+    const id = Number(item.question && item.question.id);
+    if (!template || !Number.isSafeInteger(id) || id < 1) {
+      item.receipt = '保存失败：题目缺少有效的保存信息，请重试或联系老师。';
+      if (isActiveVariantResults(results)) appendVariantOutput();
+      return false;
+    }
+    const url = template.replace(/\/0\/save$/, '/' + id + '/save');
+    item.saving = true;
+    item.receipt = '正在保存…';
+    if (isActiveVariantResults(results)) appendVariantOutput();
+    let succeeded = false;
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : '' }
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || ('保存失败（' + response.status + '）'));
+      item.saved = true;
+      item.receipt = '已成功存入我的练习题库。';
+      succeeded = true;
+    } catch (error) {
+      item.receipt = error.message || '保存失败，请稍后重试。';
+    } finally {
+      item.saving = false;
+      if (isActiveVariantResults(results)) appendVariantOutput();
+    }
+    return succeeded;
+  }
+
+  async function saveAllVariants(results) {
+    if (!isActiveVariantResults(results) || results.savingAll || results.generating
+        || results.items.some(function (item) { return item.saving; })) return;
+    results.savingAll = true;
+    results.bulkNotice = '';
+    if (isActiveVariantResults(results)) appendVariantOutput();
+    const pendingItems = results.items.filter(function (item) { return !item.saved; });
+    let attempted = 0;
+    try {
+      for (let index = 0; index < pendingItems.length; index += 1) {
+        if (!isActiveVariantResults(results)) break;
+        const item = pendingItems[index];
+        if (item.saved || item.saving) continue;
+        attempted += 1;
+        results.bulkNotice = '正在保存第 ' + (index + 1) + ' / ' + pendingItems.length + ' 道英语变式…';
+        if (isActiveVariantResults(results)) appendVariantOutput();
+        await saveVariant(item, results);
+      }
+      const unsavedCount = results.items.filter(function (item) { return !item.saved; }).length;
+      results.bulkNotice = unsavedCount
+        ? '已处理 ' + attempted + ' 道；' + unsavedCount + ' 道未保存成功，可单题重试或再次批量保存。'
+        : '全部变式已成功存入我的练习题库。';
+    } finally {
+      results.savingAll = false;
+      if (isActiveVariantResults(results)) appendVariantOutput();
+    }
+  }
+
+  async function generateVariants() {
+    if (!questionContext || root.dataset.role !== 'student' || !isEnglishQuestion(questionContext)) return;
+    const endpoint = sameOriginPath(questionContext.variantsUrl, VARIANTS_PATH);
+    const saveUrlTemplate = sameOriginPath(questionContext.saveUrlTemplate, SAVE_TEMPLATE_PATH);
+    const practiceUrl = sameOriginPath(questionContext.practiceUrl, PRACTICE_PATH);
+    if (!endpoint || !saveUrlTemplate || !practiceUrl) return;
+    const previous = variantResults && variantResults.variantsUrl === endpoint ? variantResults : null;
+    if (previous && (previous.savingAll || previous.generating
+        || previous.items.some(function (item) { return item.saving; }))) return;
+    const settings = selectedVariantSettings();
+    if (!settings) return;
+    if (!window.confirm('生成 ' + settings.count + ' 道英语变式会消耗一次生成额度（一次生成请求；即使生成失败也可能计入）。现在继续吗？')) return;
+    const authorizedUrl = endpoint;
+    generateVariantsBtn.disabled = true;
+    const previousItems = previous ? previous.items.slice() : [];
+    variantResults = previous || {
+      variantsUrl: authorizedUrl, saveUrlTemplate: saveUrlTemplate,
+      practiceUrl: practiceUrl, items: [], savingAll: false, bulkNotice: ''
+    };
+    variantResults.generating = true;
+    variantResults.bulkNotice = '';
+    variantNotice = '正在生成英语变式…';
+    appendVariantOutput();
+    try {
+      const response = await fetch(authorizedUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''
+        },
+        body: JSON.stringify(settings)
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || ('生成失败（' + response.status + '）'));
+      if (!Array.isArray(data.variants)) throw new Error('返回内容格式异常，请稍后重试。');
+      if (questionContext && questionContext.variantsUrl === authorizedUrl) {
+        variantResults.items = previousItems.concat(data.variants.map(function (question) {
+          return { question: question && typeof question === 'object' ? question : {}, saved: false, saving: false, receipt: '' };
+        }));
+        variantNotice = '已生成 ' + data.variants.length + ' 道英语变式。';
+      }
+    } catch (error) {
+      if (questionContext && questionContext.variantsUrl === authorizedUrl) {
+        variantNotice = error.message || '生成失败，请稍后重试。';
+      }
+    } finally {
+      generateVariantsBtn.disabled = false;
+      if (questionContext && questionContext.variantsUrl === authorizedUrl
+          && variantResults && variantResults.variantsUrl === authorizedUrl) {
+        variantResults.generating = false;
+      }
+      appendVariantOutput();
+      body.scrollTop = body.scrollHeight;
+    }
+  }
+
   function renderAll() {
     body.innerHTML = '';
     if (!messages.length) {
@@ -388,9 +811,11 @@
       hint.className = 'assistant-hint';
       hint.textContent = hintText;
       body.appendChild(hint);
+      appendVariantOutput();
       return;
     }
     messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model, m.generated_by); });
+    appendVariantOutput();
   }
 
   function pending() {
@@ -435,9 +860,18 @@
       chips(data.trace);
       const answer = data.reply || '（没有返回内容）';
       if (data.configured_model && modelLabel) modelLabel.textContent = '当前配置：' + data.configured_model;
-      if (data.reference) setQuestionContext(data.reference);
+      if (data.reference) {
+        const referencePath = sameOriginPath(data.reference.url, QUESTION_PATH);
+        const activePath = questionContext && sameOriginPath(questionContext.url, QUESTION_PATH);
+        const bridge = referencePath && referencePath === activePath && questionContext.variantsUrl
+          ? { variantsUrl: questionContext.variantsUrl, saveUrlTemplate: questionContext.saveUrlTemplate,
+            practiceUrl: questionContext.practiceUrl }
+          : null;
+        setQuestionContext(data.reference, bridge);
+      }
       messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model, generated_by: data.generated_by });
       bubble('assistant', answer, data.answer_model, data.generated_by);
+      renderWorkflowActions(data.actions);
       save();
     } catch (e) {
       dot.remove();
@@ -666,8 +1100,16 @@
     if (path) {
       let tags = [];
       try { tags = JSON.parse(trigger.dataset.questionTags || '[]'); } catch (e) { tags = []; }
+      const bridge = {
+        variantsUrl: sameOriginPath(trigger.dataset.assistantVariantsUrl, VARIANTS_PATH),
+        saveUrlTemplate: sameOriginPath(trigger.dataset.assistantSaveUrlTemplate, SAVE_TEMPLATE_PATH),
+        practiceUrl: sameOriginPath(trigger.dataset.assistantPracticeUrl, PRACTICE_PATH)
+      };
       setQuestionContext({url: path, material: trigger.dataset.questionMaterial || '库内题目',
-        no: trigger.dataset.questionNo || '', subject: trigger.dataset.questionSubject || '', tags: tags});
+        no: trigger.dataset.questionNo || '', subject: trigger.dataset.questionSubject || '', tags: tags}, bridge);
+    } else if (questionContext) {
+      // 非错题快捷提问不应继承上一道题的生成授权。
+      setQuestionContext(questionContext, null);
     }
     input.value = draft;
     input.focus();
@@ -685,6 +1127,16 @@
   });
 
   closeBtn.addEventListener('click', close);
+  if (openQuestionBtn) openQuestionBtn.addEventListener('click', function () {
+    if (root.dataset.role !== 'student' || !questionContext) return;
+    const target = sameOriginPath(questionContext.url, QUESTION_PATH);
+    const current = sameOriginPath(window.location.pathname, QUESTION_PATH);
+    if (target && target !== current) window.location.assign(target);
+  });
+  [variantQuestionType, variantDifficulty, variantCount].forEach(function (select) {
+    if (select) select.addEventListener('change', updateVariantButton);
+  });
+  if (generateVariantsBtn) generateVariantsBtn.addEventListener('click', generateVariants);
   resetBtn.addEventListener('click', function () {
     if (!messages.length || confirm('清空当前对话？')) {
       messages = [];

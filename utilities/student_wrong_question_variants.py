@@ -68,7 +68,7 @@ def save_generated_variants(db, student_id, source_type, record_id, subject, mod
 def list_saved_variants(db, student_id):
     result = []
     for row in db.execute(
-            "SELECT id,subject,title,question_type,tested_concepts_json,source_parts_json,"
+            "SELECT id,source_type,source_record_id,subject,title,question_type,tested_concepts_json,source_parts_json,"
             "stem,answer,solution,model,generated_at,saved_at "
             "FROM student_variant_questions WHERE student_id=? AND saved_at<>'' "
             "ORDER BY saved_at DESC,id DESC", (student_id,)):

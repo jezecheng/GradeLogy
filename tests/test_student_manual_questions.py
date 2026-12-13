@@ -121,6 +121,10 @@ def test_student_upload_image_saves_question_and_syncs_graph_and_weak_points(
     detail_url = route_url("student_wrong_question_detail", source_type="manual", record_id=question["id"])
     detail_html = client.get(detail_url).get_data(as_text=True)
     assert f'data-assistant-question="{detail_url}"' in detail_html
+    assert detail_html.count('data-assistant-question=') == 4
+    assert detail_html.count('data-assistant-variants-url=""') == 4
+    assert 'variant-disabled-panel' in detail_html
+    assert 'data-variant-question-type' not in detail_html
     assert 'data-question-subject="物理"' in detail_html
     assert "家庭电路与安全用电" in detail_html
     monkeypatch.setattr(assistant, "DB_PATH", teaching_app.config["DB_PATH"])
@@ -174,6 +178,17 @@ def test_english_variant_generation_can_be_saved_to_personal_practice_bank(teach
             "VALUES(3,10,'英语','She has lived here since 2020.','present perfect','since 表示持续至今')").lastrowid
         db.commit()
     client = client_for(3)
+    detail_url = f"/student/wrong-question/manual/{question_id}"
+    detail_html = client.get(detail_url).get_data(as_text=True)
+    assert detail_html.count('data-assistant-question=') == 4
+    assert detail_html.count(
+        f'data-assistant-variants-url="/student/wrong-question/manual/{question_id}/variants"') == 4
+    assert detail_html.count('data-assistant-save-url-template="/student/practice-questions/0/save"') == 4
+    assert all(name in detail_html for name in (
+        'data-variant-question-type', 'data-variant-difficulty', 'data-variant-count'))
+    assert all(f'value="{value}"' in detail_html
+               for value in ("mixed", "grammar", "word_bank", "cloze", "reading", "zh_to_en",
+                             "easier", "similar", "harder", "1", "5"))
     variants = [{"title": f"英语变式{i}", "question_type": "grammar",
                  "tested_concepts": ["现在完成时"], "stem": f"English question {i}",
                  "answer": "has worked", "solution": "since 表示持续到现在。"}
@@ -193,6 +208,13 @@ def test_english_variant_generation_can_be_saved_to_personal_practice_bank(teach
     assert page.status_code == 200 and "English question 1" in page.text
     assert "vision-model" in page.text and "present perfect" not in page.text
     assert "语法辨析" in page.text and "现在完成时" in page.text
+    assert f'href="/student/wrong-question/manual/{question_id}"' in page.text
+    assert f'自主录题记录 #{question_id}' in page.text
+    assert 'data-variant-practice-library data-student-id="3"' in page.text
+    assert f'data-variant-practice-card data-variant-id="{saved_variant["id"]}"' in page.text
+    assert 'textarea id="variant-answer-' in page.text and 'data-variant-answer' in page.text
+    assert 'data-variant-submit' in page.text and 'data-variant-retry hidden' in page.text
+    assert 'details class="variant-practice-reference" data-variant-reference hidden' in page.text
 
 
 

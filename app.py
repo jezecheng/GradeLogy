@@ -115,6 +115,7 @@ from utilities import ai_marks
 from utilities import anki as anki_utils
 from utilities import anki_dedup
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
+from utilities import student_assistant_workflow_actions
 from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
@@ -6220,7 +6221,12 @@ def assistant_chat():
                   activity_log.assistant_summary(trace, usage_events),
                   duration_ms, err or "-")
     if err:
-        return jsonify({"error": err, "trace": trace}), 502
+        response = {"error": err, "trace": trace}
+        if role == "student":
+            response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
+                # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
+                trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid))
+        return jsonify(response), 502
     answer_model = next((event.get("model") for event in reversed(usage_events)
                          if event.get("status") == "success" and event.get("model")), model)
     reference = None
@@ -6229,10 +6235,15 @@ def assistant_chat():
             result = json.loads(step.get("result") or "{}")
             if isinstance(result, dict) and not result.get("error"):
                 reference = {key: result.get(key) for key in ("material", "no", "part_no", "url")}
-    return jsonify({"reply": reply, "trace": trace, "configured_model": model,
-                    "answer_model": answer_model, "reference": reference,
-                    "generated_by": "system" if any(step.get("clarification") for step in trace) else "ai",
-                    "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"})
+    response = {"reply": reply, "trace": trace, "configured_model": model,
+                "answer_model": answer_model, "reference": reference,
+                "generated_by": "system" if any(step.get("clarification") for step in trace) else "ai",
+                "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"}
+    if role == "student":
+        response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
+            # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
+            trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid))
+    return jsonify(response)
 
 
 def _probe_ai_config(api_url, api_key, model):

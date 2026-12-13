@@ -5,6 +5,7 @@ import json
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
 from utilities import student_wrong_question_state
+from utilities import student_wrong_question_similarity
 from utilities import variant_service
 
 
@@ -289,6 +290,25 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             variants_enabled=variants_enabled, corrections=corrections,
             correction_endpoint=(url_for("student_question_correction_add", qid=record_id)
                                 if source_type == "homework" else ""))
+
+    @registry.route("/student/wrong-question/<source_type>/<int:record_id>/similar")
+    @role_required("student")
+    def student_wrong_question_similar(source_type, record_id):
+        """Recommend visible system-bank questions from an authorized notebook card."""
+        db = get_db()
+        student_id = get_student_id()
+        items = normalize_items([{"source_type": source_type, "id": record_id}])
+        if not items or not item_exists(db, student_id, items[0]):
+            abort(404)
+        questions, error = selected_cards(student_id, items)
+        if error or not questions:
+            abort(404)
+        policy, matches = student_wrong_question_similarity.find_similar(
+            db, source_type, questions[0],
+            make_url=lambda question_id, part_key="": url_for(
+                "student_bank_question", qid=question_id,
+                **({"part": part_key} if part_key else {})))
+        return jsonify(ok=True, policy=policy, matches=matches)
 
     @registry.route("/student/paper-compose", methods=["GET", "POST"])
     @role_required("student")

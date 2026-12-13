@@ -112,7 +112,12 @@ def test_mocked_assistant_call_is_logged(teaching_app, client_for):
                                                "content": "我还有什么作业没交？"}]},
                            headers={"X-CSRF-Token": "regression-token"})
     assert resp.status_code == 200
-    assert resp.get_json()["reply"] == "你还有 1 份作业待提交。"
+    payload = resp.get_json()
+    assert payload["reply"] == "你还有 1 份作业待提交。"
+    assert len(payload["actions"]) == 1
+    assert payload["actions"][0]["type"] == "navigate"
+    assert payload["actions"][0]["href"].startswith("/student/lecture/")
+    assert "01_合成作业" in payload["actions"][0]["label"]
 
     last = _activity_rows(teaching_app)[-1]
     assert last["action"] == "assistant_chat"
@@ -126,6 +131,33 @@ def test_mocked_assistant_call_is_logged(teaching_app, client_for):
     detail = json.loads(last["detail_json"])
     assert "作业" in detail["question"]
     assert detail["reply_chars"] > 0
+
+
+def test_structured_workflow_actions_are_only_returned_for_students(teaching_app, client_for):
+    trace = [{"tool": "my_similar_questions", "args": {}, "round": 1,
+              "result": json.dumps({"questions": [{
+                  "material": "学生可见题库", "no": "2", "subject": "物理",
+                  "url": "/student/bank/questions/abc.sig",
+              }]}, ensure_ascii=False)}]
+    for user_id, role in ((3, "student"), (2, "teacher")):
+        with mock.patch.object(a.llm, "resolve_config",
+                               return_value={"api_url": "http://offline.test",
+                                             "api_key": "test-key", "model": "test-model"}), \
+                mock.patch.object(a.assistant, "reply", return_value=("已查到", trace, "")):
+            response = client_for(user_id).post(
+                "/assistant/chat", json={"messages": [{"role": "user", "content": "找相似题"}]},
+                headers={"X-CSRF-Token": "regression-token"})
+        assert response.status_code == 200
+        payload = response.get_json()
+        if role == "student":
+            assert payload["actions"] == [{
+                "type": "navigate", "href": "/student/bank/questions/abc.sig",
+                "label": "学生可见题库 · 第2题",
+                "context": {"url": "/student/bank/questions/abc.sig",
+                            "material": "学生可见题库", "no": "2", "subject": "物理"},
+            }]
+        else:
+            assert "actions" not in payload
 
 
 def _parse_overview_numbers(html):

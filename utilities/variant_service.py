@@ -4,9 +4,37 @@ import json
 from .prompt_registry import render_prompt_text
 from utilities import llm
 from utilities.student_variant_types import QUESTION_TYPE_LABELS
+from utilities.student_subjects import is_english
 
 
 VARIANT_PROMPT_ID = "student.variants.english.v2"
+QUESTION_TYPES = frozenset({"mixed", *QUESTION_TYPE_LABELS})
+DIFFICULTIES = frozenset({"easier", "similar", "harder"})
+DEFAULT_VARIANT_OPTIONS = {"question_type": "mixed", "difficulty": "similar", "count": 3}
+
+
+def normalize_variant_options(values=None):
+    """Validate the frozen request options, returning defaults for an absent body."""
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        return None, "变式题设置格式无效"
+    if set(values) - set(DEFAULT_VARIANT_OPTIONS):
+        return None, "包含不支持的变式题设置"
+    options = dict(DEFAULT_VARIANT_OPTIONS)
+    for name in ("question_type", "difficulty"):
+        if name in values:
+            value = values[name]
+            allowed = QUESTION_TYPES if name == "question_type" else DIFFICULTIES
+            if not isinstance(value, str) or value not in allowed:
+                return None, f"{name} 设置无效"
+            options[name] = value
+    if "count" in values:
+        value = values["count"]
+        if type(value) is not int or not 1 <= value <= 5:
+            return None, "count 必须是 1 到 5 之间的整数"
+        options["count"] = value
+    return options, ""
 
 
 def _clean_tags(values):
@@ -16,12 +44,17 @@ def _clean_tags(values):
 
 
 def supports_subject(subject):
-    """Only the canonical English subject is enabled in the first rollout."""
-    return str(subject or "").strip().casefold() in {"英语", "english"}
+    """Only English (including known course aliases) is enabled in the first rollout."""
+    return is_english(subject)
 
 
 def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
-                               usage_hook=None, selected_parts=None, mother_context=None):
+                               usage_hook=None, selected_parts=None, mother_context=None,
+                               question_type="mixed", difficulty="similar", count=3):
+    options, option_error = normalize_variant_options({
+        "question_type": question_type, "difficulty": difficulty, "count": count})
+    if option_error:
+        return [], option_error
     if not supports_subject(subject):
         return [], "错题变式题目前仅开放英语学科"
     if not isinstance(stem, str) or not stem.strip():
@@ -64,6 +97,9 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
         stem=stem.strip()[:8000], tags="、".join(tag_list) or "未匹配到明确考点",
         selected_parts=json.dumps(targets, ensure_ascii=False),
         mother_context=json.dumps(reference, ensure_ascii=False))
+    prompt = (prompt.replace("[[QUESTION_TYPE]]", options["question_type"])
+              .replace("[[DIFFICULTY]]", options["difficulty"])
+              .replace("[[COUNT]]", str(options["count"])))
     reply, finish, error = llm.chat(
         api_url, api_key, model, [{"type": "text", "text": prompt}],
         max_tokens=8192, timeout=120, retries=1, usage_hook=usage_hook,
@@ -74,14 +110,17 @@ def generate_variant_questions(stem, tags, subject, api_url, api_key, model, *,
         return [], "变式题输出被截断，请稍后重试"
     data = llm.extract_json(reply)
     raw = data.get("variants") if isinstance(data, dict) else None
-    if not isinstance(raw, list) or len(raw) != 3:
-        return [], "AI 未返回恰好 3 道结构完整的变式题"
+    if not isinstance(raw, list) or len(raw) != options["count"]:
+        return [], f"AI 未返回恰好 {options['count']} 道结构完整的变式题"
     allowed_concepts = set(tag_list)
     variants = []
     for index, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             return [], "变式题格式无效，请重试"
-        question_type = str(item.get("question_type") or "").strip().lower()
+        raw_question_type = item.get("question_type")
+        if options["question_type"] != "mixed" and raw_question_type != options["question_type"]:
+            return [], "变式题题型与所选题型不一致"
+        question_type = str(raw_question_type or "").strip().lower()
         if question_type not in QUESTION_TYPE_LABELS:
             return [], "变式题缺少有效的英语题型标记"
         tested_raw = item.get("tested_concepts")
