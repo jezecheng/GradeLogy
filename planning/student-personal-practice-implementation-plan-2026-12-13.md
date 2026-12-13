@@ -1,21 +1,22 @@
-# 学生端专属题库与记忆卡实施计划
+# 学生端专属题库、记忆卡与 LaTeX 组卷实施计划
 
 > 配套设计：[学生端专属题库、错题卡片与个人知识卡设计](student-personal-practice-and-flashcard-design-2026-12-13.md)
+> LaTeX / TeXPage 体验与 package 研究：[工作台与 PDF 服务方案](latex-workbench-and-pdf-service-research-2026-12-14.md)
 >
-> 总体拆分：**9 个阶段（Phase 0–8），29 个切片**。每阶段集成验收后只提交一次；不按单个切片逐次提交。
+> 总体拆分：Phase 0–8 已完成；新增 Phase 9–10 **两大实施阶段、14 个切片**。新工作只在 Phase 9、Phase 10 两个大型里程碑结束时提交，不按切片或小阶段提交。
 >
-> AI 约束：Phase 0–7 仅用离线 mock/stub 验证；Phase 8 在所有阶段提交并推送、部署完成后执行。用户已授权在 7000 端做一条完整 E2E 使用真实 AI；不做额外探索性调用，失败后停止而不手动反复重试。
+> 状态：Phase 8 已在 `65248c2` 部署上完成用户指定的“题库母题 → 错题本 → Digital Assistant → 变式并保存”单路径 E2E。新增 Phase 9–10 是 TeX 工作台与 PDF 编译，不引入真实 AI 调用。
 
 ## 1. 执行规则
 
-1. **Phase 0 已完成方案冻结**；Phase 1 开始实现导航与入口文案，之后按依赖顺序前进。涉及接口/状态含义时先冻结契约，再并行写不同文件。
-2. **每阶段一次提交**：所有切片集成、定向测试通过、变更范围检查完成后，由协调者按该阶段文件清单显式暂存并提交一个 commit；不暂存其他工作区内容。
-3. **并行以文件互斥为硬条件**：启动工作包时明确使用完整模型名 **GPT-6 Luna**、目标、可写文件、禁止文件、测试责任。一个文件同一时间只有一个 owner。后端/API 契约未冻结、或依赖对方未提交工作时，不启动 UI 并行包。
-4. 子代理只做其声明文件范围内工作，不运行全量测试、不启动共享服务；合并/集成后的定向测试由协调者单进程串行执行。
-5. 当前工作树已有多项与本计划无关的未提交/未跟踪工作。保留其内容；阶段提交仅包含下表明确列出的实现文件和本计划规定的新测试。
-6. **减少全量测试**：每阶段先跑变更相关的定向集合；Phase 1–6 不逐阶段跑全量。Phase 7 完成时串行跑一次全量基线；Phase 8 在线审计执行其专属小集合和 UI 检查，不重复全量，除非发现公共基础代码回归。
-7. Phase 4 的 AI grader 所有测试通过 stub/mock，无外部请求；阶段中间件、答案内容和测试 fixture 不使用真实学生数据。
-8. Phase 8 只能在 Phase 0–7 全部完成并推送后开展；等待部署 10 分钟再核实版本、权限和测试学生。用户授权一条完整 E2E 流程使用真实 AI；不得开展额外探索性调用或手动重复失败请求；检查/记录实际调用数、延迟和费用，异常时停止。真实 Key 不得写入代码、文档或截图。
+1. **Phase 0–8 已完成**；下一阶段只实现“学生选题 → 生成可编辑 Workbench `.tex` 项目 → TeX Live package/编译/PDF 预览”。先由协调者冻结共享的数据/API/TeX 文件契约，再启动并行工作包。
+2. **只按大型里程碑提交**：Phase 9（选择题目并在 Workbench 生成 `exam.tex` 与 `solutions.tex`）集成验收后提交一次；Phase 10（可扩展 TeX Live packages 与隔离 PDF 服务）集成验收后再提交一次。不按切片/子阶段 commit，不临时 amend 含有其他工作的提交。
+3. **并行以文件互斥为硬条件**：每个工作包明确完整模型名 **GPT-6 Luna**、目标、可写文件白名单、禁止文件、输入/输出契约、测试责任。一个文件同一时间只有一个 owner；契约冻结后，纯 service/template/UI/worker 可并行实现。
+4. 共享注册入口 `app.py`、迁移注册 `utilities/schema_migrations.py`、现有 `student_wrong_question_routes.py` 和总集成测试由协调者独占；并行包通过新模块与依赖注入集成，不得同时改共享入口或彼此文件。
+5. 独立单元测试、TeX golden tests、前端静态/UI contract tests 可并行；共享 DB integration、schema migration 和阶段集成测试串行运行。任何并行包不得启动真实 7000 流程、写共享 DB 或发真实模型请求。
+6. 当前工作树仍有多项与本计划无关的未提交/未跟踪内容；保留其内容。每个里程碑只按文件清单显式暂存，绝不纳入他人计划、`Papers/` 或其他 outputs。
+7. **减少全量测试**：每个 work package 运行自己的定向测试；Phase 9 只跑串行的 source→TeX project 集成集合，不跑全量。只在 Phase 10 大里程碑末尾串行跑一次 `pytest -q`；若仅局部失败，优先复跑失败测试，不因小修补重复全量，只有公共基础面变化才讨论再跑。
+8. Phase 9/10 题型归组、TeX 输出、图片打包、package profile 与 PDF worker 全用合成数据/mock compiler 或隔离本地 TeX 编译，无真实 AI。后续 7000 真实验证需单独授权；不把旧 Phase 8 的单次 AI 授权扩大为新流程授权。
 
 ## 2. 阶段与切片总览
 
@@ -29,9 +30,11 @@
 | 5. 错因事件与个人分析 | 4 | 错误成为可确认/驳回的个人练习候选；按学科、题型、考点和错因汇总 | 与老师成绩/官方错题隔离；小样本抑制与跨学生隔离通过 |
 | 6. 错题抽取专属知识卡 | 4 | 复用现有查重/建议/采纳流程，为学生个人卡组增加错题血缘、学科与类别 | 系统订阅卡只读、个人卡归属、重复卡、来源失效回归通过 |
 | 7. 掌握淡出与调度 | 3 | 为专属题库提供可逆的学习状态和到期维护；从主列表逐渐淡出但不删除 | 不同日期连续正确、错误回退、过期再现和全量测试通过 |
-| 8. 在线统一 UI 审计 | 2 | 全部阶段推送部署后，等待 10 分钟，在 `:7000` 用一个合成学生执行一条完整端到端流程并截图 | 用户已授权流程内真实 AI；只执行一条路径、记录调用/费用/延迟；异常停止，不手动重试 |
+| 8. 在线统一 UI 审计 | 2 | Phase 0–7 推送部署后，在 `:7000` 验收一个合成学生的指定流程 | 已完成：银行题收录、错题本、Digital Assistant、变式保存；调用和截图见 LaTeX/Workbench 研究记录 |
+| 9. 母题组卷生成 TeX Workbench 项目 | 8 | 学生按母题选择各来源题，自动按题型分组、连续编号、附带可用图片，建立含 `exam.tex` / `solutions.tex` 的私有可编辑项目 | 项目 owner/source 权限、图文快照、答案分离与 TeX golden tests 通过；**不编译 PDF** |
+| 10. TeX Live package 扩展与 PDF 编译 | 6 | TeXPage 式源码/PDF 双栏工作台；版本化 TeX Live engine 与 package layer；隔离编译 job、PDF.js 预览/下载 | package 扩展与 artifact 私有；沙箱/超时/资源限制/跨用户隔离通过；阶段末唯一一次全量测试 |
 
-**总计：9 阶段、29 切片。** 计划的 Phase 8 只在用户指定 7000 环境准备好后开展；现在的实现启动从 Phase 1 开始。
+**原实施：9 阶段、29 切片，Phase 0–8 全部完成。新增：2 个大阶段、14 切片；全计划累计 11 阶段、43 切片。** 新增实现将进入 Phase 9，不重开已验收线上路径。
 
 ## 3. 切片文件所有权与依赖
 
@@ -128,6 +131,40 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 
 说明：曾准备的图片上传分支在浏览器本地预览阶段报“图片无法读取”，识别表单未提交、没有产生模型调用；按用户指定改走系统题库分支，未重试 OCR。线上本次不包括 AI 批改、错因复核、知识卡采纳或掌握调度；这些功能的自动化回归已在 Phase 4–7 定向测试中覆盖。本记录不保存账号口令。
 
+### Phase 9 — 母题勾选并生成可编辑 TeX Workbench 项目（8 切片）
+
+**契约冻结（9A，协调者先完成）**：一个选择项表示一个当前学生可见的“母题/顶层题”，可携带 0..N 个已收录小问 key。来源适配器覆盖统一错题本 `homework/bank/school/manual`；专属题库的已保存变式按单题适配，不伪造母题/小问关系。标准化 `ResolvedPaperQuestion` 包含 owner、source type/id、parent/part keys、题型分类、题干/答案/解析片段、图片 asset refs、revision/content hash、原始顺序。服务端每一步重新核验 owner 和来源权限，不信任浏览器发来的题干、答案、图片路径或题型。
+
+| 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 / 测试 |
+|---|---|---|---|---|
+| 9A 选择/输出/排序契约冻结 | 冻结母题/小问选择 semantics、source adapter 接口、题型 mapping、manifest 与生成产物；顶层题按题型稳定分组后全局从 1 连续编号，小问保留子编号；题目与答案编号一一对应 | 协调者仅更新 Planning / contract fixture | 不改路由、schema、UI；题型缺失映射到“其他”，不能调用 AI 猜题型 | 所有 9B–9G 的并行前置；提交 contract tests/fixture |
+| 9B Owner-scoped source resolver | 重新查询当前可见来源；还原母题上下文与已选小问；解析图、答案和 revision/hash；生成安全图片快照 | 新 `utilities/student_paper_sources.py`、新 source-service tests | 不改 `student_wrong_question_routes.py`、`app.py` 或模板；复用 `selected_cards` 的授权逻辑但不改变旧打印预览 | 冻结 DTO 后可与 9C/9D/9F/9G 并行；source fixtures 定向测 |
+| 9C 题型聚类与 TeX 内容生成 | 纯确定性 mapping：按配置顺序聚类、顶层题号连续自增、子题保持层级；生成 `exam.tex`（题目/作答区）与 `solutions.tex`（同编号答案/解析），无 AI 改写 | 新 `utilities/student_paper_tex.py`、新 `templates/latex_exam.tex.j2`、`templates/latex_solutions.tex.j2`、TeX golden tests | 不读取其他学生数据、不写 project DB、不编译 PDF；TeX 特殊字符必须安全转义，公式只允许显式 LaTeX source field | DTO 冻结后可与 9B/9D 并行；Golden tests 覆盖聚类/题号/答案分离/转义 |
+| 9D Workbench project store | migration v28；创建私有 project、文件 revision、source manifest、engine/TeX Live/package manifest；保存源码文件与图片 asset hashes；仅 owner 可读写/下载 | 新 `utilities/student_tex_workbench_migrations.py`、新 `utilities/student_tex_workbench_store.py`、store/migration tests | 不在该切片注册 migration 到共享 registry；不处理 UI/compile；source ID 无跨用户引用 | 冻结 project/file API 后可与 9B/9C/9F/9G 并行；由 9H 统一注册 v28 |
+| 9E Workbench project API | `POST` 从已选 source refs 重新解析并创建 project；`GET`/`PUT` 仅访问本人 project/files，明确返回 `exam.tex`、`solutions.tex`、asset/manifest；revision conflict 用 409 | 新 `student_tex_workbench_routes.py`、独立 route tests（用 fake store/resolver） | 不注册到 `app.py`；不返回另一学生资源、不执行编译、不接受客户端直接提供答案/图片路径 | 冻结 URL/JSON contract 后可并行开发；业务集成依赖 9B–9D |
+| 9F 组卷入口与确认 UI | 复用错题本母题选择与现有 `paper-compose` 题篮；在生成临时打印预览之外增加“创建 Workbench 项目”；确认选择范围、题型分组和图片策略 | 仅 `templates/student_paper_compose.html`、新增 `static/student_paper_workbench_launch.js` / CSS 与 UI tests | 不改 `student_wrong_questions.html/js`、后端或现有打印预览；不发送题目全文 | 冻结 9E contract 后可与 9B–9E/9G 并行；前端 API 使用 deterministic mock |
+| 9G TeX Workbench 编辑 UI | TeXPage 风格文件树、源码/PDF 占位双栏、`exam.tex` 与 `solutions.tex` 切换、可编辑与保存状态、package manifest 信息；PDF compile 在 Phase 10 前显示未启用状态 | 新 `templates/student_tex_workbench.html`、新 `static/student_tex_workbench_editor.js/css`、UI tests | 不改已有 teacher `exam_workspace`、不复制其 role/权限；不得新增可公开访问的源文件 URL | 9E API contract 冻结后可和 service/route 切片并行；用 mock project fixture |
+| 9H Source→Workbench 集成验收 | 统一注册 student routes 与 v28 migration；检查跨学生拒绝、母题去重、selected parts、题型排序/全局题号、图片路径、exam/solutions 分离、源码保存与返回来源 | 协调者独占 `app.py`、`utilities/schema_migrations.py`、新的 integration tests | 不改现有 `exam_workbench_routes.py`、teacher 工作台、Phase 0–8 历史功能；不跑全量 pytest | 依赖 9B–9G；串行阶段集成集合通过后，结束 Phase 9 并一次提交 |
+
+**自动附图策略**：bank/school 等已发布题目的可见题图自动复制到项目 `assets/`，保留页码/裁剪信息；homework/manual 原始扫描可能含学生手写作答，优先使用授权的干净母题图/题目裁剪图。若只有含作答的整页图，组卷前显示裁剪预览/单次确认或排除选项；不静默把手写答案嵌入空白试卷。项目默认私有。
+
+**9 阶段并行图**：9A 先冻结 DTO/API/TeX manifest；随后 9B/9C/9D/9F/9G 可并行，9E 按已冻结接口独立实现并用 fake service 测试；9H 才触碰 `app.py` 与共享 migration registry。各 slice 不提交；Phase 9 集成绿后提交一个 milestone commit。
+
+### Phase 10 — TeX Live packages 与 PDF 编译服务（6 切片）
+
+Phase 10 的共享 API 冻结 `CompileJob`（project/revision/package profile/engine/version → queued/running/succeeded/failed；只返回 owner-scoped PDF/log summaries）。TeXPage 风格默认 XeLaTeX、可选择 pdfLaTeX/LuaLaTeX；package profile 可扩展 CTAN package，不以固定 allowlist 限制，同时保留安全隔离。
+
+| 切片 | 交付 | 可写文件 | 禁止触碰/依赖 | 并行关系 / 测试 |
+|---|---|---|---|---|
+| 10A TeX Live worker runtime | 隔离非 root worker image、版本化 engine image/TeX Live cache、临时目录和资源限制；无网络编译、关闭 shell escape | 新 `services/latex_worker/**`、新 `deploy/latex-worker.Dockerfile` / worker config、worker tests | 不改主 app routes/Workbench UI；不接受任意命令行或任意目录挂载 | 冻结 CompileJob 后可与 10B/10D 并行；worker tests 使用合成 `.tex` |
+| 10B Package resolver/cache | project package manifest/lock；受控 CTAN mirror 上的可增量 package layer 构建、hash 缓存和 engine/TeX Live 兼容性；支持 project-local `.sty/.cls` | 新 `utilities/student_latex_packages.py`、package builder scripts/cache tests；若需 schema，用新迁移 helper 文件交 10F 注册 | 不在编译容器内每次运行 `tlmgr` 或用户 shell；包层不可变、来源可追溯 | 冻结 CompileJob/package manifest 后与 10A/10D 并行；mock mirror/registry tests |
+| 10C Compile job API/orchestration | 新建 job、轮询状态、取消/超时、写 usage/resource metadata；编译后私有 artifact 保存与下载权限校验 | 新 `student_latex_compile_routes.py`、新 `utilities/student_latex_jobs.py`、route/service tests | 不注册共享 app、不改 worker 镜像/前端 partial；不返回跨 owner job 或文件 | 依赖 10A/10B contract；可先用 fake worker 并行开发 |
+| 10D PDF.js preview/compile controls | Workbench compile/cancel/status UI、错误行导航、PDF.js 同源 artifact 预览/下载；编译失败保留源码与上一份标为旧版的 PDF | 新 `_student_latex_pdf_preview.html`、新 `static/student_latex_compile.js/css` 与 UI tests | 不修改 9G editor files；只消费冻结的 compile API，不触发真实 AI | 冻结 CompileJob API 后与 10A/10B/10C 并行，用 fake server response |
+| 10E 安全/压力/包扩展回归 | 包安装供应链、恶意 TeX 文件路径、超时/高内存、PDF 页数/尺寸上限、worker 重启、不同 TeX Live/engine/package profile | 独立 `tests/test_student_latex_worker_security.py`、package tests、compile integration tests | 不修改生产服务文件；限资源本地容器/离线 fixture，不访问任意 CTAN URL | 依赖 10A–10D contract freeze；定向测试可分包并行 |
+| 10F 完整集成/发行门禁 | 注册 compile routes、必要 migration/queues、验证学生 owner 和 package/project/revision 端到端；更新 deploy 配置；集中执行唯一一次全量 pytest | 协调者独占 `app.py`、`utilities/schema_migrations.py`、deployment registry、跨包 E2E tests | 不启动真实 AI；不改学生/老师既有数据；全量测试只由协调者单进程跑一次 | 依赖 10A–10E；全量绿后完成 Phase 10 并提交一个 milestone commit |
+
+**10 阶段并行图**：10A worker runtime、10B package layer、10D PDF.js UI 在 API contract 冻结后文件互斥并行；10C route/job 可用 fake worker 并行写；10E 在 schema freeze 后分组并行测试；10F 只负责共享注册与集成。Phase 9 完成后先提交一次；Phase 10 全量测试完成后再提交一次，不在 slice 中间提交。
+
 ## 4. 并行开发模板与每阶段提交规范
 
 每个 GPT-6 Luna 并行工作包启动前必须提供以下内容：
@@ -137,13 +174,15 @@ Phase 5 定向测试：error migration/store/API、confirmed-only aggregation、
 模型全名：GPT-6 Luna（provider/model：hai-openai/gpt-6-luna）
 ```
 
-- 并行建议只限：1A 与 1B/1C；2B 与 2C；Phase 3 在查询/关联/模板契约冻结后并行 3A、3B、3C，3D 的 route/DOM 集成必须等前三者完成；Phase 4 的 4A schema/store 与 4B grader/prompt 可并行，4C API 依赖二者，4D UI 依赖冻结后的 API/DOM；Phase 5 的 5A ledger/store 与 5C aggregation 在 schema freeze 后并行，5B route 后由 5D UI 消费；Phase 6 仅在 migration/service/UI 文件 owner 完全互斥时并行。
-- 主协调者负责 `templates/_portal_nav.html`（该文件已有其他未提交改动）和阶段集成；任何 agent 不得重排/清理其他无关改动。
-- 不允许 agent 启动全量 pytest、在线服务、真实模型或共享 DB。所有定向测试单进程执行；全量测试按上述门槛集中执行。
-- 每阶段 commit 前：检查 `git diff --check`；明确 `git add` 文件清单；不暂存 `Papers/`、`outputs/` 或他人计划文件；阶段 commit message 以 `feat/fix/docs: ...` 命名。
+- Phase 0–8 为历史阶段，不重开其文件 owner。新工作**最大化按白名单文件并发**：Phase 9 先由协调者冻结 9A 契约，再并行 9B source resolver、9C TeX generator、9D project store、9E routes（mock 依赖）、9F composer UI、9G workbench UI；各任务只拥有表中列明的不同文件。9H 由协调者独占 `app.py` / migration registry 做注册集成。
+- Phase 10 先冻结 CompileJob/package manifest；之后 10A worker image、10B package layer、10D PDF.js UI 可并行，10C compile routes/job service 用 fake worker 开发，10E 按独立测试文件并行。10F 由协调者独占共享 route/migration registry 集成。
+- 任何共享文件只有一个 owner；新模块通过 dependency injection / frozen DTO 集成。任何并行包不得同时编辑 `app.py`、`utilities/schema_migrations.py`、既有学生错题源路由或彼此的模板/测试文件；不得重排/清理其他工作区改动。
+- 各切片跑自身快速单测/语法检查；Phase 9H 串行跑 source→TeX project 定向集成，不跑全量；Phase 10F 集中串行跑唯一一次全量 `pytest -q`。并行单测不得共享数据库或覆盖同一 artifacts。
+- **仅在大型阶段结束提交**：Phase 9H 全部验收绿后，显式暂存 Phase 9 白名单并做一个 milestone commit；Phase 10F 全量验收绿后再做一个 milestone commit。切片中间不 commit；`git diff --check`、明确 `git add` 文件清单、不暂存 `Papers/`、其他 `outputs/` 或无关计划仍为强制要求。
 
 ## 5. 当前执行状态
 
 - Phase 0 设计稿与本计划已在 `f312b1c` 提交。
-- 本计划共 9 阶段、29 切片；Phase 1（`205fa74`，7 项通过）、Phase 2（`0826f64`，9 项通过）、Phase 3（筛选/关联，29 项通过）、Phase 4（`373c7e3`，75 项通过）、Phase 5（`d711f21`，45 项通过）、Phase 6（148 项定向回归）和 Phase 7（159 项定向回归）已提交。
-- Phase 7 的全量测试串行执行 1 次，发现并修正了迁移版本断言对新增迁移数量的硬编码；全量首跑其余 1,733 项通过、172 个 subtests 通过，迁移 suite 修改后 15 项复测通过。Phase 8 已完成指定线上路径并将 Latex/PDF 调研写入 Planning；截图与调用指标见上述记录。
+- 原计划 Phase 0–8（9 阶段、29 切片）已完成并提交；Phase 8 已完成指定 7000 路径与在线调研记录。
+- 后续新增 Phase 9–10（14 切片）：Phase 9 生成母题聚类的 `exam.tex` / `solutions.tex` Workbench 项目；Phase 10 建立 TeX Live 可扩展 package 与 PDF worker。当前只完成计划和契约边界更新，未启动新代码实现；Phase 9A 冻结后再启动互斥文件并行包。
+- Phase 7 全量测试已串行执行 1 次；迁移版本硬编码断言已修正并定向复测通过。新增 Phase 9 不跑全量；只在 Phase 10 大阶段末尾再跑一次全量测试。
