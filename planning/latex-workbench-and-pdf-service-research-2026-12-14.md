@@ -1,22 +1,30 @@
 # LaTeX 工作台与 PDF 服务轻量方案调研
 
 - 日期：2026-12-14
-- 状态：研究与方案建议，未实现代码。
+- 状态：基于用户补充的体验和 package 扩展要求修订；未实现代码。
 - 在线资料在 2026-12-14 查阅；组件许可和版本在接入前仍需再次核对。
 
-## 建议摘要
+## 目标对齐：接近 TeXPage，且可扩展 packages
 
-采用 **CodeMirror 6（源码编辑）+ 现有 KaTeX（快速公式预览）+ 隔离式 Tectonic worker（正式编译 PDF）+ PDF.js（浏览器预览）**。第一版不引入 AI 生成源码，也不把完整 TeX 编译放在主 Flask 请求进程内。
+目标不是只做“一个 LaTeX 文本框加 PDF 导出”，而是接近 TeXPage 的一体化工作台：
 
 ```text
-教师 / 学生工作台
-  ├─ CodeMirror：源码、模板、错误行定位
-  ├─ KaTeX：公式片段即时预览（不是完整文档排版）
-  └─ 编译 PDF → 202 job → 隔离的 Tectonic worker
-                         └─ 私有短期 PDF artifact → PDF.js 预览 / 下载
+文件树 / 大纲 / 模板 / package 面板 | 源码编辑器 | PDF 即时预览
+                          └─ 编译日志、错误定位、修订历史
 ```
 
-Tectonic 的 XeTeX/TeXLive 基础适合需要中文字体、公式、图表和完整文档布局的 PDF；PDF.js 已用于浏览器端查看 PDF 的同类场景。KaTeX 继续用于轻量的公式即时预览，避免把局部渲染误称为完整 LaTeX 编译。
+TeXPage 官方介绍公开列出云端即时编译、PDF 并排预览、文件大纲、符号/公式/表格工具、版本历史；其说明还列出 XeLaTeX、pdfLaTeX、LuaLaTeX 与按项目选择 TeX Live 版本。用户补充的“未来可自由扩展 packages”意味着后端目标应是**版本化 TeX Live 环境 + 可增量扩展的包层**，不能把包名硬编码为一份静态 allowlist。
+
+推荐技术组合：**CodeMirror 6 + 现有 KaTeX 做公式片段即时预览 + 隔离式 TeX Live worker 做正式编译 + PDF.js 显示 PDF**。这是以 TeXPage 式多引擎与 package 扩展能力优先的目标架构，接受编译 worker 与 package cache 较重。若试点阶段明确只要求 XeLaTeX，Tectonic 自动取 bundle 缺失文件可以作为较轻的过渡实现，但不能宣称等同完整 TeX Live 的引擎/版本/宏包覆盖。第一版不引入 AI 自动改源码，也不在主 Flask 请求进程内编译。
+
+### TeXPage 交互要点与本项目取舍
+
+- **编辑体验**：文件树、语法高亮、命令补全/可复用 snippets、同步滚动的大纲、源码与 PDF 并排、即时编译状态和可定位的日志错误。
+- **常用工具**：公式编辑器/实时公式预览、符号选择器、表格生成器；先提供小型符号/表格/公式工具，不复制云协作、Git 同步或 AI 功能。
+- **持久化**：项目多文件、自动保存草稿、显式修订/版本；每次 PDF 结果绑定源 revision、engine、TeX Live 版本和 package profile，保证复现。
+- **package 扩展**：标准 TeX Live/CTAN 包可按项目 profile 增量添加；允许上传项目自带 `.sty/.cls/.bst` 等源码资产。包解析与安装使用受控镜像和版本化缓存，用户不需要提代码改动即可使用新包。
+
+TeXPage 的公开资料没有描述完整的任意包安装 API/政策，因此以上 package manager 是 GradeLogy 的设计目标，不应声称与 TeXPage 内部实现相同。
 
 ## 7000 端单路径 E2E 记录
 
@@ -50,11 +58,14 @@ Tectonic 的 XeTeX/TeXLive 基础适合需要中文字体、公式、图表和�
 
 | 组件 | 合适职责 | 优点 | 限制 / 风险 |
 |---|---|---|---|
-| **Tectonic** | 正式 LaTeX → PDF worker | XeTeX/TeXLive；Unicode / OpenType；输出 PDF；MIT；bundle/cache 可复用 | 冷启动会下载支持文件并生成格式文件；官方入门文档说明首次 build 可需一两分钟。需要预热 bundle/cache 并限制编译资源 |
+| **TeX Live worker（推荐目标）** | 正式多引擎编译与 package 扩展 | CTAN 页面说明其包含 TeX、pdfTeX、XeTeX、LuaTeX 等引擎和广泛宏包；符合 TeXPage 风格的 engine / TeX Live 版本选择 | 完整分发较大（CTAN 页面称 ISO 为数 GB）；需要异步 worker、按需安装、镜像/cache 和资源隔离 |
+| **Tectonic（备选 / 原型）** | 快速验证 XeTeX → PDF | 自包含 XeTeX 引擎、自动解析并下载缺少的支持文件、缓存、MIT；冷启动后复用 cache 可更快 | 主引擎是 XeTeX，不能直接提供 TeXPage 页面列出的 pdfLaTeX/LuaLaTeX 选择；package/bundle 行为与完整 TeX Live 不等价，不作“所有 CTAN 包自由可用”承诺 |
 | **SwiftLaTeX** | 浏览器内 WASM 编译备选 | PDFTeX/XeTeX WASM；编译在浏览器本地；可不上传源码 | 初次下载 TeX 文件可能较久；WYSIWYG 标注为 WIP；仓库采用 AGPL-3.0，接入前要做许可证评估；不作为首期生产依赖 |
 | **KaTeX** | 行内 / 块级数学公式预览 | 快速、适合即时公式反馈；GradeLogy 已有 vendored KaTeX 使用基础 | 不是完整文档/PDF 编译器；只支持其声明的 TeX 子集 |
 | **PDF.js** | PDF 页面渲染 | 浏览器端 PDF 解析和 canvas 页面渲染；Apache-2.0 | 是 viewer，不负责生成 PDF |
-| **CodeMirror 6** | LaTeX 源码编辑器 | 模块化、可按需组装；MIT | 需要选定/维护 LaTeX 语法高亮与 snippets；首期也可保留纯 textarea 降低包袱 |
+| **CodeMirror 6** | LaTeX 源码编辑器 | 模块化、可按需组装；MIT；适合先做源码、补全、诊断定位 | 需要选定/维护 LaTeX 语法高亮与 snippets；不是 PDF 引擎 |
+
+TeXPage 自身的公开 release notes 还显示持续演进的 TeX Live 版本、文件树/布局/大纲、公式工具等；这说明“像 TeXPage”应落实为编辑器与 PDF 的紧密工作台，而不只是加一个编译 API。
 
 ## 推荐 MVP 契约
 
@@ -64,21 +75,22 @@ Tectonic 的 XeTeX/TeXLive 基础适合需要中文字体、公式、图表和�
 - 编辑区先支持 `.tex` 主文档和少量安全附件（PNG/JPEG）；保存草稿与“编译 PDF”分离。
 - 输入变化时可 debounce 做 KaTeX 公式预览；PDF 仅在显式编译成功后刷新。
 - 编译失败显示截断、脱敏的行列诊断，不以部分/旧 PDF 伪装成功。
-- 预设作文卷、讲义、答题纸模板；模板限制宏包集合，暂不做任意 Preamble 自动生成。
+- 预设作文卷、讲义、答题纸模板；模板可给出推荐 package profile，但不能把宏包锁成永久硬编码 allowlist。自由编写 preamble 需要进入隔离 worker 编译并受资源限制。
 
 ### 服务边界
 
-- `POST /api/latex/jobs` 接受当前用户有权访问的 document revision；返回 `202 + job_id`。
-- worker 以非 root、每任务隔离的临时目录运行固定 Tectonic 命令；不得拼接用户 shell 字符串。
+- `POST /api/latex/jobs` 接受当前用户有权访问的 document revision、engine、TeX Live version 与 package profile；返回 `202 + job_id`。
+- worker 以非 root、每任务隔离的临时目录启动固定 TeX Live toolchain；不得拼接用户 shell 字符串。
 - 首期建议限制：源码 ≤256 KiB、附件总量 ≤10 MiB、PDF ≤20 MiB、页数 ≤50、单次编译墙钟 ≤60 秒、内存/CPU 有硬上限；根据压测再调整。
-- 禁用 shell escape；编译容器网络默认关闭；使用预下载、版本固定的 Tectonic bundle，不允许用户触发任意 CTAN URL 下载。
-- worker 只读工具链与 bundle，单任务写独立 tmpfs；完成后清理临时源文件，PDF 使用 owner-scoped artifact 授权并设置短期保留期。
+- package profile 使用可版本化的 TeX Live package layer；新 CTAN 包通过受控镜像安装到不可变缓存，不在每个编译请求里直接运行 `tlmgr` 安装，也不硬编码包名 allowlist。用户上传的 package 文件作为项目资产纳入 revision。
+- 禁用 shell escape；编译网络默认关闭。包安装任务单独运行且只能连接可信 CTAN mirror；包 layer 构建完成后再交给无网络的编译 worker。
+- worker 只读 toolchain 与 package layer，单任务写独立 tmpfs；完成后清理临时源文件，PDF 使用 owner-scoped artifact 授权并设置短期保留期。
 - 记录 job 状态、版本、耗时、退出码、PDF 大小；不把 LaTeX 全文、学生答案或完整日志写入普通应用日志。
 - PDF.js 仅从同源、短期授权的 artifact endpoint 取文件，保留课程/题目访问控制。
 
 ### 安全和质量门槛
 
-- 用户输入、模板、宏、图片路径均为不可信内容；拒绝 `..` 路径、绝对路径、任意网络资源和越权 artifact id。
+- 用户输入、模板、宏、package 源码、图片路径均为不可信内容；拒绝 `..` 路径、绝对路径、任意网络资源和越权 artifact id。
 - KaTeX `trust:false`；给 `maxSize`、`maxExpand` 设有限值；不要把用户 HTML 扩展标记作为可信模板。
 - 文件名规范化、内容类型和魔数双重验证；PDF 大小/页数检查；超时和取消需清理 worker 与临时文件。
 - 编译服务对相同内容 hash 可复用短期缓存，但缓存 key 必须包含 engine/bundle/template version 和用户隔离范围。
@@ -86,9 +98,10 @@ Tectonic 的 XeTeX/TeXLive 基础适合需要中文字体、公式、图表和�
 
 ## 分阶段建议
 
-1. **轻量预览**：源码 textarea/CodeMirror + 现有 KaTeX，提供数学表达式、表格/题目文本模板；不声称导出了正式 PDF。
-2. **隔离 PDF 编译**：Tectonic worker、预热 bundle、job 状态、PDF.js 预览和下载；先内部教师试点。
-3. **模板与协作**：修订历史、课程内共享、PDF 版式/页眉/答题区模板、复杂中文字体回归；基于实测评估是否需要 SwiftLaTeX 离线模式。
+1. **TeXPage 式编辑器壳**：文件树/大纲 + CodeMirror + 公式/符号/表格工具 + KaTeX 片段预览、模板和手动保存；PDF 编译仍走现有/单独阶段。
+2. **完整 PDF worker**：先部署固定 TeX Live version + XeLaTeX 默认 engine，隔离编译、job 状态、日志定位、PDF.js 预览/下载；配 package cache/profile。
+3. **自由扩展 packages**：CTAN mirror package layer 构建、用户自带 `.sty/.cls` 项目资产、LuaLaTeX/pdfLaTeX engine 选择、包与 engine 组合兼容表；按版本 pin 并回归中文字体、图表和常用学术模板。
+4. **后续协作**：修订历史、课程内共享、PDF 版式/页眉/答题区模板。SwiftLaTeX 仅在明确需要浏览器本地离线编译且许可证评估通过后再评估。
 
 ## 在线资料（官方文档）
 
@@ -96,6 +109,7 @@ Tectonic 的 XeTeX/TeXLive 基础适合需要中文字体、公式、图表和�
 - Tectonic 首次构建与缓存说明：[Build Your First Document](https://tectonic-typesetting.github.io/book/latest/getting-started/first-document.html)
 - Tectonic bundle CLI：[bundle](https://tectonic-typesetting.github.io/book/latest/v2cli/bundle.html)
 - SwiftLaTeX WASM 引擎、CTAN 拉取、WYSIWYG 状态与 AGPL-3.0：[swiftlatex.com](https://www.swiftlatex.com/)、[GitHub README](https://github.com/SwiftLaTeX/SwiftLaTeX)
+- TeX Live 多引擎、宏包范围和发行包体积：[CTAN TeX Live 条目](https://ctan.org/pkg/texlive)；TeXPage 公开支持的引擎/TeX Live 版本见[产品页](https://texpage.com/)；其编辑器工具见[公式编辑器文档](https://texpage.com/docs/en/features/latex-math/)和[功能更新](https://texpage.com/docs/en/releases/)
 - KaTeX 支持命令清单：[Supported Functions](https://katex.org/docs/supported.html)；不可信内容安全选项：[Security](https://katex.org/docs/security.html)、[Options](https://katex.org/docs/options.html)
 - PDF.js 浏览器 PDF 解析/渲染及 Apache-2.0：[项目主页](https://mozilla.github.io/pdf.js/)、[示例](https://mozilla.github.io/pdf.js/examples/)
 - CodeMirror 模块与 API 文档：[codemirror.net](https://codemirror.net/docs/)；MIT 许可证：[codemirror/dev LICENSE](https://github.com/codemirror/dev/blob/main/LICENSE)
