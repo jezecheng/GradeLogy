@@ -76,6 +76,7 @@ import lecture_insight_routes
 import lecture_batch_review_routes
 import lecture_insight_routes
 import student_wrong_question_routes
+import student_tex_workbench_routes
 import student_variant_routes
 import student_card_suggestion_routes
 import student_practice_card_routes
@@ -118,6 +119,8 @@ from utilities import anki as anki_utils
 from utilities import anki_dedup
 from utilities import assistant, course_export, deletion, llm, logview, roster, storage
 from utilities import student_assistant_workflow_actions
+from utilities import student_paper_image_assets, student_paper_sources, student_paper_tex
+from utilities import student_tex_workbench_store
 from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
@@ -10418,6 +10421,26 @@ def _register_application_routes(application):
             *args, **kwargs),
         current_time=now_beijing,
         response=_wrong_question_response)
+    student_tex_workbench_routes.register(
+        routes, role_required,
+        get_db=lambda: get_db(),
+        get_student_id=lambda: g.user["id"],
+        normalize_items=_wrong_question_items,
+        item_exists=_student_wrong_item_exists,
+        selected_cards=lambda *args, **kwargs: _selected_wrong_question_cards(
+            *args, **kwargs),
+        resolve_paper_questions=student_paper_sources.resolve_paper_questions,
+        render_paper_project=student_paper_tex.render_paper_project,
+        store_create_project=student_tex_workbench_store.create_project,
+        store_get_project=student_tex_workbench_store.get_project,
+        store_read_project_file=student_tex_workbench_store.read_project_file,
+        store_save_project_file=student_tex_workbench_store.save_project_file,
+        storage_root=lambda: os.path.join(_upload_dir(), "student_tex_workbench"),
+        image_asset_loader=lambda db, student_id, card, part: (
+            student_paper_image_assets.load_paper_image_asset(
+                db, student_id, card, part,
+                storage_dir=_upload_dir(), upload_dir=_upload_dir())),
+    )
     student_variant_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         get_student_id=lambda: g.user["id"],

@@ -1,0 +1,30 @@
+\documentclass{article}
+\usepackage{fontspec}
+\usepackage{graphicx}
+\setlength{\parindent}{0pt}
+\begin{document}
+\begin{center}
+{\LARGE {{ title }}\par}
+{% if subject %}{{ subject }}\par{% endif %}
+{\large 答案与解析\par}
+\end{center}
+{% for group in groups %}
+\section*{ {{ group.label }} }
+{% for question in group.questions %}
+\par\textbf{Q{{ question.number }}.}\par
+{% if question.context %}{{ question.context }}\par{% endif %}
+{% if question.parent_stem %}{{ question.parent_stem }}\par{% endif %}
+{% if question.parts %}
+{% for part in question.parts %}
+\par\textbf{ {{ part.source_no }} }\par
+\textbf{答案：}{{ part.answer }}\par
+\textbf{解析：}{{ part.solution }}\par
+{% endfor %}
+{% else %}
+\textbf{答案：}【缺少答案】\par
+\textbf{解析：}【缺少解析】\par
+{% endif %}
+\par\medskip
+{% endfor %}
+{% endfor %}
+\end{document}

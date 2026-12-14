@@ -1,0 +1,31 @@
+\documentclass{article}
+\usepackage{fontspec}
+\usepackage{graphicx}
+\setlength{\parindent}{0pt}
+\begin{document}
+\begin{center}
+{\LARGE {{ title }}\par}
+{% if subject %}{{ subject }}\par{% endif %}
+\end{center}
+{% for group in groups %}
+\section*{ {{ group.label }} }
+{% for question in group.questions %}
+\par\textbf{Q{{ question.number }}.}\par
+{% if question.context %}{{ question.context }}\par{% endif %}
+{% if question.parent_stem %}{{ question.parent_stem }}\par{% endif %}
+{% if question.parts %}
+{% for part in question.parts %}
+\par\textbf{ {{ part.source_no }} } {{ part.stem }}\par
+{% for option in part.options %}\quad ({{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] if loop.index0 < 26 else loop.index }}) {{ option }}\par
+{% endfor %}
+{% for asset in part.assets %}\includegraphics[width=0.8\linewidth]{ {{- asset -}} }\par
+{% endfor %}
+\vspace{3em}
+{% endfor %}
+{% else %}
+\vspace{3em}
+{% endif %}
+\par\medskip
+{% endfor %}
+{% endfor %}
+\end{document}

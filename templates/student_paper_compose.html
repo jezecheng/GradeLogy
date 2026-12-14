@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}组卷练习 - 错题本{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static',filename='student_wrong_questions.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='student_paper_workbench_launch.css') }}">{% endblock %}
 {% block content %}
 <nav class="back-navigation" aria-label="返回导航">
   <a class="back-button" href="{{ url_for('student_wrong_questions') }}">← 返回错题本</a>
@@ -52,6 +52,16 @@
       </div>
     </form>
   </div>
+  <section class="paper-workbench-launch" aria-labelledby="paper-workbench-title" data-endpoint="/student/tex-workbench/projects" data-student-id="{{ g.user.id }}">
+    <div>
+      <h2 id="paper-workbench-title">继续到 LaTeX Workbench</h2>
+      <p>使用本次选择的错题来源创建你的私人项目；试题内容将在项目中按来源重新读取。</p>
+    </div>
+    <p class="paper-workbench-variant-note" data-workbench-variant-summary role="status" aria-live="polite">正在读取本浏览器会话中选择的个人变式…</p>
+    <label class="paper-workbench-image-option"><input type="checkbox" data-workbench-images checked> 自动带入已发布题库/真题中的题目配图；可能含作答的作业与自主上传扫描图不自动带入</label>
+    <button type="button" class="paper-workbench-launch-button" data-workbench-launch>创建私人 Workbench 项目</button>
+    <p class="paper-workbench-launch-message" data-workbench-message role="status" aria-live="polite" aria-atomic="true"></p>
+  </section>
 </div>
 <script>
 (function () {
@@ -65,4 +75,4 @@
 })();
 </script>
 {% endblock %}
-{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static',filename='student_wrong_questions.js') }}"></script><script defer src="{{ url_for('static',filename='student_paper_workbench_launch.js') }}"></script>{% endblock %}

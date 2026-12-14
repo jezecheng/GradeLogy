@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}{{ project.title }} · TeX Workbench{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_tex_workbench_editor.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='vendor/codemirror6/codemirror6.css') }}">
+{% endblock %}
+{% block content %}
+{% set exam_url = exam_file_url if exam_file_url is defined else (file_urls.get('exam.tex', '') if file_urls is defined else '') %}
+{% set solutions_url = solutions_file_url if solutions_file_url is defined else (file_urls.get('solutions.tex', '') if file_urls is defined else '') %}
+<div class="tex-workbench" aria-labelledby="tex-workbench-title"
+      data-project-id="{{ project.id }}"
+      data-revision="{{ project.revision }}"
+      data-save-url-template="{{ save_file_url_template }}"
+      data-exam-url="{{ exam_url }}"
+      data-solutions-url="{{ solutions_url }}">
+  <header class="tex-workbench-header">
+    <div class="tex-workbench-heading">
+      <p class="tex-workbench-eyebrow">PRIVATE PROJECT · LaTeX SOURCE</p>
+      <h1 id="tex-workbench-title">{{ project.title }}</h1>
+      <p class="tex-workbench-meta">{{ project.subject }} <span aria-hidden="true">·</span> 项目修订 {{ project.revision }}</p>
+    </div>
+    <div class="tex-workbench-save-area">
+      <p class="tex-workbench-save-state" data-save-state role="status" aria-live="polite" aria-atomic="true">已保存{% if project.updated_at %} · {{ project.updated_at }}{% endif %}</p>
+      <button class="tex-workbench-save" type="button" data-save disabled>保存</button>
+    </div>
+  </header>
+
+  <div class="tex-workbench-layout">
+    <aside class="tex-workbench-sidebar" aria-label="项目文件与设置">
+      <section class="tex-workbench-panel" aria-labelledby="tex-file-list-title">
+        <h2 id="tex-file-list-title">项目文件</h2>
+        <ul class="tex-file-list" role="list">
+          <li><button class="tex-file-item is-active" type="button" data-file="exam.tex" aria-current="page" aria-label="打开 exam.tex"> <span class="tex-file-icon" aria-hidden="true">T<sub>X</sub></span><span>exam.tex</span></button></li>
+          <li><button class="tex-file-item" type="button" data-file="solutions.tex" aria-label="打开 solutions.tex"><span class="tex-file-icon" aria-hidden="true">T<sub>X</sub></span><span>solutions.tex</span></button></li>
+        </ul>
+        <p class="tex-file-note">源文件仅在你的私人项目中保存。</p>
+      </section>
+
+      <section class="tex-workbench-panel" aria-labelledby="tex-package-title">
+        <h2 id="tex-package-title">TeX 环境与 packages</h2>
+        {% if project.engine is defined or project.texlive_version is defined %}
+        <dl class="tex-package-list tex-environment-list">
+          {% if project.engine is defined %}<div><dt>引擎</dt><dd>{{ project.engine }}</dd></div>{% endif %}
+          {% if project.texlive_version is defined %}<div><dt>TeX Live</dt><dd>{{ project.texlive_version }}</dd></div>{% endif %}
+        </dl>
+        {% endif %}
+        {% if project.package_manifest %}
+        <dl class="tex-package-list">
+          {% for name, version in project.package_manifest.items() %}
+          <div><dt>{{ name }}</dt><dd>{{ version }}</dd></div>
+          {% endfor %}
+        </dl>
+        {% else %}
+        <p class="tex-muted">当前项目没有 package manifest 信息。</p>
+        {% endif %}
+        <p class="tex-muted tex-package-note">此处显示项目记录的环境清单；package 管理功能将在后续阶段提供。</p>
+      </section>
+
+      <section class="tex-workbench-panel" aria-labelledby="tex-source-title">
+        <h2 id="tex-source-title">题目来源</h2>
+        {% if project.source_manifest %}
+        <ul class="tex-source-list">
+          {% for source in project.source_manifest %}
+          <li>
+            <span>{{ source.source_type }} #{{ source.source_id }}{% if source.generated_question_numbers %} · 题号 {{ source.generated_question_numbers|join(', ') }}{% endif %}</span>
+            {% set source_return_url = source.return_url if source.return_url is defined else (source.source_url if source.source_url is defined else url_for('student_wrong_question_detail', source_type=source.source_type, record_id=source.source_id)) %}
+            {% if source_return_url and source_return_url.startswith('/') and not source_return_url.startswith('//') %}
+            <a href="{{ source_return_url }}">返回此题来源</a>
+            {% else %}
+            <span class="tex-muted">来源链接暂不可用</span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="tex-muted">此项目没有可显示的来源清单。</p>
+        {% endif %}
+      </section>
+    </aside>
+
+    <section class="tex-editor-panel" aria-label="TeX 源码编辑器">
+      <div class="tex-editor-toolbar">
+        <div class="tex-editor-tabs" role="tablist" aria-label="选择 TeX 源文件">
+          <button id="tex-tab-exam" class="tex-editor-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="tex-editor-exam" tabindex="0" data-tab-file="exam.tex">exam.tex</button>
+          <button id="tex-tab-solutions" class="tex-editor-tab" type="button" role="tab" aria-selected="false" aria-controls="tex-editor-solutions" tabindex="-1" data-tab-file="solutions.tex">solutions.tex</button>
+        </div>
+        <span class="tex-editor-mode">纯文本 · LaTeX</span>
+      </div>
+      <div class="tex-editor-content" role="tabpanel" id="tex-editor-exam" aria-labelledby="tex-tab-exam" data-editor-panel="exam.tex">
+        <label class="visually-hidden" for="tex-source-exam">exam.tex 源码</label>
+        <div class="tex-editor-host"><textarea id="tex-source-exam" class="tex-source-editor" data-source-editor="exam.tex" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="exam.tex 源码编辑器">{{ project.files['exam.tex'] }}</textarea></div>
+      </div>
+      <div class="tex-editor-content" role="tabpanel" id="tex-editor-solutions" aria-labelledby="tex-tab-solutions" data-editor-panel="solutions.tex" hidden>
+        <label class="visually-hidden" for="tex-source-solutions">solutions.tex 源码</label>
+        <div class="tex-editor-host"><textarea id="tex-source-solutions" class="tex-source-editor" data-source-editor="solutions.tex" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="solutions.tex 源码编辑器">{{ project.files['solutions.tex'] }}</textarea></div>
+      </div>
+      <p class="tex-editor-help" id="tex-editor-help">可使用 Tab 键在页面控件间移动；编辑器保留原始 TeX 文本。</p>
+    </section>
+
+    <section class="tex-preview-panel" aria-labelledby="tex-preview-title">
+      <div class="tex-preview-heading">
+        <div><h2 id="tex-preview-title">PDF 预览</h2><span class="tex-preview-badge">尚未启用</span></div>
+        <button type="button" disabled aria-disabled="true" title="PDF 编译将在 Phase 10 提供">编译 PDF</button>
+      </div>
+      <div class="tex-preview-placeholder" role="note" aria-describedby="tex-preview-title">
+        <span class="tex-preview-placeholder-mark" aria-hidden="true">PDF</span>
+        <h3>PDF 编译将在 Phase 10 提供</h3>
+        <p>此处暂不显示预览。保存源码不会触发编译，也不会生成虚假的 PDF 内容。</p>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='vendor/codemirror6/codemirror6.js') }}"></script>
+<script defer src="{{ url_for('static', filename='student_tex_workbench_editor.js') }}"></script>
+{% endblock %}

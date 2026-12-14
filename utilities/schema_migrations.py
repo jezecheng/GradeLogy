@@ -26,6 +26,7 @@ from utilities.canonical_tag_migrations import (
 from utilities.student_practice_migrations import (
     add_student_practice_error_card_lineage, create_student_practice_attempts,
     create_student_practice_error_events, create_student_practice_variant_scheduler)
+from utilities.student_tex_workbench_migrations import create_student_tex_workbench_v28
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,8 @@ MIGRATIONS = (
               add_student_practice_error_card_lineage, repair=True),
     Migration(27, "student-practice-variant-spaced-scheduler",
               create_student_practice_variant_scheduler, repair=True),
+    Migration(28, "student-private-tex-workbench-projects",
+              create_student_tex_workbench_v28, repair=True),
 )
 
 
