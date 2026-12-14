@@ -272,8 +272,13 @@ body.student-assistant-home-page > main.container {
 .assistant-sr-only, .sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important;
   margin: -1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important; border: 0 !important; }
 
-body.student-assistant-home-page.student-assistant-focus { --student-assistant-nav-hidden: 1; }
+body.student-assistant-home-page.student-assistant-focus { --student-assistant-nav-hidden: 1; padding-bottom: 0 !important; }
 body.student-assistant-home-page.student-assistant-focus .portal-bottom-nav { display: none !important; }
+body.student-assistant-home-page.student-assistant-focus .student-dialog-overview-row { display: none !important; }
+body.student-assistant-home-page.student-assistant-focus .assistant[data-mode="page"] .assistant-question-context { display: none !important; }
+body.student-assistant-home-page.student-assistant-focus .assistant-skill-parameter:not(.is-required) { display: none !important; }
+body.student-assistant-home-page.student-assistant-focus .assistant[data-mode="page"] .assistant-page-empty-state { display: none !important; }
+body.student-assistant-home-page.student-assistant-focus .assistant[data-mode="page"] .assistant-body { padding-top: 3px; padding-bottom: 4px; }
 
 @media (max-width: 767px) {
   body.student-assistant-home-page > main.container {
@@ -282,8 +287,8 @@ body.student-assistant-home-page.student-assistant-focus .portal-bottom-nav { di
     padding: 8px 10px 10px;
   }
   body.student-assistant-home-page.student-assistant-focus > main.container {
-    height: calc(100vh - 64px);
-    height: calc(var(--student-assistant-viewport-height, 100vh) - 64px);
+    height: calc(100vh - 66px);
+    height: calc(var(--student-assistant-viewport-height, 100vh) - 66px);
   }
   .student-dialog-home { gap: 7px; }
   .student-dialog-overview-row { gap: 5px; }

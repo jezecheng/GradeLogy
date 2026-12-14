@@ -66,6 +66,16 @@ def test_overdue_task_sentinel_is_visible_and_announced(monkeypatch, client_for,
     assert f'href="{route_url("student_lecture_page", hid=20)}"' in html
 
 
+def test_mobile_keyboard_layout_keeps_required_skill_controls_and_composer_visible():
+    css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+
+    assert "student-assistant-home-page.student-assistant-focus .portal-bottom-nav" in css
+    assert "student-assistant-focus .student-dialog-overview-row { display: none" in css
+    assert "student-assistant-focus .assistant-skill-parameter:not(.is-required)" in css
+    assert 'student-assistant-focus .assistant[data-mode="page"] .assistant-page-empty-state { display: none' in css
+    assert "padding-bottom: 0 !important" in css
+
+
 def test_direct_workflow_skills_stay_out_of_assistant_chat():
     source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
     request_start = source.index("async function requestAssistantReply")
