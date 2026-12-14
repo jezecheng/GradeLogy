@@ -6,16 +6,18 @@
   'teacher': '可以问我：某次作业的完成情况、某个学生的批改结果、某个功能怎么用。',
   'student': '可以问我：汇总我的错题、分析知识点、查找有出处和链接的相似练习。主动收录不等于老师判错，已复习不等于已掌握。'
 }.get(_role, '可以问我系统怎么用，或查询你的数据。') %}
-{% set _hint = _hint ~ (' 支持学科知识、思路、步骤和结论的讨论；具体卷内题须核实题号与小问。解答由AI生成，请核对。不接受贴图或附件。' if _role == 'student' else ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。') %}
+{% set _hint = _hint ~ (' 支持学科知识、解题过程和较长的自然语言描述；具体卷内题须核实题号与小问。图片请使用下方错题录入区，识别后再讨论。解答由 AI 生成，请核对。' if _role == 'student' else ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。') %}
 {% set _callout = {
   'admin': '系统数据、操作流程，问我最快',
   'teacher': '作业情况、批改结果，问我最快',
-  'student': '作业、批改、成绩，都可以问我'
+  'student': '学习、错题、薄弱点，都可以问我'
 }.get(_role, '有问题可以问我') %}
 <div class="assistant" id="assistant" data-user="{{ g.user.username }}" data-role="{{ _role }}"
      data-resize-anchor="{{ 'top' if _role == 'teacher' else 'bottom' }}"
      data-avatar="{{ url_for('static', filename='gradelogy-mark.png') }}"
-     data-hint="{{ _hint }}">
+     data-hint="{{ _hint }}"
+     data-student-context-url="{{ url_for('student_assistant_context') if _role == 'student' else '' }}"
+     data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
   <div class="assistant-callout" id="assistant-callout" hidden>
     <span>{{ _callout }}</span>
   </div>
@@ -59,6 +61,7 @@
       <span id="assistant-question-label">可讨论学科知识与解题方法；涉及卷内题时请说明试卷特征、题号或小问。</span>
       <span id="assistant-variant-unavailable" class="muted small" role="status" hidden>英语变式目前仅对英语开放。</span>
       <button type="button" class="btn-link" id="assistant-open-question" hidden>在前台查看当前题</button>
+      <button type="button" class="btn-link" id="assistant-memory-cards" hidden>看看是否需要整理成专属记忆卡</button>
       <fieldset class="assistant-variant-settings" id="assistant-variant-settings" data-assistant-variant-settings hidden aria-describedby="assistant-variant-settings-note">
         <legend>英语变式生成设置</legend>
         <label for="assistant-variant-question-type">题型</label>
@@ -93,9 +96,41 @@
     <div class="assistant-body" id="assistant-body">
       <p class="assistant-hint">{{ _hint }}</p>
     </div>
-    {% if _role == 'student' %}<div class="assistant-study-prompts" aria-label="错题复习快捷提问"><button type="button" class="ghost" data-assistant-prompt="请查询我自己的错题，区分主动收录和老师判错，按知识点汇总待复习内容并提供链接。">汇总我的错题</button><button type="button" class="ghost" data-assistant-prompt="我允许你从系统题库针对当前讨论的库内题查找3道相似练习；未选题时使用最近收录题。请调用相似题工具，提供真实题目链接、试卷出处和匹配理由。">找相似练习</button><a class="ghost assistant-workflow-link" href="{{ url_for('student_wrong_questions') }}">我的错题本</a><a class="ghost assistant-workflow-link" href="{{ url_for('student_weak_points') }}">查看薄弱点</a><a class="ghost assistant-workflow-link" href="{{ url_for('student_practice_questions') }}">我的专属题库</a></div>{% endif %}
+    {% if _role == 'student' %}
+    <div class="assistant-study-prompts" aria-label="学习工作流快捷入口">
+      <button type="button" class="ghost" data-assistant-prompt="请查询我自己的错题，区分老师已发布判错、主动收录和自主录题，按知识点汇总并提供题目链接。">汇总我的错题</button>
+      <button type="button" class="ghost" data-assistant-prompt="我允许你从系统题库针对当前讨论的本人可见题寻找3道相似练习；未绑定题目时先询问我想选哪道。请列出真实题目链接、试卷出处和匹配理由，不要编题或自动收录。">找相似练习</button>
+      <button type="button" class="ghost" data-assistant-prompt="我想检查这道错题是否值得整理成个人专属记忆卡。请先结合我的作答和错因讨论要记住的核心内容，不要自动生成或保存。">讨论记忆卡</button>
+      <label class="assistant-subject-picker" for="assistant-subject-select">单科分析
+        <select id="assistant-subject-select" aria-label="选择要分析的学科"><option value="">选择学科…</option></select>
+      </label>
+      <button type="button" class="ghost" id="assistant-analyze-subject" disabled>分析薄弱点</button>
+      <a class="ghost assistant-workflow-link" href="{{ url_for('student_wrong_questions') }}">我的错题本</a>
+      <a class="ghost assistant-workflow-link" href="{{ url_for('student_weak_points') }}">查看薄弱点</a>
+      <a class="ghost assistant-workflow-link" href="{{ url_for('student_cards') }}">我的专属卡片</a>
+      <a class="ghost assistant-workflow-link" href="{{ url_for('student_practice_questions') }}">我的专属题库</a>
+    </div>
+    {% endif %}
+    {% if _role == 'student' %}
+    <div class="assistant-image-composer" id="assistant-image-composer" aria-label="图片错题录入">
+      <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
+      <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道错题图片，或选择图片">
+        <span>把一道错题图片拖到这里</span>
+        <button type="button" class="ghost" id="assistant-image-choose">选择图片</button>
+      </div>
+      <div class="assistant-image-preview" id="assistant-image-preview" hidden>
+        <img id="assistant-image-preview-img" alt="待录入错题预览">
+        <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove">移除图片</button></div>
+      </div>
+      <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
+        <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
+      </label>
+      <p class="assistant-image-note" id="assistant-image-note" hidden>图片会交给平台 AI 做题干识别和参考解析；点击“识别并录入”后会保存到你自己的错题本。补充描述前 1000 字会保存为个人回忆/错因笔记；更长描述只用于本轮对话。</p>
+      <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
+    </div>
+    {% endif %}
     <form class="assistant-form" id="assistant-form">
-      <textarea id="assistant-input" rows="2" placeholder="{% if _role == 'student' %}问学科知识，或说说题号、思路和疑问…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %} placeholder="{% if _role == 'student' %}可以多说几句：题目背景、自己的思路、哪里卡住或想怎么复习…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
     </form>
   </section>

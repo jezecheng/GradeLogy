@@ -5,6 +5,18 @@
 <h1>我的学习</h1>
 <p class="muted">{{ g.user.display_name }}（{{ g.user.username }}）</p>
 
+<section class="student-assistant-entry" aria-labelledby="student-assistant-entry-title">
+  <div>
+    <p class="student-assistant-eyebrow">DIGITAL ASSISTANT · 学习主入口</p>
+    <h2 id="student-assistant-entry-title">今天想先解决什么？</h2>
+    <p class="muted">可以直接问作业和学习数据、描述解题过程，也可以拖入错题图片并说明你卡住的地方。</p>
+  </div>
+  <div class="student-assistant-entry-actions">
+    <button type="button" data-open-student-assistant>打开学习助手</button>
+    <button type="button" class="ghost" data-assistant-prompt="我想录入一道错题，帮我整理这道题并一起分析我卡住的地方。">开始整理错题</button>
+  </div>
+</section>
+
 <section class="card student-next-action" aria-labelledby="student-next-action-title">
   <div class="student-next-action-copy">
     {% if next_action.kind == 'overdue' %}

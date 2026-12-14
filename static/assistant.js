@@ -25,6 +25,9 @@
   const modelLabel = document.getElementById('assistant-model');
   const contextLabel = document.getElementById('assistant-question-label');
   const contextClear = document.getElementById('assistant-question-clear');
+  const memoryCardsBtn = document.getElementById('assistant-memory-cards');
+  const subjectSelect = document.getElementById('assistant-subject-select');
+  const analyzeSubjectBtn = document.getElementById('assistant-analyze-subject');
   const generateVariantsBtn = document.getElementById('assistant-generate-variants');
   const variantSettings = document.getElementById('assistant-variant-settings');
   const variantQuestionType = document.getElementById('assistant-variant-question-type');
@@ -32,8 +35,31 @@
   const variantCount = document.getElementById('assistant-variant-count');
   const openQuestionBtn = document.getElementById('assistant-open-question');
   const variantsUnavailable = document.getElementById('assistant-variant-unavailable');
+  const imageFileInput = document.getElementById('assistant-image-file');
+  const imageDrop = document.getElementById('assistant-image-drop');
+  const imageChooseBtn = document.getElementById('assistant-image-choose');
+  const imagePreview = document.getElementById('assistant-image-preview');
+  const imagePreviewImg = document.getElementById('assistant-image-preview-img');
+  const imageName = document.getElementById('assistant-image-name');
+  const imageRemoveBtn = document.getElementById('assistant-image-remove');
+  const imageCourseWrap = document.getElementById('assistant-image-course-wrap');
+  const imageCourseSelect = document.getElementById('assistant-image-course');
+  const imageNote = document.getElementById('assistant-image-note');
+  const imageStatus = document.getElementById('assistant-image-status');
+  function fitAssistantInput() {
+    if (!input || root.dataset.role !== 'student') return;
+    const maxHeight = 180;
+    input.style.height = 'auto';
+    const height = Math.min(maxHeight, input.scrollHeight || maxHeight);
+    input.style.height = height + 'px';
+    input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }
   const contextKey = key + '.question';
   let questionContext = null;
+  let imageFile = null;
+  let imageObjectUrl = '';
+  let studentWorkspace = null;
+  let selectedWrongQuestions = new Map();
   try { questionContext = JSON.parse(sessionStorage.getItem(contextKey) || 'null'); } catch (e) { /* 忽略无效状态 */ }
 
   function sameOriginPath(raw, pathPattern) {
@@ -56,6 +82,9 @@
     const saveUrlTemplate = sameOriginPath(value.saveUrlTemplate, SAVE_TEMPLATE_PATH);
     const practiceUrl = sameOriginPath(value.practiceUrl, PRACTICE_PATH);
     const questionUrl = sameOriginPath(value.url, QUESTION_PATH);
+    const questionMatch = questionUrl && /^\/student\/wrong-question\/(homework|bank|school|manual)\//.exec(
+      new URL(questionUrl).pathname);
+    const sourceLabels = {homework: '作业错题', bank: '题库收录', school: '校内真题', manual: '自主录题'};
     const authorized = variantsUrl && saveUrlTemplate && practiceUrl && questionUrl
       && variantsUrl.slice(0, -'/variants'.length) === questionUrl;
     return {
@@ -64,6 +93,8 @@
       no: typeof value.no === 'string' ? value.no : '',
       part_no: typeof value.part_no === 'string' ? value.part_no : '',
       subject: typeof value.subject === 'string' ? value.subject : '',
+      source_label: (typeof value.source_label === 'string' && value.source_label)
+        || (questionMatch ? sourceLabels[questionMatch[1]] : ''),
       tags: Array.isArray(value.tags) ? value.tags.filter(function (tag) { return typeof tag === 'string'; }) : [],
       variantsUrl: authorized ? variantsUrl : '',
       saveUrlTemplate: authorized ? saveUrlTemplate : '',
@@ -107,13 +138,17 @@
         + (questionContext.part_no ? ' · 小问 ' + questionContext.part_no : '')
         + (questionContext.subject ? ' · ' + questionContext.subject : '')
         + (Array.isArray(questionContext.tags) && questionContext.tags.length ? ' · ' + questionContext.tags.slice(0, 3).join('、') : '')
-        + '（库内）'
+        + '（' + (questionContext.source_label || '库内题目') + '）'
       : '可讨论学科知识与解题方法；涉及卷内题时请说明试卷特征、题号或小问。';
     if (contextClear) contextClear.hidden = !questionContext;
     if (openQuestionBtn) {
       const questionPage = questionContext && sameOriginPath(questionContext.url, QUESTION_PATH);
       const currentPage = sameOriginPath(window.location.pathname, QUESTION_PATH);
       openQuestionBtn.hidden = !questionPage || questionPage === currentPage;
+    }
+    if (memoryCardsBtn) {
+      memoryCardsBtn.hidden = !(root.dataset.role === 'student'
+        && questionContext && sameOriginPath(questionContext.url, QUESTION_PATH));
     }
     const canGenerateVariants = root.dataset.role === 'student'
       && questionContext && questionContext.variantsUrl
@@ -132,13 +167,17 @@
   let variantResults = null;
   let variantNotice = '';
   let variantOutputNode = null;
+  let cardSuggestionState = null;
+  let cardOutputNode = null;
   function setQuestionContext(value, bridge) {
+    const previousUrl = questionContext && questionContext.url;
     const next = value ? Object.assign({}, value, {
       variantsUrl: bridge ? bridge.variantsUrl : '',
       saveUrlTemplate: bridge ? bridge.saveUrlTemplate : '',
       practiceUrl: bridge ? bridge.practiceUrl : ''
     }) : null;
     questionContext = normalizeQuestionContext(next);
+    if (!questionContext || previousUrl !== questionContext.url) cardSuggestionState = null;
     if (!questionContext || !questionContext.variantsUrl
         || !variantResults || variantResults.variantsUrl !== questionContext.variantsUrl) {
       variantResults = null;
@@ -146,7 +185,10 @@
     }
     try { sessionStorage.setItem(contextKey, JSON.stringify(questionContext)); } catch (e) { /* 忽略 */ }
     showQuestionContext();
-    if (body) appendVariantOutput();
+    if (body) {
+      appendVariantOutput();
+      appendCardSuggestionOutput();
+    }
   }
   async function loadModel() {
     if (!modelLabel) return;
@@ -157,6 +199,117 @@
       modelLabel.textContent = '当前配置：' + (config.model || '未配置');
     } catch (e) { modelLabel.textContent = '当前模型：暂无法读取'; }
   }
+  async function loadStudentWorkspace() {
+    if (root.dataset.role !== 'student' || studentWorkspace) return studentWorkspace;
+    const endpoint = sameOriginPath(root.dataset.studentContextUrl, /^\/student\/assistant\/context$/);
+    if (!endpoint) return null;
+    try {
+      const response = await fetch(endpoint, {cache: 'no-store', credentials: 'same-origin'});
+      if (!response.ok) throw new Error('暂时无法读取你的课程列表');
+      const data = await response.json();
+      studentWorkspace = {
+        courses: Array.isArray(data.courses) ? data.courses.filter(function (course) {
+          return course && Number.isSafeInteger(Number(course.id)) && Number(course.id) > 0
+            && typeof course.name === 'string';
+        }) : [],
+        subjects: Array.isArray(data.subjects) ? data.subjects.filter(function (subject) {
+          return typeof subject === 'string' && subject.trim();
+        }) : [],
+        maxUploadMb: Number.isFinite(Number(data.max_upload_mb))
+          ? Math.max(1, Number(data.max_upload_mb)) : 20
+      };
+      if (imageCourseSelect) {
+        imageCourseSelect.replaceChildren();
+        studentWorkspace.courses.forEach(function (course) {
+          const option = document.createElement('option');
+          option.value = String(course.id);
+          option.textContent = course.name + (course.subject ? ' · ' + course.subject : '');
+          imageCourseSelect.appendChild(option);
+        });
+      }
+      if (subjectSelect) {
+        const placeholder = subjectSelect.querySelector('option[value=""]');
+        subjectSelect.replaceChildren();
+        if (placeholder) subjectSelect.appendChild(placeholder);
+        else {
+          const option = document.createElement('option');
+          option.value = '';
+          option.textContent = '选择学科…';
+          subjectSelect.appendChild(option);
+        }
+        studentWorkspace.subjects.forEach(function (subject) {
+          const option = document.createElement('option');
+          option.value = subject;
+          option.textContent = subject;
+          subjectSelect.appendChild(option);
+        });
+      }
+      if (analyzeSubjectBtn) analyzeSubjectBtn.disabled = !studentWorkspace.subjects.length;
+      if (imageChooseBtn) imageChooseBtn.disabled = !studentWorkspace.courses.length;
+      if (imageDrop && !studentWorkspace.courses.length) {
+        imageDrop.setAttribute('aria-disabled', 'true');
+      }
+      if (!studentWorkspace.courses.length && imageStatus) {
+        showImageStatus('自主录入图片错题需要先加入至少一门课程。', false);
+      }
+      return studentWorkspace;
+    } catch (error) {
+      if (analyzeSubjectBtn) analyzeSubjectBtn.disabled = true;
+      if (imageStatus) showImageStatus(error.message || '课程列表暂不可用。', true);
+      return null;
+    }
+  }
+
+  function showImageStatus(message, isError) {
+    if (!imageStatus) return;
+    imageStatus.textContent = message || '';
+    imageStatus.hidden = !message;
+    imageStatus.classList.toggle('is-error', !!isError);
+  }
+
+  function clearAssistantImage() {
+    imageFile = null;
+    if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
+    imageObjectUrl = '';
+    if (imageFileInput) imageFileInput.value = '';
+    if (imagePreviewImg) imagePreviewImg.removeAttribute('src');
+    if (imagePreview) imagePreview.hidden = true;
+    if (imageCourseWrap) imageCourseWrap.hidden = true;
+    if (imageNote) imageNote.hidden = true;
+    if (imageDrop) imageDrop.hidden = false;
+    if (sendBtn) sendBtn.textContent = '发送';
+  }
+
+  async function setAssistantImage(file) {
+    if (!file || !imageFileInput) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowed.includes(file.type)) {
+      showImageStatus('仅支持 PNG、JPG 或 WEBP 图片；一次请上传一道题。', true);
+      return;
+    }
+    const workspace = studentWorkspace || await loadStudentWorkspace();
+    const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20) * 1024 * 1024;
+    if (file.size > maxBytes) {
+      showImageStatus('图片超过当前上传上限，请压缩后重试。', true);
+      return;
+    }
+    if (!workspace || !workspace.courses.length) {
+      showImageStatus('自主录入图片错题需要先加入至少一门课程。', true);
+      return;
+    }
+    if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
+    imageFile = file;
+    imageObjectUrl = URL.createObjectURL(file);
+    if (imagePreviewImg) imagePreviewImg.src = imageObjectUrl;
+    if (imageName) imageName.textContent = file.name || '剪贴板图片';
+    if (imagePreview) imagePreview.hidden = false;
+    if (imageDrop) imageDrop.hidden = true;
+    if (imageCourseWrap) imageCourseWrap.hidden = false;
+    if (imageNote) imageNote.hidden = false;
+    showImageStatus('', false);
+    if (sendBtn) sendBtn.textContent = '识别并录入';
+  }
+
   if (contextClear) contextClear.addEventListener('click', function () { setQuestionContext(null); input.focus(); });
   showQuestionContext();
   const FONT_SIZES = [15, 18];
@@ -471,6 +624,14 @@
     return div;
   }
 
+  function addSystemMessage(text) {
+    const content = String(text || '').trim();
+    if (!content) return;
+    messages.push({role: 'assistant', content: content, generated_by: 'system'});
+    save();
+    bubble('assistant', content, '', 'system');
+  }
+
   function chips(trace) {
     if (!trace || !trace.length) return;
     const box = document.createElement('div');
@@ -596,6 +757,184 @@
     body.scrollTop = body.scrollHeight;
   }
 
+  function selectedQuestionRows() {
+    return Array.from(selectedWrongQuestions.values());
+  }
+
+  function renderWrongQuestionSelections(payload) {
+    if (root.dataset.role !== 'student' || !payload || !Array.isArray(payload.items)
+        || !payload.items.length) return;
+    const rows = [];
+    payload.items.forEach(function (raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      const source = raw.source_type;
+      const recordId = Number(raw.record_id);
+      const context = normalizeQuestionContext(raw.context);
+      const path = context && sameOriginPath(context.url, QUESTION_PATH);
+      const match = path && /^\/student\/wrong-question\/(homework|bank|school|manual)\/([1-9]\d*)$/.exec(new URL(path).pathname);
+      if (!match || match[1] !== source || Number(match[2]) !== recordId
+          || !Number.isSafeInteger(recordId) || recordId < 1
+          || typeof raw.label !== 'string' || !raw.label.trim()) return;
+      rows.push({
+        source_type: source, record_id: recordId, context: context,
+        label: raw.label.trim().slice(0, 240), subject: typeof raw.subject === 'string' ? raw.subject : '',
+        verdict: typeof raw.verdict === 'string' ? raw.verdict : '',
+        review_status: typeof raw.review_status === 'string' ? raw.review_status : 'open',
+        reviewed: raw.reviewed === true,
+        tags: Array.isArray(raw.tags) ? raw.tags.filter(function (tag) {
+          return typeof tag === 'string' && tag.trim();
+        }).slice(0, 8) : []
+      });
+    });
+    if (!rows.length) return;
+
+    const box = document.createElement('section');
+    box.className = 'assistant-wrong-selections';
+    box.setAttribute('aria-label', '可勾选的本人错题');
+    box.appendChild(textElement('h3', '', '勾选要继续复习的题目'));
+    box.appendChild(textElement('p', 'assistant-card-meta',
+      '只显示刚才本人错题查询返回的题目；自主收录不等于老师判错。'));
+    const list = document.createElement('div');
+    list.className = 'assistant-wrong-selections-list';
+    rows.forEach(function (row) {
+      const key = row.source_type + ':' + row.record_id;
+      const label = document.createElement('label');
+      label.className = 'assistant-wrong-selection';
+      label.dataset.selectionKey = key;
+      label._assistantSelection = row;
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = selectedWrongQuestions.has(key);
+      checkbox.setAttribute('aria-label', '选择' + row.label);
+      const copy = document.createElement('span');
+      copy.appendChild(textElement('strong', '', row.label));
+      copy.appendChild(textElement('small', '', selectionSummary(row)));
+      label.append(checkbox, copy);
+      checkbox.addEventListener('change', function () {
+        if (checkbox.checked) selectedWrongQuestions.set(key, row);
+        else selectedWrongQuestions.delete(key);
+        refreshSelectionUi();
+      });
+      list.appendChild(label);
+    });
+    box.appendChild(list);
+    if (payload.truncated > 0) {
+      box.appendChild(textElement('p', 'assistant-card-meta',
+        '还有 ' + payload.truncated + ' 道未显示；可缩小学科/来源范围后再查。'));
+    }
+    const toolbar = document.createElement('div');
+    toolbar.className = 'assistant-selection-actions';
+    const countLabel = textElement('span', 'assistant-card-meta', '尚未勾选');
+    const continueButton = document.createElement('button');
+    continueButton.type = 'button';
+    continueButton.className = 'ghost';
+    continueButton.textContent = '带入对话';
+    continueButton.disabled = true;
+    continueButton.addEventListener('click', function () {
+      const selected = selectedQuestionRows();
+      if (!selected.length) return;
+      if (selected.length === 1) {
+        const selectedContext = selected[0].context;
+        setQuestionContext(selectedContext, {
+          variantsUrl: selectedContext.variantsUrl,
+          saveUrlTemplate: selectedContext.saveUrlTemplate,
+          practiceUrl: selectedContext.practiceUrl
+        });
+      } else setQuestionContext(null);
+      input.value = '请结合我刚才勾选的 ' + selected.length
+        + ' 道题，按学科和知识点比较它们的共同点与差异；区分正式判错和个人主动收录，'
+        + '不要替我推断确定的错因。';
+      fitAssistantInput();
+      input.focus();
+    });
+    const reviewedButton = document.createElement('button');
+    reviewedButton.type = 'button';
+    reviewedButton.className = 'ghost';
+    reviewedButton.textContent = '批量标记学习中';
+    reviewedButton.disabled = true;
+    reviewedButton.addEventListener('click', function () { updateSelectedQuestionStatus('reviewed'); });
+    const masteredButton = document.createElement('button');
+    masteredButton.type = 'button';
+    masteredButton.className = 'ghost';
+    masteredButton.textContent = '批量标记已掌握';
+    masteredButton.disabled = true;
+    masteredButton.addEventListener('click', function () { updateSelectedQuestionStatus('mastered'); });
+    const clearButton = document.createElement('button');
+    clearButton.type = 'button';
+    clearButton.className = 'btn-link';
+    clearButton.textContent = '清空选择';
+    clearButton.addEventListener('click', function () {
+      selectedWrongQuestions.clear();
+      refreshSelectionUi();
+    });
+    toolbar.append(countLabel, continueButton, reviewedButton, masteredButton, clearButton);
+    box.appendChild(toolbar);
+    body.appendChild(box);
+    body.scrollTop = body.scrollHeight;
+    updateSelectionToolbar(toolbar, countLabel, continueButton, reviewedButton, masteredButton);
+  }
+
+  function refreshSelectionUi() {
+    body.querySelectorAll('.assistant-wrong-selection').forEach(function (label) {
+      const key = label.dataset.selectionKey;
+      const checkbox = label.querySelector('input[type="checkbox"]');
+      if (checkbox) checkbox.checked = selectedWrongQuestions.has(key);
+      const detail = label.querySelector('small');
+      if (detail && label._assistantSelection) detail.textContent = selectionSummary(label._assistantSelection);
+    });
+    body.querySelectorAll('.assistant-selection-actions').forEach(function (toolbar) {
+      const controls = toolbar.querySelectorAll('button');
+      const count = toolbar.querySelector('span');
+      if (controls.length >= 3 && count) {
+        updateSelectionToolbar(toolbar, count, controls[0], controls[1], controls[2]);
+      }
+    });
+  }
+
+  function selectionSummary(row) {
+    const status = {open: '未掌握', reviewed: '学习中', mastered: '已掌握'}[row.review_status]
+      || (row.reviewed ? '已复习' : '待复习');
+    return [row.subject, row.verdict || '个人复习素材', status,
+      (row.tags || []).join('、')].filter(Boolean).join(' · ');
+  }
+
+  function updateSelectionToolbar(toolbar, countLabel, continueButton, reviewedButton, masteredButton) {
+    const count = selectedWrongQuestions.size;
+    countLabel.textContent = count ? '已选 ' + count + ' 道' : '尚未勾选';
+    continueButton.disabled = !count;
+    reviewedButton.disabled = !count;
+    masteredButton.disabled = !count;
+  }
+
+  async function updateSelectedQuestionStatus(status) {
+    if (root.dataset.role !== 'student') return;
+    const selected = selectedQuestionRows();
+    if (!selected.length || !['reviewed', 'mastered'].includes(status)) return;
+    const label = status === 'reviewed' ? '学习中' : '已掌握';
+    if (!window.confirm('将把你勾选的 ' + selected.length + ' 道题标记为“' + label
+        + '”。这只更新你本人的复习状态，不改变老师判定或成绩；继续吗？')) return;
+    try {
+      const response = await fetch('/student/wrong-questions/batch-status', {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({status: status, items: selected.map(function (item) {
+          return {source_type: item.source_type, record_id: item.record_id};
+        })})
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || '状态更新失败');
+      selected.forEach(function (item) {
+        item.review_status = status;
+        item.reviewed = true;
+      });
+      refreshSelectionUi();
+      addSystemMessage(data.message || ('已更新 ' + selected.length + ' 道题的个人复习状态。'));
+    } catch (error) {
+      addSystemMessage(error.message || '状态更新失败；题目可能已失效，请刷新错题列表。');
+    }
+  }
+
   function textElement(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -686,6 +1025,294 @@
     }
     body.appendChild(section);
     variantOutputNode = section;
+  }
+
+  function cardSuggestionEndpoints() {
+    const questionUrl = questionContext && sameOriginPath(questionContext.url, QUESTION_PATH);
+    if (!questionUrl) return null;
+    const base = questionUrl;
+    const suggest = base + '/card-suggestions';
+    const generate = suggest + '/generate';
+    const adopt = suggest + '/adopt';
+    if (!sameOriginPath(suggest, /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/card-suggestions$/)
+        || !sameOriginPath(generate, /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/card-suggestions\/generate$/)
+        || !sameOriginPath(adopt, /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/card-suggestions\/adopt$/)) return null;
+    return {questionUrl: questionUrl, suggest: suggest, generate: generate, adopt: adopt};
+  }
+
+  function isCurrentCardSuggestion(state) {
+    const endpoints = cardSuggestionEndpoints();
+    return root.dataset.role === 'student' && !!state && cardSuggestionState === state
+      && !!endpoints && endpoints.questionUrl === state.questionUrl;
+  }
+
+  function appendCardSuggestionOutput() {
+    if (cardOutputNode && cardOutputNode.parentNode) cardOutputNode.remove();
+    cardOutputNode = null;
+    const endpoints = cardSuggestionEndpoints();
+    const state = cardSuggestionState;
+    if (!endpoints || !state || endpoints.questionUrl !== state.questionUrl) return;
+    const section = document.createElement('section');
+    section.className = 'assistant-card-output';
+    section.setAttribute('aria-live', 'polite');
+    section.appendChild(textElement('h3', '', '这道错题 · 专属记忆卡'));
+    section.appendChild(textElement('p', 'assistant-card-meta',
+      '先查本人可见的系统卡覆盖情况；AI 候选不会自动写入。你检查、编辑并确认采纳后，才会进入个人卡组。'));
+    if (state.loading) section.appendChild(textElement('p', 'assistant-card-status', '正在检查系统卡覆盖情况…'));
+    if (state.generating) section.appendChild(textElement('p', 'assistant-card-status', '正在针对未覆盖内容生成候选卡…'));
+    if (state.notice) section.appendChild(textElement('p', 'assistant-card-status', state.notice));
+    if (state.error) {
+      const error = textElement('p', 'assistant-card-status is-error', state.error);
+      section.appendChild(error);
+      if (/补录当时的答案/.test(state.error)) {
+        const open = document.createElement('a');
+        open.href = endpoints.questionUrl;
+        open.textContent = '去题目详情补录答案 →';
+        open.className = 'assistant-variant-practice-link';
+        section.appendChild(open);
+      }
+    }
+
+    if (state.decks && state.decks.length && (state.matches.length || state.cards.length)) {
+      const label = document.createElement('label');
+      label.className = 'assistant-card-meta';
+      label.textContent = '个人卡组：';
+      const select = document.createElement('select');
+      const create = document.createElement('option');
+      create.value = '0';
+      create.textContent = '新建「错题卡片」';
+      select.appendChild(create);
+      state.decks.forEach(function (deck) {
+        if (!deck || !Number.isSafeInteger(Number(deck.id)) || Number(deck.id) < 1
+            || typeof deck.name !== 'string') return;
+        const option = document.createElement('option');
+        option.value = String(Number(deck.id));
+        option.textContent = deck.name + '（' + (Number(deck.card_count) || 0) + ' 张）';
+        select.appendChild(option);
+      });
+      if (Number.isSafeInteger(Number(state.deckId))) select.value = String(Number(state.deckId));
+      select.addEventListener('change', function () { state.deckId = Number(select.value) || 0; });
+      label.appendChild(select);
+      section.appendChild(label);
+    }
+
+    if (state.matches && state.matches.length) {
+      section.appendChild(textElement('h4', '', state.localOnly
+        ? '本地召回（没有进行 AI 语义查重）' : '可能相关的系统卡'));
+      state.matches.forEach(function (match) {
+        if (!match || typeof match !== 'object') return;
+        const item = document.createElement('article');
+        item.className = 'assistant-card-match';
+        item.appendChild(textElement('p', 'assistant-card-meta',
+          (match.deck_name || '系统卡组') + (match.ai_coverage ? ' · ' + match.ai_coverage : '')
+          + (match.ai_confidence != null ? ' · 置信度 ' + Math.round(Number(match.ai_confidence) * 100) + '%' : '')));
+        item.appendChild(textElement('strong', '', match.front || '（无卡片正面）'));
+        const back = document.createElement('details');
+        back.appendChild(textElement('summary', '', '查看卡片背面'));
+        back.appendChild(textElement('p', '', match.back || '（无卡片背面）'));
+        item.appendChild(back);
+        if (match.ai_reason || match.reason) {
+          item.appendChild(textElement('p', 'assistant-card-meta', match.ai_reason || match.reason));
+        }
+        const actions = document.createElement('div');
+        actions.className = 'assistant-card-actions';
+        if (!match.joined && !match.adopted) {
+          const link = document.createElement('a');
+          link.href = '/student/cards?source=system';
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = '去系统卡片页查看 / 加入';
+          actions.appendChild(link);
+        } else {
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.textContent = match.adopted ? '已复制到个人卡组' : '复制到我的专属卡片';
+          copy.disabled = !!match.adopted || state.loading || state.generating;
+          copy.addEventListener('click', function () {
+            if (!Number.isSafeInteger(Number(match.card_id)) || Number(match.card_id) < 1) return;
+            adoptAssistantCard(state, item, {system_card_id: Number(match.card_id)}, match);
+          });
+          actions.appendChild(copy);
+        }
+        if (match.receipt) actions.appendChild(textElement('span', 'assistant-card-meta', match.receipt));
+        if (match.deck_url) {
+          const link = document.createElement('a');
+          link.href = match.deck_url;
+          link.textContent = '查看个人卡组';
+          actions.appendChild(link);
+        }
+        item.appendChild(actions);
+        section.appendChild(item);
+      });
+    }
+
+    if (state.uncoveredPoints && state.uncoveredPoints.length) {
+      const list = document.createElement('ul');
+      state.uncoveredPoints.slice(0, 12).forEach(function (point) {
+        if (typeof point === 'string' && point.trim()) list.appendChild(textElement('li', '', point));
+      });
+      if (list.childNodes.length) {
+        section.appendChild(textElement('h4', '', '尚未覆盖的知识点 / 错因'));
+        section.appendChild(list);
+      }
+    }
+
+    if (state.stageToken && !state.localOnly && !state.fullyCovered && !state.generating) {
+      const generate = document.createElement('button');
+      generate.type = 'button';
+      generate.textContent = '生成未覆盖内容的记忆卡候选';
+      generate.addEventListener('click', function () { generateAssistantCards(state); });
+      section.appendChild(generate);
+    }
+    (state.cards || []).forEach(function (card) {
+      if (!card || typeof card !== 'object') return;
+      const item = document.createElement('article');
+      item.className = 'assistant-card-suggestion';
+      item.appendChild(textElement('p', 'assistant-card-meta',
+        (card.kind === 'error' ? '错因提醒' : '知识点')
+        + (card.confidence != null ? ' · 置信度 ' + Math.round(Number(card.confidence) * 100) + '%' : '')
+        + (card.reason ? ' · ' + card.reason : '')));
+      const front = document.createElement('textarea');
+      front.rows = 2;
+      front.value = card.front || '';
+      front.setAttribute('aria-label', '记忆卡正面');
+      const back = document.createElement('textarea');
+      back.rows = 3;
+      back.value = card.back || '';
+      back.setAttribute('aria-label', '记忆卡背面');
+      const tags = document.createElement('input');
+      tags.value = card.tags || '';
+      tags.placeholder = '标签（空格分隔）';
+      tags.setAttribute('aria-label', '记忆卡标签');
+      item.append(front, back, tags);
+      const actions = document.createElement('div');
+      actions.className = 'assistant-card-actions';
+      const adopt = document.createElement('button');
+      adopt.type = 'button';
+      adopt.textContent = card.adopted ? '已加入专属卡片' : '确认采纳到专属卡片';
+      adopt.disabled = !!card.adopted;
+      adopt.addEventListener('click', function () {
+        adoptAssistantCard(state, item, {
+          front: front.value, back: back.value, tags: tags.value
+        }, card);
+      });
+      actions.appendChild(adopt);
+      if (card.receipt) actions.appendChild(textElement('span', 'assistant-card-meta', card.receipt));
+      if (card.deck_url) {
+        const link = document.createElement('a');
+        link.href = card.deck_url;
+        link.textContent = '查看个人卡组';
+        actions.appendChild(link);
+      }
+      item.appendChild(actions);
+      section.appendChild(item);
+    });
+    body.appendChild(section);
+    cardOutputNode = section;
+    body.scrollTop = body.scrollHeight;
+  }
+
+  async function assistantCardPost(endpoint, payload) {
+    const url = new URL(endpoint, window.location.href);
+    if (url.origin !== window.location.origin || url.username || url.password) {
+      throw new Error('记忆卡流程地址无效，请刷新页面重试。');
+    }
+    const response = await fetch(url.pathname, {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf ? csrf.content : ''},
+      body: JSON.stringify(payload || {})
+    });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok || !data.ok) {
+      const error = new Error(data.error || '记忆卡操作失败，请稍后重试。');
+      error.payload = data;
+      throw error;
+    }
+    return data;
+  }
+
+  async function startCardSuggestionCheck() {
+    const endpoints = cardSuggestionEndpoints();
+    if (root.dataset.role !== 'student' || !endpoints) return;
+    if (!window.confirm('将检查这道错题与本人可见系统卡的覆盖情况。系统会在 AI 可用时进行语义查重；此步不会生成或保存卡片。继续吗？')) return;
+    const state = {
+      questionUrl: endpoints.questionUrl, loading: true, generating: false,
+      stageToken: '', matches: [], uncoveredPoints: [], cards: [], decks: [],
+      deckId: 0, fullyCovered: false, localOnly: false, notice: '', error: ''
+    };
+    cardSuggestionState = state;
+    appendCardSuggestionOutput();
+    try {
+      const data = await assistantCardPost(endpoints.suggest, {});
+      if (!isCurrentCardSuggestion(state)) return;
+      state.stageToken = typeof data.stage_token === 'string' ? data.stage_token : '';
+      state.matches = Array.isArray(data.matches) ? data.matches : [];
+      state.uncoveredPoints = Array.isArray(data.uncovered_points) ? data.uncovered_points : [];
+      state.cards = [];
+      state.decks = Array.isArray(data.decks) ? data.decks : [];
+      state.deckId = Number(data.default_deck_id) || 0;
+      state.fullyCovered = data.fully_covered === true;
+      state.localOnly = data.local_only === true;
+      state.notice = data.notice || (state.fullyCovered
+        ? '已有系统卡完整覆盖主要内容，可复用或复制到个人卡组。'
+        : '查重完成；是否生成缺口卡由你决定。');
+    } catch (error) {
+      if (!isCurrentCardSuggestion(state)) return;
+      state.error = error.message || '查重失败，请稍后重试。';
+    } finally {
+      state.loading = false;
+      if (isCurrentCardSuggestion(state)) appendCardSuggestionOutput();
+    }
+  }
+
+  async function generateAssistantCards(state) {
+    const endpoints = cardSuggestionEndpoints();
+    if (!endpoints || !isCurrentCardSuggestion(state) || !state.stageToken || state.generating) return;
+    if (!window.confirm('将针对未覆盖知识点调用 AI 生成个人记忆卡候选；候选只预览，不会自动保存。继续吗？')) return;
+    state.generating = true;
+    state.error = '';
+    appendCardSuggestionOutput();
+    try {
+      const data = await assistantCardPost(endpoints.generate, {stage_token: state.stageToken});
+      state.stageToken = '';
+      state.cards = Array.isArray(data.cards) ? data.cards : [];
+      state.notice = '候选卡已生成。你可以编辑正面、背面和标签，再逐张确认采纳。';
+    } catch (error) {
+      state.stageToken = '';
+      state.error = error.message || '生成候选卡失败，请重新查重后重试。';
+    } finally {
+      state.generating = false;
+      if (isCurrentCardSuggestion(state)) appendCardSuggestionOutput();
+    }
+  }
+
+  async function adoptAssistantCard(state, itemNode, cardPayload, targetCard) {
+    const endpoints = cardSuggestionEndpoints();
+    if (!endpoints || !isCurrentCardSuggestion(state)) return;
+    const chosenDeck = Number(state.deckId) || 0;
+    if (!window.confirm('确认把这张卡写入你自己的专属卡片？系统卡仍保持只读，个人卡可在“我的专属卡片”中管理。')) return;
+    state.error = '';
+    itemNode.querySelectorAll('button').forEach(function (button) { button.disabled = true; });
+    try {
+      const data = await assistantCardPost(endpoints.adopt, Object.assign({}, cardPayload, {
+        deck_id: chosenDeck
+      }));
+      const deckId = Number(data.deck_id);
+      const deckUrl = Number.isSafeInteger(deckId) && deckId > 0
+        ? '/student/cards?source=personal&deck=' + encodeURIComponent(deckId) : '';
+      if (targetCard) {
+        targetCard.adopted = true;
+        targetCard.receipt = data.message || '已加入个人卡组。';
+        targetCard.deck_url = deckUrl;
+      }
+      state.notice = data.message || (data.duplicate ? '这张卡已在当前卡组中。' : '已加入个人专属卡片。');
+    } catch (error) {
+      state.error = error.message || '采纳失败，请稍后重试。';
+      itemNode.querySelectorAll('button').forEach(function (button) { button.disabled = false; });
+    } finally {
+      if (isCurrentCardSuggestion(state)) appendCardSuggestionOutput();
+    }
   }
 
   async function saveVariant(item, results) {
@@ -817,10 +1444,12 @@
       hint.textContent = hintText;
       body.appendChild(hint);
       appendVariantOutput();
+      appendCardSuggestionOutput();
       return;
     }
     messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model, m.generated_by); });
     appendVariantOutput();
+    appendCardSuggestionOutput();
   }
 
   function pending() {
@@ -836,30 +1465,32 @@
     return row;
   }
 
-  async function send() {
-    const text = input.value.trim();
-    if (!text || sendBtn.disabled) return;
-    input.value = '';
-    messages.push({ role: 'user', content: text });
-    bubble('user', text);
-    save();
-
-    sendBtn.disabled = true;
-    sendBtn.textContent = '…';
+  async function requestAssistantReply() {
     const dot = pending();
     try {
+      const selected = selectedQuestionRows();
+      const payload = {
+        messages: messages.slice(-12),
+        question_url: questionContext ? questionContext.url : ''
+      };
+      if (selected.length) {
+        payload.selected_questions = selected.map(function (item) {
+          return {source_type: item.source_type, record_id: item.record_id};
+        });
+      }
       const resp = await fetch('/assistant/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': csrf ? csrf.content : ''
         },
-        body: JSON.stringify({ messages: messages.slice(-12), question_url: questionContext ? questionContext.url : '' })
+        body: JSON.stringify(payload)
       });
       const data = await resp.json().catch(function () { return {}; });
       dot.remove();
       if (!resp.ok) {
         bubble('error', data.error || ('请求失败（' + resp.status + '）'));
+        if (data.selections) renderWrongQuestionSelections(data.selections);
         return;
       }
       chips(data.trace);
@@ -877,15 +1508,117 @@
       messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model, generated_by: data.generated_by });
       bubble('assistant', answer, data.answer_model, data.generated_by);
       renderWorkflowActions(data.actions);
+      renderWrongQuestionSelections(data.selections);
       save();
     } catch (e) {
       dot.remove();
       bubble('error', '网络异常：' + e.message);
+    }
+  }
+
+  async function sendTextMessage(text) {
+    const content = String(text || '').trim();
+    if (!content) return;
+    input.value = '';
+    fitAssistantInput();
+    messages.push({role: 'user', content: content});
+    bubble('user', content);
+    save();
+    sendBtn.disabled = true;
+    sendBtn.textContent = '…';
+    try {
+      await requestAssistantReply();
     } finally {
       sendBtn.disabled = false;
-      sendBtn.textContent = '发送';
+      sendBtn.textContent = imageFile ? '识别并录入' : '发送';
       input.focus();
     }
+  }
+
+  async function captureWrongQuestion(description) {
+    if (root.dataset.role !== 'student' || !imageFile || sendBtn.disabled) return;
+    const workspace = studentWorkspace || await loadStudentWorkspace();
+    if (!workspace || !workspace.courses.length) {
+      showImageStatus('自主录入图片错题需要先加入至少一门课程。', true);
+      return;
+    }
+    const courseId = imageCourseSelect ? imageCourseSelect.value : '';
+    if (!/^[1-9]\d*$/.test(courseId || '')) {
+      showImageStatus('请先选择这道题所属课程。', true);
+      return;
+    }
+    const uploadUrl = sameOriginPath(root.dataset.manualUploadUrl,
+      /^\/student\/manual-wrong-question\/upload$/);
+    if (!uploadUrl) {
+      showImageStatus('图片录入入口暂不可用，请刷新页面重试。', true);
+      return;
+    }
+    const text = String(description || '').trim();
+    const savedDescription = text.slice(0, 1000);
+    if (!window.confirm('将使用平台 AI 识别这张错题图片，并把记录保存到你自己的错题本。'
+        + (savedDescription ? ' 补充描述前 1000 字会作为个人回忆/错因笔记保存。' : '')
+        + (text.length > 1000 ? ' 其余描述仅用于本轮对话。' : '')
+        + ' 现在继续吗？')) return;
+    sendBtn.disabled = true;
+    sendBtn.textContent = '识别中…';
+    showImageStatus('正在识别题干并关联知识点…', false);
+    const dot = pending();
+    const bodyData = new FormData();
+    bodyData.append('_csrf', csrf ? csrf.content : '');
+    bodyData.append('course_id', courseId);
+    bodyData.append('description', savedDescription);
+    bodyData.append('file', imageFile, imageFile.name || 'student-wrong-question.png');
+    try {
+      const response = await fetch(uploadUrl, {
+        method: 'POST', credentials: 'same-origin', body: bodyData,
+        headers: {'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : ''}
+      });
+      const result = await response.json().catch(function () { return {}; });
+      dot.remove();
+      if (!response.ok || !result.ok || !result.question) {
+        throw new Error(result.error || '错题识别失败，请稍后重试。');
+      }
+      const question = result.question;
+      const context = question.assistant_context || {
+        url: question.detail_url, material: question.context || '自主录题',
+        no: String(question.no || ''), subject: question.subject || '',
+        tags: question.tags || [], source_label: '自主录题'
+      };
+      const bridge = {
+        variantsUrl: sameOriginPath(context.variantsUrl, VARIANTS_PATH),
+        saveUrlTemplate: sameOriginPath(context.saveUrlTemplate, SAVE_TEMPLATE_PATH),
+        practiceUrl: sameOriginPath(context.practiceUrl, PRACTICE_PATH)
+      };
+      selectedWrongQuestions.clear();
+      setQuestionContext(context, bridge);
+      clearAssistantImage();
+      const detailUrl = sameOriginPath(question.detail_url, QUESTION_PATH);
+      const receipt = (result.message || '错题已加入你的错题本。')
+        + (result.warning ? '\n' + result.warning : '')
+        + (detailUrl ? '\n[查看这道自主录题](' + detailUrl + ')' : '');
+      addSystemMessage(receipt);
+      showImageStatus('已成功录入；你可以继续描述这道题的思路或疑问。', false);
+      if (text) await sendTextMessage(text);
+    } catch (error) {
+      dot.remove();
+      showImageStatus(error.message || '图片录入失败，请稍后重试。', true);
+      bubble('error', error.message || '图片录入失败，请稍后重试。');
+    } finally {
+      sendBtn.disabled = false;
+      sendBtn.textContent = imageFile ? '识别并录入' : '发送';
+      input.focus();
+    }
+  }
+
+  async function send() {
+    if (sendBtn.disabled) return;
+    const text = input.value.trim();
+    if (imageFile) {
+      await captureWrongQuestion(text);
+      return;
+    }
+    if (!text) return;
+    await sendTextMessage(text);
   }
 
   // ---------- 桌面端拖拽调整尺寸 ----------
@@ -1061,6 +1794,7 @@
     renderAll();
     input.focus();
     loadModel();
+    loadStudentWorkspace();
   }
 
   function close() {
@@ -1102,6 +1836,8 @@
       : trigger.dataset.assistantPrompt;
     if (input.value.trim() && !window.confirm('替换尚未发送的提问草稿？')) return;
     open();
+    selectedWrongQuestions.clear();
+    refreshSelectionUi();
     if (path) {
       let tags = [];
       try { tags = JSON.parse(trigger.dataset.questionTags || '[]'); } catch (e) { tags = []; }
@@ -1117,6 +1853,7 @@
       setQuestionContext(questionContext, null);
     }
     input.value = draft;
+    fitAssistantInput();
     input.focus();
     // 只填草稿；由学生补充错误过程并确认发送，不自动调用 AI。
   });
@@ -1132,19 +1869,100 @@
   });
 
   closeBtn.addEventListener('click', close);
+  document.querySelectorAll('[data-open-student-assistant]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      if (root.dataset.role === 'student') open();
+    });
+  });
   if (openQuestionBtn) openQuestionBtn.addEventListener('click', function () {
     if (root.dataset.role !== 'student' || !questionContext) return;
     const target = sameOriginPath(questionContext.url, QUESTION_PATH);
     const current = sameOriginPath(window.location.pathname, QUESTION_PATH);
     if (target && target !== current) window.location.assign(target);
   });
+  if (memoryCardsBtn) memoryCardsBtn.addEventListener('click', startCardSuggestionCheck);
   [variantQuestionType, variantDifficulty, variantCount].forEach(function (select) {
     if (select) select.addEventListener('change', updateVariantButton);
+  });
+  if (analyzeSubjectBtn) analyzeSubjectBtn.addEventListener('click', function () {
+    if (root.dataset.role !== 'student') return;
+    const subject = subjectSelect ? subjectSelect.value.trim() : '';
+    if (!subject) {
+      if (subjectSelect) subjectSelect.focus();
+      return;
+    }
+    if (input.value.trim() && !window.confirm('替换尚未发送的提问草稿？')) return;
+    open();
+    selectedWrongQuestions.clear();
+    refreshSelectionUi();
+    setQuestionContext(null);
+    input.value = '请按单一学科分析我在「' + subject + '」的薄弱知识点。'
+      + '先查询我本人的薄弱点记录，再结合判定数量、复习状态和知识点定义说明：'
+      + '哪些值得优先回顾、哪些样本还不足；不要把主动收录或自主录题说成老师正式判错，也不要推断没有证据的确定根因。';
+    fitAssistantInput();
+    input.focus();
+  });
+  if (imageChooseBtn && imageFileInput) imageChooseBtn.addEventListener('click', async function () {
+    const workspace = studentWorkspace || await loadStudentWorkspace();
+    if (!workspace || !workspace.courses.length) {
+      showImageStatus('自主录入图片错题需要先加入至少一门课程。', true);
+      return;
+    }
+    imageFileInput.click();
+  });
+  if (imageFileInput) imageFileInput.addEventListener('change', function () {
+    setAssistantImage(imageFileInput.files && imageFileInput.files[0]);
+  });
+  if (imageRemoveBtn) imageRemoveBtn.addEventListener('click', function () {
+    clearAssistantImage();
+    showImageStatus('', false);
+    input.focus();
+  });
+  if (imageDrop) {
+    imageDrop.addEventListener('click', function (event) {
+      if (event.target.closest('button')) return;
+      if (imageChooseBtn && !imageChooseBtn.disabled) imageChooseBtn.click();
+    });
+    imageDrop.addEventListener('keydown', function (event) {
+      if ((event.key === 'Enter' || event.key === ' ') && !event.target.closest('button')) {
+        event.preventDefault();
+        if (imageChooseBtn && !imageChooseBtn.disabled) imageChooseBtn.click();
+      }
+    });
+    ['dragenter', 'dragover'].forEach(function (name) {
+      imageDrop.addEventListener(name, function (event) {
+        event.preventDefault();
+        imageDrop.classList.add('is-dragging');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (name) {
+      imageDrop.addEventListener(name, function (event) {
+        event.preventDefault();
+        if (name === 'drop') {
+          const file = event.dataTransfer && event.dataTransfer.files
+            ? event.dataTransfer.files[0] : null;
+          if (file) setAssistantImage(file);
+        }
+        imageDrop.classList.remove('is-dragging');
+      });
+    });
+  }
+  document.addEventListener('paste', function (event) {
+    if (root.dataset.role !== 'student' || panel.hidden) return;
+    const items = Array.from((event.clipboardData && event.clipboardData.items) || []);
+    const imageItem = items.find(function (item) { return item.type.indexOf('image/') === 0; });
+    const file = imageItem && imageItem.getAsFile();
+    if (file) {
+      event.preventDefault();
+      setAssistantImage(new File([file], 'clipboard.png', {type: file.type || 'image/png'}));
+    }
   });
   if (generateVariantsBtn) generateVariantsBtn.addEventListener('click', generateVariants);
   resetBtn.addEventListener('click', function () {
     if (!messages.length || confirm('清空当前对话？')) {
       messages = [];
+      selectedWrongQuestions.clear();
+      cardSuggestionState = null;
       setQuestionContext(null);
       save();
       renderAll();
@@ -1160,6 +1978,7 @@
       send();
     }
   });
+  input.addEventListener('input', fitAssistantInput);
 
   startAttention();
 })();

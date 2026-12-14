@@ -205,3 +205,45 @@
 - 阶段 5E 已实现：学生助手增加直达本人薄弱点页的快捷入口，不扩展 AI 工具或写操作；`test_student_activity_logs.py` + `test_assistant_tools.py` 串行通过：67 passed、16 subtests passed；全量测试通过 1612 passed、172 subtests passed。
 - 阶段 5B/5C 动作边界回归 `test_student_assistant_workflow_actions.py` + `test_student_activity_logs.py` 串行通过：21 passed，覆盖重复名称、提交状态过期、最新报告未发布及未授权角色。
 - 助手/变式闭环无外部 AI 的隔离浏览器 E2E 已完成：`/private/var/folders/ms/hth0clgn7m3fjszhn71m7t600000gn/T/opencode/gradeology-assistant-e2e-8tfs2pue/handoff.md` 与 `manifest.json` 记录合成环境、零外部 AI 调用、课程作业跳转、桌面/390px 流程结果及截图；既有 5001 服务及仓库默认数据库未访问。
+
+## 学生主入口扩展与当前能力清单（2026-12-14）
+
+本节把“学生登录后以 Digital Assistant 为主入口”的新增目标从原英语变式接力计划中拆出。前台页面仍保留为等价入口；助手负责自然语言澄清、可信数据查询、显式确认和页面接力，不成为绕过权限的通用写数据库代理。
+
+### 学生端目前已开放的能力
+
+| 学习任务 | 当前系统能力 / 数据边界 | 原入口与服务 |
+|---|---|---|
+| 课程与作业 | 查看本人选课、未交/逾期任务、提交状态；上传作业后查看教师已发布批改、逐题判定与报告。未发布结果对学生不可见 | 我的学习、讲次页、`/student/lecture/...` |
+| 系统题库与校内试卷 | 浏览/搜索系统题库；查看本人已加入课程可见的校内考试快照；按母题/小问主动收录。主动收录不生成成绩或“做错”判定 | 题库、校内考试页、bank/school student services |
+| 统一错题本 | 作业错/半对、系统题库收录、校内试卷收录、自主录题四种来源；按学科/来源/掌握状态/标签筛选；补录作答与错因、图片订正、移出、组卷、复习状态 | 错题本、`student_wrong_question_routes.py`、`student_wrong_question_state.py` |
+| 图片自主录题 | 选本人已加入课程，上传一道 PNG/JPG/WEBP 或 PDF；OCR 识别题干、生成未核验参考答案并尝试匹配课程知识图谱。服务端限频、按本人授权、失败不会留下错题记录 | 错题本上传窗、`POST /student/manual-wrong-question/upload` |
+| 薄弱点与针对练习 | 个人薄弱点图谱、按知识点状态/前置关系排序、查看相关错题、开始针对性练习；教师判定与个人自主录题分开展示 | 薄弱点图谱、practice session API |
+| 专属练习题库 | 保存英语 AI 变式；先作答再看参考答案；可提交个人练习并查看 AI 反馈，AI 练习不会写入教师成绩/正式错题；个人错因需学生确认 | 我的专属题库、practice attempt/error services |
+| 个人/系统记忆卡片 | 系统卡按权限只读；个人卡片可复习、按间隔评分、建组/编辑/删除；错题可先查系统卡覆盖，再生成可编辑缺口建议，只有显式采用才写入个人卡组 | 我的专属卡片、`student_card_suggestion_routes.py`、flashcard scheduler |
+| 学习助手（已有） | 本人课程/作业/报告、错题与相似题、库内题搜索/读取；错题详情可带题讨论；英语错题的变式生成/保存已可在助手上下文中完成。普通 Markdown 链接与结构化前台跳转仍分开处理 | `templates/_assistant.html`、`static/assistant.js`、`utilities/assistant.py` |
+
+### 本轮新增承接
+
+| 承接切片 | Digital Assistant 表现 | 安全与复用约束 | 状态 |
+|---|---|---|---|
+| 学生主入口 | 我的学习页顶部明确展示 Digital Assistant，并可直接打开；全局浮窗仍保留 | 不替换错题本/课程/卡片等前台流程 | implemented |
+| 图片错题录入 | 助手内拖入/选图、选本人课程、附上自然语言描述；单次确认后复用既有 OCR 入库端点，成功后建立已授权错题上下文并可继续聊天 | 图像只发给现有 OCR 上传服务，不作为 `/assistant/chat` 的任意多模态消息；描述作为本人不确定回忆/错因笔记，AI 参考答案标未核验；失败保留草稿 | implemented |
+| 长叙述与多轮 | 聊天文本上限调整为单条 8,000 字；结构化错题上下文下允许较长的解题过程追问；超限拒绝而非静默截断 | 仍由平台/学科范围规则过滤，普通无关闲聊不开放 | implemented |
+| 单学科薄弱分析 | 动态读取学生可见学科；增加只读 `my_weak_points(subject)`；回答包括个人已有计数、复习状态与样本边界 | 按登录学生/已选课程过滤；自主录题作为个人线索，不伪装为教师判错；不凭少量标签断言根因 | implemented |
+| 勾选错题后继续 | 错题查询返回可勾选记录；勾选 ID 在服务端按来源重新授权后才放入模型上下文；可批量改“学习中/已掌握” | 选择项由白名单工具 trace 产生；状态写入复用现有原子 batch endpoint、CSRF 与答案记录检查，每次变更再确认 | implemented |
+| 整理个人记忆卡 | 当前错题上下文可打开“是否需要整理成专属记忆卡”；沿用查重 stage token → 生成缺口候选 → 编辑 → 显式采用现有 API | 每次 AI 查重/生成均先确认；采纳按钮再确认；系统卡只读，个人卡才写入 | implemented |
+
+### 后续按纵向闭环推进
+
+1. **P0（本轮）**：学生主入口、拖拽图片 + 描述录题、可信错题选择、单科薄弱分析、错题到个人记忆卡的复用闭环。
+2. **P1**：在助手里增加“来源/学科/时间/复习状态”逐步澄清器；把助手选择的错题集合转交到错题本/组卷页时保留经服务端校验的最小筛选状态，不在 URL 放聊天全文或自由 ID。
+3. **P2**：作业文件提交、校内卷多选、订正图片/长答案、个人卡片逐张复习等复杂页面继续做助手准备上下文 + 前台接力；只有独立通过确认/撤销与权限测试后才加写操作。
+4. **P3**：真实浏览器验证桌面/窄屏拖放、键盘可达、失败重试、跨来源勾选和记忆卡 staged flow；真实 AI 与生产部署验收需要单独授权，本轮不触发真实模型。
+
+### 本轮回归
+
+- 定向集合：`tests/test_student_digital_assistant.py`、`tests/test_student_assistant_workflow_actions.py`、`tests/test_assistant_tools.py`、`tests/test_student_manual_questions.py`、`tests/test_student_activity_logs.py`、`tests/test_student_review_assistant.py`。
+- 所有上传/OCR/聊天相关测试使用合成文件与 mock；没有访问默认 `data.sqlite`、运行中的端口或外部 AI。
+- 集成后全量回归 `./.venv/bin/python -m pytest -q`：**1910 passed、172 subtests passed**；唯一 warning 是既有 zip fixture 重复 `exam.tex` 名称，测试通过。
+- 本轮保持当前工作树中原有未提交更改；不重置/覆盖与本功能无关的页面和资料。

@@ -1,6 +1,8 @@
 import json
 
-from utilities.student_assistant_workflow_actions import build_student_workflow_actions
+from utilities.student_assistant_workflow_actions import (
+    build_student_question_selections, build_student_workflow_actions,
+)
 
 
 def trace_step(tool, result):
@@ -194,3 +196,37 @@ def test_action_limit_deduplicates_by_href_and_rejects_bad_urls_and_text():
     assert len(actions) == 6
     assert len({action["href"] for action in actions}) == 6
     assert actions[0]["href"] == "/student/bank/questions/a.sig"
+
+
+def test_wrong_question_trace_exposes_only_safe_checkbox_references():
+    trace = [trace_step("my_wrong_questions", {"questions": [
+        {"source_type": "manual", "record_id": 17, "source": "manual",
+         "material": "自主录题", "no": "17", "subject": "物理",
+         "verdict": "", "reviewed": False, "tags": ["电路"], "url": "https://evil.test"},
+        {"source_type": "bank", "record_id": 29, "source": "notebook_bank",
+         "material": "公开题库卷", "no": "3", "subject": "物理",
+         "verdict": "自主收录", "reviewed": True, "tags": ["欧姆定律"],
+         "url": "/student/bank/questions/signed.sig?review=1"},
+        {"source_type": "homework", "record_id": "bad", "source": "homework",
+         "material": "伪造", "no": "1", "subject": "物理"},
+    ]})]
+
+    result = build_student_question_selections(trace, limit=1)
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["source_type"] == "manual"
+    assert result["items"][0]["record_id"] == 17
+    assert result["items"][0]["context"]["url"] == "/student/wrong-question/manual/17"
+    assert result["truncated"] == 1
+
+
+def test_wrong_question_context_builder_must_match_source_and_record_id():
+    trace = [trace_step("my_wrong_questions", {"questions": [{
+        "source_type": "manual", "record_id": 17, "material": "自主录题",
+        "no": "17", "subject": "物理", "url": "/student/wrong-question/manual/17",
+    }]})]
+
+    result = build_student_question_selections(
+        trace, context_builder=lambda *_: {"url": "/student/wrong-question/manual/18"})
+
+    assert result == {"items": [], "truncated": 1}

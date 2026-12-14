@@ -6226,6 +6226,41 @@ def assistant_config():
                    configured=bool(cfg.get("model") and cfg.get("api_url") and cfg.get("api_key"))), {"Cache-Control": "private, no-store"}
 
 
+@_routes.route("/student/assistant/context")
+@role_required("student")
+def student_assistant_context():
+    """Return only the current student's enrolled courses and usable subjects."""
+    db = get_db()
+    student_id = g.user["id"]
+    courses = [dict(row) for row in db.execute(
+        "SELECT c.id,c.name,c.subject FROM courses c "
+        "JOIN enrollments e ON e.course_id=c.id WHERE e.student_id=? "
+        "ORDER BY c.name,c.id", (student_id,))]
+    subjects = {str(row["subject"] or "").strip() for row in courses
+                if str(row["subject"] or "").strip()}
+    for sql, params in (
+        ("SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
+         "JOIN system_bank_questions q ON q.id=r.question_id "
+         "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?", (student_id,)),
+        ("SELECT DISTINCT c.subject FROM student_exam_question_reviews r "
+         "JOIN exam_publications p ON p.id=r.publication_id "
+         "JOIN exams x ON x.id=r.exam_id JOIN courses c ON c.id=x.course_id "
+         "JOIN enrollments e ON e.course_id=x.course_id "
+         "AND e.student_id=r.student_id WHERE r.student_id=? "
+         "AND p.visibility IN ('students','self')", (student_id,)),
+        ("SELECT DISTINCT q.subject FROM student_manual_wrong_questions q "
+         "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+         "WHERE q.student_id=? AND q.dismissed=0", (student_id,)),
+    ):
+        subjects.update(str(row[0] or "").strip() for row in db.execute(sql, params)
+                        if str(row[0] or "").strip())
+    response = jsonify(
+        courses=courses, subjects=sorted(subjects),
+        max_upload_mb=int(current_app.config.get("MAX_UPLOAD_MB", 20)))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @_routes.route("/assistant/chat", methods=["POST"])
 @role_required("admin", "teacher", "student")
 def assistant_chat():
@@ -6235,18 +6270,25 @@ def assistant_chat():
         return jsonify({"error": "只接受文字叙述；请描述库内题目特征或你的解题思路。"}), 400
     if any(data.get(key) for key in ("images", "attachments", "files")):
         return jsonify({"error": "暂不接受图片或附件讨论，请通过叙述定位库内题目。"}), 400
+    request_role = g.user["role"]
     msgs = []
     for m in (data.get("messages") or [])[-12:]:
         if not isinstance(m, dict):
             continue
         if not isinstance(m.get("content"), str):
             return jsonify({"error": "只接受文字叙述，不接受图片或粘贴的多模态试题。"}), 400
-        role, content = m.get("role"), m["content"].strip()
-        if role in ("user", "assistant") and content:
-            msgs.append({"role": role, "content": content[:4000]})
+        message_role, content = m.get("role"), m["content"].strip()
+        if message_role in ("user", "assistant") and content:
+            if request_role == "student":
+                if len(content) > 8000:
+                    return jsonify({"error": "单条对话最多 8000 字，请分几次描述。"}), 400
+                safe_content = content
+            else:
+                safe_content = content[:4000]
+            msgs.append({"role": message_role, "content": safe_content})
     if not msgs or msgs[-1]["role"] != "user":
         return jsonify({"error": "请先输入问题"}), 400
-    role = g.user["role"]
+    role = request_role
     extra = {}
     if role == "student" and data.get("question_url"):
         if not isinstance(data["question_url"], str):
@@ -6255,6 +6297,36 @@ def assistant_chat():
         if reference.get("error"):
             return jsonify({"error": reference["error"]}), 400
         extra["question_url"] = data["question_url"]
+
+    if role == "student" and "selected_questions" in data:
+        selected_raw = data.get("selected_questions")
+        if not isinstance(selected_raw, list) or len(selected_raw) > 20:
+            return jsonify({"error": "勾选错题列表无效；一次最多分析 20 道。"}), 400
+        if selected_raw:
+            selected_items = _wrong_question_items(selected_raw)
+            if not selected_items:
+                return jsonify({"error": "勾选错题参数无效，请刷新列表后重试。"}), 400
+            selected_cards, selection_error = _selected_wrong_question_cards(
+                g.user["id"], selected_items)
+            if selection_error or not selected_cards:
+                return jsonify({"error": selection_error or "勾选题目已不可见，请刷新后重试。"}), 404
+            extra["student_context"] = [{
+                "source": card.get("source_label") or card.get("source_type") or "错题本",
+                "subject": str(card.get("subject") or "")[:80],
+                "material": str(card.get("context") or "")[:180],
+                "no": str(card.get("no") or "")[:80],
+                "verdict": str(card.get("verdict") or "")[:40],
+                "review_status": str(card.get("status") or "")[:24],
+                "tags": [str(tag)[:100] for tag in (card.get("tags") or [])[:12]
+                         if isinstance(tag, str)],
+                "stem": str(card.get("target_stem") or card.get("stem") or "")[:1800],
+                "student_answer": str((card.get("answer_note") or {}).get("student_answer") or "")[:1200],
+                "error_reason": str((card.get("answer_note") or {}).get("error_reason") or "")[:800],
+                "url": str(card.get("detail_page_url") or "")[:2048],
+            } for card in selected_cards]
+    elif "selected_questions" in data:
+        return jsonify({"error": "只有学生账号可以传入错题本选择。"}), 403
+
     if not assistant.is_in_scope(msgs, has_library_context=bool(extra)):
         return jsonify({"error": assistant.ASSISTANT_SCOPE_MESSAGE}), 400
     # 学生与管理员没有自己的 AI 配置，统一用平台已配置的接口（取第一个可用的老师配置或环境变量）
@@ -6312,13 +6384,38 @@ def assistant_chat():
             return None
         return url_for("student_lecture_page", hid=rows[0]["id"])
 
+    def question_selection_context(source_type, record_id, question):
+        """Build same-origin assistant bridges for an already-authorized notebook item."""
+        from utilities import variant_service
+        return {
+            "url": url_for("student_wrong_question_detail", source_type=source_type,
+                           record_id=record_id),
+            "material": str(question.get("material") or "错题本")[:180],
+            "no": str(question.get("no") or "")[:80],
+            "subject": str(question.get("subject") or "")[:80],
+            "tags": [str(tag)[:100] for tag in (question.get("tags") or [])[:12]
+                     if isinstance(tag, str)],
+            "source_label": str(question.get("source_label") or "错题本")[:60],
+            "variantsUrl": (url_for("student_wrong_question_variants",
+                                     source_type=source_type, record_id=record_id)
+                            if variant_service.supports_subject(question.get("subject")) else ""),
+            "saveUrlTemplate": url_for("student_variant_question_save", variant_id=0),
+            "practiceUrl": url_for("student_practice_questions"),
+        }
+
+    def student_response_actions(trace):
+        return {
+            "actions": student_assistant_workflow_actions.build_student_workflow_actions(
+                trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
+                pending_href=pending_lecture_href, report_href=published_report_lecture_href),
+            "selections": student_assistant_workflow_actions.build_student_question_selections(
+                trace, context_builder=question_selection_context),
+        }
+
     if err:
         response = {"error": err, "trace": trace}
         if role == "student":
-            response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
-                # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
-                trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
-                pending_href=pending_lecture_href, report_href=published_report_lecture_href)
+            response.update(student_response_actions(trace))
         return jsonify(response), 502
     answer_model = next((event.get("model") for event in reversed(usage_events)
                          if event.get("status") == "success" and event.get("model")), model)
@@ -6333,10 +6430,7 @@ def assistant_chat():
                 "generated_by": "system" if any(step.get("clarification") for step in trace) else "ai",
                 "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"}
     if role == "student":
-        response["actions"] = student_assistant_workflow_actions.build_student_workflow_actions(
-            # The `oid` converter signs this numeric ID inside url_for; never expose it raw.
-            trace, lecture_href=lambda hid: url_for("student_lecture_page", hid=hid),
-            pending_href=pending_lecture_href, report_href=published_report_lecture_href)
+        response.update(student_response_actions(trace))
     return jsonify(response)
 
 
@@ -9317,6 +9411,9 @@ def student_manual_wrong_question_upload():
     db = get_db()
     student_id = g.user["id"]
     course_id = request.form.get("course_id", type=int) or 0
+    description = (request.form.get("description") or "").strip()
+    if len(description) > 1000 or "\x00" in description:
+        return jsonify(ok=False, error="补充描述最多 1000 字，请删减后重试"), 400
     course = db.execute(
         "SELECT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
         "WHERE c.id=? AND e.student_id=?", (course_id, student_id)).fetchone()
@@ -9370,6 +9467,14 @@ def student_manual_wrong_question_upload():
             (student_id, course_id, course["subject"], parsed["source_no"], parsed["stem"], solution["answer"],
              solution["solution"], image_path))
         question_id = cursor.lastrowid
+        if description:
+            # Keep the student's own explanation separate from OCR/reference-answer data.
+            # It is a private, uncertain recall note, not an official verdict or grade.
+            db.execute(
+                "INSERT INTO student_wrong_question_notes(student_id,source_type,source_key,"
+                "student_answer,answer_image_path,recall_status,figure_complexity,error_reason) "
+                "VALUES(?,'manual',?,'','','unsure','unknown',?)",
+                (student_id, f"manual:{question_id}", description))
         for node in matches:
             db.execute("INSERT INTO student_manual_question_nodes(question_id,graph_id,node_id,relevance) "
                        "VALUES(?,?,?,?)", (question_id, node["graph_id"], node["node_id"], node["score"]))
@@ -9406,6 +9511,17 @@ def student_manual_wrong_question_upload():
             "csrf": csrf_token(),
             "created_at": db.execute("SELECT created_at FROM student_manual_wrong_questions WHERE id=?",
                                       (question_id,)).fetchone()[0],
+        }
+        from utilities import variant_service
+        question["assistant_context"] = {
+            "url": question["detail_url"], "material": course["name"],
+            "no": str(question["no"]), "subject": question["subject"],
+            "tags": question["tags"], "source_label": "自主录题",
+            "variantsUrl": (url_for("student_wrong_question_variants",
+                                     source_type="manual", record_id=question_id)
+                            if variant_service.supports_subject(question["subject"]) else ""),
+            "saveUrlTemplate": url_for("student_variant_question_save", variant_id=0),
+            "practiceUrl": url_for("student_practice_questions"),
         }
         return jsonify(ok=True, question=question, warning=warning,
                        message="已识别并关联知识点，错题已加入统一卡片流")

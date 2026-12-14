@@ -329,3 +329,89 @@ def build_student_workflow_actions(trace, *, lecture_href=None, pending_href=Non
             if len(actions) >= MAX_ACTIONS:
                 break
     return actions
+
+
+def build_student_question_selections(trace, *, context_builder=None, limit=20):
+    """Build checkbox-ready wrong-question rows only from the student's own read tool trace.
+
+    The returned IDs are references, not authorization. Any later chat context or status
+    update must re-resolve ownership through the student notebook services.
+    """
+    if not isinstance(trace, list):
+        return {"items": [], "truncated": 0}
+    try:
+        limit = max(1, min(int(limit), 20))
+    except (TypeError, ValueError):
+        limit = 20
+    source_aliases = {
+        "homework": "homework", "notebook_bank": "bank",
+        "notebook_school": "school", "manual": "manual",
+    }
+    items, seen, total = [], set(), 0
+    for step in trace:
+        if not isinstance(step, dict) or step.get("tool") != "my_wrong_questions":
+            continue
+        data = _result(step)
+        questions = data.get("questions") if data and not data.get("error") else None
+        if not isinstance(questions, list):
+            continue
+        for question in questions:
+            if not isinstance(question, dict):
+                continue
+            source = question.get("source_type") or source_aliases.get(question.get("source"))
+            record_id = question.get("record_id")
+            if source not in ("homework", "bank", "school", "manual"):
+                continue
+            if isinstance(record_id, bool) or not (
+                    isinstance(record_id, int) or
+                    isinstance(record_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", record_id)):
+                continue
+            record_id = int(record_id)
+            if record_id <= 0 or (source, record_id) in seen:
+                continue
+            seen.add((source, record_id))
+            total += 1
+            if len(items) >= limit:
+                continue
+            material = _text(question.get("material"), 180) or _text(question.get("course"), 180)
+            number = _text(question.get("no"), 80)
+            label = _question_label({"material": material or "错题本", "no": number})
+            subject = _text(question.get("subject"), 80) or _text(question.get("course"), 80) or "未分类"
+            if not label or not subject:
+                continue
+            try:
+                context = (context_builder(source, record_id, question)
+                           if callable(context_builder) else {
+                               "url": f"/student/wrong-question/{source}/{record_id}",
+                               "material": material or "错题本", "no": number or "",
+                               "subject": subject,
+                               "tags": question.get("tags") if isinstance(question.get("tags"), list) else [],
+                           })
+            except Exception:
+                context = None
+            if not isinstance(context, dict):
+                continue
+            raw_url = context.get("url")
+            try:
+                parsed = urlsplit(raw_url or "")
+            except (TypeError, ValueError):
+                continue
+            match = _WRONG_PATH_RE.fullmatch(parsed.path)
+            if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment
+                    or not match or match.group(1) != source
+                    or int(match.group(2)) != record_id):
+                continue
+            tags = question.get("tags")
+            safe_tags = []
+            if isinstance(tags, list):
+                safe_tags = [value for tag in tags[:12]
+                             if (value := _text(tag, 100))]
+            items.append({
+                "source_type": source, "record_id": record_id,
+                "label": label, "subject": subject,
+                "verdict": _text(question.get("verdict"), 40) or "",
+                "review_status": _text(question.get("review_status"), 24) or "open",
+                "reviewed": question.get("reviewed") is True,
+                "context": context,
+            })
+    return {"items": items, "truncated": max(0, total - len(items))}
