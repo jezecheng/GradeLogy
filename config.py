@@ -47,6 +47,8 @@ EXPORT_DIR = os.path.abspath(_env("EXPORT_DIR", os.path.join(DATA_DIR, "exports"
 HOST = _env("HOST", "0.0.0.0")
 PORT = int(_env("PORT", "5000"))
 MAX_UPLOAD_MB = int(_env("MAX_UPLOAD_MB", "20"))
+STUDENT_DIALOG_HOME_V1 = _env("STUDENT_DIALOG_HOME_V1", "1").lower() not in (
+    "0", "false", "no", "off")
 # 系统题库 ZIP 单独限额；解压总量另限，不能只检查压缩包大小。
 SYSTEM_BANK_MAX_UPLOAD_MB = int(_env("SYSTEM_BANK_MAX_UPLOAD_MB", "100"))
 SYSTEM_BANK_MAX_EXTRACT_MB = int(_env("SYSTEM_BANK_MAX_EXTRACT_MB", "500"))

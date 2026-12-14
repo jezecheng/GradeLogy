@@ -10,6 +10,7 @@
   const form = document.getElementById('assistant-form');
   const input = document.getElementById('assistant-input');
   const sendBtn = document.getElementById('assistant-send');
+  const pageMode = root.dataset.mode === 'page' && root.dataset.role === 'student';
   const resetBtn = document.getElementById('assistant-reset');
   const closeBtn = document.getElementById('assistant-close');
   const fontButtons = Array.from(document.querySelectorAll('.assistant-font-choice'));
@@ -36,6 +37,7 @@
   const openQuestionBtn = document.getElementById('assistant-open-question');
   const variantsUnavailable = document.getElementById('assistant-variant-unavailable');
   const imageFileInput = document.getElementById('assistant-image-file');
+  const imageComposer = document.getElementById('assistant-image-composer');
   const imageDrop = document.getElementById('assistant-image-drop');
   const imageChooseBtn = document.getElementById('assistant-image-choose');
   const imagePreview = document.getElementById('assistant-image-preview');
@@ -46,6 +48,43 @@
   const imageCourseSelect = document.getElementById('assistant-image-course');
   const imageNote = document.getElementById('assistant-image-note');
   const imageStatus = document.getElementById('assistant-image-status');
+  const pageAttachButton = document.getElementById('assistant-home-attach');
+  const skillToggle = document.getElementById('assistant-skill-toggle');
+  const skillMenu = document.getElementById('assistant-skill-menu');
+  const skillSearch = document.getElementById('assistant-skill-search');
+  const skillListbox = document.getElementById('assistant-skill-listbox');
+  const skillMenuStatus = document.getElementById('assistant-skill-menu-status');
+  const selectedSkillBox = document.getElementById('assistant-selected-skill');
+  const selectedSkillLabel = document.getElementById('assistant-selected-skill-label');
+  const skillChangeButton = document.getElementById('assistant-skill-change');
+  const skillRemoveButton = document.getElementById('assistant-skill-remove');
+  const skillParametersBox = document.getElementById('assistant-skill-parameters');
+  const skillFeedback = document.getElementById('assistant-skill-feedback');
+  let studentSkills = [];
+  let selectedSkill = null;
+  let selectedSkillAlias = '';
+  let selectedSkillTokenText = '';
+  let selectedSkillTokenStart = -1;
+  let selectedSkillValues = {};
+  let skillRegistryLoading = null;
+  let skillRegistryLoaded = false;
+  let skillPickerOpen = false;
+  let skillPickerFromMention = false;
+  let skillPickerRange = null;
+  let skillPickerQuery = '';
+  let filteredSkillIndexes = [];
+  let activeSkillIndex = -1;
+  let isComposing = false;
+  let isAssistantBusy = false;
+  let pendingSkillWorkflowSubmission = null;
+  const CHAT_TOOL_SKILL_IDS = new Set([
+    'wrong_question_review', 'subject_weakness', 'similar_questions',
+    'homework_tasks', 'library_lookup'
+  ]);
+  const WORKFLOW_API_SKILL_IDS = new Set(['capture_wrong_question', 'memory_card']);
+  function isChatToolSkill(skill) {
+    return !!(skill && CHAT_TOOL_SKILL_IDS.has(skill.id) && !WORKFLOW_API_SKILL_IDS.has(skill.id));
+  }
   function fitAssistantInput() {
     if (!input || root.dataset.role !== 'student') return;
     const maxHeight = 180;
@@ -185,6 +224,7 @@
     }
     try { sessionStorage.setItem(contextKey, JSON.stringify(questionContext)); } catch (e) { /* 忽略 */ }
     showQuestionContext();
+    if (pageMode) updateSkillComposerUI();
     if (body) {
       appendVariantOutput();
       appendCardSuggestionOutput();
@@ -220,6 +260,12 @@
       };
       if (imageCourseSelect) {
         imageCourseSelect.replaceChildren();
+        if (pageMode) {
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = '请选择课程…';
+          imageCourseSelect.appendChild(placeholder);
+        }
         studentWorkspace.courses.forEach(function (course) {
           const option = document.createElement('option');
           option.value = String(course.id);
@@ -252,12 +298,812 @@
       if (!studentWorkspace.courses.length && imageStatus) {
         showImageStatus('自主录入图片错题需要先加入至少一门课程。', false);
       }
+      if (pageMode) updateSkillComposerUI();
       return studentWorkspace;
     } catch (error) {
       if (analyzeSubjectBtn) analyzeSubjectBtn.disabled = true;
       if (imageStatus) showImageStatus(error.message || '课程列表暂不可用。', true);
+      if (pageMode) updateSkillComposerUI();
       return null;
     }
+  }
+
+  function cleanSkillText(value, maxLength) {
+    return typeof value === 'string' ? value.trim().slice(0, maxLength || 240) : '';
+  }
+
+  function normalizeSkillOption(raw, parameter) {
+    function friendlyLabel(value, label) {
+      if (parameter && parameter.id === 'source') {
+        return {homework: '作业错题', notebook: '题库错题', manual: '自主录题'}[String(value)] || label;
+      }
+      return label;
+    }
+    if (typeof raw === 'string' || typeof raw === 'number') {
+      const value = String(raw);
+      return value ? {value: value, label: friendlyLabel(value, value)} : null;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const value = raw.value != null ? raw.value
+      : (raw.id != null ? raw.id : (raw.key != null ? raw.key : raw.label));
+    const label = cleanSkillText(raw.label || raw.name || raw.title || value, 160);
+    return value == null || !label ? null
+      : {value: String(value), label: friendlyLabel(value, label)};
+  }
+
+  function normalizeSkillDefinition(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+        || typeof raw.id !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(raw.id)
+        || typeof raw.label !== 'string' || !raw.label.trim()) return null;
+    const parameters = Array.isArray(raw.parameters) ? raw.parameters.map(function (parameter) {
+      if (!parameter || typeof parameter !== 'object' || Array.isArray(parameter)
+          || typeof parameter.id !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(parameter.id)
+          || typeof parameter.label !== 'string' || !parameter.label.trim()) return null;
+      return {
+        id: parameter.id,
+        label: cleanSkillText(parameter.label, 100),
+        type: cleanSkillText(parameter.type, 40).toLowerCase() || 'text',
+        required: parameter.required === true,
+        options_source: cleanSkillText(parameter.options_source, 120),
+        options: Array.isArray(parameter.options) ? parameter.options.map(function (option) {
+          return normalizeSkillOption(option, parameter);
+        }).filter(Boolean) : [],
+        description: cleanSkillText(parameter.description || parameter.validation_hint, 240)
+      };
+    }).filter(Boolean) : [];
+    return {
+      id: raw.id,
+      label: cleanSkillText(raw.label, 120),
+      aliases: Array.isArray(raw.aliases) ? raw.aliases.filter(function (alias) {
+        return typeof alias === 'string' && alias.trim();
+      }).slice(0, 12).map(function (alias) { return cleanSkillText(alias, 80); }) : [],
+      category: cleanSkillText(raw.category, 80) || '学习技能',
+      description: cleanSkillText(raw.description, 300),
+      parameters: parameters
+    };
+  }
+
+  async function loadStudentSkills() {
+    if (!pageMode) return [];
+    if (skillRegistryLoaded) return studentSkills;
+    if (skillRegistryLoading) return skillRegistryLoading;
+    const endpoint = sameOriginPath(root.dataset.studentSkillsUrl, /^\/student\/assistant\/skills$/);
+    if (!endpoint) {
+      if (skillMenuStatus) skillMenuStatus.textContent = '学习技能暂不可用；你仍可以直接输入问题。';
+      pendingExampleSkillId = '';
+      updateSkillComposerUI(false);
+      return [];
+    }
+    skillRegistryLoading = (async function () {
+      try {
+        const response = await fetch(endpoint, {cache: 'no-store', credentials: 'same-origin',
+          headers: {'Accept': 'application/json'}});
+        if (!response.ok) throw new Error('暂时无法读取学习技能');
+        const data = await response.json();
+        studentSkills = Array.isArray(data.skills) ? data.skills.map(normalizeSkillDefinition).filter(Boolean) : [];
+        skillRegistryLoaded = true;
+        if (skillListbox) skillListbox.setAttribute('aria-busy', 'false');
+        if (!studentSkills.length) {
+          if (skillMenuStatus) skillMenuStatus.textContent = '暂时没有可用的学习技能；你仍可以直接输入问题。';
+        } else if (skillMenuStatus) {
+          skillMenuStatus.textContent = '';
+        }
+        renderSkillOptions();
+        if (pendingExampleSkillId) {
+          const pending = pendingExampleSkillId;
+          pendingExampleSkillId = '';
+          const skill = findStudentSkill(pending);
+          if (skill) selectStudentSkill(skill, '', null, false);
+        }
+        if (imageFile && !selectedSkill) {
+          const captureSkill = findStudentSkill('capture_wrong_question');
+          if (captureSkill) selectStudentSkill(captureSkill, '', null, false);
+        }
+      } catch (error) {
+        if (skillListbox) skillListbox.setAttribute('aria-busy', 'false');
+        if (skillMenuStatus) skillMenuStatus.textContent = error.message || '学习技能暂不可用；你仍可以直接输入问题。';
+        studentSkills = [];
+        skillRegistryLoaded = false;
+        pendingExampleSkillId = '';
+      } finally {
+        skillRegistryLoading = null;
+      }
+      updateSkillComposerUI();
+      return studentSkills;
+    })();
+    return skillRegistryLoading;
+  }
+
+  let pendingExampleSkillId = '';
+
+  function findStudentSkill(id) {
+    return studentSkills.find(function (skill) { return skill.id === id; }) || null;
+  }
+
+  function normalizedSkillQuery(value) {
+    try { return String(value || '').normalize('NFKC').toLocaleLowerCase(); }
+    catch (e) { return String(value || '').toLowerCase(); }
+  }
+
+  function matchingSkillIndexes(query) {
+    const needle = normalizedSkillQuery(query).replace(/^[@＠]/, '').trim();
+    return studentSkills.map(function (skill, index) {
+      const fields = [skill.label, skill.category, skill.description].concat(skill.aliases || []);
+      const matches = !needle || fields.some(function (field) {
+        return normalizedSkillQuery(field).indexOf(needle) >= 0;
+      });
+      return matches ? index : -1;
+    }).filter(function (index) { return index >= 0; });
+  }
+
+  function renderSkillOptions() {
+    if (!skillListbox) return;
+    filteredSkillIndexes = matchingSkillIndexes(skillPickerQuery);
+    if (activeSkillIndex >= 0 && filteredSkillIndexes.indexOf(activeSkillIndex) < 0) activeSkillIndex = -1;
+    skillListbox.replaceChildren();
+    const groups = new Map();
+    filteredSkillIndexes.forEach(function (index) {
+      const skill = studentSkills[index];
+      const category = skill.category || '学习技能';
+      if (!groups.has(category)) groups.set(category, []);
+      groups.get(category).push({skill: skill, index: index});
+    });
+    let optionPosition = 0;
+    groups.forEach(function (items, category) {
+      const group = document.createElement('div');
+      group.className = 'assistant-skill-group';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', category);
+      const heading = document.createElement('p');
+      heading.className = 'assistant-skill-category';
+      heading.textContent = category;
+      group.appendChild(heading);
+      items.forEach(function (item) {
+        optionPosition += 1;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'assistant-skill-option';
+        button.id = 'assistant-skill-option-' + item.index;
+        button.dataset.skillIndex = String(item.index);
+        button.setAttribute('role', 'option');
+        button.setAttribute('tabindex', '-1');
+        button.setAttribute('aria-selected', activeSkillIndex === item.index ? 'true' : 'false');
+        button.setAttribute('aria-posinset', String(optionPosition));
+        button.setAttribute('aria-setsize', String(filteredSkillIndexes.length));
+        const name = document.createElement('strong');
+        name.textContent = item.skill.label;
+        button.appendChild(name);
+        const detail = document.createElement('small');
+        const aliases = (item.skill.aliases || []).slice(0, 3).map(function (alias) { return '@' + alias; });
+        detail.textContent = aliases.join(' · ') || item.skill.description || item.skill.category;
+        button.appendChild(detail);
+        button.addEventListener('mouseenter', function () { setActiveSkillOption(item.index); });
+        button.addEventListener('click', function () {
+          const alias = preferredSkillAlias(item.skill, skillPickerQuery);
+          selectStudentSkill(item.skill, alias, skillPickerRange, true);
+        });
+        group.appendChild(button);
+      });
+      skillListbox.appendChild(group);
+    });
+    if (skillMenuStatus) {
+      if (!studentSkills.length && skillRegistryLoading) skillMenuStatus.textContent = '正在读取学习技能…';
+      else if (!filteredSkillIndexes.length && studentSkills.length) skillMenuStatus.textContent = '没有匹配的学习技能。';
+      else if (filteredSkillIndexes.length) skillMenuStatus.textContent = '';
+    }
+    if (skillToggle) skillToggle.setAttribute('aria-expanded', skillPickerOpen ? 'true' : 'false');
+    if (input && pageMode) input.setAttribute('aria-expanded', skillPickerOpen && skillPickerFromMention ? 'true' : 'false');
+    if (skillSearch) skillSearch.setAttribute('aria-expanded', skillPickerOpen ? 'true' : 'false');
+  }
+
+  function preferredSkillAlias(skill, query) {
+    const needle = normalizedSkillQuery(query).replace(/^[@＠]/, '').trim();
+    if (needle) {
+      const match = (skill.aliases || []).find(function (alias) {
+        return normalizedSkillQuery(alias).indexOf(needle) >= 0
+          || needle.indexOf(normalizedSkillQuery(alias)) >= 0;
+      });
+      if (match) return match;
+    }
+    return (skill.aliases && skill.aliases[0]) || skill.label;
+  }
+
+  function setActiveSkillOption(index) {
+    if (filteredSkillIndexes.indexOf(index) < 0) return;
+    activeSkillIndex = index;
+    skillListbox.querySelectorAll('[role="option"]').forEach(function (option) {
+      const active = Number(option.dataset.skillIndex) === index;
+      option.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const activeId = 'assistant-skill-option-' + index;
+    if (skillPickerFromMention && input) input.setAttribute('aria-activedescendant', activeId);
+    if (skillSearch) skillSearch.setAttribute('aria-activedescendant', activeId);
+  }
+
+  function activeSkillDefinition() {
+    return activeSkillIndex >= 0 ? studentSkills[activeSkillIndex] : null;
+  }
+
+  function openSkillPicker(fromMention, query, range) {
+    if (!pageMode || !skillMenu || isComposing) return;
+    skillPickerOpen = true;
+    skillPickerFromMention = !!fromMention;
+    skillPickerRange = range || {
+      start: input ? input.selectionStart || 0 : 0,
+      end: input ? input.selectionEnd || 0 : 0,
+      caret: input ? input.selectionEnd || 0 : 0,
+      trigger: '@'
+    };
+    skillPickerQuery = String(query || '');
+    activeSkillIndex = -1;
+    skillMenu.hidden = false;
+    if (skillSearch) skillSearch.value = skillPickerFromMention ? '' : skillPickerQuery;
+    renderSkillOptions();
+    loadStudentSkills();
+    if (skillPickerFromMention && input) {
+      input.setAttribute('aria-expanded', 'true');
+    } else if (skillSearch) {
+      skillSearch.focus();
+      skillSearch.select();
+    }
+  }
+
+  function closeSkillPicker(restoreFocus) {
+    if (!skillMenu) return;
+    const returnToMention = skillPickerFromMention;
+    const savedRange = skillPickerRange;
+    skillPickerOpen = false;
+    skillPickerFromMention = false;
+    skillMenu.hidden = true;
+    activeSkillIndex = -1;
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+    if (skillSearch) {
+      skillSearch.setAttribute('aria-expanded', 'false');
+      skillSearch.removeAttribute('aria-activedescendant');
+    }
+    if (skillToggle) skillToggle.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      if (returnToMention && input) {
+        input.focus();
+        const caret = savedRange && Number.isInteger(savedRange.caret) ? savedRange.caret
+          : (savedRange ? savedRange.end : input.selectionEnd);
+        if (Number.isInteger(caret)) input.setSelectionRange(caret, caret);
+      } else if (skillToggle) skillToggle.focus();
+    }
+    skillPickerRange = null;
+  }
+
+  function mentionAtCaret() {
+    if (!input) return null;
+    const value = input.value;
+    const caret = input.selectionStart == null ? value.length : input.selectionStart;
+    const before = value.slice(0, caret);
+    const match = /[@＠]([^@＠\s]*)$/.exec(before);
+    if (!match) return null;
+    const start = caret - match[0].length;
+    let end = caret;
+    while (end < value.length && !/[\s@＠]/.test(value.charAt(end))) end += 1;
+    const previous = start > 0 ? value.charAt(start - 1) : '';
+    // Avoid opening on an email address; @ tokens can otherwise appear after punctuation or whitespace.
+    if (previous && /[A-Za-z0-9._%+-]/.test(previous)) return null;
+    return {start: start, end: end, caret: caret, query: match[1], trigger: value.charAt(start)};
+  }
+
+  function insertSkillAlias(alias, range) {
+    if (!input) return;
+    const value = input.value;
+    const start = range && Number.isInteger(range.start) ? range.start : (input.selectionStart || 0);
+    const end = range && Number.isInteger(range.end) ? range.end : (input.selectionEnd || start);
+    const token = (range && range.trigger === '＠' ? '＠' : '@') + alias;
+    const suffix = value.slice(end);
+    const punctuationSuffix = /^[,.;:!?，。；！？、)\]}]/.test(suffix);
+    const inserted = token + (!suffix || (!/^\s/.test(suffix) && !punctuationSuffix) ? ' ' : '');
+    input.value = value.slice(0, start) + inserted + suffix;
+    const caret = start + inserted.length;
+    selectedSkillTokenText = token;
+    selectedSkillTokenStart = start;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    fitAssistantInput();
+  }
+
+  function selectedSkillTokenRange() {
+    if (!input || !selectedSkillTokenText) return null;
+    const value = input.value;
+    let start = selectedSkillTokenStart;
+    if (start < 0 || value.slice(start, start + selectedSkillTokenText.length) !== selectedSkillTokenText) {
+      const candidates = [];
+      let index = value.indexOf(selectedSkillTokenText);
+      while (index >= 0) {
+        candidates.push(index);
+        index = value.indexOf(selectedSkillTokenText, index + 1);
+      }
+      if (!candidates.length) {
+        selectedSkillTokenText = '';
+        selectedSkillTokenStart = -1;
+        return null;
+      }
+      const caret = input.selectionStart || 0;
+      start = candidates.sort(function (a, b) {
+        return Math.abs(a - selectedSkillTokenStart) - Math.abs(b - selectedSkillTokenStart)
+          || Math.abs(a - caret) - Math.abs(b - caret);
+      })[0];
+      selectedSkillTokenStart = start;
+    }
+    return {start: start, end: start + selectedSkillTokenText.length,
+      caret: start + selectedSkillTokenText.length, trigger: selectedSkillTokenText.charAt(0)};
+  }
+
+  function composerTextWithoutSkillToken() {
+    if (!input) return '';
+    const value = input.value;
+    const token = selectedSkillTokenRange();
+    if (!token) return value.trim();
+    const before = value.slice(0, token.start);
+    const after = value.slice(token.end).replace(/^[ \t]/, '');
+    return (before + after).trim();
+  }
+
+  function selectStudentSkill(skill, alias, range, insertToken) {
+    if (!pageMode || !skill) return;
+    if (insertToken) insertSkillAlias(alias || skill.label, range || skillPickerRange);
+    else if (selectedSkill && selectedSkill !== skill) {
+      removeSelectedSkill();
+    } else if (!selectedSkill) {
+      selectedSkillTokenText = '';
+      selectedSkillTokenStart = -1;
+    }
+    closeSkillPicker(false);
+    if (selectedSkill !== skill) selectedSkillValues = {};
+    selectedSkill = skill;
+    selectedSkillAlias = alias || preferredSkillAlias(skill, '');
+    if (skill.id === 'capture_wrong_question' && imageComposer) imageComposer.hidden = false;
+    renderSkillParameterSlots();
+    updateSkillComposerUI(false);
+  }
+
+  function removeSelectedSkill() {
+    const tokenRange = selectedSkillTokenRange();
+    if (input && tokenRange) {
+      const before = input.value.slice(0, tokenRange.start);
+      const after = input.value.slice(tokenRange.end).replace(/^[ \t]/, '');
+      input.value = before + after;
+      const caret = before.length;
+      input.focus();
+      input.setSelectionRange(caret, caret);
+      fitAssistantInput();
+    }
+    selectedSkill = null;
+    selectedSkillAlias = '';
+    selectedSkillValues = {};
+    selectedSkillTokenText = '';
+    selectedSkillTokenStart = -1;
+    renderSkillParameterSlots();
+    updateSkillComposerUI(false);
+  }
+
+  function skillParameters(skill) {
+    return skill && Array.isArray(skill.parameters) ? skill.parameters.slice() : [];
+  }
+
+  function isCourseParameter(parameter) {
+    const id = String(parameter && parameter.id || '').toLowerCase();
+    const source = String(parameter && parameter.options_source || '').toLowerCase();
+    return /^(?:course|course_id|course_ref)$/.test(id) || source.indexOf('course') >= 0;
+  }
+
+  function isSubjectParameter(parameter) {
+    const id = String(parameter && parameter.id || '').toLowerCase();
+    const source = String(parameter && parameter.options_source || '').toLowerCase();
+    return id === 'subject' || source.indexOf('subject') >= 0;
+  }
+
+  function isQuestionParameter(parameter) {
+    const id = String(parameter && parameter.id || '').toLowerCase();
+    const type = String(parameter && parameter.type || '').toLowerCase();
+    return /question|wrong_ref|source_ref/.test(id) || /question_ref|question_url/.test(type);
+  }
+
+  function isFileParameter(parameter) {
+    const id = String(parameter && parameter.id || '').toLowerCase();
+    const type = String(parameter && parameter.type || '').toLowerCase();
+    return /^(?:file|image|attachment)$/.test(id) || /^(?:file|image|attachment)$/.test(type);
+  }
+
+  function isRequiredSkillParameter(skill, parameter) {
+    if (parameter.required) return true;
+    if (skill && skill.id === 'subject_weakness' && isSubjectParameter(parameter)) return true;
+    if (skill && skill.id === 'capture_wrong_question' && isCourseParameter(parameter)) return true;
+    if (skill && skill.id === 'memory_card' && isQuestionParameter(parameter)) return true;
+    return false;
+  }
+
+  function parametersForComposer(skill) {
+    const parameters = skillParameters(skill);
+    if (skill && skill.id === 'subject_weakness' && !parameters.some(isSubjectParameter)) {
+      parameters.push({id: 'subject', label: '学科', type: 'enum', required: true,
+        options_source: 'student_assistant_context.subjects', options: []});
+    }
+    if (skill && skill.id === 'capture_wrong_question'
+        && !parameters.some(isCourseParameter)) {
+      parameters.push({id: 'course_id', label: '课程', type: 'enum', required: true,
+        options_source: 'student_assistant_context.courses', options: []});
+    }
+    return parameters;
+  }
+
+  function skillNeedsQuestion(skill) {
+    if (!skill) return false;
+    return skill.id !== 'memory_card' && parametersForComposer(skill).some(function (parameter) {
+      return isQuestionParameter(parameter) && isRequiredSkillParameter(skill, parameter);
+    });
+  }
+
+  function currentQuestionPath() {
+    return questionContext ? sameOriginPath(questionContext.url, QUESTION_PATH) : '';
+  }
+
+  function parameterOptions(parameter) {
+    const source = String(parameter.options_source || '').toLowerCase();
+    if (isSubjectParameter(parameter)) {
+      return studentWorkspace ? studentWorkspace.subjects.map(function (subject) {
+        return {value: subject, label: subject};
+      }) : [];
+    }
+    if (isCourseParameter(parameter)) {
+      return studentWorkspace ? studentWorkspace.courses.map(function (course) {
+        return {value: String(course.id), label: course.name + (course.subject ? ' · ' + course.subject : '')};
+      }) : [];
+    }
+    if (source.indexOf('student_assistant_context.') >= 0 && !parameter.options.length) return [];
+    if (String(parameter.id || '').toLowerCase() === 'source') {
+      const labels = {homework: '作业错题', notebook: '题库收录', manual: '自主录题'};
+      return (parameter.options || []).map(normalizeSkillOption).filter(Boolean).map(function (option) {
+        return {value: option.value, label: labels[option.value] || option.label};
+      });
+    }
+    return (parameter.options || []).map(normalizeSkillOption).filter(Boolean);
+  }
+
+  function parameterNeedsValue(skill, parameter) {
+    return isRequiredSkillParameter(skill, parameter);
+  }
+
+  function validateSelectedSkill(skill, values) {
+    const args = {};
+    const missing = [];
+    const parameters = parametersForComposer(skill);
+    parameters.forEach(function (parameter) {
+      const required = parameterNeedsValue(skill, parameter);
+      if (isFileParameter(parameter)) {
+        if (required && !imageFile) missing.push(parameter.label || '图片');
+        return;
+      }
+      if (isQuestionParameter(parameter)) {
+        const ref = currentQuestionPath();
+        if (ref) args[parameter.id] = ref;
+        else if (required) missing.push(parameter.label || '本人可见题目');
+        return;
+      }
+      if (parameter.type === 'boolean') {
+        if (Object.prototype.hasOwnProperty.call(values, parameter.id)) args[parameter.id] = values[parameter.id] === true;
+        else if (required) missing.push(parameter.label);
+        return;
+      }
+      const value = values[parameter.id];
+      const options = parameterOptions(parameter);
+      const hasValue = value != null && String(value).trim() !== '';
+      const type = String(parameter.type || '').toLowerCase();
+      const source = String(parameter.options_source || '').toLowerCase();
+      const expectsOption = ['enum', 'select', 'course', 'subject'].includes(type)
+        || isCourseParameter(parameter) || isSubjectParameter(parameter) || source === 'static';
+      const optionValid = options.length
+        ? options.some(function (option) { return String(option.value) === String(value); })
+        : !expectsOption;
+      const textValue = typeof value === 'string' ? value.trim() : value;
+      const maxLength = parameter.id === 'query' ? 200 : (parameter.id === 'description' ? 1000 : 500);
+      const textValid = type !== 'text' || !hasValue
+        || (typeof textValue === 'string' && textValue.length <= maxLength
+          && !/[\u0000-\u001f\u007f]/.test(textValue));
+      if (hasValue && optionValid && textValid) {
+        args[parameter.id] = isCourseParameter(parameter) && /^[1-9]\d*$/.test(String(value))
+          ? Number(value) : textValue;
+      } else if (required) {
+        missing.push(parameter.label || '必填项');
+      } else if (hasValue && (!optionValid || !textValid)) {
+        missing.push(textValid ? (parameter.label || '参数') + '请选择有效选项'
+          : (parameter.label || '参数') + '不能超过 ' + maxLength + ' 字');
+      }
+    });
+    if (skill && skill.id === 'capture_wrong_question') {
+      if (!imageFile && !missing.some(function (item) { return /图片|文件/.test(item); })) missing.push('题目图片');
+      const courseParameter = parameters.find(isCourseParameter);
+      if (courseParameter && !args[courseParameter.id]
+          && !missing.some(function (item) { return /课程/.test(item); })) missing.push('课程');
+      if (!studentWorkspace || !studentWorkspace.courses.length) {
+        if (!missing.some(function (item) { return /课程/.test(item); })) missing.push('已加入的课程');
+      }
+    }
+    if (skill && skill.id === 'memory_card' && !cardSuggestionEndpoints()) {
+      if (!missing.some(function (item) { return /题/.test(item); })) missing.push('本人可见的当前错题');
+    }
+    if (skillNeedsQuestion(skill) && !currentQuestionPath()
+        && !missing.some(function (item) { return /题|question/i.test(item); })) {
+      missing.push('本人可见的当前题目');
+    }
+    return {args: args, missing: missing};
+  }
+
+  function renderSkillParameterSlots() {
+    if (!skillParametersBox) return;
+    skillParametersBox.replaceChildren();
+    if (!selectedSkill) {
+      skillParametersBox.hidden = true;
+      return;
+    }
+    const parameters = parametersForComposer(selectedSkill);
+    const questionCovered = parameters.some(isQuestionParameter);
+    parameters.forEach(function (parameter) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'assistant-skill-parameter';
+      const required = parameterNeedsValue(selectedSkill, parameter);
+      if (required) wrapper.classList.add('is-required');
+      const label = document.createElement('label');
+      label.textContent = parameter.label + (required ? ' *' : '');
+      const controlId = 'assistant-skill-parameter-' + parameter.id;
+      label.htmlFor = controlId;
+
+      if (isQuestionParameter(parameter)) {
+        const question = currentQuestionPath();
+        const value = document.createElement('span');
+        value.className = 'assistant-question-ref';
+        if (question) {
+          const title = questionContext && questionContext.material
+            ? questionContext.material + (questionContext.no ? ' · 第 ' + questionContext.no + ' 题' : '')
+            : '当前本人可见题目';
+          value.textContent = '✓ ' + title;
+        } else {
+          value.textContent = '先从错题本/题目页打开一道题';
+          if (required) wrapper.classList.add('is-missing');
+        }
+        value.id = controlId;
+        wrapper.append(label, value);
+        skillParametersBox.appendChild(wrapper);
+        return;
+      }
+
+      if (isFileParameter(parameter)) {
+        const value = document.createElement('span');
+        value.id = controlId;
+        value.className = 'assistant-question-ref';
+        value.textContent = imageFile ? (imageFile.name || '已选择图片') : '尚未选择图片';
+        if (!imageFile) wrapper.classList.add('is-missing');
+        wrapper.append(label, value);
+        skillParametersBox.appendChild(wrapper);
+        return;
+      }
+
+      if (parameter.type === 'boolean') {
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.id = controlId;
+        checkbox.checked = selectedSkillValues[parameter.id] === true;
+        checkbox.addEventListener('change', function () {
+          selectedSkillValues[parameter.id] = checkbox.checked;
+          updateSkillSendState();
+        });
+        wrapper.append(label, checkbox);
+        skillParametersBox.appendChild(wrapper);
+        return;
+      }
+
+      const type = String(parameter.type || 'text').toLowerCase();
+      const options = parameterOptions(parameter);
+      if (type === 'enum' || type === 'select' || type === 'course' || type === 'subject' || options.length) {
+        const select = document.createElement('select');
+        select.id = controlId;
+        select.setAttribute('aria-label', parameter.label + (required ? '（必填）' : '（可选）'));
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = required ? '请选择…' : '不指定';
+        select.appendChild(placeholder);
+        options.forEach(function (item) {
+          const option = document.createElement('option');
+          option.value = String(item.value);
+          option.textContent = item.label;
+          select.appendChild(option);
+        });
+        select.value = selectedSkillValues[parameter.id] == null ? '' : String(selectedSkillValues[parameter.id]);
+        select.disabled = options.length === 0;
+        select.dataset.noOptions = options.length ? 'false' : 'true';
+        select.addEventListener('change', function () {
+          selectedSkillValues[parameter.id] = select.value;
+          if (isCourseParameter(parameter) && imageCourseSelect) imageCourseSelect.value = select.value;
+          updateSkillSendState();
+        });
+        wrapper.append(label, select);
+      } else {
+        const inputControl = document.createElement('input');
+        inputControl.type = type === 'number' ? 'number' : 'text';
+        inputControl.id = controlId;
+        inputControl.maxLength = parameter.id === 'query' ? 200
+          : (parameter.id === 'description' ? 1000 : 500);
+        inputControl.value = selectedSkillValues[parameter.id] == null ? '' : String(selectedSkillValues[parameter.id]);
+        inputControl.setAttribute('aria-label', parameter.label + (required ? '（必填）' : '（可选）'));
+        inputControl.placeholder = required ? '填写' + parameter.label : '可选';
+        inputControl.addEventListener('input', function () {
+          selectedSkillValues[parameter.id] = inputControl.value;
+          updateSkillSendState();
+        });
+        wrapper.append(label, inputControl);
+      }
+      skillParametersBox.appendChild(wrapper);
+    });
+
+    if (selectedSkill.id === 'memory_card' && !questionCovered) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'assistant-skill-parameter is-missing';
+      const label = document.createElement('span');
+      label.textContent = '当前题目 *';
+      const value = document.createElement('span');
+      value.className = 'assistant-question-ref';
+      const question = cardSuggestionEndpoints() ? currentQuestionPath() : '';
+      value.textContent = question
+        ? '✓ ' + ((questionContext.material || '当前题目') + (questionContext.no ? ' · 第 ' + questionContext.no + ' 题' : ''))
+        : '先从错题本/题目页打开一道本人可见题';
+      wrapper.classList.toggle('is-missing', !question);
+      wrapper.append(label, value);
+      if (!question) {
+        const link = document.createElement('a');
+        link.href = '/student/wrong-questions';
+        link.textContent = '打开我的错题本';
+        wrapper.appendChild(link);
+      }
+      skillParametersBox.appendChild(wrapper);
+    }
+
+    skillParametersBox.hidden = !parameters.length && selectedSkill.id !== 'memory_card';
+  }
+
+  function updateSkillComposerUI(renderSlots) {
+    if (!pageMode || !sendBtn) return;
+    if (renderSlots !== false) renderSkillParameterSlots();
+    if (selectedSkillBox) selectedSkillBox.hidden = !selectedSkill;
+    if (selectedSkillLabel) selectedSkillLabel.textContent = selectedSkill
+      ? '@' + (selectedSkillAlias || selectedSkill.label) : '';
+    const validation = selectedSkill ? validateSelectedSkill(selectedSkill, selectedSkillValues)
+      : {args: {}, missing: []};
+    if (skillFeedback) {
+      if (!selectedSkill) {
+        skillFeedback.hidden = true;
+        skillFeedback.textContent = '';
+        skillFeedback.classList.remove('is-error', 'is-ready');
+      } else {
+        skillFeedback.hidden = false;
+        skillFeedback.classList.remove('is-error', 'is-ready');
+        if (isAssistantBusy) {
+          skillFeedback.textContent = '正在发送' + selectedSkill.label + '…';
+        } else if (validation.missing.length) {
+          skillFeedback.textContent = '还需要：' + validation.missing.join('、');
+          skillFeedback.classList.add('is-error');
+        } else if (selectedSkill.id === 'memory_card' && !cardSuggestionEndpoints()) {
+          skillFeedback.textContent = '请先从错题本或题目页打开一道本人可见的错题；点击发送会提示如何选择。';
+          skillFeedback.classList.add('is-error');
+        } else {
+          skillFeedback.textContent = '已准备好；点击发送后才会开始查询。';
+          skillFeedback.classList.add('is-ready');
+        }
+      }
+    }
+    if (pageAttachButton) {
+      pageAttachButton.textContent = imageFile ? '✓ 图片已选' : '＋ 图片录题';
+      pageAttachButton.disabled = isAssistantBusy;
+    }
+    if (skillToggle) skillToggle.disabled = isAssistantBusy;
+    if (skillChangeButton) skillChangeButton.disabled = isAssistantBusy;
+    if (skillRemoveButton) skillRemoveButton.disabled = isAssistantBusy;
+    if (skillParametersBox) skillParametersBox.querySelectorAll('select,input,button').forEach(function (control) {
+      control.disabled = isAssistantBusy || control.dataset.noOptions === 'true';
+    });
+    const hasDraft = !!String(input && input.value || '').trim();
+    const waitingForExampleSkill = !!pendingExampleSkillId;
+    const canSend = !waitingForExampleSkill && (!!selectedSkill && !validation.missing.length
+      ? true : (!selectedSkill && hasDraft && !imageFile));
+    const wrongModeFile = !!imageFile && (!selectedSkill || selectedSkill.id !== 'capture_wrong_question');
+    sendBtn.textContent = selectedSkill && selectedSkill.id === 'capture_wrong_question'
+      ? '识别并录入' : (isAssistantBusy ? '发送中…' : '发送');
+    sendBtn.disabled = isAssistantBusy || isComposing || !canSend || wrongModeFile;
+  }
+
+  function updateSkillSendState() {
+    if (!pageMode || !sendBtn) return;
+    updateSkillComposerUI(false);
+  }
+
+  function chooseActiveSkill() {
+    let index = activeSkillIndex;
+    if (index < 0 && filteredSkillIndexes.length) index = filteredSkillIndexes[0];
+    const skill = index >= 0 ? studentSkills[index] : null;
+    if (!skill) return false;
+    const alias = preferredSkillAlias(skill, skillPickerQuery);
+    selectStudentSkill(skill, alias, skillPickerRange, true);
+    return true;
+  }
+
+  function moveSkillOption(delta) {
+    if (!filteredSkillIndexes.length) return;
+    let position = filteredSkillIndexes.indexOf(activeSkillIndex);
+    position = position < 0 ? (delta > 0 ? 0 : filteredSkillIndexes.length - 1)
+      : (position + delta + filteredSkillIndexes.length) % filteredSkillIndexes.length;
+    setActiveSkillOption(filteredSkillIndexes[position]);
+    const option = document.getElementById('assistant-skill-option-' + filteredSkillIndexes[position]);
+    if (option && typeof option.scrollIntoView === 'function') option.scrollIntoView({block: 'nearest'});
+  }
+
+  function handleSkillPickerKeydown(event) {
+    if (!pageMode || !skillPickerOpen || event.isComposing || isComposing || event.keyCode === 229) return false;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveSkillOption(1);
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveSkillOption(-1);
+      return true;
+    }
+    if (event.key === 'Enter') {
+      if (chooseActiveSkill()) event.preventDefault();
+      else if (event.currentTarget === skillSearch) event.preventDefault();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSkillPicker(true);
+      return true;
+    }
+    if (event.key === 'Tab') {
+      closeSkillPicker(false);
+      return false;
+    }
+    return false;
+  }
+
+  function handleAssistantInput(event) {
+    fitAssistantInput();
+    if (!pageMode || event && (event.isComposing || isComposing)) {
+      if (pageMode) updateSkillSendState();
+      return;
+    }
+    updateSkillSendState();
+    selectedSkillTokenRange();
+    const mention = mentionAtCaret();
+    if (mention) {
+      openSkillPicker(true, mention.query, mention);
+    } else if (skillPickerOpen && skillPickerFromMention) {
+      closeSkillPicker(false);
+    }
+  }
+
+  async function openImageCapture() {
+    if (!pageMode) {
+      if (imageChooseBtn) imageChooseBtn.click();
+      return;
+    }
+    if (!skillRegistryLoaded) await loadStudentSkills();
+    const captureSkill = findStudentSkill('capture_wrong_question');
+    if (captureSkill && selectedSkill !== captureSkill) selectStudentSkill(captureSkill, '', null, false);
+    if (imageComposer) imageComposer.hidden = false;
+    const workspace = studentWorkspace || await loadStudentWorkspace();
+    if (!workspace || !workspace.courses.length) {
+      showImageStatus('自主录入图片错题需要先加入至少一门课程。', true);
+      return;
+    }
+    if (imageChooseBtn && !imageChooseBtn.disabled) imageChooseBtn.click();
   }
 
   function showImageStatus(message, isError) {
@@ -278,6 +1124,7 @@
     if (imageNote) imageNote.hidden = true;
     if (imageDrop) imageDrop.hidden = false;
     if (sendBtn) sendBtn.textContent = '发送';
+    if (pageMode) updateSkillComposerUI();
   }
 
   async function setAssistantImage(file) {
@@ -304,10 +1151,17 @@
     if (imageName) imageName.textContent = file.name || '剪贴板图片';
     if (imagePreview) imagePreview.hidden = false;
     if (imageDrop) imageDrop.hidden = true;
+    if (imageComposer && pageMode) imageComposer.hidden = false;
     if (imageCourseWrap) imageCourseWrap.hidden = false;
     if (imageNote) imageNote.hidden = false;
     showImageStatus('', false);
     if (sendBtn) sendBtn.textContent = '识别并录入';
+    if (pageMode) {
+      if (!skillRegistryLoaded) await loadStudentSkills();
+      const captureSkill = findStudentSkill('capture_wrong_question');
+      if (captureSkill && selectedSkill !== captureSkill) selectStudentSkill(captureSkill, '', null, false);
+      updateSkillComposerUI();
+    }
   }
 
   if (contextClear) contextClear.addEventListener('click', function () { setQuestionContext(null); input.focus(); });
@@ -339,8 +1193,10 @@
     my_lectures: '查我的作业',
     my_pending: '查未交作业',
     my_report: '查我的批改',
+    my_course_papers: '查课程试卷资料',
     my_exam_scores: '查我的成绩',
     my_wrong_questions: '查我的错题与知识点',
+    my_weak_points: '查我的薄弱点',
     my_similar_questions: '查相似练习与出处',
     search_my_library_questions: '按叙述定位库内题',
     my_library_question: '读取库内原题与解法',
@@ -586,9 +1442,10 @@
     })();
   }
 
-  function bubble(role, text, answerModel, generatedBy) {
+  function bubble(role, text, answerModel, generatedBy, skillMeta) {
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-' + role;
+    if (role === 'error') div.setAttribute('role', 'alert');
     if (role === 'assistant') {
       const md = document.createElement('div');
       md.className = 'assistant-md';
@@ -607,6 +1464,13 @@
         credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
       }
       div.appendChild(credit);
+    } else if (role === 'user' && skillMeta && typeof skillMeta.skill_label === 'string'
+        && skillMeta.skill_label.trim()) {
+      const skillBadge = document.createElement('span');
+      skillBadge.className = 'assistant-msg-skill';
+      skillBadge.textContent = '@' + cleanSkillText(skillMeta.skill_label, 120).replace(/^[@＠]/, '');
+      div.appendChild(skillBadge);
+      div.appendChild(document.createTextNode(String(text == null ? '' : text)));
     } else {
       div.textContent = text;
     }
@@ -638,7 +1502,8 @@
     box.className = 'assistant-trace';
     trace.forEach(function (t) {
       const span = document.createElement('span');
-      span.textContent = TOOL_LABEL[t.tool] || t.tool;
+      span.textContent = TOOL_LABEL[t.tool]
+        || (root.dataset.role === 'student' ? '处理已授权学习数据' : t.tool);
       box.appendChild(span);
     });
     body.appendChild(box);
@@ -1232,10 +2097,27 @@
     return data;
   }
 
-  async function startCardSuggestionCheck() {
+  async function startCardSuggestionCheck(skillSubmission) {
+    skillSubmission = skillSubmission || pendingSkillWorkflowSubmission;
     const endpoints = cardSuggestionEndpoints();
-    if (root.dataset.role !== 'student' || !endpoints) return;
-    if (!window.confirm('将检查这道错题与本人可见系统卡的覆盖情况。系统会在 AI 可用时进行语义查重；此步不会生成或保存卡片。继续吗？')) return;
+    if (root.dataset.role !== 'student' || !endpoints) return false;
+    if (!window.confirm('将检查这道错题与本人可见系统卡的覆盖情况。系统会在 AI 可用时进行语义查重；此步不会生成或保存卡片。继续吗？')) return false;
+    const isSkillSubmission = pageMode && skillSubmission && skillSubmission.skill
+      && skillSubmission.skill.id === 'memory_card';
+    const skillDraft = input ? input.value.trim() : '';
+    if (isSkillSubmission) {
+      const message = {
+        role: 'user',
+        content: skillDraft || '请围绕当前这道本人可见的错题检查记忆卡覆盖情况。',
+        skill_id: skillSubmission.skill.id,
+        skill_label: skillSubmission.alias || skillSubmission.skill.label
+      };
+      messages.push(message);
+      bubble('user', message.content, '', '', message);
+      save();
+      isAssistantBusy = true;
+      updateSkillComposerUI(false);
+    }
     const state = {
       questionUrl: endpoints.questionUrl, loading: true, generating: false,
       stageToken: '', matches: [], uncoveredPoints: [], cards: [], decks: [],
@@ -1263,7 +2145,20 @@
     } finally {
       state.loading = false;
       if (isCurrentCardSuggestion(state)) appendCardSuggestionOutput();
+      if (isSkillSubmission) {
+        if (!state.error) {
+          input.value = '';
+          fitAssistantInput();
+          if (selectedSkill === skillSubmission.skill) removeSelectedSkill();
+        } else {
+          input.value = skillDraft;
+          fitAssistantInput();
+        }
+        isAssistantBusy = false;
+        updateSkillComposerUI(false);
+      }
     }
+    return !state.error;
   }
 
   async function generateAssistantCards(state) {
@@ -1439,15 +2334,20 @@
   function renderAll() {
     body.innerHTML = '';
     if (!messages.length) {
-      const hint = document.createElement('p');
-      hint.className = 'assistant-hint';
-      hint.textContent = hintText;
-      body.appendChild(hint);
+      const emptyTemplate = pageMode ? document.getElementById('assistant-page-empty-state') : null;
+      if (emptyTemplate && emptyTemplate.content) {
+        body.appendChild(emptyTemplate.content.cloneNode(true));
+      } else {
+        const hint = document.createElement('p');
+        hint.className = 'assistant-hint';
+        hint.textContent = hintText;
+        body.appendChild(hint);
+      }
       appendVariantOutput();
       appendCardSuggestionOutput();
       return;
     }
-    messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model, m.generated_by); });
+    messages.forEach(function (m) { bubble(m.role, m.content, m.answer_model, m.generated_by, m); });
     appendVariantOutput();
     appendCardSuggestionOutput();
   }
@@ -1458,21 +2358,37 @@
     row.appendChild(avatar());
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-assistant assistant-pending';
+    div.setAttribute('role', 'status');
+    div.setAttribute('aria-live', 'polite');
     div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+    if (pageMode) {
+      const announcement = document.createElement('span');
+      announcement.className = 'assistant-sr-only';
+      announcement.textContent = '正在查询你本人可见的数据…';
+      div.appendChild(announcement);
+    }
     row.appendChild(div);
     body.appendChild(row);
     body.scrollTop = body.scrollHeight;
     return row;
   }
 
-  async function requestAssistantReply() {
+  async function requestAssistantReply(skillSubmission) {
     const dot = pending();
     try {
       const selected = selectedQuestionRows();
       const payload = {
-        messages: messages.slice(-12),
+        messages: messages.slice(-12).map(function (message) {
+          return {role: message.role, content: message.content};
+        }),
         question_url: questionContext ? questionContext.url : ''
       };
+      if (root.dataset.role === 'student' && skillSubmission && isChatToolSkill(skillSubmission.skill)) {
+        payload.skill_id = skillSubmission.skill.id;
+        payload.skill_args = skillSubmission.skillArgs
+          && typeof skillSubmission.skillArgs === 'object' && !Array.isArray(skillSubmission.skillArgs)
+          ? skillSubmission.skillArgs : {};
+      }
       if (selected.length) {
         payload.selected_questions = selected.map(function (item) {
           return {source_type: item.source_type, record_id: item.record_id};
@@ -1491,7 +2407,7 @@
       if (!resp.ok) {
         bubble('error', data.error || ('请求失败（' + resp.status + '）'));
         if (data.selections) renderWrongQuestionSelections(data.selections);
-        return;
+        return false;
       }
       chips(data.trace);
       const answer = data.reply || '（没有返回内容）';
@@ -1510,38 +2426,74 @@
       renderWorkflowActions(data.actions);
       renderWrongQuestionSelections(data.selections);
       save();
+      return true;
     } catch (e) {
       dot.remove();
       bubble('error', '网络异常：' + e.message);
+      return false;
     }
   }
 
-  async function sendTextMessage(text) {
+  async function sendTextMessage(text, options) {
+    const settings = options || {};
     const content = String(text || '').trim();
     if (!content) return;
+    const candidateSkill = Object.prototype.hasOwnProperty.call(settings, 'chatSkill')
+      ? settings.chatSkill : (pageMode ? selectedSkill : null);
+    const activeSkill = isChatToolSkill(candidateSkill) ? candidateSkill : null;
+    const historySkill = settings.historySkill || candidateSkill;
+    const historyAlias = settings.historySkillAlias || selectedSkillAlias;
+    const skillArgs = settings.skillArgs || (activeSkill ? validateSelectedSkill(activeSkill, selectedSkillValues).args : {});
     input.value = '';
     fitAssistantInput();
-    messages.push({role: 'user', content: content});
-    bubble('user', content);
+    if (skillPickerOpen) closeSkillPicker(false);
+    const userMessage = {role: 'user', content: content};
+    if (historySkill && typeof historySkill.id === 'string') {
+      userMessage.skill_id = historySkill.id;
+      userMessage.skill_label = historyAlias || historySkill.label;
+    }
+    messages.push(userMessage);
+    bubble('user', content, '', '', userMessage);
     save();
-    sendBtn.disabled = true;
-    sendBtn.textContent = '…';
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    else {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '…';
+    }
+    let replyOk = false;
     try {
-      await requestAssistantReply();
+      replyOk = await requestAssistantReply(activeSkill ? {skill: activeSkill, skillArgs: skillArgs} : null);
+      if (pageMode && activeSkill && replyOk && selectedSkill === activeSkill) {
+        removeSelectedSkill();
+      } else if (pageMode && activeSkill && !replyOk) {
+        input.value = content;
+        fitAssistantInput();
+      }
     } finally {
-      sendBtn.disabled = false;
-      sendBtn.textContent = imageFile ? '识别并录入' : '发送';
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+      else {
+        sendBtn.disabled = false;
+        sendBtn.textContent = imageFile ? '识别并录入' : '发送';
+      }
       input.focus();
     }
+    return replyOk;
   }
 
-  async function captureWrongQuestion(description) {
+  async function captureWrongQuestion(description, skillSubmission) {
     if (root.dataset.role !== 'student' || !imageFile || sendBtn.disabled) return;
     const workspace = studentWorkspace || await loadStudentWorkspace();
     if (!workspace || !workspace.courses.length) {
       showImageStatus('自主录入图片错题需要先加入至少一门课程。', true);
       return;
     }
+    const courseParameter = skillSubmission && skillSubmission.skill
+      ? parametersForComposer(skillSubmission.skill).find(isCourseParameter) : null;
+    const selectedCourse = courseParameter && skillSubmission.skillArgs
+      ? skillSubmission.skillArgs[courseParameter.id] : '';
+    if (selectedCourse && imageCourseSelect) imageCourseSelect.value = String(selectedCourse);
     const courseId = imageCourseSelect ? imageCourseSelect.value : '';
     if (!/^[1-9]\d*$/.test(courseId || '')) {
       showImageStatus('请先选择这道题所属课程。', true);
@@ -1553,14 +2505,23 @@
       showImageStatus('图片录入入口暂不可用，请刷新页面重试。', true);
       return;
     }
-    const text = String(description || '').trim();
+    const followupText = String(description || '').trim();
+    const supplementalDescription = skillSubmission && skillSubmission.skillArgs
+      && typeof skillSubmission.skillArgs.description === 'string'
+      ? skillSubmission.skillArgs.description.trim() : '';
+    const textParts = [followupText, supplementalDescription].filter(Boolean);
+    const text = Array.from(new Set(textParts)).join('\n');
     const savedDescription = text.slice(0, 1000);
     if (!window.confirm('将使用平台 AI 识别这张错题图片，并把记录保存到你自己的错题本。'
         + (savedDescription ? ' 补充描述前 1000 字会作为个人回忆/错因笔记保存。' : '')
         + (text.length > 1000 ? ' 其余描述仅用于本轮对话。' : '')
         + ' 现在继续吗？')) return;
-    sendBtn.disabled = true;
-    sendBtn.textContent = '识别中…';
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    else {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '识别中…';
+    }
     showImageStatus('正在识别题干并关联知识点…', false);
     const dot = pending();
     const bodyData = new FormData();
@@ -1592,27 +2553,89 @@
       selectedWrongQuestions.clear();
       setQuestionContext(context, bridge);
       clearAssistantImage();
+      if (pageMode && skillSubmission && selectedSkill === skillSubmission.skill) removeSelectedSkill();
       const detailUrl = sameOriginPath(question.detail_url, QUESTION_PATH);
       const receipt = (result.message || '错题已加入你的错题本。')
         + (result.warning ? '\n' + result.warning : '')
         + (detailUrl ? '\n[查看这道自主录题](' + detailUrl + ')' : '');
+      if (!followupText) {
+        const captureMessage = {role: 'user', content: '请识别并录入这张错题图片。'};
+        if (skillSubmission && skillSubmission.skill) {
+          captureMessage.skill_id = skillSubmission.skill.id;
+          captureMessage.skill_label = skillSubmission.alias || skillSubmission.skill.label;
+        }
+        messages.push(captureMessage);
+        bubble('user', captureMessage.content, '', '', captureMessage);
+        save();
+      }
       addSystemMessage(receipt);
       showImageStatus('已成功录入；你可以继续描述这道题的思路或疑问。', false);
-      if (text) await sendTextMessage(text);
+      if (followupText) await sendTextMessage(followupText, skillSubmission && skillSubmission.skill
+        ? {historySkill: skillSubmission.skill, historySkillAlias: skillSubmission.alias, chatSkill: null}
+        : null);
     } catch (error) {
       dot.remove();
       showImageStatus(error.message || '图片录入失败，请稍后重试。', true);
       bubble('error', error.message || '图片录入失败，请稍后重试。');
     } finally {
-      sendBtn.disabled = false;
-      sendBtn.textContent = imageFile ? '识别并录入' : '发送';
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+      else {
+        sendBtn.disabled = false;
+        sendBtn.textContent = imageFile ? '识别并录入' : '发送';
+      }
       input.focus();
     }
   }
 
   async function send() {
-    if (sendBtn.disabled) return;
-    const text = input.value.trim();
+    if (isComposing || sendBtn.disabled) return;
+    const text = pageMode && selectedSkill
+      ? composerTextWithoutSkillToken() : input.value.trim();
+    if (pageMode) {
+      if (selectedSkill) {
+        const validation = validateSelectedSkill(selectedSkill, selectedSkillValues);
+        if (validation.missing.length) {
+          updateSkillComposerUI(false);
+          const firstMissing = skillParametersBox
+            && skillParametersBox.querySelector('select:not(:disabled),input:not(:disabled)');
+          if (firstMissing) firstMissing.focus();
+          else if (pageAttachButton && selectedSkill.id === 'capture_wrong_question' && !imageFile) pageAttachButton.focus();
+          return;
+        }
+        const submission = {skill: selectedSkill, alias: selectedSkillAlias, skillArgs: validation.args};
+        if (selectedSkill.id === 'capture_wrong_question') {
+          await captureWrongQuestion(text, submission);
+          return;
+        }
+        if (selectedSkill.id === 'memory_card') {
+          if (!cardSuggestionEndpoints()) {
+            addSystemMessage('记忆卡整理需要一道本人可见的错题。请先从我的错题本或题目详情页打开一道题，再回来继续；当前不会自动查找、生成或保存卡片。');
+            return;
+          }
+          pendingSkillWorkflowSubmission = submission;
+          try {
+            await startCardSuggestionCheck();
+          } finally {
+            pendingSkillWorkflowSubmission = null;
+          }
+          return;
+        }
+        if (!isChatToolSkill(selectedSkill)) {
+          addSystemMessage('这个学习技能暂时不可用。你仍可以直接输入问题，或从学习空间入口继续。');
+          return;
+        }
+        const content = text || ('请帮我使用“' + selectedSkill.label + '”。');
+        await sendTextMessage(content, {skill: selectedSkill, skillArgs: validation.args});
+        return;
+      }
+      if (imageFile) {
+        showImageStatus('请先选择“图片录题”学习技能，或移除这张待处理图片。', true);
+        return;
+      }
+      if (text) await sendTextMessage(text);
+      return;
+    }
     if (imageFile) {
       await captureWrongQuestion(text);
       return;
@@ -1786,21 +2809,27 @@
 
   function open() {
     panel.hidden = false;
-    fab.classList.add('assistant-fab-open');
-    fab.setAttribute('aria-expanded', 'true');
+    if (fab) {
+      fab.classList.add('assistant-fab-open');
+      fab.setAttribute('aria-expanded', 'true');
+    }
     hideCallout();
     stopAttention();
     markSeen();
     renderAll();
-    input.focus();
+    if (!pageMode && input) input.focus();
     loadModel();
     loadStudentWorkspace();
+    if (pageMode) loadStudentSkills();
   }
 
   function close() {
+    if (pageMode) return;
     panel.hidden = true;
-    fab.classList.remove('assistant-fab-open');
-    fab.setAttribute('aria-expanded', 'false');
+    if (fab) {
+      fab.classList.remove('assistant-fab-open');
+      fab.setAttribute('aria-expanded', 'false');
+    }
   }
 
   function showCallout() {
@@ -1815,29 +2844,43 @@
   }
 
   function startAttention() {
+    if (pageMode || !fab) return;
     if (hasSeen()) return;
     fab.classList.add('assistant-fab-attn');
     window.setTimeout(showCallout, 700);
   }
 
   function stopAttention() {
-    fab.classList.remove('assistant-fab-attn');
+    if (fab) fab.classList.remove('assistant-fab-attn');
   }
 
   document.addEventListener('click', function (event) {
-    const trigger = event.target.closest('[data-assistant-question],[data-assistant-prompt]');
+    const trigger = event.target.closest('[data-assistant-question],[data-assistant-prompt],[data-assistant-skill]');
     if (!trigger || root.dataset.role !== 'student') return;
+    if (pageMode && isComposing) return;
     const path = trigger.dataset.assistantQuestion;
     const draft = path
       ? (trigger.dataset.assistantPrompt
         ? trigger.dataset.assistantPrompt + '\n当前题目的站内链接：' + path
         : '我正在复习' + (trigger.dataset.questionLabel || '这道题') + '。题目站内链接：' + path
           + '\n请先读取参考题和我的收录范围，分析相关知识点。我允许你检索3道相似练习，提供真实题目链接、试卷出处和匹配理由。我的错误过程是：（请在发送前补充）。不要将主动收录当作老师判错。')
-      : trigger.dataset.assistantPrompt;
+      : (trigger.dataset.assistantPrompt || '');
     if (input.value.trim() && !window.confirm('替换尚未发送的提问草稿？')) return;
     open();
     selectedWrongQuestions.clear();
     refreshSelectionUi();
+    if (pageMode) {
+      removeSelectedSkill();
+      const skillId = trigger.dataset.assistantSkill || '';
+      if (skillId) {
+        const skill = findStudentSkill(skillId);
+        if (skill) selectStudentSkill(skill, '', null, false);
+        else {
+          pendingExampleSkillId = skillId;
+          loadStudentSkills();
+        }
+      }
+    }
     if (path) {
       let tags = [];
       try { tags = JSON.parse(trigger.dataset.questionTags || '[]'); } catch (e) { tags = []; }
@@ -1854,6 +2897,7 @@
     }
     input.value = draft;
     fitAssistantInput();
+    updateSkillSendState();
     input.focus();
     // 只填草稿；由学生补充错误过程并确认发送，不自动调用 AI。
   });
@@ -1865,13 +2909,19 @@
     callout.addEventListener('click', open);
   }
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !panel.hidden) { close(); fab.focus(); }
+    if (!pageMode && e.key === 'Escape' && !panel.hidden) {
+      close();
+      if (fab) fab.focus();
+    }
   });
 
-  closeBtn.addEventListener('click', close);
+  if (closeBtn) closeBtn.addEventListener('click', close);
   document.querySelectorAll('[data-open-student-assistant]').forEach(function (button) {
     button.addEventListener('click', function () {
-      if (root.dataset.role === 'student') open();
+      if (root.dataset.role === 'student') {
+        open();
+        if (pageMode && input) input.focus();
+      }
     });
   });
   if (openQuestionBtn) openQuestionBtn.addEventListener('click', function () {
@@ -1910,8 +2960,64 @@
     }
     imageFileInput.click();
   });
+  if (pageAttachButton) pageAttachButton.addEventListener('click', openImageCapture);
+  if (skillToggle) skillToggle.addEventListener('click', function () {
+    if (skillPickerOpen) {
+      closeSkillPicker(false);
+      return;
+    }
+    const currentToken = selectedSkillTokenRange();
+    const start = input && input.selectionStart != null ? input.selectionStart : 0;
+    const end = input && input.selectionEnd != null ? input.selectionEnd : start;
+    openSkillPicker(false, '', currentToken || {start: start, end: end, caret: end, trigger: '@'});
+  });
+  if (skillChangeButton) skillChangeButton.addEventListener('click', function () {
+    if (skillPickerOpen) closeSkillPicker(false);
+    const currentToken = selectedSkillTokenRange();
+    const start = input && input.selectionStart != null ? input.selectionStart : 0;
+    const end = input && input.selectionEnd != null ? input.selectionEnd : start;
+    openSkillPicker(false, '', currentToken || {start: start, end: end, caret: end, trigger: '@'});
+  });
+  if (skillRemoveButton) skillRemoveButton.addEventListener('click', function () {
+    removeSelectedSkill();
+    if (input) input.focus();
+  });
+  if (skillSearch) {
+    skillSearch.addEventListener('input', function (event) {
+      if (event.isComposing || isComposing) return;
+      skillPickerQuery = skillSearch.value;
+      activeSkillIndex = -1;
+      renderSkillOptions();
+    });
+    skillSearch.addEventListener('compositionstart', function () {
+      isComposing = true;
+      updateSkillSendState();
+    });
+    skillSearch.addEventListener('compositionend', function () {
+      isComposing = false;
+      skillPickerQuery = skillSearch.value;
+      activeSkillIndex = -1;
+      renderSkillOptions();
+      updateSkillSendState();
+    });
+    skillSearch.addEventListener('keydown', handleSkillPickerKeydown);
+  }
+  if (pageMode) {
+    document.addEventListener('click', function (event) {
+      if (!skillPickerOpen || !skillMenu) return;
+      if (event.target.closest('#assistant-skill-menu') || event.target.closest('#assistant-skill-toggle')
+          || event.target.closest('#assistant-skill-change')) return;
+      closeSkillPicker(false);
+    });
+  }
   if (imageFileInput) imageFileInput.addEventListener('change', function () {
     setAssistantImage(imageFileInput.files && imageFileInput.files[0]);
+  });
+  if (imageCourseSelect) imageCourseSelect.addEventListener('change', function () {
+    if (!pageMode || !selectedSkill || selectedSkill.id !== 'capture_wrong_question') return;
+    const parameter = parametersForComposer(selectedSkill).find(isCourseParameter);
+    if (parameter) selectedSkillValues[parameter.id] = imageCourseSelect.value;
+    updateSkillSendState();
   });
   if (imageRemoveBtn) imageRemoveBtn.addEventListener('click', function () {
     clearAssistantImage();
@@ -1963,22 +3069,56 @@
       messages = [];
       selectedWrongQuestions.clear();
       cardSuggestionState = null;
+      if (pageMode) {
+        if (skillPickerOpen) closeSkillPicker(false);
+        selectedSkill = null;
+        selectedSkillAlias = '';
+        selectedSkillTokenText = '';
+        selectedSkillTokenStart = -1;
+        selectedSkillValues = {};
+        input.value = '';
+        clearAssistantImage();
+        showImageStatus('', false);
+      }
       setQuestionContext(null);
       save();
+      renderSkillParameterSlots();
+      updateSkillComposerUI(false);
       renderAll();
     }
   });
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (isComposing || e.isComposing) return;
     send();
   });
   input.addEventListener('keydown', function (e) {
+    if (e.isComposing || isComposing || e.keyCode === 229) return;
+    if (pageMode && skillPickerOpen && handleSkillPickerKeydown(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
     }
   });
-  input.addEventListener('input', fitAssistantInput);
+  input.addEventListener('input', handleAssistantInput);
+  input.addEventListener('compositionstart', function () {
+    isComposing = true;
+    if (skillPickerOpen && skillPickerFromMention) closeSkillPicker(false);
+    updateSkillSendState();
+  });
+  input.addEventListener('compositionend', function (event) {
+    isComposing = false;
+    handleAssistantInput({isComposing: false, target: event.target});
+  });
 
-  startAttention();
+  if (pageMode) {
+    panel.hidden = false;
+    renderAll();
+    updateSkillComposerUI();
+    loadModel();
+    loadStudentWorkspace();
+    loadStudentSkills();
+  } else {
+    startAttention();
+  }
 })();

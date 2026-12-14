@@ -1,0 +1,103 @@
+"""Focused DOM and workflow contracts for the student Dialog home UI."""
+
+from pathlib import Path
+
+import app as a
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_dialog_home_page_mode_and_legacy_overview_contract(client_for):
+    response = client_for(3).get("/student")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'data-student-assistant-home' in html
+    assert 'aria-label="任务哨兵"' in html
+    assert 'id="student-homework"' in html
+    assert html.count('id="assistant"') == 1
+    assert 'data-mode="page"' in html
+    assert 'id="assistant-panel"' in html
+    assert 'href="/student/dashboard"' in html
+    assert 'student_assistant_home.css' in html
+
+    # Keep the legacy dashboard progress selectors/labels available inside the
+    # compact disclosure for older activity and navigation consumers.
+    assert html.count('class="student-overview-num"') == 4
+    assert '待复习题目' in html
+    assert '近 7 日新增错题' in html
+    assert '自主练习与复习' in html
+    assert '题库练习</a>' in html
+
+
+def test_page_mode_has_one_picker_and_structured_composer_controls(client_for):
+    html = client_for(3).get("/student").get_data(as_text=True)
+
+    assert 'id="assistant-skill-toggle"' in html
+    assert '学习技能 / 快捷指令' in html
+    assert 'id="assistant-skill-menu"' in html
+    assert 'id="assistant-skill-search"' in html
+    assert 'id="assistant-skill-listbox"' in html
+    assert 'id="assistant-selected-skill"' in html
+    assert 'id="assistant-skill-parameters"' in html
+    assert 'id="assistant-home-attach"' in html
+    assert 'role="combobox"' in html
+    assert 'id="assistant-fab"' in html and 'id="assistant-resize-top-left"' not in html
+
+
+def test_overdue_task_sentinel_is_visible_and_announced(monkeypatch, client_for, route_url):
+    task = {"id": 20, "title": "合成逾期作业", "course_name": "物理课",
+            "deadline_display": "昨天 18:00"}
+    overview = {"pending": 0, "unreview": 0, "weak": 0, "new_wrong": 0}
+    monkeypatch.setattr(a, "_student_home_context", lambda: {
+        "overdue_tasks": [task], "due_soon_tasks": [],
+        "task_sentinel": {"kind": "overdue", "task": task},
+        "overview": overview, "course_groups": [],
+    })
+
+    response = client_for(3).get("/student")
+    html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert '<span class="student-task-sentinel-label">任务哨兵</span>' in html
+    assert 'role="alert"' in html and 'aria-live="assertive"' in html
+    assert "有 1 项作业逾期未交" in html and "合成逾期作业" in html
+    assert f'href="{route_url("student_lecture_page", hid=20)}"' in html
+
+
+def test_direct_workflow_skills_stay_out_of_assistant_chat():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    request_start = source.index("async function requestAssistantReply")
+    request_end = source.index("async function sendTextMessage", request_start)
+    request = source[request_start:request_end]
+    send_start = source.index("async function send()")
+    send_end = source.index("// ---------- 桌面端拖拽调整尺寸 ----------", send_start)
+    send = source[send_start:send_end]
+
+    assert "new FormData()" in source
+    assert "bodyData.append('file', imageFile" in source
+    assert "sameOriginPath(root.dataset.manualUploadUrl" in source
+    assert "selectedSkill.id === 'capture_wrong_question'" in send
+    assert "selectedSkill.id === 'memory_card'" in send
+    assert "await startCardSuggestionCheck()" in send
+    assert "isChatToolSkill(skillSubmission.skill)" in request
+    assert "payload.skill_id = skillSubmission.skill.id" in request
+    assert "WORKFLOW_API_SKILL_IDS" in source
+
+
+def test_teacher_and_admin_assistants_do_not_render_student_picker(client_for):
+    pages = (
+        client_for(2).get("/teacher", follow_redirects=True),
+        client_for(1).get("/admin/users"),
+    )
+
+    for response in pages:
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert 'id="assistant"' in html
+        assert 'data-mode="floating"' in html
+        assert 'id="assistant-skill-toggle"' not in html
+        assert 'id="assistant-skill-menu"' not in html
+        assert 'id="assistant-home-attach"' not in html
+        assert 'data-student-assistant-home' not in html

@@ -1,0 +1,302 @@
+"""Dialog-home route compatibility and urgent student task selection."""
+
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+import app as a
+
+
+def test_task_sentinel_prefers_overdue_then_unsubmitted_within_24_hours():
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    overdue = {"title": "逾期作业", "id": 20}
+    upcoming = [
+        {"title": "已提交作业", "my_subs": 1,
+         "deadline_iso": (now + timedelta(hours=1)).isoformat()},
+        {"title": "明天作业", "my_subs": 0,
+         "deadline_iso": (now + timedelta(hours=23)).isoformat()},
+        {"title": "下周作业", "my_subs": 0,
+         "deadline_iso": (now + timedelta(hours=25)).isoformat()},
+    ]
+
+    assert a._student_assistant_task_sentinel([overdue], upcoming, now)["kind"] == "overdue"
+    result = a._student_assistant_task_sentinel([], upcoming, now)
+    assert result == {"kind": "upcoming", "task": upcoming[1]}
+    assert a._student_assistant_task_sentinel([], [upcoming[2]], now) == {"kind": "none"}
+
+
+def test_student_dashboard_route_preserves_full_overview(client_for):
+    response = client_for(3).get("/student/dashboard")
+
+    assert response.status_code == 200
+    assert 'id="student-homework"' in response.get_data(as_text=True)
+
+
+def test_dialog_home_is_primary_and_legacy_overview_remains_reachable(client_for):
+    response = client_for(3).get("/student")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'data-student-assistant-home' in html
+    assert "任务哨兵" in html
+    assert 'id="student-homework"' in html
+    assert html.count('id="assistant"') == 1
+    assert 'id="assistant-panel"' in html
+    assert '学习概览' in client_for(3).get("/student/dashboard").get_data(as_text=True)
+
+
+def test_dialog_home_feature_flag_can_fall_back_to_dashboard(teaching_app, client_for):
+    teaching_app.config["STUDENT_DIALOG_HOME_V1"] = False
+
+    response = client_for(3).get("/student")
+
+    assert response.status_code == 200
+    assert 'id="student-homework"' in response.get_data(as_text=True)
+
+
+def test_student_skill_catalog_is_student_only_and_hides_server_metadata(
+        teaching_app, client_for):
+    student = client_for(3).get("/student/assistant/skills")
+    assert student.status_code == 200
+    catalog = student.get_json()["skills"]
+    assert {skill["id"] for skill in catalog} >= {
+        "wrong_question_review", "subject_weakness", "similar_questions",
+        "capture_wrong_question", "memory_card", "homework_tasks", "library_lookup",
+    }
+    assert all("allowed_tools" not in skill for skill in catalog)
+    assert client_for(2).get("/student/assistant/skills").status_code == 403
+
+
+def test_selected_chat_skill_validates_args_and_limits_available_tools(
+        teaching_app, client_for, monkeypatch):
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("UPDATE courses SET subject='物理' WHERE id=10")
+        db.commit()
+    captured = {}
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+
+    def reply(*args, **kwargs):
+        captured.update(kwargs)
+        return "根据你本人的物理记录，建议先复习当前高频知识点。", [], ""
+
+    monkeypatch.setattr(a.assistant, "reply", reply)
+    payload = {
+        "messages": [{"role": "user", "content": "请分析我的物理薄弱点"}],
+        "skill_id": "subject_weakness", "skill_args": {"subject": "物理"},
+    }
+    response = client_for(3).post(
+        "/assistant/chat", json=payload, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert captured["skill_id"] == "subject_weakness"
+    assert captured["skill_args"] == {"subject": "物理"}
+    assert set(captured["allowed_tools"]) == {"my_weak_points", "my_wrong_questions"}
+
+    bad_args = dict(payload, skill_args={"subject": "未选课程的学科"})
+    with mock.patch.object(a.assistant, "reply") as never_reply:
+        rejected = client_for(3).post(
+            "/assistant/chat", json=bad_args, headers={"X-CSRF-Token": "regression-token"})
+    assert rejected.status_code == 400
+    assert "subject" in rejected.get_json()["field_errors"]
+    never_reply.assert_not_called()
+
+
+def test_workflow_skill_is_rejected_by_chat_and_teacher_cannot_select_student_skill(
+        client_for, monkeypatch):
+    payload = {
+        "messages": [{"role": "user", "content": "帮我整理成记忆卡"}],
+        "skill_id": "memory_card", "skill_args": {},
+    }
+    response = client_for(3).post(
+        "/assistant/chat", json=payload, headers={"X-CSRF-Token": "regression-token"})
+    assert response.status_code == 409
+    assert "专用确认流程" in response.get_json()["error"]
+    image_skill = client_for(3).post(
+        "/assistant/chat",
+        json={"messages": payload["messages"], "skill_id": "capture_wrong_question"},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert image_skill.status_code == 409
+
+    with mock.patch.object(a.assistant, "reply") as never_reply:
+        denied = client_for(2).post(
+            "/assistant/chat", json=payload, headers={"X-CSRF-Token": "regression-token"})
+    assert denied.status_code == 403
+    never_reply.assert_not_called()
+
+    student = client_for(3)
+    invalid_skill = student.post(
+        "/assistant/chat",
+        json={"messages": payload["messages"], "skill_id": "student_admin_tools"},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert invalid_skill.status_code == 400
+    assert "skill_id" in invalid_skill.get_json()["field_errors"]
+    args_without_skill = student.post(
+        "/assistant/chat", json={"messages": payload["messages"], "skill_args": {}},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert args_without_skill.status_code == 400
+
+
+def test_assistant_reply_hides_and_blocks_tools_outside_selected_skill(monkeypatch):
+    payloads = []
+    tool_calls = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return ({"content": "", "tool_calls": [{
+                "id": "untrusted-call",
+                "function": {"name": "get_bank_question", "arguments": "{}"},
+            }]}, "tool_calls", "")
+        return ({"content": "我会使用限定技能的数据。"}, "stop", "")
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    monkeypatch.setattr(a.assistant, "call_tool", lambda *args, **kwargs: tool_calls.append(args))
+    reply, trace, error = a.assistant.reply(
+        [{"role": "user", "content": "分析我的物理薄弱点"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="subject_weakness", skill_args={"subject": "物理"},
+        allowed_tools=("my_weak_points",), skill_prompt="只分析本人薄弱点。")
+
+    exposed = {item["function"]["name"] for item in payloads[0]["tools"]}
+    assert exposed == {"my_weak_points"}
+    assert not tool_calls
+    assert trace[0]["tool"] == "get_bank_question"
+    assert "不允许调用" in trace[0]["result"]
+    assert reply == "我会使用限定技能的数据。"
+    assert error == ""
+
+
+def test_assistant_reply_forces_validated_skill_args_on_tool_calls(monkeypatch):
+    calls = []
+    attempts = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            return ({"content": "", "tool_calls": [{
+                "id": "weak-points",
+                "function": {"name": "my_weak_points", "arguments": '{"subject":"化学"}'},
+            }]}, "tool_calls", "")
+        return ({"content": "以下是你的物理薄弱点。"}, "stop", "")
+
+    def call_tool(name, args, user_id, role):
+        calls.append((name, args, user_id, role))
+        return '{"subject":"物理","weak_points":[]}'
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    monkeypatch.setattr(a.assistant, "call_tool", call_tool)
+    reply, _trace, error = a.assistant.reply(
+        [{"role": "user", "content": "分析我的薄弱点"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="subject_weakness", skill_args={"subject": "物理"},
+        allowed_tools=("my_weak_points",))
+
+    assert calls[0][1]["subject"] == "物理"
+    assert reply == "以下是你的物理薄弱点。"
+    assert error == ""
+
+
+def test_library_lookup_skill_cannot_read_an_unselected_candidate(monkeypatch):
+    calls = []
+    attempts = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            return ({"content": "", "tool_calls": [{
+                "id": "unselected",
+                "function": {"name": "my_library_question",
+                             "arguments": '{"question_url":"/student/wrong-question/manual/88"}'},
+            }]}, "tool_calls", "")
+        return ({"content": "请先从候选列表中选择一道题。"}, "stop", "")
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    monkeypatch.setattr(a.assistant, "call_tool", lambda *args, **kwargs: calls.append(args))
+    reply, trace, error = a.assistant.reply(
+        [{"role": "user", "content": "请按物理学科查询这类题目的候选"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="library_lookup", skill_args={"query": "普陀 物理 节能灯"},
+        allowed_tools=("search_my_library_questions", "my_library_question"),
+        skill_prompt="先检索本人可见候选；多候选必须先由学生选择。")
+
+    assert calls == []
+    rejected = next(step for step in trace if step["tool"] == "my_library_question")
+    assert "先让学生" in rejected["result"]
+    assert reply == "请先搜索本人可见的候选题，再选择要读取的题目。"
+    assert error == ""
+
+
+def test_library_lookup_skill_requires_choice_between_multiple_results(monkeypatch):
+    calls = []
+    attempts = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            return ({"content": "", "tool_calls": [{
+                "id": "search",
+                "function": {"name": "search_my_library_questions",
+                             "arguments": '{"query":"物理节能灯"}'},
+            }]}, "tool_calls", "")
+        if len(attempts) == 2:
+            return ({"content": "", "tool_calls": [{
+                "id": "read-first",
+                "function": {"name": "my_library_question",
+                             "arguments": '{"question_url":"/student/bank/questions/first"}'},
+            }]}, "tool_calls", "")
+        return ({"content": "我已经打开第一题。"}, "stop", "")
+
+    def call_tool(name, args, user_id, role):
+        calls.append((name, args))
+        return ('{"questions":[{"material":"物理一模","no":"1",'
+                '"url":"/student/bank/questions/first"},'
+                '{"material":"物理二模","no":"2",'
+                '"url":"/student/bank/questions/second"}]}')
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    monkeypatch.setattr(a.assistant, "call_tool", call_tool)
+    reply, trace, error = a.assistant.reply(
+        [{"role": "user", "content": "请搜索物理节能灯题"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="library_lookup", skill_args={"query": "物理节能灯"},
+        allowed_tools=("search_my_library_questions", "my_library_question"))
+
+    assert [call[0] for call in calls] == ["search_my_library_questions"]
+    rejected = next(step for step in trace if step["tool"] == "my_library_question")
+    assert "明确选择一道题" in rejected["result"]
+    assert "明确选择一题" in reply
+    assert error == ""
+
+
+def test_similar_questions_skill_overrides_model_question_url_with_selected_context(monkeypatch):
+    calls = []
+    attempts = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            return ({"content": "", "tool_calls": [{
+                "id": "selected-context",
+                "function": {"name": "my_library_question",
+                             "arguments": '{"question_url":"/student/bank/questions/999"}'},
+            }]}, "tool_calls", "")
+        return ({"content": "已基于你选中的题目查找相似题。"}, "stop", "")
+
+    def call_tool(name, args, user_id, role):
+        calls.append((name, args, user_id, role))
+        return '{"question_id":1,"url":"/student/wrong-question/manual/88"}'
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    monkeypatch.setattr(a.assistant, "call_tool", call_tool)
+    reply, trace, error = a.assistant.reply(
+        [{"role": "user", "content": "找相似题"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="similar_questions", skill_args={},
+        allowed_tools=("my_library_question", "my_similar_questions"),
+        student_context=[{"url": "/student/wrong-question/manual/88"}])
+
+    assert calls[0][0] == "my_library_question"
+    assert calls[0][1]["question_url"] == "/student/wrong-question/manual/88"
+    assert trace[0]["args"]["question_url"] == "/student/wrong-question/manual/88"
+    assert reply == "已基于你选中的题目查找相似题。"
+    assert error == ""

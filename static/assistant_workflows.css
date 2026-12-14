@@ -73,3 +73,4 @@
 .assistant-card-output :focus-visible,.assistant-image-composer :focus-visible,.assistant-study-prompts :focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
 @media(max-width:520px){.assistant-question-context #assistant-generate-variants{max-width:100%;white-space:normal}}
 @media(max-width:640px){.student-assistant-entry{align-items:flex-start;flex-direction:column;padding:16px}.student-assistant-entry-actions{width:100%}.student-assistant-entry-actions button{flex:1}.assistant-subject-picker{flex:1 1 100%}}
+.assistant-msg-skill{display:inline-flex;align-items:center;min-height:22px;margin:0 0 7px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.82);color:#315b9f;font-size:10px;font-weight:700}

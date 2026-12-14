@@ -1,0 +1,235 @@
+{% extends "base.html" %}
+{% block title %}学习助手{% endblock %}
+{% block body_class %}student-assistant-home-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_assistant_home.css') }}">
+{% endblock %}
+{% block content %}
+{% set _overdue_tasks = overdue_tasks|default([], true) %}
+{% set _due_soon_tasks = due_soon_tasks|default([], true) %}
+{% set _overview = overview|default({}, true) %}
+{% set _task_sentinel = task_sentinel|default({}, true) %}
+{% set _sentinel_kind = _task_sentinel.get('kind', 'none') %}
+{% set _sentinel_task = _task_sentinel.get('task') if _sentinel_kind in ('overdue', 'upcoming') else none %}
+{% set _course_groups = course_groups|default([], true) %}
+{% set _next_action = next_action|default({'kind': 'none'}, true) %}
+{% set _grading_active_ids = grading_active_ids|default([], true) %}
+{% set _acc_by = acc_by|default({}, true) %}
+{% set _deadline_window_days = deadline_window_days|default(7, true) %}
+{% set _has_subject_data = namespace(value=false) %}
+{% for group in _course_groups %}
+  {% if group.course.subject %}{% set _has_subject_data.value = true %}{% endif %}
+{% endfor %}
+
+<div class="student-dialog-home" id="student-assistant-home"
+     data-student-assistant-home data-student-dialog-home>
+  <section class="student-task-sentinel{% if _sentinel_kind == 'overdue' %} is-overdue{% elif _sentinel_kind == 'upcoming' %} is-upcoming{% endif %}"
+           id="student-task-sentinel" data-task-sentinel
+             data-overdue-count="{{ _overdue_tasks|length }}"
+             data-due-soon-count="{{ _due_soon_tasks|length }}"
+            aria-label="任务哨兵" role="{{ 'alert' if _sentinel_kind == 'overdue' else 'status' }}"
+            aria-live="{{ 'assertive' if _sentinel_kind == 'overdue' else 'polite' }}"
+            {% if _sentinel_kind not in ('overdue', 'upcoming') %}hidden{% endif %}>
+     {% if _sentinel_kind in ('overdue', 'upcoming') %}
+     <div class="student-task-sentinel-copy">
+       <span class="student-task-sentinel-icon" aria-hidden="true">{% if _sentinel_kind == 'overdue' %}!{% else %}◷{% endif %}</span>
+       <div>
+         <span class="student-task-sentinel-label">任务哨兵</span>
+         <strong>{% if _sentinel_kind == 'overdue' %}有 {{ _overdue_tasks|length }} 项作业逾期未交{% else %}有课程作业将在 24 小时内截止{% endif %}</strong>
+        {% if _sentinel_task %}
+        <span class="student-task-sentinel-detail">
+          {{ _sentinel_task.title|default('课程作业', true) }}
+          {% if _sentinel_task.course_name is defined and _sentinel_task.course_name %} · {{ _sentinel_task.course_name }}{% endif %}
+          {% if _sentinel_task.deadline_display is defined and _sentinel_task.deadline_display %} · 截止 {{ _sentinel_task.deadline_display }}{% endif %}
+        </span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="student-task-sentinel-actions">
+      {% if _sentinel_task and _sentinel_task.id is defined %}
+      <a href="{{ url_for('student_lecture_page', hid=_sentinel_task.id) }}">打开作业</a>
+      {% else %}
+      <a href="{{ url_for('student_home') }}#student-homework">查看待办</a>
+      {% endif %}
+      <button type="button" class="student-task-sentinel-dismiss" data-task-sentinel-dismiss aria-label="收起本次任务提醒">收起</button>
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="student-dialog-overview-row">
+    <details class="student-learning-overview" id="student-homework" data-student-overview
+             data-overview-pending="{{ _overview.get('pending', 0) }}"
+             data-overview-unreview="{{ _overview.get('unreview', 0) }}"
+             data-overview-weak="{{ _overview.get('weak', 0) }}"
+             data-overview-new-wrong="{{ _overview.get('new_wrong', 0) }}">
+      <summary>
+        <span><strong>我的学习概览</strong><span class="student-overview-summary-counts">
+          {{ _course_groups|length }} 门课程 · {{ _overview.get('pending', 0) }} 份待交作业 · 逾期 {{ _overdue_tasks|length }} · 近 7 日截止 {{ _due_soon_tasks|length }} · 待复习 {{ _overview.get('unreview', 0) }} · 薄弱点 {{ _overview.get('weak', 0) }}
+         </span></span>
+        <span class="student-overview-toggle" aria-hidden="true">展开</span>
+      </summary>
+      <div class="student-learning-overview-content">
+        <div class="student-overview-links" aria-label="学习概览快捷入口">
+          <a href="{{ url_for('student_home') }}#student-homework"><span class="student-overview-num">{{ _overview.get('pending', 0) }}</span><span>待交课程作业</span></a>
+          <a href="{{ url_for('student_weak_points') }}"><span class="student-overview-num">{{ _overview.get('weak', 0) }}</span><span>待关注薄弱点</span></a>
+          <a href="{{ url_for('student_wrong_questions') }}?review=open"><span class="student-overview-num">{{ _overview.get('unreview', 0) }}</span><span>待复习题目</span></a>
+          <a href="{{ url_for('student_wrong_questions') }}"><span class="student-overview-num">{{ _overview.get('new_wrong', 0) }}</span><span>近 7 日新增错题</span></a>
+        </div>
+        <div class="student-coursework-content">
+          {% if _next_action.get('kind') in ('overdue', 'upcoming') and _next_action.get('task') %}
+          <div class="student-coursework-priority{% if _next_action.get('kind') == 'overdue' %} is-overdue{% endif %}">
+            <span>{{ '逾期未交' if _next_action.get('kind') == 'overdue' else '近期截止' }}</span>
+            <strong>{{ _next_action.task.title }}</strong>
+            <span class="muted small">{{ _next_action.task.course_name }} · 截止 {{ _next_action.task.deadline_display }}</span>
+            <a href="{{ url_for('student_lecture_page', hid=_next_action.task.id) }}">打开作业 →</a>
+          </div>
+          {% endif %}
+
+          <section class="student-deadlines" aria-labelledby="student-deadlines-title">
+            <h3 id="student-deadlines-title">截止时间</h3>
+            <p class="muted small">未来 {{ _deadline_window_days }} 天；只汇总逾期或近期截止任务，时间按北京时间显示。</p>
+            {% if _overdue_tasks %}
+            <h4 class="student-deadline-group-title">逾期未交</h4>
+            <ul class="student-deadline-list">
+              {% for task in _overdue_tasks %}
+              <li class="student-deadline-item">
+                <div class="student-deadline-main">
+                  <a href="{{ url_for('student_lecture_page', hid=task.id) }}">{{ task.title }}</a>
+                  <span class="muted small">{{ task.course_name }}</span>
+                </div>
+                <div class="student-deadline-meta">
+                  <span class="tag tag-task-overdue">已逾期</span>
+                  <time datetime="{{ task.deadline_iso }}">截止 {{ task.deadline_display }}</time>
+                </div>
+                <a class="btn-link student-deadline-action" href="{{ url_for('student_lecture_page', hid=task.id) }}">查看</a>
+              </li>
+              {% endfor %}
+            </ul>
+            {% endif %}
+            {% if _due_soon_tasks %}
+            <h4 class="student-deadline-group-title">未来 {{ _deadline_window_days }} 天</h4>
+            <ul class="student-deadline-list">
+              {% for task in _due_soon_tasks %}
+              <li class="student-deadline-item">
+                <div class="student-deadline-main">
+                  <a href="{{ url_for('student_lecture_page', hid=task.id) }}">{{ task.title }}</a>
+                  <span class="muted small">{{ task.course_name }}</span>
+                </div>
+                <div class="student-deadline-meta">
+                  <span class="tag tag-task-upcoming">{{ task.task_status }}</span>
+                  <time datetime="{{ task.deadline_iso }}">截止 {{ task.deadline_display }}</time>
+                </div>
+                <a class="btn-link student-deadline-action" href="{{ url_for('student_lecture_page', hid=task.id) }}">{{ task.task_action }}</a>
+              </li>
+              {% endfor %}
+            </ul>
+            {% endif %}
+            {% if not _overdue_tasks and not _due_soon_tasks %}
+            <p class="muted">未来 {{ _deadline_window_days }} 天没有截止任务。无截止时间的作业仍可在课程列表中查看。</p>
+            {% endif %}
+          </section>
+
+          <section class="student-coursework-list" aria-labelledby="student-coursework-title">
+            <h3 id="student-coursework-title">课程讲次</h3>
+            {% if _course_groups %}
+            {% for group in _course_groups %}
+            <details class="course-frame">
+              <summary class="course-frame-head">
+                <span class="course-frame-title">{{ subject_icon(group.course.subject) }} {{ group.course.name }}</span>
+                {% if not group.lectures %}<span class="tag">暂无作业</span>
+                {% elif group.pending %}<span class="tag tag-未提交">{{ group.pending }} 份作业未提交</span>
+                {% else %}<span class="tag tag-已提交">全部已提交</span>{% endif %}
+              </summary>
+              {% if group.lectures %}
+              <ul class="student-deadline-list">
+                {% for lecture in group.lectures %}
+                <li class="student-deadline-item">
+                  <div class="student-deadline-main">
+                    <a href="{{ url_for('student_lecture_page', hid=lecture.id) }}">{{ lecture.title }}</a>
+                    <span class="muted small">截止 {{ lecture.deadline|legacytime or '不限' }}</span>
+                  </div>
+                  <div class="student-deadline-meta">
+                    {% if lecture.my_subs %}
+                      {% set _status = '批改中' if lecture.last_sub_id in _grading_active_ids else lecture.my_status %}
+                      <span class="tag tag-{{ _status }}">{{ _status }}</span>
+                    {% else %}<span class="tag tag-未提交">未提交</span>{% endif %}
+                    {% set _accuracy = _acc_by.get(lecture.last_sub_id) if lecture.last_sub_id else '' %}
+                    {% if lecture.my_status == '已批改' %}<span>{{ _accuracy or '—' }}</span>{% endif %}
+                  </div>
+                  <a class="btn-link student-deadline-action" href="{{ url_for('student_lecture_page', hid=lecture.id) }}">
+                    {% if not lecture.my_subs %}去提交{% elif lecture.last_sub_id in _grading_active_ids %}查看进度{% elif lecture.my_status == '已批改' %}查看批改{% else %}查看进度{% endif %}
+                  </a>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}<p class="muted">该课程暂无作业。</p>{% endif %}
+            </details>
+            {% endfor %}
+            {% else %}
+            <p class="muted">你还没有加入任何课程。如果你确实在课程名单里，请联系老师。</p>
+            {% endif %}
+          </section>
+        </div>
+        <section class="student-overview-study" aria-labelledby="student-overview-study-title">
+          <h3 id="student-overview-study-title">自主练习与复习</h3>
+          <nav class="student-overview-destinations" aria-label="学习空间">
+          <a href="{{ url_for('student_wrong_questions') }}">我的错题本</a>
+          <a href="{{ url_for('student_weak_points') }}">薄弱点</a>
+          <a href="{{ url_for('student_cards') }}">专属卡片</a>
+          <a href="{{ url_for('student_bank') }}">题库练习</a>
+          </nav>
+        </section>
+      </div>
+    </details>
+    <a class="student-dashboard-link" href="{{ url_for('student_dashboard') }}">完整学习看板 <span aria-hidden="true">↗</span></a>
+  </div>
+
+  <section class="student-dialog-conversation" aria-label="学习助手对话">
+    <template id="assistant-page-empty-state">
+      <div class="assistant-page-empty-state">
+        <img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="" aria-hidden="true">
+        <p class="assistant-page-eyebrow">GRADELOGY · 学习助手</p>
+        <h1>今天想先解决什么？</h1>
+        <p class="assistant-page-intro">可以直接问学习问题，也可以选择学习技能整理课业、复盘错题。选择技能只会准备草稿，点击发送后才会开始查询。</p>
+        <button type="button" class="assistant-page-start" data-open-student-assistant>开始提问</button>
+        <div class="assistant-page-examples" aria-label="根据我的学习情况推荐">
+          {% if _sentinel_kind in ('overdue', 'upcoming') or _overview.get('pending', 0)|int > 0 %}
+          <button type="button" data-assistant-skill="homework_tasks"
+                  data-assistant-prompt="请按截止时间列出我本人需要处理的课程作业，并给出打开作业的入口。">查看我的待办作业 <span aria-hidden="true">→</span></button>
+          {% endif %}
+          {% if _overview.get('unreview', 0)|int > 0 or _overview.get('new_wrong', 0)|int > 0 %}
+          <button type="button" data-assistant-skill="wrong_question_review"
+                  data-assistant-prompt="请帮我复盘本人错题，区分老师正式判错、个人主动收录和自主录题，并指出适合优先回顾的题目。">复盘我的错题 <span aria-hidden="true">→</span></button>
+          {% endif %}
+          {% if _overview.get('weak', 0)|int > 0 and _has_subject_data.value %}
+          <button type="button" data-assistant-skill="subject_weakness"
+                  data-assistant-prompt="请结合我本人可见的学习记录，帮我梳理一个学科的薄弱点和题目证据。">梳理单科薄弱点 <span aria-hidden="true">→</span></button>
+          {% endif %}
+          {% if _course_groups %}
+          <button type="button" data-assistant-skill="capture_wrong_question"
+                  data-assistant-prompt="我想录入一道错题，请先让我选择课程和图片，再确认后识别。">整理一道错题图片 <span aria-hidden="true">→</span></button>
+          {% endif %}
+          {% if not _overdue_tasks and not _due_soon_tasks and not _overview.get('pending', 0)|int
+                and not _overview.get('unreview', 0)|int and not _overview.get('new_wrong', 0)|int
+                and not _overview.get('weak', 0)|int and not _course_groups %}
+          <button type="button" data-assistant-prompt="我正在学习一道题，想请你帮我梳理解题思路；我会补充题目条件和卡住的步骤。">描述一道正在学习的题目 <span aria-hidden="true">→</span></button>
+          {% endif %}
+        </div>
+        <p class="assistant-page-note">AI 内容仅供学习参考，请核对；助手只查询你本人有权查看的数据。</p>
+        <nav class="assistant-page-fallback-links" aria-label="学习空间快捷入口">
+          <a href="{{ url_for('student_wrong_questions') }}">我的错题本</a>
+          <a href="{{ url_for('student_weak_points') }}">薄弱点</a>
+          <a href="{{ url_for('student_cards') }}">专属卡片</a>
+          <a href="{{ url_for('student_bank') }}">题库练习</a>
+          <a href="{{ url_for('student_dashboard') }}">完整学习看板</a>
+        </nav>
+      </div>
+    </template>
+    {% set assistant_mode = 'page' %}
+    {% include "_assistant.html" %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='student_assistant_home.js') }}"></script>
+{% endblock %}

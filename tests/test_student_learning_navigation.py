@@ -96,7 +96,7 @@ def test_student_desktop_navigation_order(client_for, route_url):
     page = StudentNavigationParser(response.get_data(as_text=True))
 
     expected = [
-        ("我的学习", route_url("student_home")),
+        ("学习助手", route_url("student_home")),
         ("校内试卷", route_url("student_school_exams")),
         ("校外题库", route_url("student_bank")),
         ("我的错题本", route_url("student_wrong_questions")),
@@ -124,6 +124,7 @@ def test_student_mobile_navigation_keeps_five_core_destinations(client_for, rout
     assert [link["href"] for link in links] == expected_destinations
 
     more_hrefs = {link["href"] for link in page.more_menu_links()}
+    assert route_url("student_dashboard") in more_hrefs
     assert route_url("student_cards") in more_hrefs
     assert route_url("student_weak_points") in more_hrefs
 
@@ -132,6 +133,7 @@ def test_teacher_and_admin_navigation_exclude_student_personal_destinations(
         client_for, route_url):
     student_destinations = {
         route_url("student_home"),
+        route_url("student_dashboard"),
         route_url("student_school_exams"),
         route_url("student_bank"),
         route_url("student_wrong_questions"),

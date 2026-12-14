@@ -1,4 +1,6 @@
 {% if g.user %}
+{% set _assistant_mode = assistant_mode|default('floating') %}
+{% set _page_mode = _assistant_mode == 'page' %}
 {% set _role = g.user.role %}
 {% set _label = {'admin': '系统助手', 'teacher': '教学助手', 'student': '学习助手'}.get(_role, '数字助手') %}
 {% set _hint = {
@@ -12,31 +14,35 @@
   'teacher': '作业情况、批改结果，问我最快',
   'student': '学习、错题、薄弱点，都可以问我'
 }.get(_role, '有问题可以问我') %}
-<div class="assistant" id="assistant" data-user="{{ g.user.username }}" data-role="{{ _role }}"
+<div class="assistant{% if _page_mode %} assistant-page-mode{% endif %}" id="assistant"
+     data-mode="{{ _assistant_mode }}" data-user="{{ g.user.username }}" data-role="{{ _role }}"
      data-resize-anchor="{{ 'top' if _role == 'teacher' else 'bottom' }}"
      data-avatar="{{ url_for('static', filename='gradelogy-mark.png') }}"
      data-hint="{{ _hint }}"
      data-student-context-url="{{ url_for('student_assistant_context') if _role == 'student' else '' }}"
+     data-student-skills-url="/student/assistant/skills"
      data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
   <div class="assistant-callout" id="assistant-callout" hidden>
     <span>{{ _callout }}</span>
   </div>
 
   <button type="button" class="assistant-fab" id="assistant-fab"
-          aria-label="打开{{ _label }}" aria-expanded="false">
+          aria-label="打开{{ _label }}" aria-expanded="{{ 'true' if _page_mode else 'false' }}"{% if _page_mode %} hidden{% endif %}>
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
       <path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-4.6 3.4A1 1 0 0 1 3 19.6V6a2 2 0 0 1 1-2z"/>
     </svg>
     <span class="assistant-fab-dot" aria-hidden="true"></span>
   </button>
 
-  <section class="assistant-panel" id="assistant-panel" hidden aria-label="{{ _label }}">
+  <section class="assistant-panel" id="assistant-panel"{% if not _page_mode %} hidden{% endif %} aria-label="{{ _label }}">
+    {% if not _page_mode %}
     <div class="assistant-resize assistant-resize-top-left" id="assistant-resize-top-left"
          data-anchor="top-left" role="separator" aria-label="拖动左上角调整面板大小"
          title="拖动左上角调整大小"></div>
     <div class="assistant-resize assistant-resize-bottom-left" id="assistant-resize-bottom-left"
          data-anchor="bottom-left" role="separator" aria-label="拖动左下角调整面板大小"
          title="拖动左下角调整大小"></div>
+    {% endif %}
     <header class="assistant-head">
       <div class="assistant-title">
         <strong>{{ _label }}</strong>
@@ -46,6 +52,7 @@
           {%- else %}只读查询 · 仅你可见{% endif -%}
         </span>
         <span class="muted small" id="assistant-model">当前模型：读取中…</span>
+        {% if _page_mode and _role == 'student' %}<span class="muted small assistant-risk-label">AI 生成 · 请核对，不替代教师判定</span>{% endif %}
       </div>
       <div class="assistant-head-actions">
         <button type="button" class="btn-link assistant-font-choice" id="assistant-font-small"
@@ -112,7 +119,7 @@
     </div>
     {% endif %}
     {% if _role == 'student' %}
-    <div class="assistant-image-composer" id="assistant-image-composer" aria-label="图片错题录入">
+    <div class="assistant-image-composer" id="assistant-image-composer" aria-label="图片错题录入"{% if _page_mode %} hidden{% endif %}>
       <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
       <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道错题图片，或选择图片">
         <span>把一道错题图片拖到这里</span>
@@ -130,7 +137,38 @@
     </div>
     {% endif %}
     <form class="assistant-form" id="assistant-form">
-      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %} placeholder="{% if _role == 'student' %}可以多说几句：题目背景、自己的思路、哪里卡住或想怎么复习…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+      {% if _role == 'student' and _page_mode %}
+      <div class="assistant-page-skill-state" aria-live="polite">
+        <div class="assistant-selected-skill" id="assistant-selected-skill" role="group"
+             aria-label="当前学习技能" hidden>
+          <span class="assistant-selected-skill-label" id="assistant-selected-skill-label"></span>
+          <button type="button" class="assistant-skill-change" id="assistant-skill-change">切换</button>
+          <button type="button" class="assistant-skill-remove" id="assistant-skill-remove" aria-label="移除当前学习技能">×</button>
+        </div>
+        <div class="assistant-skill-parameters" id="assistant-skill-parameters" aria-label="技能必填参数" hidden></div>
+        <p class="assistant-skill-feedback" id="assistant-skill-feedback" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div class="assistant-page-composer-tools">
+        <button type="button" class="assistant-attach-button" id="assistant-home-attach"
+                aria-label="添加错题图片" aria-describedby="assistant-image-note">＋ 图片录题</button>
+        <button type="button" class="assistant-skill-menu-button" id="assistant-skill-toggle"
+                aria-label="打开学习技能和快捷指令" aria-haspopup="listbox"
+                aria-controls="assistant-skill-listbox" aria-expanded="false">
+          @ 学习技能 / 快捷指令
+        </button>
+        <div class="assistant-skill-menu" id="assistant-skill-menu" hidden>
+          <label class="sr-only" for="assistant-skill-search">搜索学习技能或快捷指令</label>
+          <input type="search" id="assistant-skill-search" role="combobox"
+                 aria-label="搜索学习技能或快捷指令" aria-autocomplete="list" aria-expanded="false"
+                 aria-controls="assistant-skill-listbox" autocomplete="off"
+                 placeholder="搜索技能名称、分类或别名…">
+          <div class="assistant-skill-options" id="assistant-skill-listbox" role="listbox"
+               aria-label="学习技能与快捷指令" aria-busy="true"></div>
+          <p class="assistant-skill-menu-status" id="assistant-skill-menu-status" role="status" aria-live="polite">正在读取学习技能…</p>
+        </div>
+      </div>
+      {% endif %}
+      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}可以多说几句：题目背景、自己的思路、哪里卡住或想怎么复习…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
     </form>
   </section>

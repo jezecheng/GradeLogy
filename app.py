@@ -6261,6 +6261,68 @@ def student_assistant_context():
     return response
 
 
+@_routes.route("/student/assistant/skills")
+@role_required("student")
+def student_assistant_skills():
+    """Expose the public skill-picker catalogue; internal tool names stay server-side."""
+    from utilities import student_assistant_skills as skills_service
+    response = jsonify(skills_service.public_catalog(role="student"))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _student_assistant_skill_context(student_id, *, reference=None, question_url="",
+                                    selected_items=None):
+    """Build validation context only from the logged-in student's current records."""
+    db = get_db()
+    courses = [dict(row) for row in db.execute(
+        "SELECT c.id,c.name,c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+        "WHERE e.student_id=? ORDER BY c.name,c.id", (student_id,))]
+    subjects = {str(course.get("subject") or "").strip() for course in courses
+                if str(course.get("subject") or "").strip()}
+    subjects.update(str(row[0] or "").strip() for row in db.execute(
+        "SELECT DISTINCT p.subject FROM student_bank_question_reviews r "
+        "JOIN system_bank_questions q ON q.id=r.question_id "
+        "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?", (student_id,))
+                    if str(row[0] or "").strip())
+    subjects.update(str(row[0] or "").strip() for row in db.execute(
+        "SELECT DISTINCT c.subject FROM student_exam_question_reviews r "
+        "JOIN exams x ON x.id=r.exam_id JOIN courses c ON c.id=x.course_id "
+        "JOIN enrollments e ON e.course_id=x.course_id AND e.student_id=r.student_id "
+        "JOIN exam_publications p ON p.id=r.publication_id "
+        "WHERE r.student_id=? AND p.visibility IN ('students','self')", (student_id,))
+                    if str(row[0] or "").strip())
+    subjects.update(str(row[0] or "").strip() for row in db.execute(
+        "SELECT DISTINCT q.subject FROM student_manual_wrong_questions q "
+        "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+        "WHERE q.student_id=? AND q.dismissed=0", (student_id,))
+                    if str(row[0] or "").strip())
+    context = {
+        "student_subjects": sorted(subjects),
+        "student_courses": courses,
+        "image_attached": False,
+    }
+    if reference:
+        context["authenticated_question"] = reference
+    if selected_items:
+        if len(selected_items) == 1:
+            selected_reference = {
+                "source_type": selected_items[0]["source_type"],
+                "record_id": selected_items[0]["id"],
+            }
+            context["authorized_wrong_question"] = selected_reference
+            context.setdefault("authenticated_question", selected_reference)
+    if not context.get("authorized_wrong_question") and isinstance(question_url, str):
+        match = re.fullmatch(
+            r"/student/wrong-question/(homework|bank|school|manual)/([1-9][0-9]{0,18})",
+            urllib.parse.urlsplit(question_url).path)
+        if match:
+            item = {"source_type": match.group(1), "id": int(match.group(2))}
+            if _student_wrong_item_exists(db, student_id, item):
+                context["authorized_wrong_question"] = item
+    return context
+
+
 @_routes.route("/assistant/chat", methods=["POST"])
 @role_required("admin", "teacher", "student")
 def assistant_chat():
@@ -6290,6 +6352,8 @@ def assistant_chat():
         return jsonify({"error": "请先输入问题"}), 400
     role = request_role
     extra = {}
+    reference = None
+    selected_items = []
     if role == "student" and data.get("question_url"):
         if not isinstance(data["question_url"], str):
             return jsonify({"error": "库内题目路径无效。"}), 400
@@ -6326,6 +6390,47 @@ def assistant_chat():
             } for card in selected_cards]
     elif "selected_questions" in data:
         return jsonify({"error": "只有学生账号可以传入错题本选择。"}), 403
+
+    selected_skill = None
+    if role != "student" and ("skill_id" in data or "skill_args" in data):
+        return jsonify({"error": "学习技能只对学生账号开放。"}), 403
+    if role == "student" and "skill_args" in data and "skill_id" not in data:
+        return jsonify({"error": "技能参数必须与有效 skill_id 一起提交。"}), 400
+    if role == "student" and "skill_id" in data:
+        from utilities import student_assistant_skills as skills_service
+        selected_skill = skills_service.get_skill(data.get("skill_id"), role="student")
+        if not selected_skill:
+            return jsonify({"error": "未知的学生学习技能，请重新选择。",
+                            "field_errors": {"skill_id": "未知技能。"}}), 400
+        if selected_skill.execution_kind != "chat_tool":
+            return jsonify({
+                "error": "此学习技能需通过专用确认流程执行；不会作为普通聊天工具运行。",
+                "skill_id": selected_skill.id,
+            }), 409
+        skill_context = _student_assistant_skill_context(
+            g.user["id"], reference=reference,
+            question_url=data.get("question_url") or "", selected_items=selected_items)
+        validation = skills_service.validate_skill_request(
+            selected_skill.id, data.get("skill_args", {}), role="student",
+            context=skill_context)
+        if not validation.valid:
+            return jsonify({"error": "技能参数需要修正后才能继续。",
+                            "skill_id": selected_skill.id,
+                            "field_errors": dict(validation.field_errors)}), 400
+        if not validation.ready_for_tools:
+            message = ("请先从本人可见的错题本或题库选择/定位一道题，再运行“"
+                       + selected_skill.label + "”。")
+            return jsonify({
+                "reply": message, "trace": [], "actions": [],
+                "selections": {"items": [], "truncated": 0},
+                "configured_model": (llm.resolve_config(None) or {}).get("model") or "未配置",
+                "answer_model": "", "reference": None, "generated_by": "system",
+                "selected_skill": {"id": selected_skill.id, "label": selected_skill.label},
+            })
+        extra["skill_id"] = selected_skill.id
+        extra["skill_args"] = dict(validation.normalized_args)
+        extra["allowed_tools"] = selected_skill.allowed_tools
+        extra["skill_prompt"] = selected_skill.description
 
     if not assistant.is_in_scope(msgs, has_library_context=bool(extra)):
         return jsonify({"error": assistant.ASSISTANT_SCOPE_MESSAGE}), 400
@@ -6416,6 +6521,9 @@ def assistant_chat():
         response = {"error": err, "trace": trace}
         if role == "student":
             response.update(student_response_actions(trace))
+            if selected_skill:
+                response["selected_skill"] = {
+                    "id": selected_skill.id, "label": selected_skill.label}
         return jsonify(response), 502
     answer_model = next((event.get("model") for event in reversed(usage_events)
                          if event.get("status") == "success" and event.get("model")), model)
@@ -6431,6 +6539,9 @@ def assistant_chat():
                 "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"}
     if role == "student":
         response.update(student_response_actions(trace))
+        if selected_skill:
+            response["selected_skill"] = {
+                "id": selected_skill.id, "label": selected_skill.label}
     return jsonify(response)
 
 
@@ -7749,15 +7860,15 @@ def admin_flashcards_deck_archive(deck_id):
     return _admin_flashcard_redirect(deck_id)
 
 
-@_routes.route("/student")
-@role_required("student")
-def student_home():
+def _student_home_context():
+    """Shared, owner-scoped data for the Dialog landing page and legacy overview."""
     db = get_db()
+    student_id = g.user["id"]
     courses = db.execute("""
         SELECT c.id, c.name, c.created_at
         FROM courses c
         JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
-        ORDER BY c.id DESC""", (g.user["id"],)).fetchall()
+        ORDER BY c.id DESC""", (student_id,)).fetchall()
     lectures = db.execute("""
         SELECT h.*, c.name AS course_name,
           (SELECT COUNT(*) FROM submissions s
@@ -7775,7 +7886,7 @@ def student_home():
         JOIN courses c ON c.id=h.course_id
         JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
         ORDER BY h.title COLLATE NOCASE, h.id""",
-        (g.user["id"],) * 5).fetchall()
+        (student_id,) * 5).fetchall()
     lectures = [dict(row) for row in lectures]
     for lecture in lectures:
         lecture["my_status"] = (
@@ -7790,7 +7901,7 @@ def student_home():
             "AND o.status IN ('queued','running') "
             "AND o.id=(SELECT MAX(x.id) FROM ai_operations x "
             " WHERE x.submission_id=o.submission_id AND x.operation_type='grade')",
-            (g.user["id"],))
+            (student_id,))
     }
     by_course = {}
     for h in lectures:
@@ -7808,18 +7919,62 @@ def student_home():
         JOIN courses c ON c.id=x.course_id
         JOIN enrollments e ON e.course_id=c.id AND e.student_id=?
         WHERE COALESCE(c.workspace_owner_id,0)=0
-        ORDER BY x.id DESC""", (g.user["id"],)).fetchall()
+        ORDER BY x.id DESC""", (student_id,)).fetchall()
     # 学习概览统计
-    overview = _student_overview_stats(db, g.user["id"], lectures)
+    overview = _student_overview_stats(db, student_id, lectures)
     next_action = _student_home_priority_action(overdue_tasks, due_soon_tasks, overview)
-    return render_template("student_home.html", course_groups=course_groups,
-                           exams=exams, acc_by=acc_by,
-                           grading_active_ids=grading_active_ids,
-                           due_soon_tasks=due_soon_tasks, overdue_tasks=overdue_tasks,
-                           next_action=next_action,
-                           deadline_window_days=STUDENT_DEADLINE_WINDOW_DAYS,
-                           overview=overview,
-                           bank_counts=student_bank_service.notebook_counts(db, g.user["id"]))
+    return {
+        "course_groups": course_groups, "exams": exams, "acc_by": acc_by,
+        "grading_active_ids": grading_active_ids,
+        "due_soon_tasks": due_soon_tasks, "overdue_tasks": overdue_tasks,
+        "next_action": next_action,
+        "task_sentinel": _student_assistant_task_sentinel(overdue_tasks, due_soon_tasks),
+        "deadline_window_days": STUDENT_DEADLINE_WINDOW_DAYS,
+        "overview": overview,
+        "bank_counts": student_bank_service.notebook_counts(db, student_id),
+    }
+
+
+def _student_assistant_task_sentinel(overdue_tasks, due_soon_tasks, now=None):
+    """Select only urgent, still-unsubmitted work for the Dialog landing-page sentinel."""
+    if overdue_tasks:
+        return {"kind": "overdue", "task": overdue_tasks[0]}
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    horizon = now.astimezone(timezone.utc) + timedelta(hours=24)
+    for task in due_soon_tasks or []:
+        if task.get("my_subs"):
+            continue
+        raw = task.get("deadline_iso")
+        if not raw:
+            continue
+        try:
+            due = datetime.fromisoformat(str(raw))
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            due = due.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if now.astimezone(timezone.utc) <= due <= horizon:
+            return {"kind": "upcoming", "task": task}
+    return {"kind": "none"}
+
+
+@_routes.route("/student")
+@role_required("student")
+def student_home():
+    context = _student_home_context()
+    if not current_app.config.get("STUDENT_DIALOG_HOME_V1", True):
+        return render_template("student_home.html", **context)
+    return render_template("student_assistant_home.html", **context)
+
+
+@_routes.route("/student/dashboard")
+@role_required("student")
+def student_dashboard():
+    """Compatibility destination for the full student overview and coursework table."""
+    return render_template("student_home.html", **_student_home_context())
 
 
 @_routes.route("/student/lecture/<oid:hid>", methods=["GET", "POST"])

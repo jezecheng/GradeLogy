@@ -325,7 +325,8 @@
 </script>
 {% endif %}
 <div id="ai-toast-container" class="ai-toast-container"></div>
-{% include "_assistant.html" %}
+{% set _dialog_student_home = g.user and g.user.role == 'student' and request.endpoint == 'student_home' and config.get('STUDENT_DIALOG_HOME_V1', true) %}
+{% if not _dialog_student_home %}{% include "_assistant.html" %}{% endif %}
 {% block scripts %}{% endblock %}
 <!-- KaTeX 轻量数学/化学式渲染：行内 $...$、块级 $$...$$（本地托管，不依赖 CDN） -->
 <script defer src="{{ url_for('static', filename='vendor/katex/katex.min.js') }}"></script>

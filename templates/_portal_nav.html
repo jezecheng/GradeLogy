@@ -8,7 +8,7 @@
   {% endif %}
 {% else %}
   {% set primary = [
-    ('student_home', '我的学习'),
+    ('student_home', '学习助手'),
     ('student_school_exams', '校内试卷'),
     ('student_bank', '校外题库'),
     ('student_wrong_questions', '我的错题本'),
@@ -19,7 +19,7 @@
 {% endif %}
 {% if g.user.role == 'student' %}
   {% set mobile_primary = [
-    ('student_home', '学习'),
+    ('student_home', '助手'),
     ('student_school_exams', '校内'),
     ('student_bank', '校外'),
     ('student_wrong_questions', '错题'),
@@ -39,6 +39,7 @@
     {% if g.user.role == 'student' and not public_anki_cutover %}<a href="{{ url_for('anki.index') }}" {% if endpoint.startswith('anki.') %}aria-current="page"{% endif %}>公共 Anki 卡片库</a>{% endif %}
   </nav>
   <div class="portal-sidebar-footer">
+    {% if g.user.role == 'student' %}<a class="ghost" href="{{ url_for('student_dashboard') }}">学习概览</a>{% endif %}
     <a class="ghost" href="{{ url_for('help_home') }}">帮助与使用文档</a>
     <p class="muted small portal-user">{{ g.user.display_name }} · {{ role_label }}</p>
   </div>
@@ -61,6 +62,7 @@
   {% for ep, label in primary %}
   <a href="{{ url_for(ep) }}">{{ label }}</a>
   {% endfor %}
+  {% if g.user.role == 'student' %}<a href="{{ url_for('student_dashboard') }}">学习概览</a>{% endif %}
   {% if g.user.role != 'admin' %}<a href="{{ url_for('student_home') }}#student-homework">作业</a>{% endif %}
   {% if g.user.role == 'student' and not public_anki_cutover %}<a href="{{ url_for('anki.index') }}">公共 Anki 卡片库</a>{% endif %}
   <a href="{{ url_for('change_password') }}">账号</a>
@@ -73,6 +75,7 @@
     {% for ep, label in primary %}
     <a href="{{ url_for(ep) }}">{{ label }}</a>
     {% endfor %}
+    {% if g.user.role == 'student' %}<a href="{{ url_for('student_dashboard') }}" {% if endpoint == 'student_dashboard' %}aria-current="page"{% endif %}>学习概览</a>{% endif %}
     {% if g.user.role != 'admin' %}<a href="{{ url_for('student_home') }}#student-homework">作业</a>{% endif %}
     <a href="{{ url_for('change_password') }}">账号与密码</a>
     <a class="ghost" href="{{ url_for('help_home') }}">帮助与使用文档</a>

@@ -342,6 +342,9 @@ class AssistantToolsTest(unittest.TestCase):
         pending = assistant.my_pending(2)
         self.assertEqual(pending["count"], 1)
         self.assertEqual(pending["pending"][0]["title"], "第二讲")
+        filtered = assistant.my_pending(2, 10)
+        self.assertEqual([item["title"] for item in filtered["pending"]], ["第二讲"])
+        self.assertIn("error", assistant.my_pending(2, 11))
         lectures = {x["title"]: x for x in assistant.my_lectures(2)["lectures"]}
         self.assertEqual(lectures["第一讲"]["my_status"], "已批改")
         self.assertEqual(lectures["第一讲"]["accuracy"], "50%")
