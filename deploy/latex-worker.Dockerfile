@@ -2,7 +2,9 @@
 # data volume plus --tmpfs /tmp. Mount the package cache read-only.
 # Compose inherits daemon seccomp; see latex-worker-host-security.md for the
 # narrow Landlock allowance required by the fail-closed child sandbox.
-FROM registry.gitlab.com/islandoftex/texlive:TL2026-historic
+# Island of TeX publishes the same versioned images on Docker Hub; use that
+# public mirror because some deployment hosts reject anonymous GitLab registry pulls.
+FROM texlive/texlive:TL2026-historic
 
 ARG LATEX_WORKER_TEXLIVE_VERSION=2026
 
