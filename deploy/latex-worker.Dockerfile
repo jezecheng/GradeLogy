@@ -9,10 +9,9 @@ FROM danteev/texlive:2026-E
 ARG LATEX_WORKER_TEXLIVE_VERSION=2026
 
 USER root
+# The upstream image already includes Python 3 and poppler-utils; avoid a second
+# package-index/network step during the large first-time image pull.
 RUN test "$LATEX_WORKER_TEXLIVE_VERSION" = "2026" \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends python3 poppler-utils \
-    && rm -rf /var/lib/apt/lists/* \
     && (getent group 1000 >/dev/null || groupadd --gid 1000 latexworker) \
     && (getent passwd 1000 >/dev/null || useradd --uid 1000 --gid 1000 \
         --no-create-home --shell /usr/sbin/nologin latexworker)
