@@ -1,0 +1,83 @@
+{# Phase 10D partial. Include inside the project page and bind project/revision. #}
+<section class="student-latex-compile" aria-labelledby="student-latex-preview-title"
+         data-project-id="{{ project.id }}"
+         data-revision="{{ project.revision }}"
+         data-compile-url="/student/tex-workbench/projects/{{ project.id }}/compile"
+         data-job-url-template="/student/tex-workbench/jobs/{job_id}"
+         data-local-files-url="/student/tex-workbench/projects/{{ project.id }}/local-files"
+         data-pdfjs-url="{{ url_for('static', filename='vendor/pdfjs/pdf.min.mjs') }}"
+         data-pdfjs-worker-url="{{ url_for('static', filename='vendor/pdfjs/pdf.worker.min.mjs') }}"
+         data-pdfjs-cmaps-url="{{ url_for('static', filename='vendor/pdfjs/cmaps/') }}"
+         data-pdfjs-fonts-url="{{ url_for('static', filename='vendor/pdfjs/standard_fonts/') }}"
+         data-state="idle">
+  <header class="student-latex-compile__header">
+    <div>
+      <p class="student-latex-compile__eyebrow">PRIVATE PROJECT · PDF</p>
+      <h2 id="student-latex-preview-title">PDF 预览与编译</h2>
+      <p class="student-latex-compile__privacy">编译请求只发送项目修订号、引擎、TeX Live 版本、package profile 与 package 名称；不发送 TeX 源码。</p>
+    </div>
+    <div class="student-latex-compile__actions">
+      <button class="student-latex-compile__button" type="button" data-compile>编译 PDF</button>
+      <button class="student-latex-compile__button student-latex-compile__button--quiet" type="button" data-cancel disabled>取消编译</button>
+      <a class="student-latex-compile__download" data-download hidden>下载 PDF</a>
+    </div>
+  </header>
+
+  <p class="student-latex-compile__status" data-status role="status" aria-live="polite" aria-atomic="true">尚未编译</p>
+  <p class="student-latex-compile__conflict" data-reload-message role="alert" hidden>项目已在其他位置更新。请重新载入项目后再继续。</p>
+  <button class="student-latex-compile__button student-latex-compile__reload" type="button" data-reload hidden>重新载入项目</button>
+
+  <details class="student-latex-compile__settings" open>
+    <summary>编译与 package 设置</summary>
+    <div class="student-latex-compile__fields">
+      <label>TeX 引擎
+        <select data-engine>
+          <option value="xelatex" selected>XeLaTeX</option>
+          <option value="pdflatex">pdfLaTeX</option>
+          <option value="lualatex">LuaLaTeX</option>
+        </select>
+      </label>
+      <label>TeX Live 版本
+        <input data-texlive type="text" inputmode="numeric" value="2026" maxlength="4" autocomplete="off" readonly>
+      </label>
+      <label>Package profile
+        <input data-profile type="text" value="base" maxlength="64" autocomplete="off">
+      </label>
+      <label class="student-latex-compile__packages">CTAN package 名称（逗号分隔，可留空）
+        <input data-packages type="text" placeholder="例如：babel, microtype" autocomplete="off">
+      </label>
+    </div>
+    <p class="student-latex-compile__help">仅提交 package 名称；服务器从版本化索引解析。新 package 需先由管理员通过受信任镜像同步到缓存。</p>
+  </details>
+
+  <details class="student-latex-compile__local-files">
+    <summary>本地 package 文件（.sty / .cls）</summary>
+    <p class="student-latex-compile__help">可上传项目需要的本地样式或文档类文件。保存这些文件会提升源码修订号；发生冲突时必须重新载入项目。</p>
+    <label for="student-latex-local-package">选择 .sty 或 .cls 文件</label>
+    <div class="student-latex-compile__upload-row">
+      <input id="student-latex-local-package" data-local-input type="file" accept=".sty,.cls">
+      <button class="student-latex-compile__button student-latex-compile__button--quiet" type="button" data-local-save>保存本地文件</button>
+    </div>
+    <p class="student-latex-compile__local-status" data-local-status role="status" aria-live="polite"></p>
+    <ul class="student-latex-compile__file-list" data-local-list aria-label="已保存的本地 package 文件"></ul>
+  </details>
+
+  <section class="student-latex-compile__result" aria-labelledby="student-latex-result-title">
+    <div class="student-latex-compile__result-heading">
+      <h3 id="student-latex-result-title">编译结果</h3>
+      <span class="student-latex-compile__badge" data-stale hidden>旧版 PDF · 非本次编译结果</span>
+    </div>
+    <div class="student-latex-compile__diagnostics" data-diagnostics hidden aria-label="编译错误位置"></div>
+    <div class="student-latex-compile__page-controls" data-page-controls role="group" aria-label="PDF 页面导航" hidden>
+      <button class="student-latex-compile__button student-latex-compile__button--quiet" type="button" data-page-previous disabled>上一页</button>
+      <span class="student-latex-compile__page-indicator" data-page-indicator role="status" aria-live="polite" aria-atomic="true">尚无页面</span>
+      <button class="student-latex-compile__button student-latex-compile__button--quiet" type="button" data-page-next disabled>下一页</button>
+    </div>
+    <div class="student-latex-compile__viewer" data-viewer aria-label="PDF 页面预览" tabindex="0">
+      <p class="student-latex-compile__empty" data-empty>成功编译后，PDF 会在此处显示。</p>
+    </div>
+  </section>
+</section>
+
+<link rel="stylesheet" href="{{ url_for('static', filename='student_latex_compile.css') }}">
+<script defer src="{{ url_for('static', filename='student_latex_compile.js') }}"></script>

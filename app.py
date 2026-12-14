@@ -77,6 +77,7 @@ import lecture_batch_review_routes
 import lecture_insight_routes
 import student_wrong_question_routes
 import student_tex_workbench_routes
+import student_latex_compile_routes
 import student_variant_routes
 import student_card_suggestion_routes
 import student_practice_card_routes
@@ -121,6 +122,8 @@ from utilities import assistant, course_export, deletion, llm, logview, roster, 
 from utilities import student_assistant_workflow_actions
 from utilities import student_paper_image_assets, student_paper_sources, student_paper_tex
 from utilities import student_tex_workbench_store
+from utilities import student_latex_packages
+from utilities.student_latex_compile_contracts import DEFAULT_TEXLIVE_VERSION
 from utilities import course_tag_links as course_tag_links_service
 from utilities import activity_log
 from utilities.ai_task_runtime import AI_EXECUTION_LOCK
@@ -232,6 +235,53 @@ def _db_path():
 
 def _upload_dir():
     return current_app.config.get("GRADELOGY_SETTINGS", {}).get("STORAGE_DIR", UPLOAD_DIR) if has_app_context() else UPLOAD_DIR
+
+
+def _data_dir():
+    return (current_app.config.get("GRADELOGY_SETTINGS", {}).get(
+        "DATA_DIR", current_app.config.get("DATA_DIR", cfg.get("DATA_DIR")))
+        if has_app_context() else cfg.get("DATA_DIR"))
+
+
+def _student_latex_package_index(texlive_version):
+    """Read a versioned, operator-synced CTAN/TLPDB index from private data."""
+    version = str(texlive_version or "")
+    if version != DEFAULT_TEXLIVE_VERSION:
+        raise ValueError(f"This worker supports TeX Live {DEFAULT_TEXLIVE_VERSION} only")
+    index_root = os.path.join(_data_dir(), "latex_package_indexes")
+    index_path = os.path.join(index_root, version + ".json")
+    if os.path.islink(index_root) or os.path.islink(index_path):
+        raise ValueError("Package index path is invalid")
+    if not os.path.isfile(index_path):
+        # The pinned worker image already provides the standard base packages;
+        # a synced CTAN catalog is only needed for user-requested extensions.
+        return {"schema_version": 1, "texlive_version": version, "packages": {}}
+    if os.path.getsize(index_path) > 64 * 1024 * 1024:
+        raise ValueError("Versioned TeX package index exceeds the size limit")
+    with open(index_path, "r", encoding="utf-8") as source:
+        index = json.load(source)
+    if not isinstance(index, dict) or str(index.get("texlive_version", version)) != version:
+        raise ValueError("Package index version does not match the requested release")
+    return index
+
+
+def _student_latex_resolve_package_layer(index, *, engine, texlive_version,
+                                         package_profile, packages, local_files):
+    """Resolve a dynamic package list and build its verified immutable cache layer."""
+    if texlive_version != DEFAULT_TEXLIVE_VERSION:
+        raise ValueError(f"This worker supports TeX Live {DEFAULT_TEXLIVE_VERSION} only")
+    data_dir = _data_dir()
+    lock = student_latex_packages.resolve_package_lock(
+        package_profile=package_profile,
+        texlive_version=texlive_version,
+        engine=engine,
+        requested_packages=packages,
+        local_files=local_files,
+        index=index,
+        cache_root=data_dir,
+    )
+    student_latex_packages.build_package_layer(lock, index, data_dir)
+    return lock
 
 
 def _backup_dir():
@@ -10440,6 +10490,20 @@ def _register_application_routes(application):
             student_paper_image_assets.load_paper_image_asset(
                 db, student_id, card, part,
                 storage_dir=_upload_dir(), upload_dir=_upload_dir())),
+    )
+    student_latex_compile_routes.register(
+        routes, role_required,
+        get_db=lambda: get_db(),
+        get_student_id=lambda: g.user["id"],
+        store_get_project=student_tex_workbench_store.get_project,
+        store_read_project_file=student_tex_workbench_store.read_project_file,
+        package_index_provider=_student_latex_package_index,
+        package_resolver=_student_latex_resolve_package_layer,
+        queue_root=lambda: os.path.join(_data_dir(), "latex_compile_queue"),
+        data_dir=_data_dir,
+        artifact_root=lambda: os.path.join(_upload_dir(), "student_latex_artifacts"),
+        project_storage_root=lambda: os.path.join(_upload_dir(), "student_tex_workbench"),
+        pdf_page_count=pdf_page_count,
     )
     student_variant_routes.register(
         routes, role_required, get_db=lambda: get_db(),

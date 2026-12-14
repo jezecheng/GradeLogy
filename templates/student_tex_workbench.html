@@ -53,7 +53,7 @@
         {% else %}
         <p class="tex-muted">当前项目没有 package manifest 信息。</p>
         {% endif %}
-        <p class="tex-muted tex-package-note">此处显示项目记录的环境清单；package 管理功能将在后续阶段提供。</p>
+        <p class="tex-muted tex-package-note">可在右侧选择编译引擎与 CTAN packages；项目本地 .sty/.cls 文件也会纳入版本快照。</p>
       </section>
 
       <section class="tex-workbench-panel" aria-labelledby="tex-source-title">
@@ -97,17 +97,7 @@
       <p class="tex-editor-help" id="tex-editor-help">可使用 Tab 键在页面控件间移动；编辑器保留原始 TeX 文本。</p>
     </section>
 
-    <section class="tex-preview-panel" aria-labelledby="tex-preview-title">
-      <div class="tex-preview-heading">
-        <div><h2 id="tex-preview-title">PDF 预览</h2><span class="tex-preview-badge">尚未启用</span></div>
-        <button type="button" disabled aria-disabled="true" title="PDF 编译将在 Phase 10 提供">编译 PDF</button>
-      </div>
-      <div class="tex-preview-placeholder" role="note" aria-describedby="tex-preview-title">
-        <span class="tex-preview-placeholder-mark" aria-hidden="true">PDF</span>
-        <h3>PDF 编译将在 Phase 10 提供</h3>
-        <p>此处暂不显示预览。保存源码不会触发编译，也不会生成虚假的 PDF 内容。</p>
-      </div>
-    </section>
+    {% include "_student_latex_pdf_preview.html" %}
   </div>
 </div>
 {% endblock %}

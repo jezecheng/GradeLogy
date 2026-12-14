@@ -36,6 +36,7 @@ def test_save_is_csrf_protected_same_origin_revision_checked_put_only():
     assert "fetch(" in EDITOR_JS
     assert "vendor/codemirror6/codemirror6.js" in TEMPLATE
     assert "GradeLogyTexEditor.create" in EDITOR_JS
+    assert "student-latex:navigate-to-line" in EDITOR_JS
 
 
 def test_manifest_package_and_phase_10_preview_are_visible_without_public_assets():
@@ -43,9 +44,8 @@ def test_manifest_package_and_phase_10_preview_are_visible_without_public_assets
     assert "project.source_manifest" in TEMPLATE
     assert "返回此题来源" in TEMPLATE
     assert "url_for('student_wrong_question_detail'" in TEMPLATE
-    assert "PDF 编译将在 Phase 10 提供" in TEMPLATE
-    assert "disabled aria-disabled=\"true\"" in TEMPLATE
-    assert "不显示预览" in TEMPLATE
+    assert "_student_latex_pdf_preview.html" in TEMPLATE
+    assert "student_latex_compile.js" in (ROOT / "templates/_student_latex_pdf_preview.html").read_text(encoding="utf-8")
     assert "assets/" not in TEMPLATE
     assert not re.search(r"(?:href|src)=['\"]https?://", TEMPLATE, flags=re.IGNORECASE)
     assert "prefers-reduced-motion: reduce" in EDITOR_CSS

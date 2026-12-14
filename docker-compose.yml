@@ -38,3 +38,43 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  latex-worker:
+    build:
+      context: .
+      dockerfile: deploy/latex-worker.Dockerfile
+    image: gradelogy-latex-worker:latest
+    container_name: gradelogy-latex-worker
+    restart: unless-stopped
+    depends_on:
+      gradelogy:
+        condition: service_healthy
+    network_mode: none
+    user: "1000:1000"
+    group_add: ["${LATEX_COMPILE_GID:-1001}"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
+      # If daemon-default seccomp blocks Landlock, follow
+      # deploy/latex-worker-host-security.md; never use seccomp=unconfined.
+    pids_limit: 128
+    cpus: 1.5
+    mem_limit: 2g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    environment:
+      DATA_DIR: /data
+      LATEX_COMPILE_UID: ${LATEX_COMPILE_UID:-1001}
+      LATEX_COMPILE_GID: ${LATEX_COMPILE_GID:-1001}
+      POLL_SECONDS: 1
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data/latex_compile_queue:/data/latex_compile_queue:rw
+      - ./data/latex_package_cache:/data/latex_package_cache:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

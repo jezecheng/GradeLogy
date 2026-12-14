@@ -27,6 +27,7 @@ from utilities.student_practice_migrations import (
     add_student_practice_error_card_lineage, create_student_practice_attempts,
     create_student_practice_error_events, create_student_practice_variant_scheduler)
 from utilities.student_tex_workbench_migrations import create_student_tex_workbench_v28
+from utilities.student_latex_migrations import create_student_latex_v29
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ MIGRATIONS = (
               create_student_practice_variant_scheduler, repair=True),
     Migration(28, "student-private-tex-workbench-projects",
               create_student_tex_workbench_v28, repair=True),
+    Migration(29, "student-latex-compile-jobs-and-local-packages",
+              create_student_latex_v29, repair=True),
 )
 
 

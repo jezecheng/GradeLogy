@@ -177,6 +177,22 @@
     });
   }
 
+  document.addEventListener('student-latex:navigate-to-line', function (event) {
+    var detail = event.detail || {};
+    if (detail.projectId !== root.dataset.projectId || !editors[detail.file]) return;
+    var lineNumber = Number(detail.line);
+    if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
+    activateFile(detail.file, false);
+    var editor = editors[detail.file];
+    if (editor.cm) {
+      try {
+        var line = editor.cm.view.state.doc.line(lineNumber);
+        editor.cm.view.dispatch({ selection: { anchor: line.from } });
+        editor.cm.view.focus();
+      } catch (_error) { /* The diagnostic may refer to a line no longer present. */ }
+    }
+  });
+
   saveButton.addEventListener('click', saveActiveFile);
   activateFile('exam.tex', false);
   updateSaveState();
