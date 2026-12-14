@@ -40,7 +40,7 @@ def service(tmp_path):
         "package_manifest": {},
     }, tmp_path / "projects")
     state = {"owner": 7, "indexes": [], "resolver_local_files": [],
-             "pdf_parser_calls": 0}
+             "pdf_parser_calls": 0, "package_environment_unavailable": False}
 
     def index_provider(version):
         state["indexes"].append(version)
@@ -48,6 +48,8 @@ def service(tmp_path):
 
     def resolver(index, *, engine, texlive_version, package_profile, packages, local_files):
         assert index["texlive_version"] == texlive_version
+        if state["package_environment_unavailable"]:
+            raise OSError("injected package cache failure")
         state["resolver_local_files"] = local_files
         return {
             "contract_version": 1,
@@ -138,6 +140,41 @@ def test_compile_enqueues_private_contract_bundle_and_rejects_request_source(ser
         f"/student/tex-workbench/projects/{project['project_id']}/compile",
         json=_compile_payload(tex_source="untrusted"))
     assert bad.status_code == 400
+
+
+def test_compile_package_environment_failure_returns_safe_error_code(service):
+    client, _db, project, state, _root = service
+    state["package_environment_unavailable"] = True
+
+    response = client.post(
+        f"/student/tex-workbench/projects/{project['project_id']}/compile",
+        json=_compile_payload())
+
+    assert response.status_code == 503
+    assert response.json == {
+        "ok": False,
+        "error": "Package resolution is temporarily unavailable",
+        "error_code": "package_environment_unavailable",
+    }
+
+
+def test_compile_queue_failure_returns_distinct_safe_error_code(service, monkeypatch):
+    client, _db, project, _state, _root = service
+
+    def fail_reconciliation(*_args):
+        raise OSError("injected queue failure")
+
+    monkeypatch.setattr(jobs, "reclaim_stale_preparing_jobs", fail_reconciliation)
+    response = client.post(
+        f"/student/tex-workbench/projects/{project['project_id']}/compile",
+        json=_compile_payload())
+
+    assert response.status_code == 503
+    assert response.json == {
+        "ok": False,
+        "error": "Unable to reconcile active compile jobs",
+        "error_code": "compile_queue_unavailable",
+    }
 
 
 def test_compile_is_owner_and_revision_scoped(service):

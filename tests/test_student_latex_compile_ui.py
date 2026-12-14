@@ -70,6 +70,13 @@ def test_job_states_staleness_diagnostics_and_local_files_are_safe():
     assert "fetch(url, { credentials: 'same-origin', mode: 'same-origin'" in SCRIPT
 
 
+def test_service_unavailable_errors_distinguish_queue_from_package_environment():
+    assert "compile_queue_unavailable" in SCRIPT
+    assert "package_environment_unavailable" in SCRIPT
+    assert "请管理员检查服务端任务队列和 worker" in SCRIPT
+    assert "请管理员检查 TeX Live 版本索引、缓存目录权限和服务端日志" in SCRIPT
+
+
 def test_ui_uses_only_local_pdfjs_assets_and_has_no_ai_or_external_dependency():
     ui = PARTIAL + SCRIPT + STYLES
     assert "vendor/pdfjs/pdf.min.mjs" in PARTIAL

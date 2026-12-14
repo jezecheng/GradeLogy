@@ -19,6 +19,7 @@ Spool paths and the package-layer cache layout are documented in
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import stat
@@ -38,6 +39,7 @@ from utilities import student_latex_jobs as jobs
 
 _ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_LOGGER = logging.getLogger(__name__)
 
 
 def _private_json(payload, status=200):
@@ -47,8 +49,11 @@ def _private_json(payload, status=200):
     return response
 
 
-def _error(message, status):
-    return _private_json({"ok": False, "error": message}, status)
+def _error(message, status, error_code=None):
+    payload = {"ok": False, "error": message}
+    if error_code:
+        payload["error_code"] = error_code
+    return _private_json(payload, status)
 
 
 def _request_json():
@@ -415,7 +420,9 @@ def register(
                 _reconcile(db, owner_id, active_job, queue_root, artifact_root)
             jobs.reclaim_stale_preparing_jobs(db, owner_id, queue_root)
         except (OSError, ValueError):
-            return _error("Unable to reconcile active compile jobs", 503)
+            _LOGGER.exception("Student LaTeX compile queue reconciliation failed")
+            return _error("Unable to reconcile active compile jobs", 503,
+                          "compile_queue_unavailable")
         try:
             summary = store_get_project(db, owner_id, project_id)
             files, local_files = _snapshot_project(
@@ -478,9 +485,11 @@ def register(
             return _error(str(exc) or "Requested package set is unavailable", 400)
         except Exception:
             # Index or resolver infrastructure failures do not disclose internals.
+            _LOGGER.exception("Student LaTeX package environment resolution failed")
             jobs.release_preparing_job(db, owner_id, job_id)
             db.commit()
-            return _error("Package resolution is temporarily unavailable", 503)
+            return _error("Package resolution is temporarily unavailable", 503,
+                          "package_environment_unavailable")
 
         worker_manifest = {
             "contract_version": 1,

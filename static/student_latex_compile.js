@@ -55,13 +55,19 @@
     return url.href;
   }
 
-  function apiError(statusCode) {
+  function apiError(statusCode, errorCode) {
     if (statusCode === 401 || statusCode === 403) return '操作未获授权，请刷新页面后重试。';
     if (statusCode === 404) return '项目或编译任务不可用，请重新载入项目。';
     if (statusCode === 409) return '项目修订已冲突。请重新载入项目后再继续。';
     if (statusCode === 413) return '所选文件超过服务器允许的大小。';
     if (statusCode === 429) return '你的编译队列已满；请等待现有任务完成或取消后重试。';
-    if (statusCode === 503) return '编译 package 索引或缓存暂不可用，请稍后重试或联系管理员同步该 TeX Live 版本。';
+    if (statusCode === 503 && errorCode === 'compile_queue_unavailable') {
+      return '编译队列暂不可用；请管理员检查服务端任务队列和 worker。';
+    }
+    if (statusCode === 503 && errorCode === 'package_environment_unavailable') {
+      return '编译 package 环境暂不可用；请管理员检查 TeX Live 版本索引、缓存目录权限和服务端日志。';
+    }
+    if (statusCode === 503) return '编译服务暂不可用；请管理员检查服务端日志后重试。';
     return '请求失败，请稍后重试。';
   }
 
@@ -85,11 +91,14 @@
     }).then(function (response) {
       if (!response.ok) {
         return response.json().catch(function () { return {}; }).then(function (payload) {
+          var errorCode = payload && typeof payload.error_code === 'string'
+            ? payload.error_code : '';
           var safeMessage = response.status === 400 && payload &&
             typeof payload.error === 'string' && payload.error.length <= 240
-            ? payload.error : apiError(response.status);
+            ? payload.error : apiError(response.status, errorCode);
           var error = new Error(safeMessage);
           error.status = response.status;
+          error.code = errorCode;
           throw error;
         });
       }
