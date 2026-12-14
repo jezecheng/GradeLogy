@@ -78,7 +78,7 @@ def test_compose_worker_is_offline_nonroot_and_has_only_queue_and_cache_mounts()
         assert "latex_package_cache:/data/latex_package_cache:ro" in worker
 
     dockerfile = (Path(application.BASE_DIR) / "deploy/latex-worker.Dockerfile").read_text(encoding="utf-8")
-    assert "texlive:TL2026-historic" in dockerfile
+    assert "danteev/texlive:2026-E" in dockerfile
     assert 'ENTRYPOINT ["python3", "-m", "services.latex_worker.runtime"]' in dockerfile
     host_policy = (Path(application.BASE_DIR) / "deploy/latex-worker-host-security.md").read_text(encoding="utf-8")
     assert "fails closed" in host_policy
