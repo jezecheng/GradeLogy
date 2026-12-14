@@ -61,7 +61,10 @@
   if (dismiss) {
     dismiss.addEventListener('click', function () {
       const sentinel = home.querySelector('[data-task-sentinel]');
-      if (sentinel) sentinel.hidden = true;
+      if (sentinel) {
+        sentinel.hidden = true;
+        home.dataset.taskSentinelKind = 'none';
+      }
     });
   }
 

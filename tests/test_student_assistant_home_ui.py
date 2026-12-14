@@ -14,6 +14,7 @@ def test_dialog_home_page_mode_and_legacy_overview_contract(client_for):
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert 'data-student-assistant-home' in html
+    assert 'data-task-sentinel-kind="none"' in html
     assert 'aria-label="任务哨兵"' in html
     assert 'id="student-homework"' in html
     assert html.count('id="assistant"') == 1
@@ -74,6 +75,14 @@ def test_mobile_keyboard_layout_keeps_required_skill_controls_and_composer_visib
     assert "student-assistant-focus .assistant-skill-parameter:not(.is-required)" in css
     assert 'student-assistant-focus .assistant[data-mode="page"] .assistant-page-empty-state { display: none' in css
     assert "padding-bottom: 0 !important" in css
+
+
+def test_dialog_fills_full_height_when_task_sentinel_is_absent_or_dismissed():
+    css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+    script = (ROOT / "static" / "student_assistant_home.js").read_text(encoding="utf-8")
+
+    assert '.student-dialog-home[data-task-sentinel-kind="none"] { grid-template-rows: auto minmax(0, 1fr); }' in css
+    assert "home.dataset.taskSentinelKind = 'none'" in script
 
 
 def test_direct_workflow_skills_stay_out_of_assistant_chat():

@@ -22,7 +22,8 @@
 {% endfor %}
 
 <div class="student-dialog-home" id="student-assistant-home"
-     data-student-assistant-home data-student-dialog-home>
+     data-student-assistant-home data-student-dialog-home
+     data-task-sentinel-kind="{{ _sentinel_kind }}">
   <section class="student-task-sentinel{% if _sentinel_kind == 'overdue' %} is-overdue{% elif _sentinel_kind == 'upcoming' %} is-upcoming{% endif %}"
            id="student-task-sentinel" data-task-sentinel
              data-overdue-count="{{ _overdue_tasks|length }}"

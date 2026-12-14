@@ -27,6 +27,7 @@ body.student-assistant-home-page > main.container {
   grid-template-rows: auto auto minmax(0, 1fr);
   gap: 10px;
 }
+.student-dialog-home[data-task-sentinel-kind="none"] { grid-template-rows: auto minmax(0, 1fr); }
 
 .student-task-sentinel {
   display: flex;
