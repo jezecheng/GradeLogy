@@ -53,3 +53,13 @@ archive cache.
 Run `docker compose up -d --build` after deploying the worker changes. The
 worker waits for the application health check, shares only the queue and package
 cache directories, and is not attached to the application network.
+
+## Recovering host disk space
+
+After an interrupted first-time worker build, inspect `docker system df` and
+run `bash scripts/cleanup_stale_gradelogy_images.sh` on the host for a dry run.
+Use `--apply` to remove only unused branch images not referenced by any
+container. The optional `--prune-build-cache` and
+`--prune-old-unused-images` flags affect the shared Docker cache/images for all
+projects on the host; enable them only when that broader cleanup is intended.
+The script never removes containers, volumes, or `/data` contents.

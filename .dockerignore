@@ -3,6 +3,9 @@
 .env
 .venv
 data/
+data-branch/
+Papers/
+outputs/
 __pycache__
 *.pyc
 data.sqlite
