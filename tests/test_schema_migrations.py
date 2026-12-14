@@ -169,6 +169,76 @@ def test_recorded_version_cannot_be_reused_for_a_different_migration_name():
     db.close()
 
 
+def test_student_manual_question_migration_makes_course_optional_and_preserves_rows():
+    db = sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript("""
+        CREATE TABLE users(id INTEGER PRIMARY KEY);
+        CREATE TABLE courses(id INTEGER PRIMARY KEY);
+        CREATE TABLE knowledge_graphs(id INTEGER PRIMARY KEY);
+        CREATE TABLE kg_nodes(id INTEGER PRIMARY KEY,graph_id INTEGER);
+        INSERT INTO users VALUES(3);
+        INSERT INTO courses VALUES(10);
+        INSERT INTO knowledge_graphs VALUES(90);
+        INSERT INTO kg_nodes VALUES(901,90);
+        CREATE TABLE student_manual_wrong_questions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+            subject TEXT NOT NULL,source_no TEXT NOT NULL DEFAULT '',stem TEXT NOT NULL,
+            answer TEXT NOT NULL DEFAULT '',solution TEXT NOT NULL DEFAULT '',
+            image_path TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
+            dismissed INTEGER NOT NULL DEFAULT 0,mastered_at TEXT DEFAULT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE student_manual_question_nodes(
+            question_id INTEGER NOT NULL REFERENCES student_manual_wrong_questions(id) ON DELETE CASCADE,
+            graph_id INTEGER NOT NULL REFERENCES knowledge_graphs(id) ON DELETE CASCADE,
+            node_id INTEGER NOT NULL REFERENCES kg_nodes(id) ON DELETE CASCADE,
+            relevance REAL NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(question_id,graph_id,node_id));
+        INSERT INTO student_manual_wrong_questions(
+            id,student_id,course_id,subject,source_no,stem,answer,solution,image_path,status)
+        VALUES(44,3,10,'物理','1','旧题干','旧答案','旧解析','manual_questions/student_3/old.png','reviewed');
+        INSERT INTO student_manual_question_nodes(question_id,graph_id,node_id,relevance)
+        VALUES(44,90,901,0.88);
+    """)
+
+    migration = MIGRATIONS[-1]
+    assert migration.version == 30
+    assert apply_pending(db, (migration,)) == [30]
+    columns = {row[1]: row for row in db.execute(
+        "PRAGMA table_info(student_manual_wrong_questions)")}
+    assert columns["course_id"][3] == 0
+    row = db.execute(
+        "SELECT id,student_id,course_id,subject,stem,answer,solution,image_path,status "
+        "FROM student_manual_wrong_questions WHERE id=44").fetchone()
+    assert row == (44, 3, 10, "物理", "旧题干", "旧答案", "旧解析",
+                   "manual_questions/student_3/old.png", "reviewed")
+    assert db.execute(
+        "SELECT graph_id,node_id,relevance FROM student_manual_question_nodes "
+        "WHERE question_id=44").fetchone() == (90, 901, 0.88)
+
+    db.execute(
+        "INSERT INTO student_manual_wrong_questions"
+        "(student_id,course_id,subject,stem,knowledge_tags_json,method_tags_json,image_analysis_id) "
+        "VALUES(3,NULL,'数学','新题干','[\"函数\"]','[\"分类讨论\"]','analysis-unique')")
+    assert db.execute(
+        "SELECT course_id,knowledge_tags_json,method_tags_json "
+        "FROM student_manual_wrong_questions WHERE image_analysis_id='analysis-unique'"
+    ).fetchone() == (None, '["函数"]', '["分类讨论"]')
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO student_manual_wrong_questions"
+            "(student_id,course_id,subject,stem,image_analysis_id) "
+            "VALUES(3,NULL,'数学','重复题','analysis-unique')")
+    assert apply_pending(db, (migration,)) == []
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    db.close()
+
+
 def test_graph_build_recovery_columns_and_eta_table_migrate_idempotently():
     db = sqlite3.connect(":memory:")
     db.executescript("""

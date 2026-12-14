@@ -60,7 +60,8 @@ def test_student_skill_catalog_is_student_only_and_hides_server_metadata(
     catalog = student.get_json()["skills"]
     assert {skill["id"] for skill in catalog} >= {
         "wrong_question_review", "subject_weakness", "similar_questions",
-        "capture_wrong_question", "memory_card", "homework_tasks", "library_lookup",
+        "capture_wrong_question", "solve_image_question", "memory_card",
+        "homework_tasks", "library_lookup",
     }
     assert all("allowed_tools" not in skill for skill in catalog)
     assert client_for(2).get("/student/assistant/skills").status_code == 403
@@ -116,6 +117,11 @@ def test_workflow_skill_is_rejected_by_chat_and_teacher_cannot_select_student_sk
         json={"messages": payload["messages"], "skill_id": "capture_wrong_question"},
         headers={"X-CSRF-Token": "regression-token"})
     assert image_skill.status_code == 409
+    solve_skill = client_for(3).post(
+        "/assistant/chat",
+        json={"messages": payload["messages"], "skill_id": "solve_image_question"},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert solve_skill.status_code == 409
 
     with mock.patch.object(a.assistant, "reply") as never_reply:
         denied = client_for(2).post(

@@ -13,6 +13,12 @@
 .assistant-study-prompts .assistant-workflow-link{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:6px 10px;font-size:12px;text-decoration:none}
 .assistant-workflow-actions{align-self:flex-start;display:flex;flex-wrap:wrap;gap:6px;max-width:100%;padding:7px;border:1px solid #dbeafe;border-radius:10px;background:#eff6ff}
 .assistant-workflow-action{max-width:100%;min-height:32px;padding:6px 9px;font-size:12px;text-align:left;overflow-wrap:anywhere}
+.assistant-image-solve-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid #e2e8f0}
+.assistant-image-solve-save{min-height:36px;padding:7px 11px;border:1px solid #bfdbfe;border-radius:9px;background:#eff6ff;color:#1d4ed8;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.assistant-image-solve-save:hover:not(:disabled){background:#dbeafe}
+.assistant-image-solve-save:disabled{background:#f1f5f9;color:#64748b;cursor:default}
+.assistant-image-solve-disclaimer{color:#64748b;font-size:11px}
+.assistant-image-solve-link{display:inline-flex;align-items:center;min-height:36px;color:#1d4ed8;font-size:12px}
 .assistant-variant-output{align-self:stretch;max-width:100%;display:grid;gap:9px;padding:12px;border:1px solid #dbe4f0;border-radius:12px;background:#fff;color:#1f2937;font-size:var(--assistant-font-size,14px);line-height:1.55;white-space:normal;overflow-wrap:anywhere}
 .assistant-variant-output h3{margin:0;font-size:1.02em}
 .assistant-variant-disclaimer,.assistant-variant-status{margin:0;color:#64748b;font-size:.88em}

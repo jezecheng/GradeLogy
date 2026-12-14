@@ -86,7 +86,7 @@
   {% endif %}
   <div class="wq-grid" id="wq-grid">
     {% for q in notebook_cards %}
-    <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}" data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}" data-has-answer="{{ '1' if q.has_answer_note else '0' }}" data-answer-note='{{ q.answer_note|tojson }}'>
+    <article class="wq-card{% if q.status == 'mastered' %} is-mastered{% endif %}"{% if q.source_type == 'manual' %} id="manual-{{ q.record_id }}"{% endif %} data-qid="{{ q.qid }}" data-record-id="{{ q.record_id }}" data-source-type="{{ q.source_type }}" data-status="{{ q.status }}" data-has-answer="{{ '1' if q.has_answer_note else '0' }}" data-answer-note='{{ q.answer_note|tojson }}'>
       <header class="wq-card-head">
         <label class="wq-checkbox-wrap" aria-label="选择{{ q.source_label }}第 {{ q.no }} 题">
           <input type="checkbox" class="wq-select-check" value="{{ q.record_id }}" data-source-type="{{ q.source_type }}">
@@ -113,6 +113,9 @@
             {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
               {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
             </div>{% endif %}
+            {% if q.difficulty %}<p class="muted small"><strong>AI 难度参考：</strong>{{ q.difficulty }}（非教师评级）</p>{% endif %}
+            {% if q.method_tags %}<div class="wq-card-tags" aria-label="解题方法">{% for tag in q.method_tags %}<span class="wq-tag-chip">{{ tag }}</span>{% endfor %}</div>{% endif %}
+            {% if q.core_method %}<p class="muted small"><strong>核心方法：</strong>{{ q.core_method }}</p>{% endif %}
             {% set note = q.answer_note %}
             <div class="wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
               <div class="wq-my-answer-head">
@@ -165,7 +168,16 @@
         <summary>查看完整题干与原始页 · 学习记录 <span>展开</span></summary>
         <div class="wq-detail-content">
           <p><a class="wq-source-link" href="{{ q.detail_page_url }}">打开沉浸式详情与 AI 伴学 →</a></p>
-          {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
+           {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
+           {% if q.student_work or q.work_assessment %}
+           <section class="wq-block">
+             <span class="wq-label">图片中的学生作答（AI 识别）</span>
+             {% if q.student_work %}<pre class="wq-text question-comment">{{ q.student_work }}</pre>{% elif q.work_assessment != 'not_shown' %}<p class="muted small">图片中可见作答痕迹，但文字未能准确识别。</p>{% else %}<p class="muted small">图片中未显示作答。</p>{% endif %}
+             {% set work_assessment_labels = {'not_shown':'图片中未显示作答','correct':'看起来正确','incorrect':'可能有误','partial':'可能部分正确','uncertain':'暂时无法确定'} %}
+             <p class="muted small"><strong>作答参考判断（AI 生成，不是教师判定）：</strong>{{ work_assessment_labels.get(q.work_assessment, '暂时无法确定') }}</p>
+             {% if q.assessment_note %}<p class="muted small">判断说明：{{ q.assessment_note }}</p>{% endif %}
+           </section>
+           {% endif %}
           {% if q.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ q.ocr_text }}</pre></section>{% endif %}
           {% if q.ai_comment or q.note %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ q.ai_comment or q.note }}</p></section>{% endif %}
           <noscript>

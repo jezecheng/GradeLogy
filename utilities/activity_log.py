@@ -60,13 +60,15 @@ ACTION_LABELS = {
     "student_school_feedback": "提交校内题目反馈",
     "student_school_file": "下载校内真题附件",
     "assistant_chat": "数字助手对话",
+    "student_assistant_image_solve": "分析题目图片",
+    "student_assistant_image_solve_save": "保存图片题解到个人错题本",
 }
 
 # 这些端点不记录通用请求行：静态资源/健康检查/会话轮询属于页面内部噪声，
 # 数字助手由 record_assistant_call 记录更完整的模型与工具调用明细。
 SKIP_ENDPOINTS = {
     "", "static", "healthz", "session_status", "session_activity",
-    "favicon", "assistant_chat",
+    "favicon", "assistant_chat", "student_assistant_image_solve",
     # 页面内的图片/附件渲染不单独记行，避免一次浏览产生大量噪声；
     # 题库/真题的显式下载仍由 student_bank_file / student_school_file 记录。
     "uploaded_file",
@@ -303,7 +305,7 @@ def _tool_call_details(trace):
 
 def record_assistant_call(student_id, *, role, question, reply="", trace=None,
                           usage_events=None, duration_ms=0, model="", error="",
-                          status_code=200):
+                          status_code=200, action="assistant_chat", path="/assistant/chat"):
     """记录一次数字助手的真实调用：模型、工具、参数、结果摘要与 Token。"""
     if role != "student":
         return
@@ -318,9 +320,9 @@ def record_assistant_call(student_id, *, role, question, reply="", trace=None,
     if error:
         detail["error"] = _clip(error)
     record(
-        student_id, "assistant_chat",
-        action_label=action_label("assistant_chat"),
-        method="POST", path="/assistant/chat", status_code=status_code,
+        student_id, action,
+        action_label=action_label(action),
+        method="POST", path=path, status_code=status_code,
         success=not error, detail=detail,
         ip=(request.remote_addr if has_request_context() else "") or "",
         user_agent=(request.user_agent.string

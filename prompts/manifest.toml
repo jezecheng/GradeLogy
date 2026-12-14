@@ -510,5 +510,11 @@ active = true
 variables = []
 schema = "legacy"
 
+[prompts."student.image_problem_analysis.v1"]
+file = "student/image_problem_analysis_v1.md"
+active = true
+variables = ["subject_hint", "student_prompt"]
+schema = "student_image_analysis_v1"
+
 [data_files]
 subject_variants = "subjects/variants.json"

@@ -13,8 +13,11 @@
         </button>
       </header>
       {% if question.image_url %}<button type="button" class="wq-card-img-wrap wrong-detail-image" data-lightbox-src="{{ question.image_url }}"><img src="{{ question.image_url }}" alt="错题原始图片" loading="lazy"><span class="wq-img-zoom-hint">点击放大原题</span></button>{% endif %}
-      <section class="wq-block"><span class="wq-label">题干</span><div class="question-stem wq-text wrong-detail-stem">{{ question.stem or '未识别到文字题干，请参考原始题图。' }}</div></section>
-      {% if question.tags %}<div class="wq-card-tags">{% for tag in question.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=question.source_type,tags=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+       <section class="wq-block"><span class="wq-label">题干</span><div class="question-stem wq-text wrong-detail-stem">{{ question.stem or '未识别到文字题干，请参考原始题图。' }}</div></section>
+       {% if question.tags %}<div class="wq-card-tags">{% for tag in question.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=question.source_type,tags=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+       {% if question.difficulty %}<p class="muted small"><strong>AI 难度参考：</strong>{{ question.difficulty }}（非教师评级）</p>{% endif %}
+       {% if question.method_tags %}<section class="wq-block"><span class="wq-label">解题方法标签</span><div class="wq-card-tags">{% for tag in question.method_tags %}<span class="wq-tag-chip">{{ tag }}</span>{% endfor %}</div></section>{% endif %}
+       {% if question.core_method %}<section class="wq-block"><span class="wq-label">核心方法</span><p class="wq-text">{{ question.core_method }}</p></section>{% endif %}
       {% set note = question.answer_note %}
       <section class="wq-block wq-my-answer{% if not note %} is-empty{% endif %}" data-my-answer>
         <div class="wq-my-answer-head">
@@ -34,9 +37,18 @@
         </div>
         <p class="wq-geometry-note"{% if question.figure_complexity != 'complex' %} hidden{% endif %}>这道题图形较复杂，暂不支持自动生成复习卡片；答案会先保存。</p>
       </section>
-      {% if question.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ question.ocr_text }}</pre></section>{% endif %}
-      {% if question.ai_comment %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ question.ai_comment }}</p></section>{% endif %}
-      {% if question.answer %}<details class="wq-answer" open><summary>{{ 'AI 参考答案（未核验）' if question.answer_unverified else '参考答案' }}</summary><pre class="wq-text question-comment">{{ question.answer }}</pre></details>{% endif %}
+       {% if question.ocr_text %}<section class="wq-block"><span class="wq-label">我的作答</span><pre class="wq-text question-comment">{{ question.ocr_text }}</pre></section>{% endif %}
+       {% if question.ai_comment %}<section class="wq-block"><span class="wq-label">老师评语</span><p class="wq-text question-comment">{{ question.ai_comment }}</p></section>{% endif %}
+       {% if question.student_work or question.work_assessment %}
+       <section class="wq-block">
+         <span class="wq-label">图片中的学生作答（AI 识别）</span>
+         {% if question.student_work %}<pre class="wq-text question-comment">{{ question.student_work }}</pre>{% elif question.work_assessment != 'not_shown' %}<p class="muted small">图片中可见作答痕迹，但文字未能准确识别。</p>{% else %}<p class="muted small">图片中未显示作答。</p>{% endif %}
+         {% set work_assessment_labels = {'not_shown':'图片中未显示作答','correct':'看起来正确','incorrect':'可能有误','partial':'可能部分正确','uncertain':'暂时无法确定'} %}
+         <p class="muted small"><strong>作答参考判断（AI 生成，不是教师判定）：</strong>{{ work_assessment_labels.get(question.work_assessment, '暂时无法确定') }}</p>
+         {% if question.assessment_note %}<p class="muted small">判断说明：{{ question.assessment_note }}</p>{% endif %}
+       </section>
+       {% endif %}
+       {% if question.answer %}<details class="wq-answer" open><summary>{{ 'AI 参考答案（未核验）' if question.answer_unverified else '参考答案' }}</summary><pre class="wq-text question-comment">{{ question.answer }}</pre></details>{% endif %}
       {% if question.solution %}<details class="wq-answer" open><summary>解析 / 解题思路</summary><pre class="wq-text question-comment">{{ question.solution }}</pre></details>{% endif %}
       {% if corrections %}<section class="wrong-detail-corrections"><h2>我的订正历史</h2>{% for correction in corrections %}<article class="wq-history-item"><div class="wq-history-time">{{ correction.created_at|localtime }}</div>{% if correction.content %}<div class="wq-history-content">{{ correction.content }}</div>{% endif %}{% if correction.image_url %}<img class="wq-history-image" src="{{ correction.image_url }}" alt="订正图片" loading="lazy">{% endif %}</article>{% endfor %}</section>{% endif %}
       {% if correction_endpoint %}<details class="wrong-detail-correction-form"><summary>＋ 添加一条订正</summary><form method="post" action="{{ correction_endpoint }}" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><label class="wq-label">文字订正<textarea name="content" class="wq-textarea" rows="3"></textarea></label><label class="wq-label">图片订正（可选）<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label><button type="submit" class="wq-submit-btn">保存订正</button></form></details>{% endif %}

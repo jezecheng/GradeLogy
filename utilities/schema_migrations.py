@@ -28,6 +28,7 @@ from utilities.student_practice_migrations import (
     create_student_practice_error_events, create_student_practice_variant_scheduler)
 from utilities.student_tex_workbench_migrations import create_student_tex_workbench_v28
 from utilities.student_latex_migrations import create_student_latex_v29
+from utilities.student_manual_question_migrations import make_manual_questions_standalone
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,8 @@ MIGRATIONS = (
               create_student_tex_workbench_v28, repair=True),
     Migration(29, "student-latex-compile-jobs-and-local-packages",
               create_student_latex_v29, repair=True),
+    Migration(30, "student-manual-questions-course-optional-and-image-analysis",
+              make_manual_questions_standalone, repair=True),
 )
 
 

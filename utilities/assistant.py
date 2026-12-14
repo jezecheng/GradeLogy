@@ -1747,10 +1747,14 @@ def my_wrong_questions(student_id, course=None, source="", limit=30, subject="")
         # 3) 学生自主录入题：属于个人复习素材，不冒充教师判错。
         if source in ("", "manual"):
             sql = ("SELECT q.id,q.subject,q.source_no,q.stem,q.status,q.created_at,"
-                   "c.name AS course_name FROM student_manual_wrong_questions q "
-                   "JOIN courses c ON c.id=q.course_id "
-                   "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
-                   f"WHERE q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
+                   "q.knowledge_tags_json,q.method_tags_json,"
+                   "COALESCE(c.name,'个人错题本') AS course_name "
+                   "FROM student_manual_wrong_questions q "
+                   "LEFT JOIN courses c ON c.id=q.course_id "
+                   "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+                   f"WHERE q.student_id=? AND q.dismissed=0 "
+                   "AND (q.course_id IS NULL OR e.student_id=q.student_id) "
+                   f"AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
             params = [student_id]
             if course_id:
                 sql += " AND q.course_id=?"
@@ -1764,6 +1768,19 @@ def my_wrong_questions(student_id, course=None, source="", limit=30, subject="")
                     "SELECT n.name FROM student_manual_question_nodes qn "
                     "JOIN kg_nodes n ON n.id=qn.node_id AND n.graph_id=qn.graph_id "
                     "WHERE qn.question_id=? ORDER BY qn.relevance DESC,n.name", (row["id"],))]
+                try:
+                    stored_tags = json.loads(row.get("knowledge_tags_json") or "[]")
+                except (TypeError, ValueError):
+                    stored_tags = []
+                if isinstance(stored_tags, list):
+                    tags = list(dict.fromkeys(tags + [str(tag).strip() for tag in stored_tags
+                                                      if isinstance(tag, str) and tag.strip()]))
+                try:
+                    method_tags = json.loads(row.get("method_tags_json") or "[]")
+                except (TypeError, ValueError):
+                    method_tags = []
+                if not isinstance(method_tags, list):
+                    method_tags = []
                 records.append({
                     "source": "manual", "source_label": "自主录题",
                     "source_type": "manual", "record_id": row["id"],
@@ -1775,6 +1792,8 @@ def my_wrong_questions(student_id, course=None, source="", limit=30, subject="")
                     "date": str(row["created_at"] or "")[:10],
                     "url": f"/student/wrong-question/manual/{row['id']}",
                     "stem": _cut(row["stem"], 120),
+                    "method_tags": [str(tag).strip() for tag in method_tags
+                                    if isinstance(tag, str) and tag.strip()][:8],
                 })
                 counts["manual"] += 1
 
@@ -2009,9 +2028,13 @@ def _library_reference(db, student_id, question_url):
             keys = [key]
         elif source == "manual":
             row = db.execute(
-                "SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
-                "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
-                f"AND e.student_id=q.student_id WHERE q.id=? AND q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}",
+                "SELECT q.*,COALESCE(c.name,'个人错题本') AS course_name "
+                "FROM student_manual_wrong_questions q "
+                "LEFT JOIN courses c ON c.id=q.course_id "
+                "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+                f"WHERE q.id=? AND q.student_id=? AND q.dismissed=0 "
+                "AND (q.course_id IS NULL OR e.student_id=q.student_id) "
+                f"AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}",
                 (record_id, student_id)).fetchone()
             if not row:
                 raise ValueError("自主录入题不存在或已不可访问。")
@@ -2019,13 +2042,34 @@ def _library_reference(db, student_id, question_url):
                 "SELECT n.name FROM student_manual_question_nodes qn JOIN kg_nodes n "
                 "ON n.id=qn.node_id AND n.graph_id=qn.graph_id WHERE qn.question_id=? ORDER BY qn.relevance DESC",
                 (record_id,))]
+            try:
+                stored_tags = json.loads(row["knowledge_tags_json"] or "[]")
+            except (TypeError, ValueError):
+                stored_tags = []
+            if isinstance(stored_tags, list):
+                tags = list(dict.fromkeys(tags + [str(tag).strip() for tag in stored_tags
+                                                  if isinstance(tag, str) and tag.strip()]))
+            try:
+                method_tags = json.loads(row["method_tags_json"] or "[]")
+            except (TypeError, ValueError):
+                method_tags = []
+            if not isinstance(method_tags, list):
+                method_tags = []
             key = f"manual-{record_id}"
             data = {"key": key, "no": row["source_no"] or str(record_id),
                     "stem": row["stem"], "answer": row["answer"], "solution": row["solution"],
-                    "tags": tags, "subquestions": []}
+                    "tags": tags, "methods": method_tags,
+                    "difficulty": row["difficulty"], "core_method": row["core_method"],
+                    "subquestions": []}
             question = {"id": record_id, "question_no": row["source_no"] or str(record_id), "data": data}
             question["answer_is_unverified"] = True
             paper = {"title": f"{row['course_name']} · 自主录题", "subject": row["subject"]}
+            if row["student_work"]:
+                question["student_answer"] = row["student_work"]
+            if row["work_assessment"]:
+                question["student_work_assessment"] = row["work_assessment"]
+            if row["assessment_note"]:
+                question["student_work_assessment_note"] = row["assessment_note"]
             keys = [key]
         elif source == "bank":
             review = db.execute("SELECT * FROM student_bank_question_reviews WHERE id=? AND student_id=?",
@@ -2120,6 +2164,19 @@ def _library_view(question, paper, keys, url):
         result["student_answer"] = _cut(question["student_answer"], 2000)
     if question.get("teacher_note"):
         result["teacher_note"] = _cut(question["teacher_note"], 1500)
+    data = question.get("data") or {}
+    if data.get("difficulty"):
+        result["difficulty"] = data["difficulty"]
+    if data.get("methods"):
+        result["method_tags"] = [str(tag)[:100] for tag in data["methods"][:8]
+                                 if isinstance(tag, str)]
+    if data.get("core_method"):
+        result["core_method"] = _cut(data["core_method"], 1000)
+    if question.get("student_work_assessment"):
+        result["student_work_assessment"] = question["student_work_assessment"]
+    if question.get("student_work_assessment_note"):
+        result["student_work_assessment_note"] = _cut(
+            question["student_work_assessment_note"], 1200)
     return result
 
 

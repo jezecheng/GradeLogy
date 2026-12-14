@@ -68,6 +68,18 @@ def test_selection_is_a_draft_and_skill_metadata_stays_in_local_transcript():
 
 def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "window.confirm('将使用平台 AI 识别这张错题图片" in ASSISTANT_JS
+    assert "将把这张题目图片和补充说明发送给平台 AI 做一次分析" in ASSISTANT_JS
+    assert "确定把这道题和 AI 生成的参考解答保存到你的个人错题本吗" in ASSISTANT_JS
+    assert "imageSolveDraft" in ASSISTANT_JS
+    assert "图片已更换，旧的分析结果不能再保存" in ASSISTANT_JS
+    assert "async function compressImageLocally" in ASSISTANT_JS
+    assert "正在本机压缩" in ASSISTANT_JS
+    assert "图片较大，已在本机压缩：" in ASSISTANT_JS
+    assert "const currentPrompt = selectedSkill ? composerTextWithoutSkillToken()" in ASSISTANT_JS
+    assert "if (autoAnalyze && aiConsentGranted && !captureMode && !currentPrompt" in ASSISTANT_JS
+    assert "未填写文字，确认后会立即把这张题目图片发送给平台 AI 分析" in ASSISTANT_JS
+    assert "}, {confirmed: true});" in ASSISTANT_JS
+    assert 'id="assistant-home-solve-image"' in ASSISTANT_TEMPLATE
     assert "bodyData.append('file', imageFile" in ASSISTANT_JS
     assert "data-manual-upload-url=" in ASSISTANT_TEMPLATE
     assert "md.innerHTML = renderMarkdown(text)" in ASSISTANT_JS

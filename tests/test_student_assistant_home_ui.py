@@ -43,6 +43,7 @@ def test_page_mode_has_one_picker_and_structured_composer_controls(client_for):
     assert 'id="assistant-selected-skill"' in html
     assert 'id="assistant-skill-parameters"' in html
     assert 'id="assistant-home-attach"' in html
+    assert 'id="assistant-home-solve-image"' in html
     assert 'role="combobox"' in html
     assert 'id="assistant-fab"' in html and 'id="assistant-resize-top-left"' not in html
 
@@ -97,6 +98,13 @@ def test_direct_workflow_skills_stay_out_of_assistant_chat():
     assert "new FormData()" in source
     assert "bodyData.append('file', imageFile" in source
     assert "sameOriginPath(root.dataset.manualUploadUrl" in source
+    assert "sameOriginPath(root.dataset.imageSolveUrl" in source
+    assert "sameOriginPath(root.dataset.imageSolveSaveUrl" in source
+    assert "async function analyzeImageQuestion" in source
+    assert "async function saveImageSolveDraft" in source
+    assert "confirm_ai" in source and "confirm_save" in source
+    assert "panel.addEventListener('drop'" in source
+    assert "selectedSkill.id === 'solve_image_question'" in send
     assert "selectedSkill.id === 'capture_wrong_question'" in send
     assert "selectedSkill.id === 'memory_card'" in send
     assert "await startCardSuggestionCheck()" in send

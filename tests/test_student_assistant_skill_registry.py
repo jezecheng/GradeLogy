@@ -17,6 +17,7 @@ EXPECTED_ALIASES = {
     "subject_weakness": ("单科薄弱点", "薄弱点"),
     "similar_questions": ("找相似题", "相似题"),
     "capture_wrong_question": ("图片录题", "录入错题"),
+    "solve_image_question": ("图片解题", "拍题讲解"),
     "memory_card": ("记忆卡整理", "专属记忆卡"),
     "homework_tasks": ("作业待办", "课程作业"),
     "library_lookup": ("题库定位", "找一道题"),
@@ -29,6 +30,7 @@ def test_registry_has_the_exact_frozen_first_batch_and_aliases():
         "subject_weakness",
         "similar_questions",
         "capture_wrong_question",
+        "solve_image_question",
         "memory_card",
         "homework_tasks",
         "library_lookup",
@@ -92,6 +94,7 @@ def test_tool_allowlists_execution_kinds_and_side_effects_are_server_only():
         "subject_weakness": ("my_weak_points", "my_wrong_questions"),
         "similar_questions": ("my_similar_questions", "my_library_question"),
         "capture_wrong_question": (),
+        "solve_image_question": (),
         "memory_card": (),
         "homework_tasks": ("my_pending", "my_lectures", "my_report"),
         "library_lookup": ("search_my_library_questions", "my_library_question"),
@@ -114,6 +117,16 @@ def test_tool_allowlists_execution_kinds_and_side_effects_are_server_only():
     assert capture.side_effect == "ai_cost+write"
     assert capture.confirmation_stages == ("before_upload",)
     assert capture.workflow_endpoints == ("student_manual_wrong_question_upload",)
+
+    image_solve = get_skill("solve_image_question")
+    assert image_solve.execution_kind == "workflow_api"
+    assert image_solve.side_effects == ("ai_cost", "write")
+    assert image_solve.confirmation_stages == ("before_analysis", "before_notebook_save")
+    assert image_solve.workflow_endpoints == (
+        "student_assistant_image_solve", "student_assistant_image_solve_save")
+    assert image_solve.parameters[0].id == "image"
+    assert image_solve.parameters[0].input_source == "context"
+    assert image_solve.parameters[1].id == "subject"
 
     memory = get_skill("memory_card")
     assert memory.execution_kind == "workflow_api"
@@ -266,6 +279,28 @@ def test_capture_requires_file_context_and_an_enrolled_course_id():
     )
     assert not serialized_image.valid
     assert "image" in serialized_image.field_errors
+
+
+def test_image_solver_requires_an_uploaded_image_but_not_a_course():
+    missing_image = validate_skill_request(
+        "solve_image_question", {"subject": "物理"},
+        context={"image_attached": False, "student_subjects": ["物理"]},
+    )
+    assert not missing_image.valid and "image" in missing_image.field_errors
+
+    valid = validate_skill_request(
+        "solve_image_question", {"subject": "物理"},
+        context={"image_attached": True, "student_subjects": ["物理"],
+                 "student_courses": []},
+    )
+    assert valid.valid and valid.ready_for_tools
+    assert dict(valid.normalized_args) == {"subject": "物理"}
+
+    invalid_subject = validate_skill_request(
+        "solve_image_question", {"subject": "他人课程学科"},
+        context={"image_attached": True, "student_subjects": ["物理"]},
+    )
+    assert not invalid_subject.valid and "subject" in invalid_subject.field_errors
 
 
 def test_unknown_args_and_non_string_or_oversized_text_are_rejected():

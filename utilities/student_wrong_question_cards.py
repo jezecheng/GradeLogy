@@ -1,5 +1,7 @@
 """Presentation-ready cards for the student's unified wrong-question notebook."""
 
+import json
+
 from flask import url_for
 
 from utilities import tags as tag_utils
@@ -117,15 +119,20 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "paper_title": publication.get("title", ""), "course_id": publication.get("course_id"),
         })
 
-    manual_sql = ("SELECT q.*,c.name AS course_name FROM student_manual_wrong_questions q "
-                  "JOIN courses c ON c.id=q.course_id JOIN enrollments e ON e.course_id=q.course_id "
-                  f"AND e.student_id=q.student_id WHERE q.student_id=? AND q.dismissed=0 AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
+    manual_sql = ("SELECT q.*,COALESCE(c.name,'个人错题本') AS course_name "
+                  "FROM student_manual_wrong_questions q "
+                  "LEFT JOIN courses c ON c.id=q.course_id "
+                  "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+                  f"WHERE q.student_id=? AND q.dismissed=0 "
+                  "AND (q.course_id IS NULL OR e.student_id=q.student_id) "
+                  f"AND {tag_utils.ACTIVE_MANUAL_SOURCE_SQL}")
     manual_params = [student_id]
     if subject_filter:
         manual_sql += " AND q.subject=?"
         manual_params.append(subject_filter)
     for word in search.split():
-        manual_sql += " AND instr(lower(q.stem || char(10) || q.answer || char(10) || q.solution),lower(?))>0"
+        manual_sql += " AND instr(lower(q.stem || char(10) || q.answer || char(10) || q.solution " \
+                      "|| char(10) || q.knowledge_tags_json || char(10) || q.method_tags_json),lower(?))>0"
         manual_params.append(word)
     manual_total = db.execute(f"SELECT COUNT(*) FROM ({manual_sql})", manual_params).fetchone()[0]
     manual_rows = db.execute(manual_sql + " ORDER BY q.created_at DESC,q.id DESC LIMIT 30",
@@ -134,10 +141,28 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
         manual_is_pdf = str(question["image_path"]).lower().endswith(".pdf")
         manual_image_url = url_for("uploaded_file", filename=question["image_path"], page=1) if manual_is_pdf else (
             url_for("uploaded_file", filename=question["image_path"]) if question["image_path"] else "")
-        tags = [row[0] for row in db.execute(
+        node_tags = [row[0] for row in db.execute(
             "SELECT n.name FROM student_manual_question_nodes qn JOIN kg_nodes n "
             "ON n.id=qn.node_id AND n.graph_id=qn.graph_id WHERE qn.question_id=? "
             "ORDER BY qn.relevance DESC,n.name", (question["id"],))]
+        try:
+            stored_tags = json.loads(question["knowledge_tags_json"] or "[]")
+        except (TypeError, ValueError):
+            stored_tags = []
+        if not isinstance(stored_tags, list):
+            stored_tags = []
+        tags = list(dict.fromkeys(
+            [str(tag).strip() for tag in stored_tags + node_tags
+             if isinstance(tag, str) and str(tag).strip()]))
+        try:
+            method_tags = json.loads(question["method_tags_json"] or "[]")
+        except (TypeError, ValueError):
+            method_tags = []
+        if not isinstance(method_tags, list):
+            method_tags = []
+        method_tags = list(dict.fromkeys(
+            str(tag).strip() for tag in method_tags
+            if isinstance(tag, str) and str(tag).strip()))
         cards.append({
             "record_id": question["id"], "qid": question["id"], "source_type": "manual",
             "source_label": "自主录题", "subject": question["subject"],
@@ -155,6 +180,11 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "source_url": url_for("uploaded_file", filename=question["image_path"]) if manual_is_pdf else "",
             "source_is_pdf": manual_is_pdf, "answer": question["answer"], "solution": question["solution"],
             "answer_unverified": True, "course_id": question["course_id"],
+            "difficulty": question["difficulty"], "knowledge_tags": tags,
+            "method_tags": method_tags, "core_method": question["core_method"],
+            "student_work": question["student_work"],
+            "work_assessment": question["work_assessment"],
+            "assessment_note": question["assessment_note"],
         })
 
     # Source queries enforce access before these display filters run.

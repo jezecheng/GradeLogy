@@ -196,6 +196,12 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             "JOIN system_bank_questions q ON q.id=r.question_id "
             "JOIN system_bank_papers p ON p.id=q.paper_id WHERE r.student_id=?",
             (student_id,)) if row[0])
+        subjects.update(row[0] for row in db.execute(
+            "SELECT DISTINCT q.subject FROM student_manual_wrong_questions q "
+            "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+            "WHERE q.student_id=? AND q.dismissed=0 "
+            "AND (q.course_id IS NULL OR e.student_id=q.student_id)",
+            (student_id,)) if row[0])
         return render_template(
             "student_wrong_questions.html", by_course=by_course, notebook_cards=cards,
             courses=courses, counts=counts, filters=filters,

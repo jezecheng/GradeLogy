@@ -8,6 +8,7 @@ student（提交、已发布批改、题库与个人练习）。
 import difflib
 import fcntl
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -42,7 +43,7 @@ from application.http_errors import register_error_handlers
 from application.queue_setup import configure_queues as _setup_queues
 from application.request_hooks import register_request_hooks
 from application.template_setup import configure_template_environment as _setup_templates
-from itsdangerous import BadSignature, URLSafeSerializer
+from itsdangerous import BadSignature, SignatureExpired, URLSafeSerializer, URLSafeTimedSerializer
 from markupsafe import Markup
 from werkzeug.routing import BaseConverter, ValidationError
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -6249,8 +6250,9 @@ def student_assistant_context():
          "AND e.student_id=r.student_id WHERE r.student_id=? "
          "AND p.visibility IN ('students','self')", (student_id,)),
         ("SELECT DISTINCT q.subject FROM student_manual_wrong_questions q "
-         "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
-         "WHERE q.student_id=? AND q.dismissed=0", (student_id,)),
+         "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+         "WHERE q.student_id=? AND q.dismissed=0 "
+         "AND (q.course_id IS NULL OR e.student_id=q.student_id)", (student_id,)),
     ):
         subjects.update(str(row[0] or "").strip() for row in db.execute(sql, params)
                         if str(row[0] or "").strip())
@@ -6272,7 +6274,7 @@ def student_assistant_skills():
 
 
 def _student_assistant_skill_context(student_id, *, reference=None, question_url="",
-                                    selected_items=None):
+                                    selected_items=None, image_attached=False):
     """Build validation context only from the logged-in student's current records."""
     db = get_db()
     courses = [dict(row) for row in db.execute(
@@ -6294,13 +6296,14 @@ def _student_assistant_skill_context(student_id, *, reference=None, question_url
                     if str(row[0] or "").strip())
     subjects.update(str(row[0] or "").strip() for row in db.execute(
         "SELECT DISTINCT q.subject FROM student_manual_wrong_questions q "
-        "JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
-        "WHERE q.student_id=? AND q.dismissed=0", (student_id,))
+        "LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.student_id=q.student_id "
+        "WHERE q.student_id=? AND q.dismissed=0 "
+        "AND (q.course_id IS NULL OR e.student_id=q.student_id)", (student_id,))
                     if str(row[0] or "").strip())
     context = {
         "student_subjects": sorted(subjects),
         "student_courses": courses,
-        "image_attached": False,
+        "image_attached": image_attached is True,
     }
     if reference:
         context["authenticated_question"] = reference
@@ -6321,6 +6324,331 @@ def _student_assistant_skill_context(student_id, *, reference=None, question_url
             if _student_wrong_item_exists(db, student_id, item):
                 context["authorized_wrong_question"] = item
     return context
+
+
+def _student_image_solve_serializer():
+    return URLSafeTimedSerializer(
+        current_app.secret_key, salt="gradelogy.student-image-solve-draft.v1")
+
+
+def _student_image_solve_token_error(token, student_id):
+    if not isinstance(token, str) or not token or len(token) > 256000:
+        return None, "分析草稿无效，请重新分析图片", 400
+    try:
+        claims = _student_image_solve_serializer().loads(token, max_age=30 * 60)
+    except SignatureExpired:
+        return None, "图片分析草稿已过期，请重新分析后再保存", 410
+    except BadSignature:
+        return None, "分析草稿签名无效，请重新分析图片", 400
+    if (not isinstance(claims, dict) or claims.get("version") != 1
+            or claims.get("student_id") != student_id
+            or claims.get("session_id") != session.get("sid")):
+        return None, "分析草稿不属于当前学生会话", 403
+    if (not re.fullmatch(r"[a-f0-9]{32}", str(claims.get("analysis_id") or ""))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(claims.get("image_sha256") or ""))
+            or claims.get("mime_type") not in ("image/png", "image/jpeg", "image/webp")
+            or not isinstance(claims.get("analysis"), dict)):
+        return None, "分析草稿格式无效，请重新分析图片", 400
+    return claims, "", 200
+
+
+def _image_analysis_reply_text(analysis):
+    status_labels = {
+        "ready": "图片中检测到一题，题目内容可供分析",
+        "needs_crop": "图片信息不足，需要补拍或裁剪",
+        "not_question": "图片中没有识别到题目",
+        "multiple_questions": "图片中包含多道题，请裁成一道后重试",
+    }
+    work_labels = {
+        "not_shown": "图片中未显示学生作答",
+        "correct": "AI 参考判断：作答看起来正确",
+        "incorrect": "AI 参考判断：作答可能有误",
+        "partial": "AI 参考判断：作答可能部分正确",
+        "uncertain": "AI 参考判断：暂时无法确定作答对错",
+    }
+    lines = ["**图片检查：** " + status_labels.get(analysis.get("image_status"), "需要补充图片信息")]
+    if analysis.get("image_note"):
+        lines.append(analysis["image_note"])
+    if analysis.get("image_status") != "ready":
+        lines.append("请补充清晰、完整的一道题图片；我不会猜测看不清的题干或答案。")
+        lines.append("本次分析没有保存到错题本。")
+        return "\n\n".join(lines)
+
+    subject = analysis.get("subject") or "跨学科"
+    confidence = {"high": "较高", "medium": "一般", "low": "较低"}.get(
+        analysis.get("subject_confidence"), "一般")
+    lines.append(f"**学科：** {subject}（识别把握{confidence}） · **难度参考：** {analysis.get('difficulty') or '无法判断'}")
+    lines.append("**识别出的题目**\n\n" + (analysis.get("question") or "（未识别到完整题干）"))
+    if analysis.get("student_work_present"):
+        lines.append("**图片中的学生作答**\n\n" + (analysis.get("student_work") or "（能看到作答痕迹，但无法准确识别文字）"))
+    lines.append("**作答参考判断（AI 生成，不是教师判定）**\n\n"
+                 + work_labels.get(analysis.get("work_assessment"), "暂时无法确定")
+                 + (("：" + analysis["assessment_note"]) if analysis.get("assessment_note") else ""))
+    if analysis.get("answer"):
+        lines.append("**参考答案**\n\n" + analysis["answer"])
+    if analysis.get("solution"):
+        lines.append("**解题过程**\n\n" + analysis["solution"])
+    if analysis.get("knowledge_tags"):
+        lines.append("**知识点：** " + "、".join(analysis["knowledge_tags"]))
+    if analysis.get("method_tags"):
+        lines.append("**方法标签：** " + "、".join(analysis["method_tags"]))
+    if analysis.get("core_method"):
+        lines.append("**核心方法：** " + analysis["core_method"])
+    lines.append("以上内容是 AI 学习参考，不替代教师批改；本次分析尚未保存。你可以继续提问，或单独确认保存到个人错题本。")
+    return "\n\n".join(lines)
+
+
+@_routes.route("/student/assistant/image-solve", methods=["POST"])
+@role_required("student")
+def student_assistant_image_solve():
+    """Analyze one image after explicit consent; retain only a short-lived signed draft."""
+    if request.form.get("confirm_ai") != "1":
+        return jsonify(ok=False, error="请先确认使用 AI 分析这张图片；目前尚未发送或处理图片"), 409
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return jsonify(ok=False, error="请选择一道题目的图片"), 400
+    from utilities import student_image_solver as image_solver
+    mime_type = image_solver.image_mime_type(upload.filename)
+    if not mime_type:
+        return jsonify(ok=False, error="图片解题仅支持 PNG、JPG 或 WEBP 图片"), 400
+    try:
+        _validate_upload(upload)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    image_bytes = upload.stream.read()
+    upload.stream.seek(0)
+    if not image_bytes:
+        return jsonify(ok=False, error="图片文件为空，请重新选择"), 400
+
+    subject_hint = (request.form.get("subject") or "").strip()
+    student_prompt = (request.form.get("student_prompt") or "").strip()
+    if len(subject_hint) > 80 or len(student_prompt) > 1000 or "\x00" in subject_hint + student_prompt:
+        return jsonify(ok=False, error="学科提示或补充说明过长或包含无效字符"), 400
+    from utilities import student_assistant_skills as skills_service
+    skill_context = _student_assistant_skill_context(
+        g.user["id"], image_attached=True)
+    validation = skills_service.validate_skill_request(
+        "solve_image_question", {"subject": subject_hint} if subject_hint else {},
+        role="student", context=skill_context)
+    if not validation.valid:
+        return jsonify(ok=False, error="学科提示无效，请重新选择",
+                       field_errors=dict(validation.field_errors)), 400
+    subject_hint = str(validation.normalized_args.get("subject") or "")
+
+    config = llm.resolve_config(None) or {}
+    api_url, api_key, model = (config.get("api_url"), config.get("api_key"),
+                               config.get("model"))
+    if not (api_url and api_key and model):
+        return jsonify(ok=False, error="图片解题服务暂不可用，请稍后再试"), 503
+
+    student_id = g.user["id"]
+    db = get_db()
+    attempts = db.execute(
+        "SELECT COUNT(*) FROM student_manual_question_attempts WHERE student_id=? "
+        "AND created_at>=datetime('now','-1 minute')", (student_id,)).fetchone()[0]
+    if attempts >= 3:
+        return jsonify(ok=False, error="图片分析次数较频繁，请稍等一分钟后重试"), 429
+    db.execute("DELETE FROM student_manual_question_attempts "
+               "WHERE created_at<datetime('now','-1 day')")
+    db.execute("INSERT INTO student_manual_question_attempts(student_id) VALUES(?)", (student_id,))
+    db.commit()
+
+    usage_events = []
+    operation = None
+    started = time.perf_counter()
+    analysis = None
+    error = ""
+    try:
+        operation = _start_ai_operation(
+            student_id, "student_image_problem_analysis", model,
+            resource_key=f"student:{student_id}")
+
+        def record_usage_without_payload(event):
+            # The shared AI debugger normally archives request/response bodies.
+            # This workflow is intentionally transient until the student opts
+            # into saving, so retain token/latency metadata but never persist
+            # the uploaded image or the generated answer in AI debug storage.
+            safe_event = dict(event)
+            safe_event.pop("request_body", None)
+            safe_event.pop("response_body", None)
+            usage_events.append({key: value for key, value in safe_event.items()
+                                 if key != "_debug_secrets"})
+            return operation["usage_hook"](safe_event)
+
+        analysis, error = image_solver.analyze_image(
+            image_bytes, mime_type, subject_hint=subject_hint,
+            student_prompt=student_prompt, api_url=api_url, api_key=api_key,
+            model=model, usage_hook=record_usage_without_payload)
+        if error:
+            _finish_ai_operation(operation, "failed", error)
+        else:
+            _finish_ai_operation(operation, "success", result={
+                "image_status": analysis.get("image_status"),
+                "subject": analysis.get("subject"),
+                "save_allowed": analysis.get("save_allowed") is True,
+            })
+    except Exception as exc:
+        error = "图片分析暂时失败，请稍后重试"
+        log.exception("学生图片解题失败 student=%s", student_id)
+        if operation:
+            _finish_ai_operation(operation, "failed", str(exc))
+
+    duration_ms = (time.perf_counter() - started) * 1000
+    activity_log.record_assistant_call(
+        student_id, role="student", question="图片题目分析（图片内容不会写入操作日志）",
+        reply=("分析状态：%s；学科：%s；另行确认后可保存：%s" % (
+            analysis.get("image_status"), analysis.get("subject"),
+            "是" if analysis.get("save_allowed") else "否")) if analysis else "",
+        usage_events=usage_events, duration_ms=duration_ms, model=model,
+        error=error, status_code=502 if error else 200,
+        action="student_assistant_image_solve", path=request.path)
+    if error or not isinstance(analysis, dict):
+        return jsonify(ok=False, error=error or "图片分析结果暂不可用"), 502
+
+    analysis_id = secrets.token_hex(16)
+    claims = {
+        "version": 1,
+        "student_id": student_id,
+        "session_id": session.get("sid"),
+        "analysis_id": analysis_id,
+        "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "mime_type": mime_type,
+        "analysis": analysis,
+    }
+    draft_token = _student_image_solve_serializer().dumps(claims)
+    return jsonify(ok=True, analysis=analysis,
+                   reply=_image_analysis_reply_text(analysis), draft_token=draft_token,
+                   draft_expires_in=30 * 60, model=model)
+
+
+@_routes.route("/student/assistant/image-solve/save", methods=["POST"])
+@role_required("student")
+def student_assistant_image_solve_save():
+    """Save a signed, unmodified image analysis only after a separate confirmation."""
+    if request.form.get("confirm_save") != "1":
+        return jsonify(ok=False, error="请单独确认是否保存到个人错题本"), 409
+    student_id = g.user["id"]
+    claims, token_error, token_status = _student_image_solve_token_error(
+        request.form.get("draft_token"), student_id)
+    if token_error:
+        return jsonify(ok=False, error=token_error), token_status
+
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return jsonify(ok=False, error="保存前请重新选择原始题目图片"), 400
+    from utilities import student_image_solver as image_solver
+    mime_type = image_solver.image_mime_type(upload.filename)
+    if mime_type != claims["mime_type"]:
+        return jsonify(ok=False, error="图片格式与分析时不同，请重新分析后再保存"), 409
+    try:
+        _validate_upload(upload)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    image_bytes = upload.stream.read()
+    upload.stream.seek(0)
+    digest = hashlib.sha256(image_bytes).hexdigest()
+    if not hmac.compare_digest(digest, claims["image_sha256"]):
+        return jsonify(ok=False, error="原图与分析时不一致；为避免保存错题，请重新分析"), 409
+
+    analysis = claims["analysis"]
+    if analysis.get("save_allowed") is not True or analysis.get("image_status") != "ready":
+        return jsonify(ok=False, error="当前分析结果尚不完整，不能保存到错题本"), 409
+    from utilities.prompts_subjects import supported_subjects
+    from utilities.student_subjects import normalize_subject
+    subject = normalize_subject(analysis.get("subject"))
+    if subject not in set(supported_subjects()):
+        return jsonify(ok=False, error="分析结果中的学科无效，请重新分析图片"), 409
+    stem = str(analysis.get("question") or "").strip()[:8000]
+    if not stem:
+        return jsonify(ok=False, error="没有完整题干，暂不能保存"), 409
+    analysis_id = claims["analysis_id"]
+    existing = get_db().execute(
+        "SELECT id FROM student_manual_wrong_questions "
+        "WHERE student_id=? AND image_analysis_id=?",
+        (student_id, analysis_id)).fetchone()
+    if existing:
+        return jsonify(ok=True, already_saved=True, record_id=existing["id"],
+                       detail_url=url_for("student_wrong_question_detail",
+                                          source_type="manual", record_id=existing["id"]),
+                       message="这份图片分析已经保存，无需重复添加"), 200
+
+    knowledge_tags = analysis.get("knowledge_tags")
+    method_tags = analysis.get("method_tags")
+    if not isinstance(knowledge_tags, list):
+        knowledge_tags = []
+    if not isinstance(method_tags, list):
+        method_tags = []
+    assessment = analysis.get("work_assessment")
+    if assessment not in ("not_shown", "correct", "incorrect", "partial", "uncertain"):
+        assessment = "uncertain" if analysis.get("student_work_present") else "not_shown"
+    image_path = ""
+    saved = False
+    try:
+        image_path = save_student_manual_upload(upload, student_id)
+        db = get_db()
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        cursor = db.execute(
+            "INSERT INTO student_manual_wrong_questions("
+            "student_id,course_id,subject,source_no,stem,answer,solution,image_path,"
+            "difficulty,knowledge_tags_json,method_tags_json,core_method,student_work,"
+            "work_assessment,assessment_note,image_analysis_id) "
+            "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (student_id, subject, str(analysis.get("source_no") or "")[:80], stem,
+             str(analysis.get("answer") or "")[:4000],
+             str(analysis.get("solution") or "")[:10000], image_path,
+             str(analysis.get("difficulty") or "无法判断")[:24],
+             json.dumps(knowledge_tags[:8], ensure_ascii=False),
+             json.dumps(method_tags[:8], ensure_ascii=False),
+             str(analysis.get("core_method") or "")[:1000],
+             str(analysis.get("student_work") or "")[:5000], assessment,
+             str(analysis.get("assessment_note") or "")[:1200], analysis_id))
+        record_id = cursor.lastrowid
+        db.commit()
+        saved = True
+    except ValueError as exc:
+        get_db().rollback()
+        if image_path:
+            try:
+                os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+            except OSError:
+                pass
+        return jsonify(ok=False, error=str(exc)), 400
+    except sqlite3.IntegrityError:
+        get_db().rollback()
+        duplicate = get_db().execute(
+            "SELECT id FROM student_manual_wrong_questions "
+            "WHERE student_id=? AND image_analysis_id=?",
+            (student_id, analysis_id)).fetchone()
+        if duplicate:
+            if image_path:
+                try:
+                    os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+                except OSError:
+                    pass
+            record_id = duplicate["id"]
+        else:
+            if image_path:
+                try:
+                    os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+                except OSError:
+                    pass
+            log.exception("学生图片题解保存冲突 student=%s", student_id)
+            return jsonify(ok=False, error="保存失败，请重试"), 500
+    except Exception:
+        get_db().rollback()
+        if image_path and not saved:
+            try:
+                os.remove(os.path.join(_upload_dir(), *image_path.split("/")))
+            except OSError:
+                pass
+        log.exception("学生图片题解保存失败 student=%s", student_id)
+        return jsonify(ok=False, error="保存失败，请稍后重试"), 500
+    detail_url = url_for("student_wrong_question_detail", source_type="manual",
+                         record_id=record_id)
+    return jsonify(ok=True, already_saved=not saved, record_id=record_id,
+                   detail_url=detail_url,
+                   message="已保存到你的个人错题本（自主收录，未关联课程，也不是教师判定）")
 
 
 @_routes.route("/assistant/chat", methods=["POST"])
@@ -9767,8 +10095,9 @@ def _student_wrong_item_exists(db, student_id, item):
     if source == "manual":
         return db.execute(
             "SELECT r.id FROM student_manual_wrong_questions r "
-            "JOIN enrollments e ON e.course_id=r.course_id AND e.student_id=r.student_id "
-            "WHERE r.id=? AND r.student_id=? AND r.source_no NOT GLOB 'exam:[0-9]*:[0-9]*'",
+            "LEFT JOIN enrollments e ON e.course_id=r.course_id AND e.student_id=r.student_id "
+            "WHERE r.id=? AND r.student_id=? AND (r.course_id IS NULL OR e.student_id=r.student_id) "
+            "AND r.source_no NOT GLOB 'exam:[0-9]*:[0-9]*'",
             (record_id, student_id)).fetchone()
     # Only published or the student's own exam snapshots are addressable.
     return db.execute(
@@ -9847,6 +10176,8 @@ def _sync_manual_weak_point_status(db, student_id, question_id):
     if not question:
         return
     course_id = question["course_id"]
+    if not course_id:
+        return
     nodes = db.execute("SELECT graph_id,node_id FROM student_manual_question_nodes WHERE question_id=?",
                        (question_id,)).fetchall()
     for node in nodes:
