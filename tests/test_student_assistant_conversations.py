@@ -117,3 +117,40 @@ def test_conversation_revision_rejects_stale_updates_and_deletes(client_for):
         f"/student/assistant/conversations/{conversation_id}",
         json={"version": 2}, headers=CSRF)
     assert current_delete.status_code == 200
+
+
+def test_conversation_rename_preserves_messages_and_checks_revision(client_for):
+    client = client_for(3)
+    created = client.post("/student/assistant/conversations", json={
+        "messages": [
+            {"role": "user", "content": "请讲解一次函数。"},
+            {"role": "assistant", "content": "先看斜率。"},
+        ],
+    }, headers=CSRF)
+    conversation_id = created.json["conversation_id"]
+
+    renamed = client.put(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"title": "一次函数复习", "version": 1}, headers=CSRF)
+    assert renamed.status_code == 200
+    assert renamed.json["title"] == "一次函数复习"
+    assert renamed.json["version"] == 2
+
+    loaded = client.get(
+        f"/student/assistant/conversations/{conversation_id}", headers=CSRF)
+    assert loaded.json["title"] == "一次函数复习"
+    assert [message["content"] for message in loaded.json["messages"]] == [
+        "请讲解一次函数。", "先看斜率。"]
+
+    stale_rename = client.put(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"title": "旧标签名", "version": 1}, headers=CSRF)
+    assert stale_rename.status_code == 409
+    assert client.get(
+        f"/student/assistant/conversations/{conversation_id}",
+        headers=CSRF).json["title"] == "一次函数复习"
+
+    missing_version = client.put(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"title": "没有版本号"}, headers=CSRF)
+    assert missing_version.status_code == 400

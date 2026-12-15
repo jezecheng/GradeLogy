@@ -101,15 +101,16 @@ body.student-assistant-home-page > main.container {
 .assistant-history-new{display:flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:7px 10px;border:1px solid #dbe4f0;border-radius:10px;background:#fff;color:#334155;font:inherit;font-size:12px;font-weight:650;cursor:pointer}
 .assistant-history-new:hover{border-color:#bfd2f1;background:#f8fbff;color:#2452a5}
 .assistant-history-list{display:grid;align-content:start;gap:4px;min-height:0;overflow:auto;overscroll-behavior:contain}
-.assistant-history-row{display:grid;grid-template-columns:minmax(0,1fr) 30px;align-items:center;gap:2px;min-width:0;border-radius:9px}
+.assistant-history-row{display:grid;grid-template-columns:minmax(0,1fr) 28px 28px;align-items:center;gap:2px;min-width:0;border-radius:9px}
 .assistant-history-row.is-active{background:#eaf1ff}
 .assistant-history-open{display:grid;gap:3px;min-width:0;min-height:46px;padding:7px 8px;border:0;border-radius:8px;background:transparent;color:#34445d;font:inherit;text-align:left;cursor:pointer}
 .assistant-history-open:hover{background:#eef3fa}
 .assistant-history-row.is-active .assistant-history-open{color:#214d9d}
 .assistant-history-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
 .assistant-history-date{color:#98a2b3;font-size:10px}
-.assistant-history-delete{width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:#98a2b3;font:inherit;font-size:18px;cursor:pointer;opacity:.45}
-.assistant-history-row:hover .assistant-history-delete,.assistant-history-delete:focus-visible{opacity:1}
+.assistant-history-rename,.assistant-history-delete{width:28px;height:30px;border:0;border-radius:7px;background:transparent;color:#98a2b3;font:inherit;font-size:15px;cursor:pointer;opacity:.45}
+.assistant-history-row:hover .assistant-history-rename,.assistant-history-rename:focus-visible,.assistant-history-row:hover .assistant-history-delete,.assistant-history-delete:focus-visible{opacity:1}
+.assistant-history-rename:hover{background:#eef3fa;color:#2452a5}
 .assistant-history-delete:hover{background:#fff1f2;color:#b42318}
 .assistant-history-empty{margin:8px 5px;color:#8b96a8;font-size:11px;line-height:1.55}
 .assistant-history-empty.is-error{color:#a1322c}

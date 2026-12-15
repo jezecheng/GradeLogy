@@ -1725,6 +1725,17 @@
       open.append(title, date);
       open.addEventListener('click', function () { openSavedConversation(Number(item.id)); });
 
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'assistant-history-rename';
+      rename.textContent = '✎';
+      rename.setAttribute('aria-label', '重命名会话：' + String(item.title || '学习助手对话'));
+      rename.addEventListener('click', function (event) {
+        event.stopPropagation();
+        renameSavedConversation(Number(item.id), String(item.title || '学习助手对话'),
+          Number(item.version) || null);
+      });
+
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'assistant-history-delete';
@@ -1735,7 +1746,7 @@
         deleteSavedConversation(Number(item.id), String(item.title || '学习助手对话'),
           Number(item.version) || null);
       });
-      row.append(open, remove);
+      row.append(open, rename, remove);
       conversationList.appendChild(row);
     });
   }
@@ -1997,6 +2008,50 @@
     } catch (error) {
       if (error.status === 409) loadConversationHistory();
       showConversationHistoryStatus(error.message || '删除会话失败。', true);
+    }
+  }
+
+  async function renameSavedConversation(id, currentTitle, listedVersion) {
+    const proposed = window.prompt('会话名称（最多 80 个字符）', currentTitle);
+    if (proposed === null) return;
+    const title = String(proposed).trim();
+    if (!title || title.length > 80) {
+      showConversationHistoryStatus('会话名称需为 1～80 个字符。', true);
+      return;
+    }
+    if (id === conversationId && !(await flushConversationSave())) return;
+    const version = id === conversationId ? conversationVersion : listedVersion;
+    if (!Number.isSafeInteger(version) || version < 1) {
+      showConversationHistoryStatus('无法确认会话版本，请刷新历史后重试。', true);
+      loadConversationHistory();
+      return;
+    }
+    const endpoint = conversationUrl(id);
+    if (!endpoint) return;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'PUT', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({title: title, version: version}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) {
+        const error = new Error(data.error || '重命名会话失败。');
+        error.status = response.status;
+        throw error;
+      }
+      if (id === conversationId) storeConversationIdentity(id, data.version);
+      loadConversationHistory();
+    } catch (error) {
+      if (error.status === 409 && id === conversationId) {
+        historySaveConflict = true;
+        historyLastSaveFailed = true;
+        showConversationConflictStatus(error.message);
+      } else {
+        await loadConversationHistory();
+        showConversationHistoryStatus(error.message || '重命名会话失败。', true);
+      }
     }
   }
 
@@ -2555,7 +2610,7 @@
     const sessionId = Number(message.practice_session_id);
     const itemIndex = Number(message.practice_item_index);
     const endpoint = practiceSessionUrl(practiceAnswerEndpointTemplate, sessionId, 'answer');
-    if (!endpoint || isAssistantBusy) return;
+    if (!endpoint || isAssistantBusy) return false;
     box.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
     button.textContent = '正在核对…';
     isAssistantBusy = true;
@@ -2584,12 +2639,14 @@
       else activeChatPractice = {sessionId: sessionId, itemIndex: itemIndex, state: 'awaiting_next'};
       bubble('assistant', feedbackMessage.content, '', 'system', feedbackMessage);
       save();
+      return true;
     } catch (error) {
       const status = box.querySelector('.assistant-practice-status') || document.createElement('p');
       status.className = 'assistant-practice-status is-error';
       status.textContent = error.message || '提交自评失败；答案尚未显示。';
       box.querySelectorAll('button').forEach(function (control) { control.disabled = false; });
       button.textContent = '重试：' + button.textContent.replace(/^正在核对…$/, '提交自评');
+      return false;
     } finally {
       isAssistantBusy = false;
       if (pageMode) updateSkillComposerUI(false);
@@ -3892,7 +3949,13 @@
           const actions = node.querySelector('.assistant-practice-actions');
           const buttons = actions ? actions.querySelectorAll('button') : [];
           if (actions && buttons.length) {
-            await submitChatPracticeSelfJudge(skipped, 'skip', buttons[buttons.length - 1], actions);
+            const sessionId = activeChatPractice.sessionId;
+            const revealed = await submitChatPracticeSelfJudge(
+              skipped, 'skip', buttons[buttons.length - 1], actions);
+            if (revealed && activeChatPractice
+                && activeChatPractice.state === 'awaiting_next') {
+              await advanceChatPractice(sessionId);
+            }
           }
           return true;
         }
@@ -3904,7 +3967,8 @@
         addSystemMessage('请先在刚才的作答卡中选择自评，之后才能查看参考答案；也可以选择结束练习。');
         return false;
       }
-      if (activeChatPractice.state === 'awaiting_next' && isPracticeNextIntent(content)) {
+      if (activeChatPractice.state === 'awaiting_next'
+          && (isPracticeNextIntent(content) || isPracticeSkipIntent(content))) {
         const sessionId = activeChatPractice.sessionId;
         const itemIndex = activeChatPractice.itemIndex;
         input.value = '';

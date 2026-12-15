@@ -141,6 +141,24 @@ def test_chat_practice_uses_server_owned_one_question_turns():
     assert "reference_answer" in source
 
 
+def test_conversation_history_exposes_versioned_rename_action():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+
+    assert "function renameSavedConversation" in source
+    assert "重命名会话：" in source
+    assert "JSON.stringify({title: title, version: version})" in source
+    assert ".assistant-history-rename" in css
+
+
+def test_chat_practice_natural_skip_advances_without_another_command():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+
+    assert "if (revealed && activeChatPractice" in source
+    assert "await advanceChatPractice(sessionId)" in source
+    assert "(isPracticeNextIntent(content) || isPracticeSkipIntent(content))" in source
+
+
 def test_teacher_and_admin_assistants_do_not_render_student_picker(client_for):
     pages = (
         client_for(2).get("/teacher", follow_redirects=True),

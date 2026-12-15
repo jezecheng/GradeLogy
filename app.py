@@ -7167,21 +7167,33 @@ def student_assistant_conversation(conversation_id):
         return jsonify(ok=True, conversation_id=conversation_id)
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(ok=False, error="会话更新内容无效"), 400
     expected_version = data.get("version") if isinstance(data, dict) else None
     if expected_version is not None and (type(expected_version) is not int or expected_version < 1):
         return jsonify(ok=False, error="会话版本无效"), 400
-    messages, error = _student_assistant_history_messages(data.get("messages"))
-    if error:
-        return jsonify(ok=False, error=error), 400
-    title = _student_assistant_history_text(data.get("title"), 80) \
-        or _student_assistant_conversation_title(messages)
+    rename_only = "messages" not in data
+    if rename_only:
+        if expected_version is None:
+            return jsonify(ok=False, error="重命名需要会话版本号"), 400
+        title = _student_assistant_history_text(data.get("title"), 81)
+        if not title or len(title) > 80:
+            return jsonify(ok=False, error="会话名称需为 1～80 个字符"), 400
+        messages_json = row["messages_json"] or "[]"
+    else:
+        messages, error = _student_assistant_history_messages(data.get("messages"))
+        if error:
+            return jsonify(ok=False, error=error), 400
+        title = _student_assistant_history_text(data.get("title"), 80) \
+            or _student_assistant_conversation_title(messages)
+        messages_json = json.dumps(messages, ensure_ascii=False)
     if expected_version is None:
         # Compatibility for older clients; newly updated Workspace clients send
         # version and receive optimistic concurrency protection below.
         db.execute(
             "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
             "version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-            (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id))
+            (title, messages_json, conversation_id, student_id))
         current = db.execute(
             "SELECT version FROM student_assistant_conversations WHERE id=? AND student_id=?",
             (conversation_id, student_id)).fetchone()
@@ -7191,8 +7203,7 @@ def student_assistant_conversation(conversation_id):
             "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
             "version=version+1,updated_at=CURRENT_TIMESTAMP "
             "WHERE id=? AND student_id=? AND version=?",
-            (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id,
-             expected_version))
+            (title, messages_json, conversation_id, student_id, expected_version))
         if cursor.rowcount != 1:
             current = db.execute(
                 "SELECT version,updated_at FROM student_assistant_conversations "
