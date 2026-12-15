@@ -294,6 +294,38 @@ def test_qa_thinking_mode_refuses_non_sse_without_second_request(
     assert calls == ["stream"]
 
 
+def test_qa_thinking_mode_error_includes_only_safe_usage_summary(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+
+    def failing_stream(*_args, **kwargs):
+        kwargs["usage_hook"]({
+            "attempt": 1, "request_kind": "chat_completion_stream",
+            "stage": "assistant.image_problem_analysis", "status": "success",
+            "model": "deepseek-flash", "prompt_tokens": 400,
+            "completion_tokens": 50, "reasoning_tokens": 20, "total_tokens": 450,
+            "latency_ms": 250,
+        })
+        yield {"type": "error", "error": "synthetic parse failure",
+               "error_code": "analysis_invalid", "retryable": True}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", failing_stream)
+    response = _image_request(client_for(3), stream=True,
+                              data={"thinking_mode": "disabled"})
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+    error = events[-1]
+
+    assert error["type"] == "error"
+    assert error["test_thinking_mode"] == "disabled"
+    assert error["test_usage"]["total_tokens"] == 450
+    assert "reasoning_content" not in json.dumps(error, ensure_ascii=False)
+
+
 def test_student_context_exposes_remaining_image_analysis_quota(teaching_app, client_for):
     client = client_for(3)
     initial = client.get("/student/assistant/context",

@@ -6655,6 +6655,15 @@ def student_assistant_image_solve():
                     return "data: " + json.dumps(envelope, ensure_ascii=False,
                                                 separators=(",", ":")) + "\n\n"
 
+                def test_usage_summary():
+                    if not test_mode_request:
+                        return None
+                    usage = next((event for event in reversed(usage_events)
+                                  if event.get("status") != "running"), {})
+                    return {key: usage.get(key) for key in (
+                        "model", "prompt_tokens", "completion_tokens",
+                        "reasoning_tokens", "total_tokens", "latency_ms")}
+
                 def finish_operation(status, failure=""):
                     nonlocal finalized
                     if finalized:
@@ -6734,9 +6743,13 @@ def student_assistant_image_solve():
                             if not isinstance(analysis, dict):
                                 error = "图片分析结果暂不可用"
                                 finish_operation("failed", error)
-                                yield send({"type": "error", "error": error,
-                                            "error_code": "analysis_invalid",
-                                            "retryable": True})
+                                event_payload = {"type": "error", "error": error,
+                                                 "error_code": "analysis_invalid",
+                                                 "retryable": True}
+                                if test_mode_request:
+                                    event_payload["test_thinking_mode"] = thinking_mode
+                                    event_payload["test_usage"] = test_usage_summary()
+                                yield send(event_payload)
                                 return
                             finish_operation("success")
                             analysis_id = secrets.token_hex(16)
@@ -6758,14 +6771,8 @@ def student_assistant_image_solve():
                                 "model": model,
                             }
                             if test_mode_request:
-                                usage = next((event for event in reversed(usage_events)
-                                              if event.get("status") != "running"), {})
                                 complete_event["test_thinking_mode"] = thinking_mode
-                                complete_event["test_usage"] = {
-                                    key: usage.get(key) for key in (
-                                        "model", "prompt_tokens", "completion_tokens",
-                                        "reasoning_tokens", "total_tokens", "latency_ms")
-                                }
+                                complete_event["test_usage"] = test_usage_summary()
                             yield send(complete_event)
                             return
                         elif event_type == "error":
@@ -6777,9 +6784,12 @@ def student_assistant_image_solve():
                                 if test_mode_request:
                                     error = "测试思考模式 A/B 需要上游 SSE；本次不切换为第二次非流式请求。"
                                     finish_operation("failed", error)
-                                    yield send({"type": "error", "error": error,
-                                                "error_code": "stream_unsupported",
-                                                "retryable": False})
+                                    event_payload = {"type": "error", "error": error,
+                                                     "error_code": "stream_unsupported",
+                                                     "retryable": False}
+                                    event_payload["test_thinking_mode"] = thinking_mode
+                                    event_payload["test_usage"] = test_usage_summary()
+                                    yield send(event_payload)
                                     return
                                 yield send({
                                     "type": "status",
@@ -6819,7 +6829,7 @@ def student_assistant_image_solve():
                             finish_operation("failed", error)
                             too_long = (failure_code == "output_too_long"
                                         or error.startswith("解答内容超出本次输出长度"))
-                            yield send({
+                            event_payload = {
                                 "type": "error", "error": error,
                                 "error_code": "output_too_long" if too_long else failure_code,
                                 "retryable": False if too_long else (
@@ -6827,7 +6837,11 @@ def student_assistant_image_solve():
                                 "status": 422 if too_long else (
                                     502 if unsupported_stream else
                                     (item.get("http_status") or 502)),
-                            })
+                            }
+                            if test_mode_request:
+                                event_payload["test_thinking_mode"] = thinking_mode
+                                event_payload["test_usage"] = test_usage_summary()
+                            yield send(event_payload)
                             return
                     error = "图片分析流意外结束，请重试"
                     finish_operation("failed", error)
