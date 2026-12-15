@@ -6700,10 +6700,16 @@ def student_assistant_image_solve():
                                     "type": "status",
                                     "message": "当前网关返回完整响应，无法逐字显示；正在等待并校验完整解答…",
                                 })
+                            elif stream_metrics["transport"] == "sse":
+                                yield send({
+                                    "type": "status",
+                                    "message": "分析连接已建立，正在等待首段公开解答…",
+                                })
                         elif event_type == "stream_metrics":
                             stream_metrics.update({
                                 key: item[key] for key in (
                                     "transport", "first_content_ms", "first_reasoning_ms",
+                                    "upstream_sse_open_ms",
                                     "reasoning_char_count", "first_answer_delta_ms",
                                     "first_solution_delta_ms", "public_delta_count",
                                 ) if key in item

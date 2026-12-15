@@ -107,10 +107,11 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "deepseek-4.1-flash"})
     def fake_stream(*args, **kwargs):
+        yield {"type": "transport", "transport": "sse"}
         yield {"type": "thinking"}
         yield {"type": "answer_delta", "text": "$6\\,\\mathrm{m/s}$"}
         yield {"type": "solution_delta", "text": "先列公式，再代入。"}
-        yield {"type": "stream_metrics", "transport": "sse",
+        yield {"type": "stream_metrics", "transport": "sse", "upstream_sse_open_ms": 15,
                "first_content_ms": 50, "first_reasoning_ms": 20,
                "reasoning_char_count": 120, "first_answer_delta_ms": 80,
                "first_solution_delta_ms": 90, "public_delta_count": 2}
@@ -125,10 +126,11 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
               if line.startswith("data: ")]
 
     assert [event["type"] for event in events] == [
-        "status", "status", "answer_delta", "solution_delta", "complete"]
-    assert "组织可核验" in events[1]["message"]
-    assert events[2]["text"] == "$6\\,\\mathrm{m/s}$"
-    assert events[3]["text"] == "先列公式，再代入。"
+        "status", "status", "status", "answer_delta", "solution_delta", "complete"]
+    assert "连接已建立" in events[1]["message"]
+    assert "组织可核验" in events[2]["message"]
+    assert events[3]["text"] == "$6\\,\\mathrm{m/s}$"
+    assert events[4]["text"] == "先列公式，再代入。"
     assert events[-1]["draft_token"]
     assert all(event["batch_id"] == "batch-7" and event["image_id"] == "q2"
                for event in events)
@@ -147,6 +149,7 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
         ).fetchone()[0]
     assert json.loads(metadata)["stream_metrics"]["transport"] == "sse"
     assert json.loads(metadata)["stream_metrics"]["first_answer_delta_ms"] == 80
+    assert json.loads(metadata)["stream_metrics"]["upstream_sse_open_ms"] == 15
     assert "先列公式" not in metadata
 
 

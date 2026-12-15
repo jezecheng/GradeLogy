@@ -425,6 +425,7 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
     provider_stream = None
     stream_started = time.perf_counter()
     stream_metrics = {"transport": "unknown", "first_content_ms": None,
+                      "upstream_sse_open_ms": None,
                       "first_reasoning_ms": None, "reasoning_char_count": 0,
                       "first_answer_delta_ms": None, "first_solution_delta_ms": None,
                       "public_delta_count": 0}
@@ -475,6 +476,10 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
                 yield {"type": "thinking"}
             elif event.get("type") == "transport":
                 stream_metrics["transport"] = event.get("transport") or "unknown"
+                if stream_metrics["transport"] == "sse" \
+                        and stream_metrics["upstream_sse_open_ms"] is None:
+                    stream_metrics["upstream_sse_open_ms"] = max(
+                        0, round((time.perf_counter() - stream_started) * 1000))
                 yield {"type": "transport", "transport": stream_metrics["transport"]}
             elif event.get("type") == "done":
                 finish = str(event.get("finish_reason") or "").lower()

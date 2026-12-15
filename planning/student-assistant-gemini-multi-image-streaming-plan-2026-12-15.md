@@ -3,7 +3,7 @@
 日期：2026-12-15
 分支：`feat/multi-subject-phase1`
 规划基线：`57c2cf9`
-状态：执行中；P0–P2 已分阶段推送；P3 多图调度、逐题流式状态、单题/整批停止与配额保护已实现并完成定向合成测试，待阶段提交/部署核验；gateway 与视觉验收仍未完成。
+状态：执行中；P0–P3 已实现并推送，P3 静态资源已在测试站核验；本轮 P4 安全指标与 P5 合成浏览器验收继续完成。真实 gateway A/B、线上学生会话验收和灰度启用因费用/权限门槛保持阻塞，默认开关仍关闭。
 
 ## 1. 目标
 
@@ -29,7 +29,7 @@
 ### 2.3 长耗时任务的用户反馈
 
 - [Nielsen Norman Group：Visibility of System Status](https://www.nngroup.com/articles/visibility-system-status/) 建议持续、及时地向用户反馈状态；对耗时操作，进度反馈能减少重复操作和不确定感。
-- GradeLogy 当前实现已加入消息区等待卡、15 秒等待时长提示（`57c2cf9`）；还须在新部署中浏览器验证该提示贯穿真实长等待，且首段公开内容到达时能原位切换为流式正文。
+- GradeLogy 已加入消息区等待卡、15 秒等待时长提示；本轮在本机隔离合成服务中验证了批次卡、首公开 delta、逐题失败/停止和不保存图片历史。真实 gateway 的长等待行为仍未请求验证。
 
 ## 3. 当前代码与实测边界
 
@@ -113,17 +113,19 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 
 ### P4：首 token 延迟与推理模式评估
 
-- [ ] 展示并记录“上游 SSE 建立”与“首个公开答案/步骤”两个不同指标，不能把首 status/首 reasoning 说成首字。
+- [x] 分别记录 `upstream_sse_open_ms`、`first_answer_delta_ms` / `first_solution_delta_ms`，并在上游 SSE 建立时向用户显示“等待首段公开解答”；不把首 status/首 reasoning 说成首字。
 - [ ] 对当前 `deepseek-flash` compatible endpoint 核对 thinking 默认值。可在测试网关比较 default/high、low 和 disabled；用独立数学题集盲测正确率、步骤完整性和 TTFT，再决定是否提供快速/准确档。
-- [ ] 不显示 reasoning_content；用可公开的等待语句和阶段提示替代。不能将 reasoning 文本改名为“公开思路”后泄漏。
+- [x] 不显示 `reasoning_content`；用可公开的等待语句和阶段提示替代。既有 fake-provider 测试覆盖 CoT 不泄漏。
 - [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
 
 ### P5：视觉与交互验收、灰度发布
 
-- [ ] 固定同一浏览器 viewport / zoom，比对空态、拖入 3 图、编辑顺序、发送后 3 个独立流、同题多页合并、部分错误、停止、刷新历史、手机窄屏。
-- [ ] 用 synthetic/mock SSE 先完成 UI/DOM 验收；真实 gateway 验收仅在用户授权后使用合成且非敏感题图。
-- [ ] 多图功能先 feature flag 灰度；记录匿名安全性能指标，比较单图与多图首公开 delta、成功率、总模型用量和取消率。
-- [ ] 全量 pytest、定向测试、静态语法检查、SSE 中断测试、截图和权限审计通过后再推广。
+- [ ] 固定同一浏览器 viewport / zoom 做完整矩阵（同题多页合并、乱序视觉完成、刷新历史等仍需验收）；本轮已在桌面与 390px iframe 视口检查空态/4 图附件条，无整页横向溢出。
+- [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
+- [ ] 多图功能先 feature flag 灰度；当前生产默认关闭。测试站未登录 `/student` 返回 401，无法核验实际学生页面配置或执行灰度；未改变开关。
+- [ ] 全量 pytest、完整乱序/长等待矩阵及权限审计通过后再推广；本轮定向测试与语法检查通过，未启动全量推广。
+
+**P4/P5 阻塞：**测试站 `/healthz` 正常且 `/static/assistant.js` 已包含 P3 调度器标记（资源修改时间晚于 commit `e72e373`）；健康接口只报应用版本 `1.0.0`，不报 Git SHA。无学生会话时无法核对运行时 feature flag。真实 endpoint/model/thinking 参数、代理 buffering 与 default/low/disabled 正确率/费用 A/B 未验证；禁止在无明确费用授权时试调真实模型。
 
 ## 6. 关键测试矩阵
 

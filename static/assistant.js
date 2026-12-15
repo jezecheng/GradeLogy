@@ -1807,6 +1807,9 @@
       button.textContent = message || '原图片已更换，不能再保存';
     });
     if (body) body.querySelectorAll('[data-image-solve-retry]').forEach(function (button) {
+      const batchItem = button._imageSolveRetryState
+        && button._imageSolveRetryState.batchItem;
+      if (batchItem && batchItem.file && button._imageSolveRetryState.imageFile === batchItem.file) return;
       button.disabled = true;
       button.textContent = '原图片已更换，不能再重试';
       if (button._imageSolveRetryState) {
@@ -5103,7 +5106,7 @@
         retryButton.disabled = true;
         retryButton.textContent = '已重试';
       }
-      if (!retry && text && input && !input.value) {
+      if (!batchItem && !retry && text && input && !input.value) {
         input.value = text;
         fitAssistantInput();
       }
@@ -5138,7 +5141,10 @@
           const retryImageIsCurrent = state && state.batchItem
             ? state.batchItem.file === state.imageFile
             : (state && state.imageFile && imageFile === state.imageFile);
-          if (!state || !retryImageIsCurrent || imageSelectionGeneration !== state.selectionId) {
+          const retrySelectionIsCurrent = state && state.batchItem
+            ? state.batchItem.selectionId === state.selectionId
+            : (state && imageSelectionGeneration === state.selectionId);
+          if (!state || !retryImageIsCurrent || !retrySelectionIsCurrent) {
             button.disabled = true;
             button.textContent = '原图片已更换，不能再重试';
             return;

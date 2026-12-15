@@ -140,6 +140,7 @@ def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validatio
 
     def fake_stream(api_url, api_key, model, content, **kwargs):
         captured.update(content=content, kwargs=kwargs)
+        yield {"type": "transport", "transport": "sse"}
         yield {"type": "thinking"}
         for char in raw:
             yield {"type": "delta", "content": char}
@@ -162,6 +163,8 @@ def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validatio
     assert any(event["type"] == "thinking" for event in events)
     metrics = next(event for event in events if event["type"] == "stream_metrics")
     assert metrics["transport"] == "sse" and metrics["reasoning_char_count"] == 24
+    assert isinstance(metrics["upstream_sse_open_ms"], int)
+    assert isinstance(metrics["first_answer_delta_ms"], int)
     assert events[-1]["type"] == "complete"
     assert events[-1]["analysis"]["solution"] == solution
 

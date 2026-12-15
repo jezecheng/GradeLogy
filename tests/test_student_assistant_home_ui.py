@@ -233,6 +233,9 @@ def test_multi_image_batch_uses_quota_and_two_workers_without_persisting_image_b
     assert "assistantMessage.image_batch_position = batchItem.index" in source
     assert "body.insertBefore(streamCard.node.parentNode, batchItem.pendingRow)" in source
     assert "const publicError = batchItem" in source
+    assert "if (!batchItem && !retry && text && input && !input.value)" in source
+    assert "retrySelectionIsCurrent = state && state.batchItem" in source
+    assert "if (batchItem && batchItem.file && button._imageSolveRetryState.imageFile === batchItem.file) return" in source
     assert "batchItem.state = error && error.name === 'AbortError' ? 'cancelled' : 'error'" in source
     assert "localStorage" not in batch and "sessionStorage" not in batch
 
