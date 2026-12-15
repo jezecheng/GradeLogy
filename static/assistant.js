@@ -347,8 +347,8 @@
       modelLabel.textContent = '当前配置：' + (config.model || '未配置');
     } catch (e) { modelLabel.textContent = '当前模型：暂无法读取'; }
   }
-  async function loadStudentWorkspace() {
-    if (root.dataset.role !== 'student' || studentWorkspace) return studentWorkspace;
+  async function loadStudentWorkspace(forceRefresh) {
+    if (root.dataset.role !== 'student' || (studentWorkspace && !forceRefresh)) return studentWorkspace;
     const endpoint = sameOriginPath(root.dataset.studentContextUrl, /^\/student\/assistant\/context$/);
     if (!endpoint) return null;
     try {
@@ -364,7 +364,11 @@
           return typeof subject === 'string' && subject.trim();
         }) : [],
         maxUploadMb: Number.isFinite(Number(data.max_upload_mb))
-          ? Math.max(1, Number(data.max_upload_mb)) : 20
+          ? Math.max(1, Number(data.max_upload_mb)) : 20,
+        imageSolveLimitPerMinute: Number.isSafeInteger(Number(data.image_solve_limit_per_minute))
+          ? Math.max(1, Number(data.image_solve_limit_per_minute)) : 3,
+        imageSolveRemaining: Number.isSafeInteger(Number(data.image_solve_remaining))
+          ? Math.max(0, Number(data.image_solve_remaining)) : 0
       };
       if (imageCourseSelect) {
         imageCourseSelect.replaceChildren();
@@ -1143,7 +1147,7 @@
     const waitingForPracticeSelfJudge = !!(activeChatPractice
       && activeChatPractice.state === 'awaiting_self_judge');
     const canSend = !waitingForExampleSkill && !waitingForPracticeSelfJudge && (imageSolvePending
-      ? (!multiBatchPending && (!imageSolveDraft || hasDraft))
+      ? (multiBatchPending ? !isImagePreparing : (!imageSolveDraft || hasDraft))
       : (!!selectedSkill
         ? ((chatHint ? (hasDraft || (!!hasImageAttachment && !imageSolveDraft)) : !validation.missing.length)
           && !(selectedSkill.id === 'solve_image_question'
@@ -1155,7 +1159,12 @@
     const canStopGeneration = isAssistantBusy && !!activeGenerationController;
     let idleSendLabel = '发送';
     if (multiBatchPending) {
-      idleSendLabel = '批量解题即将开放';
+      const availableImageAnalyses = Number.isSafeInteger(studentWorkspace && studentWorkspace.imageSolveRemaining)
+        ? studentWorkspace.imageSolveRemaining : 3;
+      idleSendLabel = availableImageAnalyses > 0
+        ? '最多分析 ' + Math.min(imageBatchFiles.length, availableImageAnalyses)
+          + ' 道（已选 ' + imageBatchFiles.length + '）'
+        : '本分钟额度已用完';
     } else if (imageSolvePending) {
       idleSendLabel = imageSolveDraft ? '继续提问' : (hasDraft ? '发送并分析' : '开始解题');
     } else if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
@@ -1647,7 +1656,7 @@
     }
     isImagePreparing = false;
     imageCompressionNotice = '已准备 ' + imageBatchFiles.length
-      + ' 张题图；多图批量分析将在后续阶段开放。';
+      + ' 张题图；点击发送后会按顺序逐题分析。';
     showImageStatus(imageCompressionNotice, false);
     refreshImagePreparationUI();
   }
@@ -1792,6 +1801,8 @@
   function invalidateImageSolveDraft(message) {
     imageSolveDraft = null;
     if (body) body.querySelectorAll('[data-image-solve-save]').forEach(function (button) {
+      if (button._imageSolveBatchItem && button._imageSolveBatchItem.file
+          && button._imageSolveBatchItem.draft) return;
       button.disabled = true;
       button.textContent = message || '原图片已更换，不能再保存';
     });
@@ -2139,6 +2150,7 @@
       historyNeedsSave = false;
       historyLastSaveFailed = false;
       historySaveConflict = false;
+      releaseTransientConversationImageUrls();
       messages = data.messages;
       selectedWrongQuestions.clear();
       cardSuggestionState = null;
@@ -2193,6 +2205,7 @@
         historyNeedsSave = false;
         historyLastSaveFailed = false;
         historySaveConflict = false;
+        releaseTransientConversationImageUrls();
         messages = [];
         selectedWrongQuestions.clear();
         cardSuggestionState = null;
@@ -2537,7 +2550,8 @@
     if (role === 'assistant') {
       if (skillMeta && skillMeta.image_solve_analysis
           && typeof skillMeta.image_solve_analysis === 'object') {
-        renderImageSolveAnalysisContent(div, skillMeta.image_solve_analysis);
+        renderImageSolveAnalysisContent(div, skillMeta.image_solve_analysis,
+          skillMeta.image_batch_position, skillMeta.image_batch_total);
       } else {
         const md = document.createElement('div');
         md.className = 'assistant-md';
@@ -2584,6 +2598,33 @@
     body.scrollTop = body.scrollHeight;
     return div;
   }
+
+  const transientConversationImageUrls = new Set();
+
+  function appendTransientImageStrip(messageNode, items) {
+    if (!messageNode || !Array.isArray(items) || !items.length) return;
+    const strip = document.createElement('div');
+    strip.className = 'assistant-message-images';
+    items.forEach(function (item, index) {
+      const file = item && (item.file || item);
+      if (!(file instanceof Blob)) return;
+      const url = URL.createObjectURL(file);
+      transientConversationImageUrls.add(url);
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = '已发送的第 ' + (item.index || index + 1) + ' 张题图；刷新后不保留原图';
+      image.loading = 'lazy';
+      strip.appendChild(image);
+    });
+    if (strip.childElementCount) messageNode.appendChild(strip);
+  }
+
+  function releaseTransientConversationImageUrls() {
+    transientConversationImageUrls.forEach(function (url) { URL.revokeObjectURL(url); });
+    transientConversationImageUrls.clear();
+  }
+
+  window.addEventListener('pagehide', releaseTransientConversationImageUrls);
 
   function addSystemMessage(text) {
     const content = String(text || '').trim();
@@ -3893,6 +3934,36 @@
     if (visibleStatus && message) visibleStatus.textContent = message;
   }
 
+  function addImageBatchItemStopControl(container, item) {
+    if (!container || !item) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'assistant-image-batch-stop';
+    button.textContent = '停止本题';
+    button.setAttribute('aria-label', '停止第 ' + item.index + ' 张题图分析');
+    button.addEventListener('click', function () {
+      if (item.state === 'queued') {
+        item.state = 'cancelled';
+        updatePendingStatus(item.pendingRow,
+          '第 ' + item.index + ' / ' + item.total + ' 张题图：已停止，图片未发送。');
+      } else if (item.state === 'processing' && item.abortController) {
+        item.abortController.abort();
+      }
+      button.disabled = true;
+      button.textContent = '已停止';
+    });
+    item.stopButtons = item.stopButtons || [];
+    item.stopButtons.push(button);
+    container.appendChild(button);
+  }
+
+  function disableImageBatchItemStopControls(item, label) {
+    (item.stopButtons || []).forEach(function (button) {
+      button.disabled = true;
+      if (label) button.textContent = label;
+    });
+  }
+
   function createAssistantStreamCard() {
     const node = bubble('assistant', '', '', 'ai');
     const content = node.querySelector('.assistant-md');
@@ -4318,7 +4389,14 @@
     ].filter(Boolean).join('\n\n').slice(0, 7600);
   }
 
-  function renderImageSolveAnalysisContent(messageNode, analysis) {
+  function renderImageSolveAnalysisContent(messageNode, analysis, batchPosition, batchTotal) {
+    if (Number.isSafeInteger(batchPosition) && batchPosition > 0
+        && Number.isSafeInteger(batchTotal) && batchTotal > 1) {
+      const batchLabel = document.createElement('p');
+      batchLabel.className = 'assistant-image-batch-result-label';
+      batchLabel.textContent = '第 ' + batchPosition + ' / ' + batchTotal + ' 张题图';
+      messageNode.appendChild(batchLabel);
+    }
     const summary = document.createElement('div');
     summary.className = 'assistant-md';
     summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
@@ -4522,7 +4600,7 @@
     return text;
   }
 
-  function createImageSolveStreamCard(answerModel) {
+  function createImageSolveStreamCard(answerModel, batchItem) {
     const node = bubble('assistant', '', answerModel, 'ai');
     const initial = node.querySelector('.assistant-md');
     if (initial) initial.remove();
@@ -4551,12 +4629,18 @@
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     status.textContent = '正在生成解题内容…';
-    [answerBox, details, status].forEach(function (element) {
+    const batchLabel = batchItem && batchItem.total > 1
+      ? document.createElement('p') : null;
+    if (batchLabel) {
+      batchLabel.className = 'assistant-image-batch-result-label';
+      batchLabel.textContent = '第 ' + batchItem.index + ' / ' + batchItem.total + ' 张题图';
+    }
+    [batchLabel, answerBox, details, status].filter(Boolean).forEach(function (element) {
       node.appendChild(element);
     });
     return {
       node: node, answerNode: answer, solutionNode: solution, details: details,
-      answerModel: answerModel,
+      answerModel: answerModel, batchLabelNode: batchLabel,
       statusNode: status, answerText: '', solutionText: '', timer: null,
       renderedAnswer: null, renderedSolution: null,
     };
@@ -4609,7 +4693,8 @@
     const summary = document.createElement('div');
     summary.className = 'assistant-md';
     summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
-    card.node.insertBefore(summary, card.node.firstChild);
+    if (card.batchLabelNode) card.node.insertBefore(summary, card.batchLabelNode.nextSibling);
+    else card.node.insertBefore(summary, card.node.firstChild);
     const finalDetails = card.node.querySelector('.assistant-image-solve-explanation');
     if (finalDetails) {
       finalDetails.open = true;
@@ -4646,7 +4731,7 @@
       : '本次分析失败；没有保存。';
   }
 
-  function addImageSolveSaveAction(messageNode, analysis, draftToken) {
+  function addImageSolveSaveAction(messageNode, analysis, draftToken, batchItem) {
     if (!messageNode || !analysis || analysis.save_allowed !== true || !draftToken) return;
     const actions = document.createElement('div');
     actions.className = 'assistant-image-solve-actions';
@@ -4654,14 +4739,17 @@
     button.type = 'button';
     button.className = 'assistant-image-solve-save';
     button.dataset.imageSolveSave = 'true';
+    if (batchItem) button._imageSolveBatchItem = batchItem;
     button.textContent = '单独确认后，保存到个人错题本';
     button.addEventListener('click', function () {
-      if (!imageSolveDraft || imageSolveDraft.token !== draftToken) {
+      const currentDraft = batchItem ? batchItem.draft : imageSolveDraft;
+      if (!currentDraft || currentDraft.token !== draftToken
+          || (batchItem ? !batchItem.file : !imageFile)) {
         button.disabled = true;
         button.textContent = '原图片已更换，不能再保存';
         return;
       }
-      saveImageSolveDraft(draftToken, button);
+      saveImageSolveDraft(draftToken, button, batchItem);
     });
     const note = document.createElement('span');
     note.className = 'assistant-image-solve-disclaimer';
@@ -4738,12 +4826,18 @@
 
   async function analyzeImageQuestion(studentPrompt, submission, retryContext) {
     const retry = retryContext && retryContext.retry === true;
-    const analysisFile = retry ? retryContext.imageFile : imageFile;
-    const selectionId = retry ? retryContext.selectionId : imageSelectionGeneration;
-    const compressionNotice = retry ? retryContext.compressionNotice : imageCompressionNotice;
+    const batchItem = retryContext && retryContext.batchItem;
+    const batchManaged = !!(batchItem && retryContext && retryContext.batchController);
+    const analysisFile = retry ? retryContext.imageFile : (batchItem ? batchItem.file : imageFile);
+    const selectionId = retry ? retryContext.selectionId
+      : (batchItem ? batchItem.selectionId : imageSelectionGeneration);
+    const compressionNotice = retry ? retryContext.compressionNotice
+      : (batchItem ? batchItem.compressionNotice || '' : imageCompressionNotice);
     const retryButton = retry ? retryContext.button : null;
     if (root.dataset.role !== 'student' || !analysisFile) return;
-    if (selectionId !== imageSelectionGeneration || imageFile !== analysisFile) {
+    const currentBatchItem = !batchItem || batchItem.file === analysisFile;
+    const currentSingleImage = batchItem || (imageFile === analysisFile);
+    if (selectionId !== imageSelectionGeneration || !currentBatchItem || !currentSingleImage) {
       if (retryButton) {
         retryButton.disabled = true;
         retryButton.textContent = '原图片已更换，不能再重试';
@@ -4757,7 +4851,7 @@
       return;
     }
     const text = String(studentPrompt || '').trim();
-    if (imageSolveNeedsClarification && !retry && !text) {
+    if (!batchItem && imageSolveNeedsClarification && !retry && !text) {
       showImageStatus('请先在输入框指定小问或要求简明解法；无需重新上传图片。', true);
       if (input) input.focus();
       return;
@@ -4778,29 +4872,43 @@
         + '；仅作上下文提示，不锁定任务）\n' : '';
     const analysisPrompt = hintPrefix && text.length + hintPrefix.length <= 1000
       ? hintPrefix + text : text;
-    if (!retry && input) {
+    if (!retry && !batchItem && input) {
       input.value = '';
       fitAssistantInput();
     }
     const skill = submission && submission.skill;
     const userMessage = {
       role: 'user',
-      content: text || '请检查这张图片，并讲解图片中的一道题。'
+      content: text || (batchItem
+        ? '请讲解第 ' + batchItem.index + ' 张题图中的一道题。'
+        : '请检查这张图片，并讲解图片中的一道题。')
     };
     if (historySkill) {
       userMessage.skill_id = historySkill.id;
       userMessage.skill_label = historySkillAlias || historySkill.label;
     }
-    if (!retry) {
+    if (!retry && !batchItem) {
       messages.push(userMessage);
-      bubble('user', userMessage.content, '', '', userMessage);
+      const userNode = bubble('user', userMessage.content, '', '', userMessage);
+      appendTransientImageStrip(userNode, [{file: analysisFile, index: 1}]);
       save();
     }
-    isAssistantBusy = true;
-    updateSkillComposerUI(false);
-    showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-      + (retry ? '正在重试图片分析…' : '正在把图片发送给 AI 分析；本次不会保存错题…'), false);
-    const dot = pending('正在分析这张题目图片…', '正在连接图片分析服务…');
+    if (!batchManaged) {
+      isAssistantBusy = true;
+      activeGenerationController = null;
+      updateSkillComposerUI(false);
+      if (!batchItem) {
+        showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+          + (retry ? '正在重试图片分析…' : '正在把图片发送给 AI 分析；本次不会保存错题…'), false);
+      }
+    }
+    const pendingMessage = batchItem
+      ? '第 ' + batchItem.index + ' / ' + batchItem.total + ' 张题图：正在等待公开解答…'
+      : '正在连接图片分析服务…';
+    const dot = retryContext && retryContext.pendingRow ? retryContext.pendingRow
+      : (batchItem && batchItem.pendingRow ? batchItem.pendingRow
+        : pending('正在分析这张题目图片…', pendingMessage));
+    if (batchItem) batchItem.pendingRow = dot;
     let streamCard = null;
     const bodyData = new FormData();
     bodyData.append('_csrf', csrf ? csrf.content : '');
@@ -4809,7 +4917,20 @@
     bodyData.append('subject', subject || '');
     bodyData.append('student_prompt', analysisPrompt);
     bodyData.append('file', analysisFile, analysisFile.name || 'student-question.png');
-    const prep = imagePreparationMetrics || {};
+    if (batchItem) {
+      bodyData.append('batch_id', batchItem.batchId);
+      bodyData.append('image_id', batchItem.id);
+    }
+    const prep = batchItem ? {
+      original_bytes: batchItem.originalBytes,
+      prepared_bytes: analysisFile.size,
+      optimization_ms: batchItem.optimizationMs,
+      ready_ms: batchItem.readyMs,
+      source_width: batchItem.sourceWidth,
+      source_height: batchItem.sourceHeight,
+      prepared_width: batchItem.preparedWidth,
+      prepared_height: batchItem.preparedHeight,
+    } : (imagePreparationMetrics || {});
     ['original_bytes', 'prepared_bytes', 'optimization_ms', 'ready_ms',
       'source_width', 'source_height', 'prepared_width', 'prepared_height'].forEach(function (key) {
       if (Number.isFinite(Number(prep[key]))) bodyData.append('client_' + key, String(prep[key]));
@@ -4823,14 +4944,25 @@
         const message = '模型仍在分析题目，已等待 ' + elapsedSeconds
           + ' 秒；公开解答到达后会显示在这里。你可以随时点击“停止”。';
         updatePendingStatus(dot, message);
-        showImageStatus('仍在等待公开解答；可以随时停止。', false);
+        if (!batchItem) showImageStatus('仍在等待公开解答；可以随时停止。', false);
         scheduleVisibleWaitNotice();
       }, 15000);
     }
     scheduleVisibleWaitNotice();
-    const abortController = new AbortController();
-    activeGenerationController = abortController;
-    updateSkillComposerUI(false);
+    const abortController = batchManaged ? retryContext.batchController : new AbortController();
+    if (batchItem) {
+      batchItem.abortController = abortController;
+      if (batchItem.state !== 'queued') batchItem.state = 'processing';
+      const hasActiveStopControl = (batchItem.stopButtons || []).some(function (button) {
+        return !button.disabled;
+      });
+      if (!hasActiveStopControl) addImageBatchItemStopControl(dot, batchItem);
+    }
+    if (!batchManaged) {
+      activeGenerationController = abortController;
+      updateSkillComposerUI(false);
+    }
+    let lastStreamSequence = 0;
     try {
       const response = await fetch(endpoint, {
         method: 'POST', credentials: 'same-origin', body: bodyData,
@@ -4838,32 +4970,78 @@
         signal: abortController.signal,
       });
       const result = await readImageSolveStream(response, function (event) {
+        if (batchItem && event.batch_id && event.batch_id !== batchItem.batchId) {
+          throw new Error('图片流事件批次标识与当前批次不匹配。');
+        }
+        if (batchItem && event.image_id && event.image_id !== batchItem.id) {
+          throw new Error('图片流事件标识与当前题图不匹配。');
+        }
+        if (batchItem && Number.isSafeInteger(event.sequence)) {
+          if (event.sequence <= lastStreamSequence) {
+            throw new Error('图片流事件顺序无效，请稍后重试。');
+          }
+          lastStreamSequence = event.sequence;
+        }
         if (event.type === 'status') {
           updatePendingStatus(dot, event.message || '正在分析图片并准备公开解答…');
-          showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-            + (event.message || '正在分析图片…'), false, true);
+          if (!batchItem) {
+            showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+              + (event.message || '正在分析图片…'), false, true);
+          }
         } else if (event.type === 'answer_delta' || event.type === 'solution_delta') {
           window.clearTimeout(slowNoticeTimer);
           slowNoticeTimer = null;
-          dot.remove();
-          if (!streamCard) streamCard = createImageSolveStreamCard('');
+          if (!streamCard) {
+            streamCard = createImageSolveStreamCard('', batchItem);
+            if (batchItem && batchItem.pendingRow
+                && batchItem.pendingRow.parentNode === body) {
+              const stopControl = (batchItem.stopButtons || []).find(function (button) {
+                return !button.disabled;
+              });
+              if (stopControl) streamCard.node.appendChild(stopControl);
+              body.insertBefore(streamCard.node.parentNode, batchItem.pendingRow);
+              batchItem.pendingRow.remove();
+              batchItem.pendingRow = null;
+            } else {
+              dot.remove();
+            }
+          } else if (!batchItem) {
+            dot.remove();
+          }
           queueImageSolveStreamText(streamCard,
             event.type === 'answer_delta' ? 'answer' : 'solution', event.text);
-          showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-            + '正在逐步生成解答；本次不会自动保存。', false);
+          if (!batchItem) {
+            showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+              + '正在逐步生成解答；本次不会自动保存。', false);
+          }
         }
       });
-      dot.remove();
+      if (!batchItem) {
+        dot.remove();
+      }
       if (!response.ok || !result.ok || !result.analysis) {
         throw imageSolveStreamError(result, response.status);
       }
-      imageSolveDraft = {token: result.draft_token, analysis: result.analysis};
-      imageSolveNeedsClarification = false;
+      const draft = {token: result.draft_token, analysis: result.analysis, saved: false};
+      if (batchItem) {
+        batchItem.draft = draft;
+        batchItem.state = 'complete';
+      }
+      else {
+        imageSolveDraft = draft;
+        imageSolveNeedsClarification = false;
+      }
       const assistantMessage = {
         role: 'assistant', content: imageAnalysisMessage(result.analysis, false),
         answer_model: result.model || '', generated_by: 'ai',
         image_solve_analysis: result.analysis,
       };
+      if (batchItem) {
+        assistantMessage.content = '第 ' + batchItem.index + ' / ' + batchItem.total
+          + ' 张题图的解答。\n\n' + assistantMessage.content;
+        assistantMessage.image_batch_position = batchItem.index;
+        assistantMessage.image_batch_total = batchItem.total;
+      }
       messages.push(assistantMessage);
       let messageNode;
       if (streamCard) {
@@ -4873,7 +5051,14 @@
         messageNode = bubble('assistant', assistantMessage.content,
           assistantMessage.answer_model, 'ai', assistantMessage);
       }
-      addImageSolveSaveAction(messageNode, result.analysis, result.draft_token);
+      if (batchItem && batchItem.pendingRow
+          && batchItem.pendingRow.parentNode === body) {
+        const resultRow = messageNode.closest('.assistant-msg-row') || messageNode;
+        body.insertBefore(resultRow, batchItem.pendingRow);
+        batchItem.pendingRow.remove();
+        batchItem.pendingRow = null;
+      }
+      addImageSolveSaveAction(messageNode, result.analysis, result.draft_token, batchItem);
       save();
       if (submission && submission.historySkill && selectedSkill === submission.historySkill) {
         removeSelectedSkill();
@@ -4886,20 +5071,32 @@
         input.value = '';
         fitAssistantInput();
       }
-      showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-        + (result.analysis.save_allowed
-          ? '分析已完成，未保存。你可以继续提问，或单独确认保存。'
-          : '分析已完成，未保存；请按提示补充图片后再试。'), false);
+      if (!batchItem) {
+        showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+          + (result.analysis.save_allowed
+            ? '分析已完成，未保存。你可以继续提问，或单独确认保存。'
+            : '分析已完成，未保存；请按提示补充图片后再试。'), false);
+      }
     } catch (error) {
-      dot.remove();
-      if (error.code === 'output_too_long') imageSolveNeedsClarification = true;
+      if (batchItem) {
+        batchItem.state = error && error.name === 'AbortError' ? 'cancelled' : 'error';
+        batchItem.errorStatus = Number(error && error.status) || 0;
+        if (error && error.name === 'AbortError') {
+          updatePendingStatus(dot, '第 ' + batchItem.index + ' / ' + batchItem.total + ' 张题图已停止。');
+        }
+      } else {
+        dot.remove();
+      }
+      if (error.code === 'output_too_long' && !batchItem) imageSolveNeedsClarification = true;
       if (streamCard) {
         failImageSolveStreamCard(streamCard,
           error.code === 'output_too_long' || /输出长度|超出本次/i.test(error.message || ''));
       }
       if (error && error.name === 'AbortError') {
-        showImageStatus('已停止生成；部分内容没有作为完整解答保存。', false);
-        addSystemMessage('已停止本次图片解题。上方部分内容仅供参考，没有保存完整答案；题图未写入会话历史。');
+        if (!batchItem) {
+          showImageStatus('已停止生成；部分内容没有作为完整解答保存。', false);
+          addSystemMessage('已停止本次图片解题。上方部分内容仅供参考，没有保存完整答案；题图未写入会话历史。');
+        }
         return;
       }
       if (retryButton) {
@@ -4910,8 +5107,17 @@
         input.value = text;
         fitAssistantInput();
       }
-      showImageStatus(error.message || '图片分析失败，请稍后重试。', true);
-      const errorNode = bubble('error', error.message || '图片分析失败，请稍后重试。');
+      const publicError = batchItem
+        ? '第 ' + batchItem.index + ' / ' + batchItem.total + ' 张题图：'
+          + (error.message || '图片分析失败，请稍后重试。')
+        : (error.message || '图片分析失败，请稍后重试。');
+      if (!batchItem) showImageStatus(publicError, true);
+      const errorNode = bubble('error', publicError);
+      if (batchItem && batchItem.pendingRow && batchItem.pendingRow.parentNode === body) {
+        body.insertBefore(errorNode, batchItem.pendingRow);
+        batchItem.pendingRow.remove();
+        batchItem.pendingRow = null;
+      }
       if (error.retryable !== false && error.code !== 'output_too_long') {
         const actions = document.createElement('div');
         actions.className = 'assistant-image-solve-actions';
@@ -4924,12 +5130,15 @@
         button._imageSolveRetryState = {
           imageFile: analysisFile, selectionId: selectionId,
           text: text, submission: submission, compressionNotice: compressionNotice,
+          batchItem: batchItem,
         };
         button.addEventListener('click', function () {
           if (isAssistantBusy || isImagePreparing) return;
           const state = button._imageSolveRetryState;
-          if (!state || !state.imageFile || imageFile !== state.imageFile
-              || imageSelectionGeneration !== state.selectionId) {
+          const retryImageIsCurrent = state && state.batchItem
+            ? state.batchItem.file === state.imageFile
+            : (state && state.imageFile && imageFile === state.imageFile);
+          if (!state || !retryImageIsCurrent || imageSelectionGeneration !== state.selectionId) {
             button.disabled = true;
             button.textContent = '原图片已更换，不能再重试';
             return;
@@ -4939,7 +5148,7 @@
           const request = analyzeImageQuestion(state.text, state.submission, {
             retry: true, imageFile: state.imageFile,
             selectionId: state.selectionId, compressionNotice: state.compressionNotice,
-            button: button,
+            button: button, batchItem: state.batchItem,
           });
           const releaseRetryFile = function () {
             state.imageFile = null;
@@ -4953,16 +5162,25 @@
       }
     } finally {
       window.clearTimeout(slowNoticeTimer);
-      if (activeGenerationController === abortController) activeGenerationController = null;
-      isAssistantBusy = false;
-      updateSkillComposerUI(false);
-      if (input) input.focus();
+      if (batchItem && batchItem.state !== 'processing') {
+        disableImageBatchItemStopControls(batchItem,
+          batchItem.state === 'complete' ? '已完成'
+            : (batchItem.state === 'cancelled' ? '已停止' : '已结束'));
+      }
+      if (!batchManaged) {
+        if (activeGenerationController === abortController) activeGenerationController = null;
+        isAssistantBusy = false;
+        updateSkillComposerUI(false);
+        if (input) input.focus();
+      }
     }
   }
 
-  async function saveImageSolveDraft(draftToken, button) {
-    if (root.dataset.role !== 'student' || !imageFile || !imageSolveDraft
-        || imageSolveDraft.token !== draftToken || isAssistantBusy) return;
+  async function saveImageSolveDraft(draftToken, button, batchItem) {
+    const targetFile = batchItem ? batchItem.file : imageFile;
+    const targetDraft = batchItem ? batchItem.draft : imageSolveDraft;
+    if (root.dataset.role !== 'student' || !targetFile || !targetDraft
+        || targetDraft.token !== draftToken || isAssistantBusy) return;
     const endpoint = sameOriginPath(root.dataset.imageSolveSaveUrl,
       /^\/student\/assistant\/image-solve\/save$/);
     if (!endpoint) {
@@ -4981,7 +5199,7 @@
     bodyData.append('_csrf', csrf ? csrf.content : '');
     bodyData.append('confirm_save', '1');
     bodyData.append('draft_token', draftToken);
-    bodyData.append('file', imageFile, imageFile.name || 'student-question.png');
+    bodyData.append('file', targetFile, targetFile.name || 'student-question.png');
     try {
       const response = await fetch(endpoint, {
         method: 'POST', credentials: 'same-origin', body: bodyData,
@@ -4991,7 +5209,7 @@
       if (!response.ok || !result.ok) {
         throw new Error(result.error || '保存失败，请稍后重试。');
       }
-      imageSolveDraft.saved = true;
+      targetDraft.saved = true;
       button.textContent = result.already_saved ? '已在个人错题本中' : '已保存到个人错题本';
       const detailUrl = sameOriginPath(result.detail_url, QUESTION_PATH);
       if (detailUrl) {
@@ -5124,6 +5342,186 @@
     }
   }
 
+  async function sendAssistantImageBatch(text, hintSkill) {
+    const allItems = imageBatchFiles.slice();
+    let items = allItems;
+    let deferredItems = [];
+    if (!multiImageEnabled || items.length < 2 || isAssistantBusy || isImagePreparing) return;
+
+    isAssistantBusy = true;
+    const batchController = new AbortController();
+    activeGenerationController = batchController;
+    updateSkillComposerUI(false);
+    let sentMessage = false;
+    let quotaExhausted = false;
+    try {
+      const workspace = await loadStudentWorkspace(true);
+      if (batchController.signal.aborted) return;
+      const remaining = workspace && Number.isSafeInteger(workspace.imageSolveRemaining)
+        ? workspace.imageSolveRemaining : 0;
+      if (remaining < 1) {
+        showImageStatus('本分钟图片分析额度已用完；题图仍保留在输入区，请稍后再试。', true);
+        return;
+      }
+      if (items.length > remaining) {
+        items = allItems.slice(0, remaining);
+        deferredItems = allItems.slice(remaining);
+      }
+      const sharedPrompt = String(text || '').trim();
+      const itemInstructions = items.map(function (item, index) {
+        return '本批第 ' + (index + 1) + ' / ' + items.length
+          + ' 张题图；请只解答当前图片中的题目。';
+      });
+      if (items.some(function (item, index) {
+        return sharedPrompt.length + itemInstructions[index].length + 2 > 1000;
+      })) {
+        showImageStatus('多图批量分析的补充说明最多 800 字，请删减后再发送。', true);
+        return;
+      }
+
+      const batchId = 'batch-' + Date.now().toString(36) + '-'
+        + Math.random().toString(36).slice(2, 10);
+      const total = items.length;
+      items.forEach(function (item, index) {
+        item.index = index + 1;
+        item.total = total;
+        item.batchId = batchId;
+        item.selectionId = imageSelectionGeneration;
+        item.state = 'queued';
+        item.errorStatus = 0;
+        item.draft = null;
+        item.abortController = new AbortController();
+        item.stopButtons = [];
+        item.prompt = [sharedPrompt, itemInstructions[index]].filter(Boolean).join('\n\n');
+      });
+      batchController.signal.addEventListener('abort', function () {
+        items.forEach(function (item) {
+          if (item.abortController && !item.abortController.signal.aborted) {
+            item.abortController.abort();
+          }
+        });
+      }, {once: true});
+
+      const userMessage = {
+        role: 'user',
+        content: sharedPrompt || '请按图片顺序分别解答本次上传的 ' + total + ' 道题。',
+        image_batch_total: total,
+      };
+      if (hintSkill) {
+        userMessage.skill_id = hintSkill.id;
+        userMessage.skill_label = selectedSkillAlias || hintSkill.label;
+      }
+      messages.push(userMessage);
+      const userNode = bubble('user', userMessage.content, '', '', userMessage);
+      appendTransientImageStrip(userNode, items);
+      save();
+      sentMessage = true;
+      if (input) input.value = '';
+      fitAssistantInput();
+      if (imageComposer) imageComposer.hidden = true;
+      if (form) form.classList.remove('has-image-attachment');
+
+      items.forEach(function (item) {
+        item.pendingRow = pending('正在分析第 ' + item.index + ' / ' + total + ' 张题图…',
+          '第 ' + item.index + ' / ' + total + ' 张题图：排队中。可随时停止整批分析。');
+        addImageBatchItemStopControl(item.pendingRow, item);
+      });
+
+      let nextIndex = 0;
+      async function worker() {
+        while (!batchController.signal.aborted && nextIndex < items.length) {
+          const item = items[nextIndex++];
+          if (item.state !== 'queued') continue;
+          item.state = 'processing';
+          updatePendingStatus(item.pendingRow,
+            '第 ' + item.index + ' / ' + total + ' 张题图：正在发送并等待公开解答…');
+          const submission = hintSkill ? {
+            historySkill: hintSkill, historySkillAlias: selectedSkillAlias,
+          } : null;
+          try {
+            await analyzeImageQuestion(item.prompt, submission, {
+              batchItem: item, batchController: item.abortController, pendingRow: item.pendingRow,
+            });
+          } catch (error) {
+            item.state = 'error';
+            updatePendingStatus(item.pendingRow,
+              '第 ' + item.index + ' / ' + total + ' 张题图：'
+                + (error && error.message || '分析流程意外中断；可检查网络后重试。'));
+          }
+          if (item.state === 'processing') {
+            item.state = 'error';
+            updatePendingStatus(item.pendingRow,
+              '第 ' + item.index + ' / ' + total + ' 张题图：无法启动分析，请检查页面或网络。');
+          }
+          if (item.errorStatus === 429) {
+            quotaExhausted = true;
+            nextIndex = items.length;
+          }
+          if (item.state !== 'processing') disableImageBatchItemStopControls(item,
+            item.state === 'complete' ? '已完成' : (item.state === 'cancelled' ? '已停止' : '已结束'));
+        }
+      }
+      const workerResults = await Promise.allSettled(
+        Array.from({length: Math.min(2, total)}, worker));
+      workerResults.forEach(function (result) {
+        if (result.status === 'rejected') {
+          addSystemMessage(result.reason && result.reason.message
+            ? result.reason.message : '某道题的分析流程意外中断；其他题目不受影响。');
+        }
+      });
+    } catch (error) {
+      if (sentMessage) addSystemMessage(error.message || '批量图片分析暂时失败。');
+      else showImageStatus(error.message || '读取图片分析额度失败，请稍后再试。', true);
+    } finally {
+      items.forEach(function (item) {
+        if (item.state !== 'queued' || !item.pendingRow) return;
+        item.state = 'cancelled';
+        disableImageBatchItemStopControls(item, '已停止');
+        updatePendingStatus(item.pendingRow, batchController.signal.aborted
+          ? '第 ' + item.index + ' / ' + total + ' 张题图：批次已停止，图片未发送。'
+          : '第 ' + item.index + ' / ' + total + ' 张题图：未发送，本分钟分析额度已用完。');
+      });
+      if (sentMessage && batchController.signal.aborted) {
+        addSystemMessage('批量解题已停止；已完成的题目保留，未完成的题图仍留在输入区。');
+      } else if (sentMessage && (quotaExhausted || deferredItems.length)) {
+        addSystemMessage('本次已按剩余额度开始分析；尚未发送的题图仍留在输入区，可稍后继续。');
+      }
+      if (activeGenerationController === batchController) activeGenerationController = null;
+      isAssistantBusy = false;
+      if (sentMessage) {
+        const keep = new Set(deferredItems.concat(items.filter(function (item) {
+          return item.state === 'cancelled'
+            || item.errorStatus === 429;
+        })));
+        imageBatchFiles = allItems.filter(function (item) { return keep.has(item); });
+        allItems.forEach(function (item) {
+          if (!keep.has(item) && item.objectUrl) URL.revokeObjectURL(item.objectUrl);
+        });
+        if (imageBatchFiles.length === 1) {
+          const remainingFile = imageBatchFiles[0].file;
+          if (imageBatchFiles[0].objectUrl) URL.revokeObjectURL(imageBatchFiles[0].objectUrl);
+          imageBatchFiles = [];
+          renderImageBatchAttachments();
+          if (form) form.classList.remove('has-image-attachment');
+          await setAssistantImage(remainingFile);
+        } else if (imageBatchFiles.length > 1) {
+          renderImageBatchAttachments();
+          if (form) form.classList.add('has-image-attachment');
+          if (imageComposer) imageComposer.hidden = false;
+          refreshImagePreparationUI();
+        } else {
+          renderImageBatchAttachments();
+          if (form) form.classList.remove('has-image-attachment');
+          if (imageComposer) imageComposer.hidden = true;
+          if (imageFileInput) imageFileInput.value = '';
+        }
+        await loadStudentWorkspace(true);
+      }
+      if (pageMode) updateSkillComposerUI(false);
+      if (input) input.focus();
+    }
+  }
+
   async function send() {
     if (isAssistantBusy && activeGenerationController) {
       activeGenerationController.abort();
@@ -5133,6 +5531,12 @@
     const text = pageMode && selectedSkill
       ? composerTextWithoutSkillToken() : input.value.trim();
     if (pageMode) {
+      if (multiImageEnabled && imageBatchFiles.length > 1) {
+        const hintSkill = selectedSkill && selectedSkill.id !== 'solve_image_question'
+          && isChatToolSkill(selectedSkill) ? selectedSkill : null;
+        await sendAssistantImageBatch(text, hintSkill);
+        return;
+      }
       if (imageFile && !(selectedSkill && selectedSkill.id === 'capture_wrong_question')) {
         const hintSkill = selectedSkill && selectedSkill.id !== 'solve_image_question'
           && isChatToolSkill(selectedSkill) ? selectedSkill : null;
@@ -5697,6 +6101,7 @@
         if (!saved && messages.length
             && !confirm('当前会话尚未成功同步到历史记录。仍要开始新对话吗？')) return;
       }
+      releaseTransientConversationImageUrls();
       messages = [];
       storeConversationIdentity(null, null);
       historyNeedsSave = false;

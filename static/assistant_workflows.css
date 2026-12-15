@@ -58,6 +58,9 @@
 .assistant-image-solve-stream-answer{min-height:1.4em}
 .assistant-image-solve-stream-status{margin:5px 0 0;color:#64748b;font-size:11px}
 .assistant-image-solve-stream-status.is-error{color:#9f1239}
+.assistant-image-batch-result-label{margin:0 0 7px;color:#5f6368;font-size:12px;font-weight:650}
+.assistant-image-batch-stop{display:inline-flex;align-items:center;min-height:30px;margin:5px 0 0 8px;padding:3px 9px;border:1px solid #d3dce8;border-radius:999px;background:#fff;color:#475569;font:inherit;font-size:12px;cursor:pointer}
+.assistant-image-batch-stop:disabled{color:#64748b;cursor:default}
 .assistant-image-solve-link{display:inline-flex;align-items:center;min-height:36px;color:#1d4ed8;font-size:12px}
 .assistant-variant-output{align-self:stretch;max-width:100%;display:grid;gap:9px;padding:12px;border:1px solid #dbe4f0;border-radius:12px;background:#fff;color:#1f2937;font-size:var(--assistant-font-size,14px);line-height:1.55;white-space:normal;overflow-wrap:anywhere}
 .assistant-variant-output h3{margin:0;font-size:1.02em}

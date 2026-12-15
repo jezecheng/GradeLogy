@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 
 import app as a
 from utilities import assistant
@@ -24,7 +25,8 @@ def _analysis():
     }
 
 
-def _image_request(client, *, confirm="1", data=None, filename="question.png", stream=False):
+def _image_request(client, *, confirm="1", data=None, filename="question.png", stream=False,
+                   buffered=False):
     fields = {"_csrf": "regression-token", "confirm_ai": confirm,
               "student_prompt": "请解释单位", "subject": ""}
     fields.update(data or {})
@@ -33,8 +35,8 @@ def _image_request(client, *, confirm="1", data=None, filename="question.png", s
     fields["file"] = (io.BytesIO(PNG), filename)
     return client.post("/student/assistant/image-solve", data=fields,
                        headers={"X-CSRF-Token": "regression-token",
-                                "Accept": "text/event-stream" if stream else "application/json"},
-                       content_type="multipart/form-data")
+                                 "Accept": "text/event-stream" if stream else "application/json"},
+                       content_type="multipart/form-data", buffered=buffered)
 
 
 def _save_request(client, token, *, image=PNG, confirm="1", filename="question.png"):
@@ -146,6 +148,38 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     assert json.loads(metadata)["stream_metrics"]["transport"] == "sse"
     assert json.loads(metadata)["stream_metrics"]["first_answer_delta_ms"] == 80
     assert "先列公式" not in metadata
+
+
+def test_synthetic_delayed_sse_keeps_connection_open_until_public_answer(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "synthetic-model"})
+
+    def delayed_stream(*args, **kwargs):
+        yield {"type": "thinking"}
+        time.sleep(0.04)
+        yield {"type": "answer_delta", "text": "合成公开答案"}
+        yield {"type": "complete", "analysis": _analysis()}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", delayed_stream)
+    response = _image_request(client_for(3), stream=True, buffered=False)
+    chunks = iter(response.response)
+    first_chunk = next(chunks)
+    assert b'"type":"status"' in first_chunk
+
+    started = time.perf_counter()
+    answer_chunks = []
+    while True:
+        chunk = next(chunks)
+        answer_chunks.append(chunk)
+        if b'"type":"answer_delta"' in chunk:
+            break
+    delay = time.perf_counter() - started
+    response.close()
+
+    assert delay >= 0.03
+    assert any("合成公开答案".encode("utf-8") in chunk for chunk in answer_chunks)
 
 
 def test_image_batch_identifiers_are_validated_before_model_call(client_for, monkeypatch):

@@ -207,7 +207,34 @@ def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_se
     assert "function moveImageBatchItem(from, to)" in source
     assert "Alt+ArrowUp Alt+ArrowDown" in source
     assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source
-    assert "? (!multiBatchPending && (!imageSolveDraft || hasDraft))" in source
+    assert "? (multiBatchPending ? !isImagePreparing : (!imageSolveDraft || hasDraft))" in source
+
+
+def test_multi_image_batch_uses_quota_and_two_workers_without_persisting_image_bytes():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    start = source.index("async function sendAssistantImageBatch")
+    end = source.index("async function send()", start)
+    batch = source[start:end]
+
+    assert "loadStudentWorkspace(true)" in batch
+    assert "items = allItems.slice(0, remaining)" in batch
+    assert "Array.from({length: Math.min(2, total)}, worker)" in batch
+    assert "item.abortController = new AbortController()" in batch
+    assert "batchController.signal.addEventListener('abort'" in batch
+    assert "item.abortController.abort()" in source
+    assert "item.state = 'cancelled'" in source
+    assert "await analyzeImageQuestion(item.prompt, submission" in batch
+    assert "while (!batchController.signal.aborted && nextIndex < items.length)" in batch
+    assert "image_batch_total: total" in batch
+    assert "appendTransientImageStrip(userNode, items)" in batch
+    assert "imageBatchFiles = allItems.filter(function (item) { return keep.has(item); })" in batch
+    assert "imageBatchFiles.length > 1" in batch
+    assert "imageBatchFiles.length === 1" in batch
+    assert "assistantMessage.image_batch_position = batchItem.index" in source
+    assert "body.insertBefore(streamCard.node.parentNode, batchItem.pendingRow)" in source
+    assert "const publicError = batchItem" in source
+    assert "batchItem.state = error && error.name === 'AbortError' ? 'cancelled' : 'error'" in source
+    assert "localStorage" not in batch and "sessionStorage" not in batch
 
 
 def test_image_analysis_keeps_visible_wait_status_until_public_stream_content_arrives():
@@ -217,7 +244,9 @@ def test_image_analysis_keeps_visible_wait_status_until_public_stream_content_ar
     end = source.index("async function saveImageSolveDraft", start)
     image_flow = source[start:end]
 
-    assert "pending('正在分析这张题目图片…', '正在连接图片分析服务…')" in image_flow
+    assert "pending('正在分析这张题目图片…', pendingMessage)" in image_flow
+    assert "pendingMessage = batchItem" in image_flow
+    assert "'正在连接图片分析服务…'" in image_flow
     assert "updatePendingStatus(dot, event.message || '正在分析图片并准备公开解答…')" in image_flow
     assert "模型仍在分析题目，已等待 ' + elapsedSeconds" in image_flow
     assert "updatePendingStatus(dot, message)" in image_flow

@@ -47,6 +47,23 @@ def test_conversation_serializer_preserves_only_bounded_practice_state():
     assert not {"practice_session_id", "practice_item_index", "practice_state"}.intersection(messages[1])
 
 
+def test_conversation_serializer_keeps_batch_positions_but_never_image_payloads():
+    messages, error = a._student_assistant_history_messages([
+        {"role": "assistant", "content": "第 2 张题图的解答。",
+         "image_batch_position": 2, "image_batch_total": 3,
+         "image_data": "data:image/png;base64,private-image",
+         "image": "blob:private-image", "file": "private-image"},
+        {"role": "assistant", "content": "无效位置", "image_batch_position": 4,
+         "image_batch_total": 3},
+    ])
+
+    assert error == ""
+    assert messages[0]["image_batch_position"] == 2
+    assert messages[0]["image_batch_total"] == 3
+    assert not {"image_data", "image", "file"}.intersection(messages[0])
+    assert not {"image_batch_position", "image_batch_total"}.intersection(messages[1])
+
+
 def test_chat_practice_state_round_trips_with_conversation_history(client_for):
     client = client_for(3)
     created = client.post(

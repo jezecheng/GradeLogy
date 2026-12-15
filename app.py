@@ -6504,6 +6504,28 @@ def _student_image_solution_for_storage(analysis):
     return metadata[:80000]
 
 
+def _reserve_student_image_solve_attempt(db, student_id, rate_limit):
+    """Atomically reserve one image-analysis unit before any billable call."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        attempts = db.execute(
+            "SELECT COUNT(*) FROM student_manual_question_attempts "
+            "WHERE student_id=? AND created_at>=datetime('now','-1 minute')",
+            (student_id,)).fetchone()[0]
+        if attempts >= rate_limit:
+            db.rollback()
+            return False
+        db.execute("DELETE FROM student_manual_question_attempts "
+                   "WHERE created_at<datetime('now','-1 day')")
+        db.execute("INSERT INTO student_manual_question_attempts(student_id) VALUES(?)",
+                   (student_id,))
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
+
+
 @_routes.route("/student/assistant/image-solve", methods=["POST"])
 @role_required("student")
 def student_assistant_image_solve():
@@ -6572,16 +6594,9 @@ def student_assistant_image_solve():
 
     student_id = g.user["id"]
     db = get_db()
-    attempts = db.execute(
-        "SELECT COUNT(*) FROM student_manual_question_attempts WHERE student_id=? "
-        "AND created_at>=datetime('now','-1 minute')", (student_id,)).fetchone()[0]
     rate_limit = int(current_app.config.get("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
-    if attempts >= rate_limit:
+    if not _reserve_student_image_solve_attempt(db, student_id, rate_limit):
         return jsonify(ok=False, error="图片分析次数较频繁，请稍等一分钟后重试"), 429
-    db.execute("DELETE FROM student_manual_question_attempts "
-               "WHERE created_at<datetime('now','-1 day')")
-    db.execute("INSERT INTO student_manual_question_attempts(student_id) VALUES(?)", (student_id,))
-    db.commit()
 
     usage_events = []
     operation = None
@@ -7083,6 +7098,12 @@ def _student_assistant_history_messages(raw):
                               "awaiting_self_judge", "answered", "awaiting_next",
                               "complete", "abandoned"):
             message["practice_state"] = practice_state
+        image_batch_position = item.get("image_batch_position")
+        image_batch_total = item.get("image_batch_total")
+        if (type(image_batch_position) is int and type(image_batch_total) is int
+                and 1 <= image_batch_position <= image_batch_total <= 10):
+            message["image_batch_position"] = image_batch_position
+            message["image_batch_total"] = image_batch_total
         practice_title = _student_assistant_history_text(item.get("practice_title"), 160)
         if practice_title:
             message["practice_title"] = practice_title
