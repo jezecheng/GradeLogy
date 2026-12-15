@@ -204,6 +204,8 @@ def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_se
     assert "fetch(" not in batch
     assert "if (selectedFiles.length === 1)" in batch
     assert "if (!multiImageEnabled)" in batch
+    assert "isImagePreparing = false;\n      renderImageBatchAttachments();" in batch
+    assert "isImagePreparing = false;\n    renderImageBatchAttachments();" in batch
     assert "function moveImageBatchItem(from, to)" in source
     assert "Alt+ArrowUp Alt+ArrowDown" in source
     assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source

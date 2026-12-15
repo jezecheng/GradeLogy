@@ -1650,11 +1650,13 @@
     }
     if (overLimit) {
       isImagePreparing = false;
+      renderImageBatchAttachments();
       showImageStatus('批次图片总量超过当前上限；请移除部分图片或选择更小的图片。', true);
       refreshImagePreparationUI();
       return;
     }
     isImagePreparing = false;
+    renderImageBatchAttachments();
     imageCompressionNotice = '已准备 ' + imageBatchFiles.length
       + ' 张题图；点击发送后会按顺序逐题分析。';
     showImageStatus(imageCompressionNotice, false);
