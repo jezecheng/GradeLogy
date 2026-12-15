@@ -81,9 +81,12 @@
       </div>
     </div>
 
-    <!-- 参考答案折叠 -->
+    <!-- 未作答前服务器不会把答案快照发到页面。 -->
+    {% if item.my_judge is none %}
+    <p class="pp-solution-locked muted small">提交作答并选择自我判定后，才会显示参考答案与解析。</p>
+    {% else %}
     <details class="pp-solution">
-      <summary>点击查看参考答案与解析（建议先自己做再看）</summary>
+      <summary>查看参考答案与解析</summary>
       <div class="pp-solution-body">
         {% if snapshot.answer %}
         <h4>参考答案</h4>
@@ -98,6 +101,7 @@
         {% endif %}
       </div>
     </details>
+    {% endif %}
 
     <!-- 自我判定 -->
     <div class="pp-self-judge">
@@ -212,7 +216,9 @@
         {% if w.answer %}标准：<span class="std">{{ w.answer[:80] }}{% if w.answer|length > 80 %}…{% endif %}</span>{% endif %}
       </div>
       {% endif %}
-      {% if w.can_add_notebook %}
+      {% if w.chat_practice %}
+      <span class="muted small">对话练习自评不会自动加入错题本</span>
+      {% elif w.can_add_notebook %}
       <button type="button" class="pp-btn-primary" style="padding:6px 14px;font-size:13px"
               disabled title="已在完成练习时自动写入错题本">已自动加入错题本 ✓</button>
       {% endif %}

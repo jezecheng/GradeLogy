@@ -175,6 +175,42 @@ def test_practice_without_ai_uses_published_school_sources_and_reports_reason(
     model.assert_not_called()
 
 
+def test_unanswered_practice_page_does_not_ship_reference_answer(teaching_app, client_for):
+    _prepare_sources(teaching_app)
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.execute("DELETE FROM system_ai_settings")
+        db.commit()
+    student = client_for(3)
+    prepared = student.post("/student/practice/prepare", json={
+        "course_id": 10, "group": "t:力学",
+    }, headers={"X-CSRF-Token": "regression-token"})
+    assert prepared.status_code == 200
+    sid = prepared.get_json()["session_id"]
+    with teaching_app.app_context():
+        row = a.get_db().execute(
+            "SELECT item_index,source FROM student_practice_items "
+            "WHERE session_id=? ORDER BY item_index LIMIT 1", (sid,)).fetchone()
+        assert row["source"] == "school"
+        item_index = row["item_index"]
+
+    unanswered = student.get(f"/student/practice/sessions/{sid}?item={item_index}")
+    assert unanswered.status_code == 200
+    assert "校内参考答案" not in unanswered.text
+    assert "校内解析" not in unanswered.text
+    assert "提交作答并选择自我判定后" in unanswered.text
+
+    saved = student.post(
+        f"/student/practice/sessions/{sid}/items/{item_index}/save",
+        json={"my_answer": "我的合成作答", "my_judge": "wrong"},
+        headers={"X-CSRF-Token": "regression-token"})
+    assert saved.status_code == 200
+    after_answer = student.get(f"/student/practice/sessions/{sid}?item={item_index}")
+    assert after_answer.status_code == 200
+    assert "校内参考答案" in after_answer.text
+    assert "校内解析" in after_answer.text
+
+
 def test_practice_rate_limit_reserves_before_ai_generation(teaching_app, client_for):
     _prepare_sources(teaching_app)
     variants = [{"title": "唯一变式", "stem": "A completely different English practice question.",

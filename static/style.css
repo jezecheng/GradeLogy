@@ -1181,6 +1181,9 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 @keyframes assistant-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .assistant-form { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #eef0f3;
                   align-items: flex-end; background: #fff; }
+.assistant[data-role="student"]:not([data-mode="page"]) .assistant-form { flex-wrap: wrap; }
+.assistant[data-role="student"]:not([data-mode="page"]) .assistant-form .assistant-image-composer { flex: 1 0 100%; }
+.assistant[data-role="student"]:not([data-mode="page"]) .assistant-form textarea { flex: 1 1 180px; min-width: 0; }
 .assistant-form textarea { resize: none; font-size: var(--assistant-font-size, 14px);
                            line-height: 1.45; }
 .assistant-form button { padding: 8px 14px; }

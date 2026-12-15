@@ -198,10 +198,11 @@ body.student-assistant-home-page > main.container {
 .assistant-page-fallback-links a { display: inline-flex; align-items: center; min-height: 44px; padding: 5px 3px;
   color: #61718a; font-size: 11px; text-decoration: none; }
 .assistant-page-fallback-links a:hover { color: #1456f0; text-decoration: underline; }
-.assistant[data-mode="page"] .assistant-image-composer { width: 100%; margin: 0 0 8px;
-  border: 1px solid #e4e9f1; border-radius: 12px; }
+.assistant[data-mode="page"] .assistant-image-composer { grid-area: attachment; width: 100%; margin: 0;
+  padding: 0; border: 0; border-radius: 0; background: transparent; }
 .assistant[data-mode="page"] .assistant-image-composer[hidden] { display: none !important; }
-.assistant[data-mode="page"] .assistant-image-drop { min-height: 52px; }
+.assistant[data-mode="page"] .assistant-image-composer .assistant-image-drop { min-height: 42px; }
+.assistant[data-mode="page"] .assistant-image-preview { padding: 5px 7px; border-radius: 10px; }
 .assistant[data-mode="page"] .assistant-image-drop button,
 .assistant[data-mode="page"] .assistant-image-preview .btn-link { min-height: 44px; }
 .assistant[data-mode="page"] .assistant-image-preview img { max-width: 72px; height: 52px; }
@@ -212,7 +213,7 @@ body.student-assistant-home-page > main.container {
   padding: 10px 12px 11px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-   grid-template-areas: "state state" "tools tools" "input send" "categories categories";
+    grid-template-areas: "state state" "attachment attachment" "tools tools" "input send" "categories categories";
   align-items: end;
   gap: 8px 10px;
   border: 1px solid #dfe5ee;
@@ -232,6 +233,23 @@ body.student-assistant-home-page > main.container {
 .assistant[data-mode="page"] .assistant-page-composer-tools button:hover { border-color: #c8d6ef; background: #f8faff; }
 .assistant[data-mode="page"] #assistant-home-attach { color: #526078; }
 .assistant[data-mode="page"] #assistant-skill-toggle { color: #2452a5; }
+.assistant-image-capture-menu { position: absolute; z-index: 76; top: calc(100% + 5px); left: 140px;
+  width: min(290px, calc(100vw - 32px)); padding: 5px; border: 1px solid #dfe5ee;
+  border-radius: 10px; background: #fff; box-shadow: 0 12px 30px rgba(23,39,68,.16); }
+.assistant-image-capture-menu[hidden] { display: none !important; }
+.assistant-image-capture-menu button { width: 100%; min-height: 44px; border: 0 !important;
+  background: transparent !important; color: #526078 !important; text-align: left; }
+.assistant-image-capture-menu button:hover { background: #f7f9fc !important; }
+.assistant-practice-actions { display:grid; align-content:start; gap:7px; max-height:min(38vh,360px); margin-top:10px; padding:9px; overflow:auto;
+  border:1px solid #e3eaf4; border-radius:10px; background:#f8fafc; }
+.assistant-practice-actions > p { margin:0; color:#64748b; font-size:11px; line-height:1.5; }
+.assistant-practice-actions > p.is-error { color:#a1322c; }
+.assistant-practice-action { min-height:40px; padding:7px 10px; border:1px solid #dce4ef;
+  border-radius:9px; background:#fff; color:#3f5068; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+.assistant-practice-action:hover:not(:disabled) { border-color:#bfd0ec; background:#f3f7ff; color:#2452a5; }
+.assistant-practice-action.is-primary { border-color:#cbdaf6; background:#f1f6ff; color:#2452a5; font-weight:700; }
+.assistant-practice-action.is-secondary { width:max-content; color:#718096; }
+.assistant-practice-action:disabled { opacity:.58; cursor:wait; }
 .assistant-selected-skill { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .assistant-selected-skill[hidden],
 .assistant-skill-parameters[hidden],
@@ -291,6 +309,8 @@ body.student-assistant-home-page > main.container {
 .assistant[data-mode="page"] #assistant-send { grid-area: send; min-width: 82px; min-height: 44px; padding: 8px 15px;
   border: 0; border-radius: 10px; background: #2456bd; color: #fff; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .assistant[data-mode="page"] #assistant-send:hover:not(:disabled) { background: #1e4da9; }
+.assistant[data-mode="page"] #assistant-send.is-stop { background: #fff; border: 1px solid #cbd5e1; color: #475569; }
+.assistant[data-mode="page"] #assistant-send.is-stop:hover:not(:disabled) { border-color: #94a3b8; background: #f8fafc; }
 .assistant[data-mode="page"] #assistant-send:disabled { background: #cbd5e1; color: #f8fafc; cursor: not-allowed; }
 .assistant[data-mode="page"] .assistant-body:focus-visible,
 .assistant[data-mode="page"] .assistant-panel :focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
@@ -367,6 +387,8 @@ body.student-assistant-home-page.student-assistant-focus .assistant[data-mode="p
   .assistant[data-mode="page"] .assistant-form { gap: 5px 7px; padding: 7px; border-radius: 12px; }
   .assistant[data-mode="page"] .assistant-page-composer-tools { gap: 4px; }
   .assistant[data-mode="page"] .assistant-page-composer-tools button { min-height: 44px; padding: 5px 8px; font-size: 11px; }
+  .assistant-image-capture-menu { left: 114px; }
+  .assistant-practice-actions { gap:5px; padding:7px; }
   .assistant[data-mode="page"] .assistant-form textarea { min-height: 44px; max-height: 135px; padding: 8px 4px 5px; font-size: 16px; }
   .assistant[data-mode="page"] #assistant-send { min-width: 68px; min-height: 44px; padding: 7px 10px; }
   .assistant-skill-parameter { flex: 1 1 100%; min-height: 44px; }
@@ -374,7 +396,7 @@ body.student-assistant-home-page.student-assistant-focus .assistant[data-mode="p
   .assistant-skill-parameter input { flex: 1 1 auto; max-width: none; }
   .assistant-skill-menu { width: min(440px, calc(100vw - 20px)); }
   .assistant-skill-options { max-height: min(40vh, 300px); }
-  .assistant[data-mode="page"] .assistant-image-composer { padding: 7px; }
+  .assistant[data-mode="page"] .assistant-image-composer { padding: 0; }
   .assistant-image-note { font-size: 10px; }
   .assistant-page-fallback-links { gap: 0 10px; margin-top: 3px; }
   .assistant-page-fallback-links a { font-size: 10px; }

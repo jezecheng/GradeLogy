@@ -43,7 +43,13 @@ def test_page_mode_has_one_picker_and_structured_composer_controls(client_for):
     assert 'id="assistant-selected-skill"' in html
     assert 'id="assistant-skill-parameters"' in html
     assert 'id="assistant-home-attach"' in html
-    assert 'id="assistant-home-solve-image"' in html
+    assert 'id="assistant-image-options-toggle"' in html
+    assert '＋ 添加题图' in html
+    assert 'id="assistant-image-capture-option"' in html
+    assert 'data-practice-options-url="/student/assistant/practice/options"' in html
+    assert 'data-practice-answer-url-template="/student/assistant/practice/0/answer"' in html
+    form = html[html.index('<form class="assistant-form"'):html.index('</form>', html.index('<form class="assistant-form"'))]
+    assert 'id="assistant-image-composer"' in form
     assert 'role="combobox"' in html
     assert 'id="assistant-fab"' in html and 'id="assistant-resize-top-left"' not in html
 
@@ -111,6 +117,25 @@ def test_direct_workflow_skills_stay_out_of_assistant_chat():
     assert "isChatToolSkill(skillSubmission.skill)" in request
     assert "payload.skill_id = skillSubmission.skill.id" in request
     assert "WORKFLOW_API_SKILL_IDS" in source
+    assert "(hasDraft || (!!imageFile && !imageSolveDraft))" in source
+    assert "historySkill: selectedSkill" in send
+    assert "const analysisPrompt = hintPrefix" in source
+    assert "function beginChatPracticeOptions" in source
+    assert "function submitChatPracticeSelfJudge" in source
+    assert "function advanceChatPractice" in source
+
+
+def test_chat_practice_uses_server_owned_one_question_turns():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    template = (ROOT / "templates" / "_assistant.html").read_text(encoding="utf-8")
+    assert 'data-practice-options-url="' in template
+    assert 'data-practice-answer-url-template="' in template
+    assert "function practiceQuestionText(item)" in source
+    assert "function isPracticeIntent(text)" in source
+    assert "practice_state: 'awaiting_self_judge'" in source
+    assert "state === 'awaiting_self_judge' && message.role === 'user'" in source
+    assert "practiceSessionUrl(practiceAnswerEndpointTemplate, sessionId, 'answer')" in source
+    assert "reference_answer" in source
 
 
 def test_teacher_and_admin_assistants_do_not_render_student_picker(client_for):

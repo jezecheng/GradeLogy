@@ -259,6 +259,8 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
     first_reasoning_ms = None
     reasoning_chars = 0
     reasoning_notice_sent = False
+    content_parts = []
+    tool_calls_by_index = {}
 
     def event(status="success", error="", exception=None):
         item = _usage_event(
@@ -302,14 +304,27 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                 response_body = resp.read()
                 data = json.loads(response_body)
                 choice = data["choices"][0]
-                text = (choice.get("message") or {}).get("content") or ""
+                message = choice.get("message") or {}
+                raw_text = message.get("content")
+                if isinstance(raw_text, str):
+                    text = raw_text
+                elif isinstance(raw_text, list):
+                    text = "".join(part.get("text", "") for part in raw_text
+                                   if isinstance(part, dict) and part.get("type") == "text"
+                                   and isinstance(part.get("text"), str))
+                else:
+                    text = ""
                 finish = str(choice.get("finish_reason") or "").lower()
                 usage = data.get("usage")
                 response_model = data.get("model") or ""
                 provider_request_id = data.get("id") or provider_request_id
                 if text:
                     first_content_ms = round((time.perf_counter() - attempt_started) * 1000)
+                    content_parts.append(text)
                     yield {"type": "delta", "content": text}
+                for index, tool_call in enumerate(message.get("tool_calls") or []):
+                    if isinstance(tool_call, dict):
+                        tool_calls_by_index[index] = tool_call
             else:
                 transport = "sse"
                 yield {"type": "transport", "transport": transport}
@@ -360,6 +375,7 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                             if first_content_ms is None:
                                 first_content_ms = round(
                                     (time.perf_counter() - attempt_started) * 1000)
+                            content_parts.append(text)
                             yield {"type": "delta", "content": text}
                         elif isinstance(text, list):
                             for part in text:
@@ -370,7 +386,28 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                                     if first_content_ms is None:
                                         first_content_ms = round(
                                             (time.perf_counter() - attempt_started) * 1000)
+                                    content_parts.append(part_text)
                                     yield {"type": "delta", "content": part_text}
+                        for tool_call in delta.get("tool_calls") or []:
+                            if not isinstance(tool_call, dict):
+                                continue
+                            try:
+                                index = int(tool_call.get("index", 0))
+                            except (TypeError, ValueError):
+                                index = 0
+                            accumulated = tool_calls_by_index.setdefault(index, {
+                                "id": "", "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            })
+                            if tool_call.get("id"):
+                                accumulated["id"] = tool_call["id"]
+                            function = tool_call.get("function") or {}
+                            target_function = accumulated.setdefault("function", {
+                                "name": "", "arguments": ""})
+                            if function.get("name"):
+                                target_function["name"] += function["name"]
+                            if function.get("arguments"):
+                                target_function["arguments"] += function["arguments"]
                 if not saw_done and not finish:
                     raise ConnectionError("模型输出流意外结束")
 
@@ -382,7 +419,10 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                "usage": usage, "transport": transport,
                "first_content_ms": first_content_ms,
                "first_reasoning_ms": first_reasoning_ms,
-               "reasoning_char_count": reasoning_chars}
+               "reasoning_char_count": reasoning_chars,
+               "message": {"content": "".join(content_parts),
+                           "tool_calls": [tool_calls_by_index[index]
+                                          for index in sorted(tool_calls_by_index)]}}
     except GeneratorExit:
         record(event(status="error", error="流式连接已中断"))
         raise

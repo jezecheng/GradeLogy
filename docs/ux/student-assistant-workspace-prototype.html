@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GradeLogy 学习助手 Workspace · 可交互原型</title>
+  <style>
+    :root { color-scheme: light; --ink:#263449; --muted:#718096; --line:#e4e9f0; --blue:#315fbd; --canvas:#f5f7fb; }
+    * { box-sizing:border-box }
+    body { margin:0; min-height:100vh; background:var(--canvas); color:var(--ink); font:14px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+    button,textarea { font:inherit }
+    .prototype-note { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 18px; background:#263449; color:#fff; font-size:12px }
+    .prototype-note span:last-child { color:#cbd5e1 }
+    .app { display:grid; grid-template-columns:236px minmax(0,1fr); width:min(1320px,100%); height:calc(100vh - 38px); min-height:610px; margin:auto; background:#fff; border-inline:1px solid var(--line) }
+    aside { display:flex; flex-direction:column; gap:17px; padding:18px 12px; border-right:1px solid var(--line); background:#fafbfd }
+    .brand { display:flex; align-items:center; gap:10px; padding:0 5px 10px; font-size:15px; font-weight:750 }
+    .brand-mark { display:grid; place-items:center; width:30px; height:30px; border-radius:9px; background:#eaf0fc; color:var(--blue); font-weight:800 }
+    .new-chat { display:flex; align-items:center; gap:8px; min-height:42px; padding:8px 12px; border:1px solid #dbe4f0; border-radius:11px; background:white; color:#34445d; font-weight:650; text-align:left; cursor:pointer }
+    .side-label { padding:0 8px; color:#98a2b3; font-size:10px; font-weight:750; letter-spacing:.06em; text-transform:uppercase }
+    .history { display:grid; align-content:start; gap:4px; overflow:auto }
+    .history button { width:100%; padding:8px 9px; overflow:hidden; border:0; border-radius:8px; background:transparent; color:#5e6c82; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:pointer }
+    .history button.active,.history button:hover { background:#eaf0fb; color:#244f9d }
+    .side-foot { margin-top:auto; padding:12px 7px 2px; border-top:1px solid var(--line); color:#8994a5; font-size:11px }
+    main { display:flex; min-width:0; min-height:0; flex-direction:column; padding:0 28px 22px }
+    header { display:flex; align-items:center; justify-content:space-between; min-height:62px; border-bottom:1px solid #f0f2f5 }
+    header strong { font-size:14px }
+    .header-note { margin-left:10px; color:#98a2b3; font-size:11px }
+    .header-actions { display:flex; align-items:center; gap:8px }
+    .header-actions button { min-height:36px; padding:6px 11px; border:1px solid var(--line); border-radius:9px; background:#fff; color:#546278; cursor:pointer }
+    .conversation { display:flex; flex:1; min-height:0; flex-direction:column; overflow:auto; padding:18px 0 12px; scroll-behavior:smooth }
+    .empty { display:flex; flex:1; flex-direction:column; align-items:center; justify-content:center; padding:18px; text-align:center }
+    .empty[hidden],.message[hidden] { display:none !important }
+    .empty-mark { display:grid; place-items:center; width:45px; height:45px; margin-bottom:12px; border-radius:14px; background:#eef3ff; color:var(--blue); font-size:22px; font-weight:800 }
+    .eyebrow { margin:0 0 7px; color:#8090aa; font-size:10px; font-weight:750; letter-spacing:.14em }
+    h1 { margin:0 0 8px; font-size:30px; font-weight:650; letter-spacing:-.03em }
+    .empty p { max-width:470px; margin:0; color:var(--muted); line-height:1.7 }
+    .examples { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; max-width:570px; margin-top:24px }
+    .examples button { min-height:40px; padding:7px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; color:#53637a; cursor:pointer }
+    .message { max-width:780px; margin:0 auto 18px; width:100% }
+    .user-row { display:flex; justify-content:flex-end; margin:7px 0 22px }
+    .user { max-width:75%; padding:10px 14px; border:1px solid #e0e9fb; border-radius:15px 15px 4px 15px; background:#f0f5ff; white-space:pre-wrap }
+    .answer { padding:0 4px; color:#35445a; font-size:14px; line-height:1.8 }
+    .answer h2 { margin:19px 0 8px; font-size:17px }
+    .answer p { margin:8px 0 }
+    .answer ol { padding-left:24px }
+    .answer li { padding:2px 0 }
+    .equation { display:inline-block; margin:3px 0; padding:5px 12px; border-radius:8px; background:#f5f7fa; font-family:Georgia,serif; font-size:16px }
+    .answer-box { margin:13px 0; padding:11px 14px; border:1px solid #cbdaf6; border-radius:11px; background:#f5f8ff; font-size:16px; line-height:1.65 }
+    .answer-box b { color:#254f9e }
+    details { margin:14px 0; padding:10px 12px; border:1px solid #e8edf3; border-radius:10px; background:#fff }
+    summary { color:#40516a; font-weight:650; cursor:pointer }
+    .tags { margin-top:14px; padding:10px 12px; border:1px solid #e6eaf0; border-radius:11px; background:#fafbfd; color:#526078; font-size:12px }
+    .chip { display:inline-flex; margin:4px 4px 0 0; padding:3px 8px; border:1px solid #e1e7ef; border-radius:999px; background:#fff; color:#5b6980 }
+    .stars { color:#e0a327; letter-spacing:2px }
+    .stream-status { display:flex; align-items:center; gap:8px; margin-top:12px; color:#7d8aa0; font-size:12px }
+    .pulse { width:7px; height:7px; border-radius:50%; background:#4b79ce; animation:pulse 1s infinite alternate }
+    @keyframes pulse { to { opacity:.25; transform:scale(.8) } }
+    .composer { position:relative; width:min(820px,100%); margin:0 auto; padding:10px 12px 9px; border:1px solid #dfe5ed; border-radius:16px; background:#fff; box-shadow:0 4px 18px #182b4b0d }
+    .attachment { display:none; align-items:center; gap:10px; margin-bottom:8px; padding:5px 7px; border:1px solid #dce7fa; border-radius:10px; background:#f8faff }
+    .attachment.visible { display:flex }
+    .thumb { display:grid; place-items:center; width:54px; height:43px; border-radius:7px; background:linear-gradient(135deg,#f3f4f6,#dfe6f2); color:#677890; font-family:Georgia,serif }
+    .attach-meta { display:grid; flex:1; gap:1px; min-width:0; color:#596981; font-size:11px }
+    .attach-meta small { color:#98a2b3 }
+    .attachment button { width:34px; height:34px; border:0; border-radius:8px; background:transparent; color:#78859a; cursor:pointer }
+    textarea { display:block; width:100%; min-height:45px; max-height:140px; resize:vertical; padding:8px 5px; border:0; outline:0; color:var(--ink); font-size:15px }
+    textarea::placeholder { color:#9aa4b4 }
+    .composer-bottom { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-top:5px }
+    .tools,.send-area { display:flex; align-items:center; gap:7px }
+    .tools button,.task-chip { min-height:35px; padding:6px 10px; border:1px solid #e5e9ef; border-radius:9px; background:#fff; color:#526078; cursor:pointer }
+    .tools .at { color:#315fbd; border-color:#d5e1f6 }
+    .send { min-width:76px; border:0 !important; background:var(--blue) !important; color:#fff !important; font-weight:700 }
+    .send.stop { background:#fff !important; border:1px solid #cbd5e1 !important; color:#475569 !important }
+    .task-row { display:flex; align-items:center; gap:7px; margin:9px 2px 0; color:#98a2b3; font-size:10px }
+    .task-chip { min-height:27px; padding:3px 9px; border-radius:999px; font-size:11px }
+    .task-row .spacer { flex:1 }
+    .hint-menu { display:none; position:absolute; z-index:2; bottom:calc(100% + 8px); left:12px; width:min(340px,calc(100vw - 36px)); margin:0; padding:7px; border:1px solid #e0e6ee; border-radius:12px; background:#fff; box-shadow:0 14px 36px #1c2f501c }
+    .hint-menu.visible { display:grid }
+    .hint-menu button { padding:9px; border:0; border-radius:8px; background:white; color:#35445a; text-align:left; cursor:pointer }
+    .hint-menu button:hover { background:#f2f6fd }
+    .controls { display:flex; align-items:center; gap:6px; padding:8px 12px; background:#f5f7fb; border-bottom:1px solid var(--line); font-size:11px }
+    .controls span { margin-right:4px; color:#7b879a }
+    .controls button { min-height:27px; padding:3px 8px; border:1px solid #dce3ed; border-radius:7px; background:#fff; color:#526078; cursor:pointer }
+    .controls button[aria-pressed="true"] { border-color:#b8caf0; background:#edf3ff; color:#2452a5 }
+    .mobile-toggle { display:none }
+    body[data-state="image"] .user-image,body[data-state="generating"] .user-image,body[data-state="complete"] .user-image { display:flex }
+    .user-image { display:none; align-items:center; gap:8px; margin-bottom:12px; color:#68788f; font-size:11px }
+    .user-image .thumb { width:44px; height:35px }
+    body[data-state="generating"] .stream-status { display:flex }
+    .stream-status { display:none }
+    body[data-state="empty"] .history .active { background:transparent }
+    body.mobile-view .app { width:min(430px,100%); height:calc(100vh - 38px); grid-template-columns:1fr; border-inline:0 }
+    body.mobile-view aside { display:none }
+    body.mobile-view main { padding:0 12px 12px }
+    body.mobile-view header { min-height:54px }
+    body.mobile-view .mobile-toggle { display:inline-flex }
+    body.mobile-view .header-note { display:none }
+    body.mobile-view .conversation { padding-top:10px }
+    body.mobile-view h1 { font-size:24px }
+    body.mobile-view .empty p { font-size:13px }
+    body.mobile-view .examples { margin-top:15px }
+    body.mobile-view .examples button { width:100%; text-align:left }
+    body.mobile-view .composer { padding:8px; border-radius:13px }
+    body.mobile-view .task-row { overflow:auto; white-space:nowrap }
+    body.mobile-view .task-row .spacer { display:none }
+    body.mobile-view .user { max-width:88% }
+    @media (max-width:650px) { .app { grid-template-columns:1fr } aside { display:none } main { padding:0 12px 12px } .controls { overflow:auto; white-space:nowrap } .prototype-note span:last-child { display:none } }
+  </style>
+</head>
+<body data-state="empty">
+  <div class="prototype-note"><span>GradeLogy · 学习助手 Workspace 原型</span><span>演示内容为合成示例；此页不是实际产品页面</span></div>
+  <nav class="controls" aria-label="原型状态切换">
+    <span>预览状态</span>
+    <button data-state-button="empty" aria-pressed="true">空态</button>
+    <button data-state-button="image" aria-pressed="false">题图已就绪</button>
+    <button data-state-button="generating" aria-pressed="false">生成中</button>
+    <button data-state-button="complete" aria-pressed="false">完成</button>
+    <button data-state-button="history" aria-pressed="false">历史会话</button>
+    <button id="mobile-toggle" aria-pressed="false">手机预览</button>
+  </nav>
+  <div class="app">
+    <aside aria-label="会话历史">
+      <div class="brand"><span class="brand-mark">G</span>GradeLogy 学习助手</div>
+      <button class="new-chat" id="new-chat">＋ 新对话</button>
+      <div class="side-label">最近对话</div>
+      <div class="history">
+        <button class="active" data-history="complete">二次函数与抛物线顶点</button>
+        <button data-history="complete">英语时态练习</button>
+        <button data-history="complete">复习我的物理错题</button>
+      </div>
+      <div class="side-foot">文字与解答自动保存 · 题图不保留<br>保存到错题本需单独确认</div>
+    </aside>
+    <main>
+      <header>
+        <div><strong>学习助手</strong><span class="header-note">仅查询你本人有权查看的数据</span></div>
+        <div class="header-actions"><button class="mobile-toggle" id="mobile-history">历史</button><button id="new-chat-top">新对话</button></div>
+      </header>
+      <section class="conversation" id="conversation" aria-live="polite">
+        <div class="empty" id="empty-state">
+          <div class="empty-mark">G</div>
+          <p class="eyebrow">GRADELOGY · 学习助手</p>
+          <h1>今天想先解决什么？</h1>
+          <p>直接说出你的问题。可以上传一道题图，也可以选择解题、练习或分析作为快捷入口；不选模式也能开始。</p>
+          <div class="examples"><button data-fill="我卡在这道题第二步，能解释一下吗？">讨论一道题</button><button data-fill="结合我自己的错题，分析常见错因。">分析我的错因</button></div>
+        </div>
+        <div class="message" id="conversation-content" hidden>
+          <div class="user-image"><span class="thumb">题图</span><span>题目图片（仅本轮发送；历史不会保留原图）</span></div>
+          <div class="user-row"><div class="user" id="user-text">这道二次函数题的顶点怎么求？</div></div>
+          <article class="answer" id="answer-content">
+            <p>可以先把二次函数配方成顶点式。</p>
+            <h2>解题步骤</h2>
+            <ol><li>将 <span class="equation">y = x² − 4x + 3</span> 配方。</li><li>得到 <span class="equation">y = (x − 2)² − 1</span>。</li><li>与顶点式比较，读出顶点坐标。</li></ol>
+            <section class="answer-box"><b>答案</b><br>顶点坐标为 <strong>(2, −1)</strong>。</section>
+            <details id="steps" open><summary>解题思路与步骤（生成中可见，完成后保持展开）</summary><p>配方时先将一次项系数的一半平方，再加减同一个数，保持等式不变。</p></details>
+            <div class="tags"><strong>学习标签</strong><br><span class="chip">知识点：二次函数顶点式</span><span class="chip">方法：配方法</span><span class="chip">难度：<span class="stars">★★★☆☆</span> 3 / 5 星</span></div>
+          </article>
+          <div class="stream-status" id="stream-status"><span class="pulse"></span><span>正在生成教学步骤…</span></div>
+        </div>
+      </section>
+      <form class="composer" id="composer">
+        <div class="attachment" id="attachment"><span class="thumb">题图</span><span class="attach-meta"><strong>题目图片已就绪</strong><small>仅保存在当前浏览器内存；点击发送后才提交给 AI</small></span><button type="button" id="remove-image" aria-label="移除题图">×</button></div>
+        <textarea id="prompt" aria-label="输入学习问题" placeholder="直接描述题目、练习目标或错因；输入 @ 搜索学习技能…"></textarea>
+        <div class="hint-menu" id="hint-menu" role="listbox" aria-label="可选学习提示">
+          <button type="button" data-hint="错题复盘">错题复盘 <small>仅作本轮上下文提示</small></button>
+          <button type="button" data-hint="单科薄弱点">单科薄弱点 <small>缺少学科可在对话中补充</small></button>
+          <button type="button" data-hint="找相似题">找相似题 <small>只查询本人可见的题目</small></button>
+        </div>
+        <div class="composer-bottom">
+          <div class="tools"><button type="button" id="attach">＋ 图片</button><button type="button" class="at" id="at">@ 学习提示</button></div>
+          <div class="send-area"><button class="send" id="send" type="submit">发送</button></div>
+        </div>
+      </form>
+      <div class="task-row"><span>可选方向</span><button class="task-chip" data-fill="帮我分步骤讲解这道题">解题</button><button class="task-chip" data-fill="我想每次练一道题，请先让我选范围。">练习</button><button class="task-chip" data-fill="结合本人学习记录分析薄弱点和错因。">分析</button><span class="spacer"></span><span>自然语言可直接使用</span></div>
+    </main>
+  </div>
+  <script>
+    const body = document.body;
+    const conversationContent = document.getElementById('conversation-content');
+    const emptyState = document.getElementById('empty-state');
+    const attachment = document.getElementById('attachment');
+    const prompt = document.getElementById('prompt');
+    const hintMenu = document.getElementById('hint-menu');
+    const send = document.getElementById('send');
+    function setState(state) {
+      body.dataset.state = state;
+      const showConversation = state === 'generating' || state === 'complete' || state === 'history';
+      conversationContent.hidden = !showConversation;
+      emptyState.hidden = state !== 'empty';
+      attachment.classList.toggle('visible', state === 'image');
+      send.textContent = state === 'generating' ? '停止' : (state === 'image' ? '开始解题' : '发送');
+      send.classList.toggle('stop', state === 'generating');
+      document.querySelectorAll('[data-state-button]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.stateButton === state)));
+      document.querySelectorAll('.history button').forEach(button => button.classList.toggle('active', state === 'history' && button.dataset.history === 'complete'));
+      hintMenu.classList.remove('visible');
+    }
+    document.querySelectorAll('[data-state-button]').forEach(button => button.addEventListener('click', () => setState(button.dataset.stateButton)));
+    document.getElementById('mobile-toggle').addEventListener('click', event => { body.classList.toggle('mobile-view'); event.currentTarget.setAttribute('aria-pressed', String(body.classList.contains('mobile-view'))); });
+    document.getElementById('mobile-history').addEventListener('click', () => { body.classList.toggle('mobile-view'); });
+    document.querySelectorAll('[data-history]').forEach(button => button.addEventListener('click', () => setState('history')));
+    document.querySelectorAll('[data-fill]').forEach(button => button.addEventListener('click', () => { prompt.value = button.dataset.fill; prompt.focus(); }));
+    document.getElementById('new-chat').addEventListener('click', () => { prompt.value = ''; setState('empty'); prompt.focus(); });
+    document.getElementById('new-chat-top').addEventListener('click', () => { prompt.value = ''; setState('empty'); prompt.focus(); });
+    document.getElementById('attach').addEventListener('click', () => { attachment.classList.add('visible'); setState('image'); prompt.focus(); });
+    document.getElementById('remove-image').addEventListener('click', () => attachment.classList.remove('visible'));
+    document.getElementById('at').addEventListener('click', () => hintMenu.classList.toggle('visible'));
+    document.querySelectorAll('[data-hint]').forEach(button => button.addEventListener('click', () => { prompt.value = '@' + button.dataset.hint + ' ' + prompt.value; hintMenu.classList.remove('visible'); prompt.focus(); }));
+    prompt.addEventListener('input', () => { if (prompt.value.endsWith('@')) hintMenu.classList.add('visible'); });
+    document.getElementById('composer').addEventListener('submit', event => { event.preventDefault(); setState('generating'); });
+    send.addEventListener('click', event => { if (body.dataset.state === 'generating') { event.preventDefault(); setState('complete'); } });
+  </script>
+</body>
+</html>

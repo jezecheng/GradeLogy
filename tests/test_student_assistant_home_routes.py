@@ -1,6 +1,7 @@
 """Dialog-home route compatibility and urgent student task selection."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from unittest import mock
 
 import app as a
@@ -67,7 +68,7 @@ def test_student_skill_catalog_is_student_only_and_hides_server_metadata(
     assert client_for(2).get("/student/assistant/skills").status_code == 403
 
 
-def test_selected_chat_skill_validates_args_and_limits_available_tools(
+def test_selected_chat_skill_is_optional_context_and_validates_provided_args(
         teaching_app, client_for, monkeypatch):
     with teaching_app.app_context():
         db = a.get_db()
@@ -91,7 +92,19 @@ def test_selected_chat_skill_validates_args_and_limits_available_tools(
     assert response.status_code == 200, response.get_data(as_text=True)
     assert captured["skill_id"] == "subject_weakness"
     assert captured["skill_args"] == {"subject": "物理"}
-    assert set(captured["allowed_tools"]) == {"my_weak_points", "my_wrong_questions"}
+    assert captured["skill_is_hint"] is True
+    assert "可选意图提示" in captured["skill_prompt"]
+    assert "allowed_tools" not in captured
+
+    # An incomplete @ hint must not disable natural-language chat; the model can
+    # ask which subject the student means rather than rejecting the request.
+    incomplete = dict(payload, messages=[{
+        "role": "user", "content": "我最近总是做错，能帮我分析一下吗？"}], skill_args={})
+    followup = client_for(3).post(
+        "/assistant/chat", json=incomplete, headers={"X-CSRF-Token": "regression-token"})
+    assert followup.status_code == 200, followup.get_data(as_text=True)
+    assert captured["skill_is_hint"] is True
+    assert captured["skill_args"] == {}
 
     bad_args = dict(payload, skill_args={"subject": "未选课程的学科"})
     with mock.patch.object(a.assistant, "reply") as never_reply:
@@ -170,6 +183,166 @@ def test_assistant_reply_hides_and_blocks_tools_outside_selected_skill(monkeypat
     assert "不允许调用" in trace[0]["result"]
     assert reply == "我会使用限定技能的数据。"
     assert error == ""
+
+
+def test_assistant_reply_treats_chat_skill_as_hint_not_tool_allowlist(monkeypatch):
+    payloads = []
+
+    def chat_completion(api_url, api_key, payload, **kwargs):
+        payloads.append(payload)
+        return ({"content": "可以先说说你想分析哪一科。"}, "stop", "")
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    reply, _trace, error = a.assistant.reply(
+        [{"role": "user", "content": "我最近總是做錯，幫我分析一下"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="subject_weakness", skill_args={},
+        skill_is_hint=True, skill_prompt="此方向仅作为可选提示。")
+
+    exposed = {item["function"]["name"] for item in payloads[0]["tools"]}
+    assert exposed == {tool["name"] for tool in a.assistant.tools_for_role("student")}
+    assert "本轮意图提示" in payloads[0]["messages"][1]["content"]
+    assert reply == "可以先说说你想分析哪一科。"
+    assert error == ""
+
+
+def test_assistant_reply_stream_executes_tools_and_yields_only_public_answer_text(monkeypatch):
+    provider_payloads = []
+    tool_calls = []
+
+    def chat_completion_stream(api_url, api_key, payload, **kwargs):
+        provider_payloads.append(payload)
+        if len(provider_payloads) == 1:
+            yield {"type": "done", "finish_reason": "tool_calls", "message": {
+                "content": "", "tool_calls": [{"id": "weak-points", "type": "function",
+                    "function": {"name": "my_weak_points", "arguments": '{"subject":"物理"}'}}]}}
+        else:
+            yield {"type": "delta", "content": "物理薄弱点主要集中在函数图像。"}
+            yield {"type": "done", "finish_reason": "stop", "message": {
+                "content": "物理薄弱点主要集中在函数图像。", "tool_calls": []}}
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion_stream", chat_completion_stream)
+    monkeypatch.setattr(a.assistant, "call_tool", lambda name, args, user_id, role: (
+        tool_calls.append((name, args, user_id, role)) or '{"weak_points":[]}'))
+    events = list(a.assistant.reply_stream(
+        [{"role": "user", "content": "分析我的物理薄弱点"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student", skill_id="subject_weakness", skill_args={"subject": "物理"},
+        skill_is_hint=True))
+
+    assert [event["type"] for event in events] == [
+        "tool_start", "tool_done", "delta", "result"]
+    assert events[-1]["reply"] == "物理薄弱点主要集中在函数图像。"
+    assert events[-1]["error"] == ""
+    assert tool_calls[0][0] == "my_weak_points"
+    assert provider_payloads[0]["tools"]
+    assert any("非强制模式" in message["content"] or "不是强制模式" in message["content"]
+               for message in provider_payloads[0]["messages"] if message["role"] == "system")
+
+
+def test_assistant_reply_stream_propagates_close_and_marks_truncated_output(monkeypatch):
+    closed = []
+
+    def chat_completion_stream(*_args, **_kwargs):
+        try:
+            yield {"type": "delta", "content": "部分正文"}
+            yield {"type": "done", "finish_reason": "length", "message": {
+                "content": "部分正文", "tool_calls": []}}
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion_stream", chat_completion_stream)
+    arguments = (
+        [{"role": "user", "content": "请解释二次函数配方法的步骤"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3,
+    )
+    stream = a.assistant.reply_stream(*arguments, role="student")
+    assert next(stream) == {"type": "delta", "text": "部分正文"}
+    stream.close()
+    assert closed == [True]
+
+    events = list(a.assistant.reply_stream(*arguments, role="student"))
+    assert events[-1]["type"] == "result"
+    assert events[-1]["error_code"] == "output_too_long"
+    assert events[-1]["retryable"] is False
+
+
+def test_assistant_reply_stream_falls_back_only_on_explicit_unsupported_stream(monkeypatch):
+    fallback_calls = []
+
+    def chat_completion_stream(*_args, **_kwargs):
+        yield {"type": "error", "error_code": "stream_unsupported",
+               "error": "gateway rejected stream", "retryable": False}
+
+    def chat_completion(*_args, **_kwargs):
+        fallback_calls.append(True)
+        return {"content": "已完成兼容回答。"}, "stop", ""
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion_stream", chat_completion_stream)
+    monkeypatch.setattr(a.assistant.llm, "chat_completion", chat_completion)
+    events = list(a.assistant.reply_stream(
+        [{"role": "user", "content": "请解释二次函数配方法的步骤"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student"))
+
+    assert [event["type"] for event in events] == ["transport", "delta", "result"]
+    assert fallback_calls == [True]
+    assert events[-1]["reply"] == "已完成兼容回答。"
+    assert events[-1]["error"] == ""
+
+
+def test_student_assistant_chat_stream_route_emits_sse_completion(
+        client_for, monkeypatch):
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+
+    def reply_stream(*args, **kwargs):
+        assert kwargs["role"] == "student"
+        yield {"type": "delta", "text": "先把一次项系数的一半平方。"}
+        yield {"type": "result", "reply": "先把一次项系数的一半平方。", "trace": [], "error": ""}
+
+    monkeypatch.setattr(a.assistant, "reply_stream", reply_stream)
+    response = client_for(3).post(
+        "/assistant/chat",
+        json={"stream": True, "messages": [{"role": "user", "content": "请解释二次函数配方法的步骤"}]},
+        headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    assert response.mimetype == "text/event-stream"
+    events = [json.loads(block.removeprefix("data: "))
+              for block in response.get_data(as_text=True).strip().split("\n\n")]
+    assert [event["type"] for event in events] == ["status", "delta", "complete"]
+    assert all(event["version"] == 1 for event in events)
+    assert len({event["request_id"] for event in events}) == 1
+    assert [event["sequence"] for event in events] == [1, 2, 3]
+    assert events[1]["text"] == "先把一次项系数的一半平方。"
+    assert events[-1]["reply"] == "先把一次项系数的一半平方。"
+
+
+def test_student_assistant_chat_stream_disconnect_closes_reply_generator(client_for, monkeypatch):
+    closed = []
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+
+    def reply_stream(*_args, **_kwargs):
+        try:
+            yield {"type": "delta", "text": "尚未结束的公开步骤"}
+            yield {"type": "result", "reply": "尚未结束的公开步骤", "trace": [], "error": ""}
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(a.assistant, "reply_stream", reply_stream)
+    response = client_for(3).post(
+        "/assistant/chat", buffered=False,
+        json={"stream": True, "messages": [{"role": "user", "content": "请解释二次函数配方法的步骤"}]},
+        headers={"X-CSRF-Token": "regression-token"})
+    iterator = iter(response.response)
+    next(iterator)  # initial status
+    next(iterator)  # public text delta
+    response.close()
+
+    assert closed == [True]
 
 
 def test_assistant_reply_forces_validated_skill_args_on_tool_calls(monkeypatch):

@@ -7044,6 +7044,20 @@ def _student_assistant_history_messages(raw):
         if not content:
             continue
         message = {"role": role, "content": content}
+        practice_session_id = item.get("practice_session_id")
+        practice_item_index = item.get("practice_item_index")
+        if (type(practice_session_id) is int and 1 <= practice_session_id <= 2**63 - 1):
+            message["practice_session_id"] = practice_session_id
+        if (type(practice_item_index) is int and 1 <= practice_item_index <= 1000):
+            message["practice_item_index"] = practice_item_index
+        practice_state = item.get("practice_state")
+        if practice_state in ("choose_range", "no_options", "selected", "awaiting_answer",
+                              "awaiting_self_judge", "answered", "awaiting_next",
+                              "complete", "abandoned"):
+            message["practice_state"] = practice_state
+        practice_title = _student_assistant_history_text(item.get("practice_title"), 160)
+        if practice_title:
+            message["practice_title"] = practice_title
         if role == "user":
             skill_id = _student_assistant_history_text(item.get("skill_id"), 80)
             skill_label = _student_assistant_history_text(item.get("skill_label"), 120)
@@ -7177,6 +7191,7 @@ def assistant_chat():
     if not msgs or msgs[-1]["role"] != "user":
         return jsonify({"error": "请先输入问题"}), 400
     role = request_role
+    stream_requested = role == "student" and data.get("stream") in (True, 1, "1")
     extra = {}
     reference = None
     selected_items = []
@@ -7239,24 +7254,32 @@ def assistant_chat():
         validation = skills_service.validate_skill_request(
             selected_skill.id, data.get("skill_args", {}), role="student",
             context=skill_context)
-        if not validation.valid:
+        missing_only_errors = {
+            key for key, message in validation.field_errors.items()
+            if message == "此项为必填。"
+        }
+        blocking_errors = {
+            key: message for key, message in validation.field_errors.items()
+            if key not in missing_only_errors
+        }
+        if blocking_errors:
             return jsonify({"error": "技能参数需要修正后才能继续。",
                             "skill_id": selected_skill.id,
-                            "field_errors": dict(validation.field_errors)}), 400
-        if not validation.ready_for_tools:
-            message = ("请先从本人可见的错题本或题库选择/定位一道题，再运行“"
-                       + selected_skill.label + "”。")
-            return jsonify({
-                "reply": message, "trace": [], "actions": [],
-                "selections": {"items": [], "truncated": 0},
-                "configured_model": (llm.resolve_config(None) or {}).get("model") or "未配置",
-                "answer_model": "", "reference": None, "generated_by": "system",
-                "selected_skill": {"id": selected_skill.id, "label": selected_skill.label},
-            })
+                            "field_errors": blocking_errors}), 400
+        missing_labels = [parameter.label for parameter in selected_skill.parameters
+                          if parameter.id in missing_only_errors]
+        hint_prompt = (selected_skill.description
+                       + "\n\n此 @ 方向只是用户本轮的可选意图提示，不是锁定模式或工具权限。"
+                       "根据用户自然语言和当前上下文继续；若缺少学科、题目或范围，在对话中简短追问，"
+                       "不要因用户没有选择结构化参数而拒答。")
+        if missing_labels:
+            hint_prompt += "尚未填写的可选信息（可在对话中补问）：" + "、".join(missing_labels) + "。"
+        if validation.missing_context:
+            hint_prompt += "缺少已验证的上下文引用时，先请用户从本人可见来源选择/定位，不得把粘贴内容假装成已验证题目。"
         extra["skill_id"] = selected_skill.id
         extra["skill_args"] = dict(validation.normalized_args)
-        extra["allowed_tools"] = selected_skill.allowed_tools
-        extra["skill_prompt"] = selected_skill.description
+        extra["skill_is_hint"] = True
+        extra["skill_prompt"] = hint_prompt[:1800]
 
     if not assistant.is_in_scope(msgs, has_library_context=bool(extra)):
         return jsonify({"error": assistant.ASSISTANT_SCOPE_MESSAGE}), 400
@@ -7266,18 +7289,7 @@ def assistant_chat():
     # 助手是交互式的，单次请求很小，不受「仅闲时批阅」限制
     usage_events = []
     started = time.perf_counter()
-    reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role,
-                                        usage_hook=usage_events.append, **extra)
-    duration_ms = (time.perf_counter() - started) * 1000
     model = (cfg or {}).get("model") or ""
-    activity_log.record_assistant_call(
-        g.user["id"], role=role, question=msgs[-1]["content"], reply=reply,
-        trace=trace, usage_events=usage_events, duration_ms=duration_ms,
-        model=model, error=err or "", status_code=502 if err else 200)
-    user_log.info("数字助手调用 user=%s#%s role=%s model=%s %s latency_ms=%.0f error=%s",
-                  g.user["username"], g.user["id"], role, model or "-",
-                  activity_log.assistant_summary(trace, usage_events),
-                  duration_ms, err or "-")
 
     def pending_lecture_href(item):
         course_name, title = item.get("course_name"), item.get("title")
@@ -7342,6 +7354,163 @@ def assistant_chat():
             "selections": student_assistant_workflow_actions.build_student_question_selections(
                 trace, context_builder=question_selection_context),
         }
+
+    if stream_requested:
+        from flask import stream_with_context
+
+        def stream_events():
+            finalized = False
+            cancelled = False
+            stream = None
+            request_id = secrets.token_hex(12)
+            sequence = 0
+
+            def send(payload):
+                nonlocal sequence
+                sequence += 1
+                envelope = dict(payload)
+                envelope.update({"version": 1, "request_id": request_id,
+                                 "sequence": sequence})
+                return "data: " + json.dumps(envelope, ensure_ascii=False,
+                                             separators=(",", ":")) + "\n\n"
+
+            def record(reply_text, trace, error, status_code):
+                duration_ms = (time.perf_counter() - started) * 1000
+                activity_log.record_assistant_call(
+                    g.user["id"], role=role, question=msgs[-1]["content"],
+                    reply=reply_text, trace=trace, usage_events=usage_events,
+                    duration_ms=duration_ms, model=model, error=error or "",
+                    status_code=status_code)
+                user_log.info(
+                    "数字助手调用 user=%s#%s role=%s model=%s %s latency_ms=%.0f error=%s",
+                    g.user["username"], g.user["id"], role, model or "-",
+                    activity_log.assistant_summary(trace, usage_events),
+                    duration_ms, error or "-")
+
+            def close_stream():
+                nonlocal stream
+                if stream is None:
+                    return
+                current, stream = stream, None
+                close = getattr(current, "close", None)
+                if close:
+                    try:
+                        close()
+                    except Exception:
+                        log.exception("关闭学生助手流失败 student=%s", g.user["id"])
+
+            try:
+                yield send({"type": "status", "phase": "starting",
+                            "message": "正在整理你的问题…"})
+                stream = assistant.reply_stream(
+                    msgs, cfg, g.user["id"], role=role,
+                    usage_hook=usage_events.append, **extra)
+                for event in stream:
+                    event_type = event.get("type")
+                    if event_type == "delta":
+                        yield send({"type": "delta", "text": event.get("text", "")})
+                    elif event_type == "thinking":
+                        yield send({"type": "status", "phase": "working",
+                                    "message": "正在组织可核验的回答…"})
+                    elif event_type == "transport":
+                        if event.get("transport") in ("json_fallback", "nonstream_fallback"):
+                            yield send({"type": "status", "phase": "working",
+                                        "message": "当前网关暂不支持逐段显示，正在完成并校验回答…"})
+                    elif event_type == "tool_start":
+                        tool_label = {
+                            "my_courses": "课程列表", "my_lectures": "课程作业",
+                            "my_pending": "待办作业", "my_report": "作业批改结果",
+                            "my_wrong_questions": "错题记录", "my_weak_points": "薄弱点记录",
+                            "my_similar_questions": "相似练习", "search_my_library_questions": "本人可见题目",
+                            "my_library_question": "已选题目",
+                        }.get(event.get("tool"), "本人可见资料")
+                        yield send({"type": "status", "phase": "tool",
+                                    "message": "正在查询" + tool_label + "…"})
+                    elif event_type == "tool_done":
+                        yield send({"type": "status", "phase": "working",
+                                    "message": "资料已核验，正在整理回答…"})
+                    elif event_type == "result":
+                        reply_text = str(event.get("reply") or "")
+                        trace = event.get("trace") if isinstance(event.get("trace"), list) else []
+                        error = str(event.get("error") or "")
+                        if error:
+                            finalized = True
+                            code = event.get("error_code") or "assistant_error"
+                            too_long = code == "output_too_long"
+                            record("", trace, error, 422 if too_long else 502)
+                            yield send({"type": "error", "error": error,
+                                        "error_code": code,
+                                        "retryable": event.get("retryable") is not False,
+                                        "status": 422 if too_long else 502})
+                            return
+
+                        answer_model = next((usage.get("model") for usage in reversed(usage_events)
+                                             if usage.get("status") == "success" and usage.get("model")), model)
+                        found_reference = None
+                        for step in trace:
+                            if step.get("tool") == "my_library_question":
+                                tool_result = json.loads(step.get("result") or "{}")
+                                if isinstance(tool_result, dict) and not tool_result.get("error"):
+                                    found_reference = {key: tool_result.get(key)
+                                                       for key in ("material", "no", "part_no", "url")}
+                        response = {
+                            "reply": reply_text, "trace": trace,
+                            "configured_model": model, "answer_model": answer_model,
+                            "reference": found_reference,
+                            "generated_by": "system" if any(
+                                step.get("clarification") for step in trace) else "ai",
+                            "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。",
+                        }
+                        response.update(student_response_actions(trace))
+                        if selected_skill:
+                            response["selected_skill"] = {
+                                "id": selected_skill.id, "label": selected_skill.label}
+                        finalized = True
+                        record(reply_text, trace, "", 200)
+                        yield send({"type": "complete", **response})
+                        return
+                if not finalized:
+                    error = "对话生成流意外结束，请重试。"
+                    finalized = True
+                    record("", [], error, 502)
+                    yield send({"type": "error", "error": error,
+                                "error_code": "stream_ended", "retryable": True,
+                                "status": 502})
+            except GeneratorExit:
+                cancelled = True
+                raise
+            except Exception:
+                close_stream()
+                log.exception("学生助手流式请求失败 student=%s", g.user["id"])
+                if not finalized:
+                    finalized = True
+                    error = "对话生成暂时失败，请稍后重试。"
+                    record("", [], error, 502)
+                    yield send({"type": "error", "error": error,
+                                "error_code": "assistant_error", "retryable": True,
+                                "status": 502})
+            finally:
+                close_stream()
+                if cancelled and not finalized:
+                    finalized = True
+                    record("", [], "学生中止了对话生成", 499)
+
+        response = Response(stream_with_context(stream_events()), mimetype="text/event-stream")
+        response.headers["Cache-Control"] = "no-cache, no-transform"
+        response.headers["X-Accel-Buffering"] = "no"
+        return response
+
+    reply, trace, err = assistant.reply(msgs, cfg, g.user["id"], role=role,
+                                        usage_hook=usage_events.append, **extra)
+    duration_ms = (time.perf_counter() - started) * 1000
+    activity_log.record_assistant_call(
+        g.user["id"], role=role, question=msgs[-1]["content"], reply=reply,
+        trace=trace, usage_events=usage_events, duration_ms=duration_ms,
+        model=model, error=err or "", status_code=502 if err else 200)
+    user_log.info("数字助手调用 user=%s#%s role=%s model=%s %s latency_ms=%.0f error=%s",
+                  g.user["username"], g.user["id"], role, model or "-",
+                  activity_log.assistant_summary(trace, usage_events),
+                  duration_ms, err or "-")
 
     if err:
         response = {"error": err, "trace": trace}

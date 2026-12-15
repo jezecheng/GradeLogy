@@ -414,7 +414,7 @@ def release_request(db, student_id, request_id):
 
 def prepare_session(db, student_id, course_id, group_key, group_title,
                     tag_list, subject, *, api_endpoint=None, usage_hook=None,
-                    seed_stem=None, request_id=None):
+                    seed_stem=None, request_id=None, chat_mode=False):
     """组装一个薄弱点的针对性练习包。
 
     api_endpoint: (api_url, api_key, model) 三元组，None 表示不生成 AI 变式。
@@ -470,12 +470,17 @@ def prepare_session(db, student_id, course_id, group_key, group_title,
         session_id = cur.lastrowid
 
         for i, item in enumerate(all_items, 1):
+            snapshot = dict(item["snapshot"])
+            if chat_mode:
+                # Preserve the no-automatic-notebook-write boundary even if this
+                # owner later opens the legacy session URL directly.
+                snapshot["assistant_chat_practice"] = True
             db.execute("""
                 INSERT INTO student_practice_items
                 (session_id, item_index, source, source_id, source_json)
                 VALUES (?,?,?,?,?)
             """, (session_id, i, item["source"], item.get("source_id"),
-                  json.dumps(item["snapshot"], ensure_ascii=False)))
+                  json.dumps(snapshot, ensure_ascii=False)))
 
         db.commit()
     except Exception:
@@ -573,6 +578,139 @@ def save_item(db, session_id, item_index, my_answer, my_judge, *, student_id):
     }
 
 
+def get_chat_item(db, session_id, *, student_id, item_index=None, reveal=False):
+    """Return one practice prompt; hidden answer/solution are excluded until judged.
+
+    This projection is deliberately separate from ``get_session``, whose legacy
+    template payload contains the entire practice pack including answer snapshots.
+    """
+    session = db.execute(
+        "SELECT id,student_id,status,total_count,answered_count,weak_point_title "
+        "FROM student_practice_sessions WHERE id=?", (session_id,)).fetchone()
+    if not session or session["student_id"] != student_id:
+        return None
+    if session["status"] != "active" and not (reveal and item_index is not None):
+        return {"session_id": session_id, "done": True,
+                "total_count": session["total_count"],
+                "answered_count": session["answered_count"]}
+    if item_index is None:
+        row = db.execute(
+            "SELECT * FROM student_practice_items WHERE session_id=? AND my_judge IS NULL "
+            "ORDER BY item_index LIMIT 1", (session_id,)).fetchone()
+    else:
+        row = db.execute(
+            "SELECT * FROM student_practice_items WHERE session_id=? AND item_index=?",
+            (session_id, item_index)).fetchone()
+    if not row:
+        return {"session_id": session_id, "done": True,
+                "total_count": session["total_count"],
+                "answered_count": session["answered_count"]}
+    try:
+        snapshot = json.loads(row["source_json"] or "{}")
+    except (TypeError, ValueError):
+        snapshot = {}
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    item = {
+        "session_id": session_id,
+        "item_index": row["item_index"],
+        "total_count": session["total_count"],
+        "title": str(session["weak_point_title"] or "针对性练习")[:200],
+        "stem": str(snapshot.get("stem") or "")[:10000],
+        "source_label": str(snapshot.get("source_label") or "练习题")[:60],
+        "source_meta": str(snapshot.get("source_meta") or "")[:240],
+        "tags": [str(tag)[:100] for tag in (snapshot.get("tags") or [])[:12]
+                 if isinstance(tag, str)] if isinstance(snapshot.get("tags"), list) else [],
+        "done": False,
+    }
+    # Even a forged reveal request cannot retrieve a key before a saved attempt.
+    if reveal and row["my_judge"] is not None:
+        item.update({
+            "my_answer": str(row["my_answer"] or "")[:5000],
+            "self_judge": row["my_judge"],
+            "reference_answer": str(snapshot.get("answer") or "")[:6000],
+            "solution": str(snapshot.get("solution") or "")[:10000],
+        })
+    return item
+
+
+def submit_chat_item(db, session_id, item_index, answer, self_judge, *, student_id):
+    """Persist one student response, then reveal its reference answer/solution."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        session = db.execute(
+            "SELECT * FROM student_practice_sessions WHERE id=?", (session_id,)).fetchone()
+        if not session or session["student_id"] != student_id:
+            raise PermissionError("无权访问此练习")
+        row = db.execute(
+            "SELECT * FROM student_practice_items WHERE session_id=? AND item_index=?",
+            (session_id, item_index)).fetchone()
+        if not row:
+            raise ValueError("题目不存在或已失效")
+        if row["my_judge"] is not None:
+            if row["my_answer"] != answer or row["my_judge"] != self_judge:
+                raise ValueError("这道题已提交过不同作答")
+            db.commit()
+            return {"item": get_chat_item(db, session_id, student_id=student_id,
+                                          item_index=item_index, reveal=True),
+                    "progress": _chat_progress(db, session_id),
+                    "all_answered": session["answered_count"] >= session["total_count"],
+                    "already_submitted": True}
+        if session["status"] != "active":
+            raise ValueError("练习已结束，无法继续提交")
+        current = db.execute(
+            "SELECT item_index FROM student_practice_items WHERE session_id=? AND my_judge IS NULL "
+            "ORDER BY item_index LIMIT 1", (session_id,)).fetchone()
+        if not current or current["item_index"] != item_index:
+            raise ValueError("请先完成当前题，再继续下一题")
+
+        db.execute(
+            "UPDATE student_practice_items SET my_answer=?,my_judge=?,updated_at=CURRENT_TIMESTAMP "
+            "WHERE session_id=? AND item_index=? AND my_judge IS NULL",
+            (answer, self_judge, session_id, item_index))
+        counts = db.execute(
+            "SELECT COUNT(*) AS answered,SUM(CASE WHEN my_judge='right' THEN 1 ELSE 0 END) AS right_c,"
+            "SUM(CASE WHEN my_judge='partial' THEN 1 ELSE 0 END) AS partial_c,"
+            "SUM(CASE WHEN my_judge='wrong' THEN 1 ELSE 0 END) AS wrong_c,"
+            "SUM(CASE WHEN my_judge='skip' THEN 1 ELSE 0 END) AS skip_c "
+            "FROM student_practice_items WHERE session_id=? AND my_judge IS NOT NULL",
+            (session_id,)).fetchone()
+        next_row = db.execute(
+            "SELECT item_index FROM student_practice_items WHERE session_id=? AND my_judge IS NULL "
+            "ORDER BY item_index LIMIT 1", (session_id,)).fetchone()
+        all_answered = next_row is None
+        db.execute(
+            "UPDATE student_practice_sessions SET right_count=?,partial_count=?,wrong_count=?,"
+            "skipped_count=?,answered_count=?,status=?,"
+            "finished_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE finished_at END WHERE id=?",
+            (counts["right_c"] or 0, counts["partial_c"] or 0, counts["wrong_c"] or 0,
+             counts["skip_c"] or 0, counts["answered"] or 0,
+             "done" if all_answered else "active", 1 if all_answered else 0, session_id))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    answered = counts["answered"] or 0
+    progress = {"total": session["total_count"], "answered": answered,
+                "right": counts["right_c"] or 0, "partial": counts["partial_c"] or 0,
+                "wrong": counts["wrong_c"] or 0, "skipped": counts["skip_c"] or 0,
+                "self_rate": round((counts["right_c"] or 0) / answered * 100) if answered else 0}
+    return {"item": get_chat_item(db, session_id, student_id=student_id,
+                                  item_index=item_index, reveal=True),
+            "progress": progress, "all_answered": all_answered,
+            "already_submitted": False}
+
+
+def _chat_progress(db, session_id):
+    row = db.execute(
+        "SELECT total_count,answered_count,right_count,partial_count,wrong_count,skipped_count "
+        "FROM student_practice_sessions WHERE id=?", (session_id,)).fetchone()
+    return {"total": row["total_count"], "answered": row["answered_count"],
+            "right": row["right_count"], "partial": row["partial_count"],
+            "wrong": row["wrong_count"], "skipped": row["skipped_count"]}
+
+
 # ----- 公开入口：完成练习（错题自动入库） -----
 
 def finish_session(db, session_id, *, student_id):
@@ -599,6 +737,16 @@ def finish_session(db, session_id, *, student_id):
         """, (session_id,)).fetchall()
 
         for item in wrong_items:
+            try:
+                snapshot = json.loads(item["source_json"] or "{}")
+            except (TypeError, ValueError):
+                snapshot = {}
+            if not isinstance(snapshot, dict):
+                snapshot = {}
+            if isinstance(snapshot, dict) and snapshot.get("assistant_chat_practice") is True:
+                # The conversational flow requires separate notebook confirmation;
+                # legacy finish must not silently collect its self-ratings.
+                continue
             if item["source"] == SOURCE_BANK and item["source_id"]:
                 db.execute("""
                     INSERT OR IGNORE INTO student_bank_question_reviews
@@ -606,7 +754,6 @@ def finish_session(db, session_id, *, student_id):
                     VALUES (?, ?, 'open', '[]')
                 """, (student_id, item["source_id"]))
             elif item["source"] == SOURCE_SCHOOL:
-                snapshot = json.loads(item["source_json"] or "{}")
                 source = snapshot.get("practice_source") or {}
                 publication_id = int(source.get("publication_id") or item["source_id"] or 0)
                 publication = school_exams.get_publication(db, student_id, publication_id)
@@ -662,10 +809,25 @@ def get_session(db, session_id, *, student_id, preferred_item_index=None):
     if not session or session["student_id"] != student_id:
         return None
 
-    items = db.execute("""
+    raw_items = db.execute("""
         SELECT * FROM student_practice_items
         WHERE session_id=? ORDER BY item_index
     """, (session_id,)).fetchall()
+    items = []
+    for raw in raw_items:
+        item = dict(raw)
+        if item.get("my_judge") is None:
+            try:
+                snapshot = json.loads(item.get("source_json") or "{}")
+            except (TypeError, ValueError):
+                snapshot = None
+            if isinstance(snapshot, dict):
+                # The legacy practice page must not ship hidden answers in HTML/JSON
+                # before a student submits and self-judges this item.
+                snapshot.pop("answer", None)
+                snapshot.pop("solution", None)
+                item["source_json"] = json.dumps(snapshot, ensure_ascii=False)
+        items.append(item)
 
     # 找当前题：优先 preferred → 第一个 my_judge IS NULL → 最后一道
     current_item = None
@@ -766,6 +928,7 @@ def get_summary(db, session_id, *, student_id):
     for item in detail["items"]:
         if item["my_judge"] in ("wrong", "partial"):
             snapshot = json.loads(item["source_json"])
+            chat_practice = snapshot.get("assistant_chat_practice") is True
             wrong_list.append({
                 "index": item["item_index"],
                 "source": item["source"],
@@ -775,7 +938,10 @@ def get_summary(db, session_id, *, student_id):
                 "my_answer": item["my_answer"] or "",
                 "my_judge": item["my_judge"],
                 "answer": snapshot.get("answer", ""),
-                "can_add_notebook": item["source"] in (SOURCE_BANK, SOURCE_SCHOOL) and bool(item["source_id"]),
+                "can_add_notebook": (not chat_practice
+                                     and item["source"] in (SOURCE_BANK, SOURCE_SCHOOL)
+                                     and bool(item["source_id"])),
+                "chat_practice": chat_practice,
             })
 
     return {

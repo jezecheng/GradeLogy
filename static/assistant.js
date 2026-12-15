@@ -49,7 +49,9 @@
   const imageNote = document.getElementById('assistant-image-note');
   const imageStatus = document.getElementById('assistant-image-status');
   const pageAttachButton = document.getElementById('assistant-home-attach');
-  const pageSolveImageButton = document.getElementById('assistant-home-solve-image');
+  const imageOptionsToggle = document.getElementById('assistant-image-options-toggle');
+  const imageCaptureMenu = document.getElementById('assistant-image-capture-menu');
+  const imageCaptureOption = document.getElementById('assistant-image-capture-option');
   const assistantTaskCategories = document.getElementById('assistant-task-categories');
   const assistantTaskCategoryButtons = Array.from(document.querySelectorAll('[data-assistant-category]'));
   const conversationSidebar = document.getElementById('assistant-history-sidebar');
@@ -83,6 +85,7 @@
   let activeSkillIndex = -1;
   let isComposing = false;
   let isAssistantBusy = false;
+  let activeGenerationController = null;
   let pendingSkillWorkflowSubmission = null;
   const CHAT_TOOL_SKILL_IDS = new Set([
     'wrong_question_review', 'subject_weakness', 'similar_questions',
@@ -107,6 +110,11 @@
   const conversationKey = key + '.conversation_id';
   const conversationsEndpoint = root.dataset.conversationsUrl || '';
   const conversationEndpointTemplate = root.dataset.conversationUrlTemplate || '';
+  const practiceOptionsEndpoint = root.dataset.practiceOptionsUrl || '';
+  const practiceStartEndpoint = root.dataset.practiceStartUrl || '';
+  const practiceCurrentEndpointTemplate = root.dataset.practiceCurrentUrlTemplate || '';
+  const practiceAnswerEndpointTemplate = root.dataset.practiceAnswerUrlTemplate || '';
+  const practiceEndEndpointTemplate = root.dataset.practiceEndUrlTemplate || '';
   let conversationId = null;
   let historySaveTimer = null;
   let historySavePromise = null;
@@ -121,6 +129,7 @@
       ? storedConversationId : null;
   } catch (e) { conversationId = null; }
   let questionContext = null;
+  let activeChatPractice = null;
   let imageFile = null;
   let imageObjectUrl = '';
   let imageSolveDraft = null;
@@ -146,6 +155,26 @@
   function conversationsUrl() {
     return sameOriginPath(root.dataset.conversationsUrl,
       /^\/student\/assistant\/conversations$/);
+  }
+
+  function practiceOptionsUrl() {
+    return sameOriginPath(practiceOptionsEndpoint,
+      /^\/student\/assistant\/practice\/options$/);
+  }
+
+  function practiceStartUrl() {
+    return sameOriginPath(practiceStartEndpoint,
+      /^\/student\/assistant\/practice\/start$/);
+  }
+
+  function practiceSessionUrl(template, sessionId, action) {
+    const id = Number(sessionId);
+    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    const base = sameOriginPath(template, /^\/student\/assistant\/practice\/0\/(?:current|answer|end)$/);
+    if (!base || base.slice(-action.length - 1) !== '/' + action) return '';
+    const path = base.replace('/0/', '/' + id + '/');
+    return sameOriginPath(path, new RegExp('^/student/assistant/practice/' + id
+      + '/' + action + '$'));
   }
 
   function conversationUrl(conversationID) {
@@ -813,7 +842,9 @@
   }
 
   function parameterNeedsValue(skill, parameter) {
-    return isRequiredSkillParameter(skill, parameter);
+    // Chat skills are contextual suggestions; missing filters should be clarified
+    // in the conversation, not block the composer. Workflow APIs remain explicit.
+    return !isChatToolSkill(skill) && isRequiredSkillParameter(skill, parameter);
   }
 
   function validateSelectedSkill(skill, values) {
@@ -874,7 +905,7 @@
     if (skill && skill.id === 'memory_card' && !cardSuggestionEndpoints()) {
       if (!missing.some(function (item) { return /题/.test(item); })) missing.push('本人可见的当前错题');
     }
-    if (skillNeedsQuestion(skill) && !currentQuestionPath()
+    if (!isChatToolSkill(skill) && skillNeedsQuestion(skill) && !currentQuestionPath()
         && !missing.some(function (item) { return /题|question/i.test(item); })) {
       missing.push('本人可见的当前题目');
     }
@@ -1032,6 +1063,9 @@
           skillFeedback.textContent = '正在准备图片…';
         } else if (isAssistantBusy) {
           skillFeedback.textContent = '正在发送' + selectedSkill.label + '…';
+        } else if (isChatToolSkill(selectedSkill) && validation.missing.length) {
+          skillFeedback.textContent = '这是可选上下文；缺少的学科或范围可直接在对话中补充。';
+          skillFeedback.classList.add('is-ready');
         } else if (validation.missing.length) {
           skillFeedback.textContent = '还需要：' + validation.missing.join('、');
           skillFeedback.classList.add('is-error');
@@ -1052,14 +1086,11 @@
       }
     }
     if (pageAttachButton) {
-      pageAttachButton.textContent = imageFile && selectedSkill
-        && selectedSkill.id === 'capture_wrong_question' ? '✓ 图片已选 · 录题' : '＋ 图片录题';
+      pageAttachButton.textContent = imageFile ? '✓ 题图已添加' : '＋ 添加题图';
       pageAttachButton.disabled = isAssistantBusy || isImagePreparing;
     }
-    if (pageSolveImageButton) {
-      pageSolveImageButton.textContent = imageFile && selectedSkill
-        && selectedSkill.id === 'solve_image_question' ? '✓ 图片已选 · 解题' : '＋ 图片解题';
-      pageSolveImageButton.disabled = isAssistantBusy || isImagePreparing;
+    if (imageOptionsToggle) {
+      imageOptionsToggle.disabled = isAssistantBusy || isImagePreparing;
     }
     if (imageChooseBtn) imageChooseBtn.disabled = isAssistantBusy || isImagePreparing;
     if (imageRemoveBtn) imageRemoveBtn.disabled = isAssistantBusy || isImagePreparing;
@@ -1074,18 +1105,37 @@
     const solvePrompt = selectedSkill && selectedSkill.id === 'solve_image_question'
       ? composerTextWithoutSkillToken() : '';
     const waitingForExampleSkill = !!pendingExampleSkillId;
-    const canSend = !waitingForExampleSkill && (!!selectedSkill && !validation.missing.length
-      ? !(selectedSkill.id === 'solve_image_question'
-        && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt))
+    const chatHint = !!(selectedSkill && isChatToolSkill(selectedSkill));
+    const waitingForPracticeSelfJudge = !!(activeChatPractice
+      && activeChatPractice.state === 'awaiting_self_judge');
+    const canSend = !waitingForExampleSkill && !waitingForPracticeSelfJudge && (!!selectedSkill
+      ? ((chatHint ? (hasDraft || (!!imageFile && !imageSolveDraft)) : !validation.missing.length)
+        && !(selectedSkill.id === 'solve_image_question'
+          && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt)))
       : (!selectedSkill && hasDraft && (!imageFile || !!imageSolveDraft)));
     const wrongModeFile = !!imageFile && (selectedSkill
-      ? !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id) : !imageSolveDraft);
-    sendBtn.textContent = isAssistantBusy ? '发送中…' : (isImagePreparing ? '准备图片…'
-      : (selectedSkill && selectedSkill.id === 'capture_wrong_question' ? '识别并录入'
-        : (selectedSkill && selectedSkill.id === 'solve_image_question'
-          ? (imageSolveNeedsClarification && !solvePrompt ? '补充问题后再发送'
-            : (imageSolveDraft ? '继续提问' : (solvePrompt ? '发送并分析' : '开始解题'))) : '发送')));
-    sendBtn.disabled = isAssistantBusy || isImagePreparing || isComposing || !canSend || wrongModeFile;
+      ? !(IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id) || isChatToolSkill(selectedSkill))
+      : !imageSolveDraft);
+    const canStopGeneration = isAssistantBusy && !!activeGenerationController;
+    let idleSendLabel = '发送';
+    if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
+      idleSendLabel = '识别并录入';
+    } else if (selectedSkill && selectedSkill.id === 'solve_image_question') {
+      idleSendLabel = imageSolveNeedsClarification && !solvePrompt ? '补充问题后再发送'
+        : (imageSolveDraft ? '继续提问' : (solvePrompt ? '发送并分析' : '开始解题'));
+    } else if (isChatToolSkill(selectedSkill) && imageFile) {
+      idleSendLabel = imageSolveDraft ? '继续提问' : '发送并分析';
+    }
+    if (pageMode && activeChatPractice) {
+      if (activeChatPractice.state === 'awaiting_answer') idleSendLabel = '提交作答';
+      else if (activeChatPractice.state === 'awaiting_self_judge') idleSendLabel = '等待自评';
+      else if (activeChatPractice.state === 'awaiting_next') idleSendLabel = '下一题或继续提问';
+    }
+    sendBtn.textContent = canStopGeneration ? '停止'
+      : (isAssistantBusy ? '发送中…' : (isImagePreparing ? '准备图片…' : idleSendLabel));
+    sendBtn.classList.toggle('is-stop', canStopGeneration);
+    sendBtn.disabled = (!canStopGeneration && isAssistantBusy) || isImagePreparing || isComposing
+      || (!canStopGeneration && (!canSend || wrongModeFile));
   }
 
   function updateSkillSendState() {
@@ -1479,13 +1529,11 @@
     }
     if (imageName) imageName.textContent = (selectedFile.name || '剪贴板图片')
       + ' · ' + formatImageSize(selectedFile.size);
-    if (pageMode && (!selectedSkill || !['capture_wrong_question', 'solve_image_question'].includes(selectedSkill.id))) {
+    if (pageMode && !selectedSkill) {
       if (!skillRegistryLoaded) await loadStudentSkills();
       if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
-      if (!selectedSkill || !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id)) {
-        const solveSkill = findStudentSkill('solve_image_question');
-        if (solveSkill) selectStudentSkill(solveSkill, '', null, false);
-      }
+      const solveSkill = findStudentSkill('solve_image_question');
+      if (solveSkill) selectStudentSkill(solveSkill, '', null, false);
     }
     const captureMode = !pageMode || !!(selectedSkill && selectedSkill.id === 'capture_wrong_question');
     if (imageCourseWrap) imageCourseWrap.hidden = !captureMode;
@@ -1533,6 +1581,36 @@
     messages = JSON.parse(sessionStorage.getItem(key) || '[]');
   } catch (e) {
     messages = [];
+  }
+
+  function latestPracticeStateMessage() {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message && ['choose_range', 'no_options', 'selected', 'awaiting_answer',
+        'awaiting_self_judge', 'answered', 'awaiting_next', 'complete', 'abandoned']
+        .includes(message.practice_state)) {
+        return message;
+      }
+    }
+    return null;
+  }
+
+  function syncActiveChatPracticeFromMessages() {
+    const message = latestPracticeStateMessage();
+    if (!message || !['awaiting_answer', 'awaiting_self_judge', 'awaiting_next']
+        .includes(message.practice_state)) {
+      activeChatPractice = null;
+      return;
+    }
+    const sessionId = Number(message.practice_session_id);
+    const itemIndex = Number(message.practice_item_index);
+    if (!Number.isSafeInteger(sessionId) || sessionId <= 0
+        || !Number.isSafeInteger(itemIndex) || itemIndex <= 0) {
+      activeChatPractice = null;
+      return;
+    }
+    activeChatPractice = {sessionId: sessionId, itemIndex: itemIndex,
+      state: message.practice_state, title: String(message.practice_title || '')};
   }
 
   function showConversationHistoryStatus(message, isError) {
@@ -1697,7 +1775,6 @@
       if (historySavePromise === promise) historySavePromise = null;
     }
     if (historyNeedsSave && (saved || revision !== historySaveRevision)) {
-      historyNeedsSave = false;
       return syncConversationHistory();
     }
     return saved;
@@ -2121,6 +2198,10 @@
     } else {
       body.appendChild(div);
     }
+    if (pageMode && skillMeta && skillMeta.practice_state
+        && latestPracticeStateMessage() === skillMeta) {
+      appendChatPracticeControls(div, skillMeta);
+    }
     body.scrollTop = body.scrollHeight;
     return div;
   }
@@ -2131,6 +2212,390 @@
     messages.push({role: 'assistant', content: content, generated_by: 'system'});
     save();
     bubble('assistant', content, '', 'system');
+  }
+
+  function practiceQuestionText(item) {
+    return [
+      '**针对范围：** ' + (item.title || '个人薄弱点'),
+      '**第 ' + item.item_index + ' / ' + item.total_count + ' 题**'
+        + (item.source_label ? ' · ' + item.source_label : '')
+        + (item.source_meta ? ' · ' + item.source_meta : ''),
+      item.stem || '题目内容暂不可用，请结束本轮并选择其他范围。',
+      '先独立作答。提交后自评，才会显示参考答案与解析；自评不等于教师判定。',
+    ].join('\n\n');
+  }
+
+  function practiceFeedbackText(result) {
+    const item = result.item || {};
+    const labels = {right: '你自评为正确', partial: '你自评为部分正确',
+      wrong: '你自评为需要订正', skip: '你选择跳过'};
+    const lines = [
+      '**本题反馈：** ' + (labels[item.self_judge] || '已记录你的自评'),
+      '**参考答案：** ' + (item.reference_answer || '当前题目没有附参考答案'),
+      item.solution ? '**参考解析：**\n\n' + item.solution : '',
+      '**练习进度：** ' + (result.progress && result.progress.answered || 0)
+        + ' / ' + (result.progress && result.progress.total || item.total_count || 0)
+        + ' 题。以上是练习参考，不是教师批改。',
+    ];
+    return lines.filter(Boolean).join('\n\n');
+  }
+
+  function practiceEndpointFor(action, sessionId) {
+    const templates = {
+      current: practiceCurrentEndpointTemplate,
+      answer: practiceAnswerEndpointTemplate,
+      end: practiceEndEndpointTemplate,
+    };
+    return practiceSessionUrl(templates[action], sessionId, action);
+  }
+
+  function appendPracticeActionButton(parent, label, action, className) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'assistant-practice-action' + (className ? ' ' + className : '');
+    button.textContent = label;
+    button.addEventListener('click', action);
+    parent.appendChild(button);
+    return button;
+  }
+
+  function appendChatPracticeControls(messageNode, message) {
+    if (!messageNode || !message || latestPracticeStateMessage() !== message) return;
+    const state = message.practice_state;
+    const box = document.createElement('div');
+    box.className = 'assistant-practice-actions';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '对话练习操作');
+    if (state === 'choose_range') {
+      const status = document.createElement('p');
+      status.className = 'assistant-practice-status';
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      status.textContent = '正在读取你本人可练习的薄弱点范围…';
+      box.appendChild(status);
+      messageNode.appendChild(box);
+      box._loadPromise = loadChatPracticeOptions(messageNode, message, box);
+      return;
+    }
+    if (state === 'awaiting_answer') {
+      const note = document.createElement('p');
+      note.className = 'assistant-practice-status';
+      note.textContent = '在下方输入你的作答；答案与解析暂未发送。也可以选择结束练习。';
+      box.appendChild(note);
+      appendPracticeActionButton(box, '结束练习', function () {
+        endChatPractice(Number(message.practice_session_id));
+      }, 'is-secondary');
+    } else if (state === 'awaiting_self_judge' && message.role === 'user') {
+      const note = document.createElement('p');
+      note.className = 'assistant-practice-status';
+      note.textContent = '已收到作答。先选择自评，再显示本题参考答案与解析。';
+      box.appendChild(note);
+      [
+        ['right', '我认为正确'], ['partial', '部分正确'],
+        ['wrong', '需要订正'], ['skip', '跳过'],
+      ].forEach(function (choice) {
+        appendPracticeActionButton(box, choice[1], function (event) {
+          submitChatPracticeSelfJudge(message, choice[0], event.currentTarget, box);
+        });
+      });
+    } else if (state === 'awaiting_next') {
+      appendPracticeActionButton(box, '下一题', function () {
+        advanceChatPractice(Number(message.practice_session_id));
+      }, 'is-primary');
+      appendPracticeActionButton(box, '结束练习', function () {
+        endChatPractice(Number(message.practice_session_id));
+      }, 'is-secondary');
+    }
+    if (box.childNodes.length) messageNode.appendChild(box);
+  }
+
+  async function loadChatPracticeOptions(messageNode, message, box) {
+    const endpoint = practiceOptionsUrl();
+    if (!endpoint) {
+      const status = box.querySelector('.assistant-practice-status');
+      if (status) { status.classList.add('is-error'); status.textContent = '练习范围暂不可用，请刷新页面重试。'; }
+      return;
+    }
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store',
+        headers: {'Accept': 'application/json'},
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok || !Array.isArray(data.options)) {
+        throw new Error(data.error || '暂时无法读取练习范围。');
+      }
+      if (!messageNode.isConnected || latestPracticeStateMessage() !== message) return;
+      box.innerHTML = '';
+      if (!data.options.length) {
+        message.practice_state = 'no_options';
+        message.content = '目前没有可直接练习的本人薄弱点范围。你可以先打开薄弱点页查看，或继续用自然语言讨论题目。';
+        const rendered = messageNode.querySelector('.assistant-md');
+        if (rendered) rendered.innerHTML = renderMarkdown(message.content);
+        box.remove();
+        save();
+        return;
+      }
+      const status = document.createElement('p');
+      status.className = 'assistant-practice-status';
+      status.textContent = '选择一个本人已有记录的范围开始。题目逐题显示，未作答前答案留在服务器。';
+      box.appendChild(status);
+      data.options.forEach(function (option) {
+        if (!option || !Number.isSafeInteger(Number(option.course_id))
+            || typeof option.group_key !== 'string' || !option.group_key) return;
+        const counts = Number(option.wrong_count || 0) + Number(option.partial_count || 0);
+        const button = appendPracticeActionButton(box,
+          [option.course_name, option.title, counts ? (counts + ' 条错/半对线索') : '已有练习范围']
+            .filter(Boolean).join(' · '), function (event) {
+              startChatPracticeFromRange(message, option, event.currentTarget, box);
+            });
+        button.title = (option.tags || []).join('、');
+      });
+    } catch (error) {
+      if (!messageNode.isConnected) return;
+      const status = box.querySelector('.assistant-practice-status') || document.createElement('p');
+      status.className = 'assistant-practice-status is-error';
+      status.textContent = error.message || '暂时无法读取练习范围。';
+      if (!status.parentNode) box.appendChild(status);
+    }
+  }
+
+  async function startChatPracticeFromRange(optionsMessage, option, button, box) {
+    if (isAssistantBusy) return;
+    const endpoint = practiceStartUrl();
+    if (!endpoint) return;
+    box.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
+    button.textContent = '正在准备一题…';
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({course_id: Number(option.course_id), group_key: option.group_key}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok || !data.item) {
+        throw new Error(data.error || '暂时无法开始这组练习。');
+      }
+      optionsMessage.practice_state = 'selected';
+      box.remove();
+      const item = data.item;
+      const assistantMessage = {
+        role: 'assistant', content: practiceQuestionText(item), generated_by: 'system',
+        practice_session_id: data.session_id, practice_item_index: item.item_index,
+        practice_state: 'awaiting_answer', practice_title: item.title || '',
+      };
+      messages.push(assistantMessage);
+      syncActiveChatPracticeFromMessages();
+      bubble('assistant', assistantMessage.content, '', 'system', assistantMessage);
+      save();
+      if (selectedSkill && isChatToolSkill(selectedSkill)) removeSelectedSkill();
+    } catch (error) {
+      const status = box.querySelector('.assistant-practice-status') || document.createElement('p');
+      status.className = 'assistant-practice-status is-error';
+      status.textContent = error.message || '暂时无法开始练习。';
+      box.querySelectorAll('button').forEach(function (control) { control.disabled = false; });
+      button.textContent = [option.course_name, option.title].filter(Boolean).join(' · ');
+    } finally {
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+    }
+  }
+
+  async function sendChatPracticeAnswer(text) {
+    const content = String(text || '').trim();
+    if (!content || !activeChatPractice || activeChatPractice.state !== 'awaiting_answer') return false;
+    if (content.length > 5000) {
+      if (input) input.value = content;
+      fitAssistantInput();
+      addSystemMessage('这道练习作答最多 5000 字，请删减后再发送。');
+      return false;
+    }
+    const message = {role: 'user', content: content,
+      practice_session_id: activeChatPractice.sessionId,
+      practice_item_index: activeChatPractice.itemIndex,
+      practice_state: 'awaiting_self_judge'};
+    messages.push(message);
+    activeChatPractice.state = 'awaiting_self_judge';
+    bubble('user', content, '', '', message);
+    save();
+    return true;
+  }
+
+  async function submitChatPracticeSelfJudge(message, selfJudge, button, box) {
+    const sessionId = Number(message.practice_session_id);
+    const itemIndex = Number(message.practice_item_index);
+    const endpoint = practiceSessionUrl(practiceAnswerEndpointTemplate, sessionId, 'answer');
+    if (!endpoint || isAssistantBusy) return;
+    box.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
+    button.textContent = '正在核对…';
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({item_index: itemIndex, answer: message.content, self_judge: selfJudge}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok || !data.item
+          || !Object.prototype.hasOwnProperty.call(data.item, 'reference_answer')) {
+        throw new Error(data.error || '暂时无法读取本题解析。');
+      }
+      message.practice_state = 'answered';
+      const complete = data.all_answered === true;
+      const feedbackMessage = {
+        role: 'assistant', content: practiceFeedbackText(data), generated_by: 'system',
+        practice_session_id: sessionId, practice_item_index: itemIndex,
+        practice_state: complete ? 'complete' : 'awaiting_next',
+      };
+      messages.push(feedbackMessage);
+      if (complete) activeChatPractice = null;
+      else activeChatPractice = {sessionId: sessionId, itemIndex: itemIndex, state: 'awaiting_next'};
+      bubble('assistant', feedbackMessage.content, '', 'system', feedbackMessage);
+      save();
+    } catch (error) {
+      const status = box.querySelector('.assistant-practice-status') || document.createElement('p');
+      status.className = 'assistant-practice-status is-error';
+      status.textContent = error.message || '提交自评失败；答案尚未显示。';
+      box.querySelectorAll('button').forEach(function (control) { control.disabled = false; });
+      button.textContent = '重试：' + button.textContent.replace(/^正在核对…$/, '提交自评');
+    } finally {
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+    }
+  }
+
+  async function advanceChatPractice(sessionId) {
+    const endpoint = practiceSessionUrl(practiceCurrentEndpointTemplate, sessionId, 'current');
+    if (!endpoint || isAssistantBusy) return;
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store',
+        headers: {'Accept': 'application/json'},
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok || !data.item) {
+        throw new Error(data.error || '无法继续这组练习。');
+      }
+      if (data.item.done) {
+        activeChatPractice = null;
+        const completeMessage = {role: 'assistant', content: '这组练习已完成。你可以继续讨论错因，或开始新的练习范围。',
+          generated_by: 'system', practice_session_id: sessionId, practice_item_index: 1,
+          practice_state: 'complete'};
+        messages.push(completeMessage);
+        bubble('assistant', completeMessage.content, '', 'system', completeMessage);
+      } else {
+        const item = data.item;
+        const questionMessage = {role: 'assistant', content: practiceQuestionText(item),
+          generated_by: 'system', practice_session_id: sessionId,
+          practice_item_index: item.item_index, practice_state: 'awaiting_answer',
+          practice_title: item.title || ''};
+        messages.push(questionMessage);
+        syncActiveChatPracticeFromMessages();
+        bubble('assistant', questionMessage.content, '', 'system', questionMessage);
+      }
+      save();
+    } catch (error) {
+      addSystemMessage(error.message || '无法继续这组练习。');
+    } finally {
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+    }
+  }
+
+  async function endChatPractice(sessionId) {
+    const endpoint = practiceSessionUrl(practiceEndEndpointTemplate, sessionId, 'end');
+    if (!endpoint || isAssistantBusy) return;
+    isAssistantBusy = true;
+    if (pageMode) updateSkillComposerUI(false);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || '结束练习失败。');
+      activeChatPractice = null;
+      const message = {role: 'assistant', content: data.message || '已结束练习。',
+        generated_by: 'system', practice_session_id: sessionId,
+        practice_item_index: 1, practice_state: 'abandoned'};
+      messages.push(message);
+      bubble('assistant', message.content, '', 'system', message);
+      save();
+    } catch (error) {
+      addSystemMessage(error.message || '结束练习失败。');
+    } finally {
+      isAssistantBusy = false;
+      if (pageMode) updateSkillComposerUI(false);
+    }
+  }
+
+  function isPracticeIntent(text) {
+    const value = String(text || '');
+    const explicitPractice = /开始练习|想练|我要练|练习|练一练|练几题|做几道题|出一道题|每次只出/;
+    const diagnosticIntent = /分析|错因|薄弱点|复盘/;
+    if (diagnosticIntent.test(value)
+        && !/(开始练习|想练|我要练|练一练|练几题|做几道题|出一道题|每次只出)/.test(value)) {
+      return false;
+    }
+    return explicitPractice.test(value);
+  }
+
+  function isPracticeNextIntent(text) {
+    return /^(下一题|下一道|继续练|开始下一题)[。！!？?]*$/.test(String(text || '').trim());
+  }
+
+  function isPracticeEndIntent(text) {
+    return /结束练习|退出练习|停止练习/.test(String(text || ''));
+  }
+
+  function isPracticeSkipIntent(text) {
+    return /^(换题|下一题|下一道|跳过|先跳过)[。！!？?]*$/.test(String(text || '').trim());
+  }
+
+  function isPracticeHelpRequest(text) {
+    return /提示|hint|讲解|解释|为什么|怎么做|第二步|不明白|不会/i.test(String(text || ''));
+  }
+
+  async function beginChatPracticeOptions(content, historySkill, historyAlias) {
+    input.value = '';
+    fitAssistantInput();
+    if (skillPickerOpen) closeSkillPicker(false);
+    const userMessage = {role: 'user', content: content};
+    if (historySkill && typeof historySkill.id === 'string') {
+      userMessage.skill_id = historySkill.id;
+      userMessage.skill_label = historyAlias || historySkill.label;
+    }
+    messages.push(userMessage);
+    bubble('user', content, '', '', userMessage);
+    const promptMessage = {
+      role: 'assistant',
+      content: '先选一个你本人有记录的知识范围。我会每次只展示一道题；你作答并自评后，才显示参考答案与解析。',
+      generated_by: 'system', practice_state: 'choose_range',
+    };
+    messages.push(promptMessage);
+    const promptNode = bubble('assistant', promptMessage.content, '', 'system', promptMessage);
+    if (selectedSkill) removeSelectedSkill();
+    save();
+    isAssistantBusy = true;
+    updateSkillComposerUI(false);
+    try {
+      const box = promptNode.querySelector('.assistant-practice-actions');
+      if (box && box._loadPromise) await box._loadPromise;
+      return true;
+    } finally {
+      isAssistantBusy = false;
+      updateSkillComposerUI(false);
+      input.focus();
+    }
   }
 
   function chips(trace) {
@@ -2969,6 +3434,7 @@
   }
 
   function renderAll() {
+    syncActiveChatPracticeFromMessages();
     body.innerHTML = '';
     if (!messages.length) {
       const emptyTemplate = pageMode ? document.getElementById('assistant-page-empty-state') : null;
@@ -3010,17 +3476,165 @@
     return row;
   }
 
+  function updatePendingStatus(row, message) {
+    const announcement = row && row.querySelector('.assistant-sr-only');
+    if (announcement && message) announcement.textContent = message;
+  }
+
+  function createAssistantStreamCard() {
+    const node = bubble('assistant', '', '', 'ai');
+    const content = node.querySelector('.assistant-md');
+    const credit = node.querySelector('.assistant-model-credit');
+    if (credit) credit.remove();
+    const status = document.createElement('p');
+    status.className = 'assistant-image-solve-stream-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.textContent = '正在生成回答…';
+    node.appendChild(status);
+    return {node: node, contentNode: content, statusNode: status,
+      text: '', renderedText: null, timer: null};
+  }
+
+  function flushAssistantStreamCard(card) {
+    if (!card) return;
+    const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
+    if (card.timer) {
+      window.clearTimeout(card.timer);
+      card.timer = null;
+    }
+    if (card.renderedText !== card.text && card.contentNode) {
+      card.contentNode.innerHTML = renderMarkdown(card.text);
+      card.renderedText = card.text;
+      renderMath(card.contentNode);
+    }
+    if (followOutput) body.scrollTop = body.scrollHeight;
+  }
+
+  function queueAssistantStreamText(card, text) {
+    if (!card || typeof text !== 'string' || !text) return;
+    card.text += text;
+    if (!card.timer) {
+      card.timer = window.setTimeout(function () {
+        flushAssistantStreamCard(card);
+      }, 45);
+    }
+  }
+
+  function finishAssistantStreamCard(card, finalText, answerModel, generatedBy) {
+    if (!card) return null;
+    flushAssistantStreamCard(card);
+    const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
+    if (card.text !== finalText && card.contentNode) {
+      card.contentNode.innerHTML = renderMarkdown(finalText);
+      card.text = finalText;
+      card.renderedText = finalText;
+      renderMath(card.contentNode);
+    }
+    if (card.statusNode) card.statusNode.remove();
+    const credit = document.createElement('p');
+    credit.className = 'assistant-model-credit';
+    const label = document.createElement('span');
+    label.className = generatedBy === 'system' ? 'assistant-system-label' : 'assistant-ai-label';
+    label.textContent = generatedBy === 'system' ? '系统提示' : 'AI 生成 · 请核对';
+    credit.appendChild(label);
+    if (generatedBy !== 'system') {
+      const model = document.createElement('span');
+      model.textContent = '解答模型：' + (answerModel || '当前配置模型');
+      credit.appendChild(model);
+      credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
+    }
+    card.node.appendChild(credit);
+    if (followOutput) body.scrollTop = body.scrollHeight;
+    return card.node;
+  }
+
+  function failAssistantStreamCard(card, message) {
+    if (!card) return;
+    flushAssistantStreamCard(card);
+    if (card.statusNode) {
+      card.statusNode.classList.add('is-error');
+      card.statusNode.textContent = message || '回答未完整结束；没有保存为完整答案。';
+    }
+  }
+
+  async function readAssistantReplyStream(response, onEvent) {
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || data.error) {
+        return {type: 'error', error: data.error || ('请求失败（' + response.status + '）'),
+          status: response.status, error_code: data.error_code || 'request_error',
+          retryable: data.retryable !== false, selections: data.selections};
+      }
+      const complete = Object.assign({type: 'complete'}, data);
+      onEvent(complete);
+      return complete;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let terminal = null;
+    function dispatch(block) {
+      const dataLines = block.split(/\r?\n/).filter(function (line) {
+        return line.indexOf('data:') === 0;
+      }).map(function (line) { return line.slice(5).replace(/^ /, ''); });
+      if (!dataLines.length) return;
+      let payload;
+      try { payload = JSON.parse(dataLines.join('\n')); }
+      catch (error) { throw new Error('对话流格式无效，请稍后重试。'); }
+      if (!payload || typeof payload !== 'object') return;
+      if (payload.type === 'complete' || payload.type === 'error') terminal = payload;
+      onEvent(payload);
+    }
+    try {
+      while (true) {
+        const part = await reader.read();
+        buffer += decoder.decode(part.value || new Uint8Array(), {stream: !part.done});
+        let separator;
+        while ((separator = /\r?\n\r?\n/.exec(buffer))) {
+          dispatch(buffer.slice(0, separator.index));
+          buffer = buffer.slice(separator.index + separator[0].length);
+        }
+        if (part.done) break;
+      }
+      if (buffer.trim()) dispatch(buffer);
+    } catch (error) {
+      try { await reader.cancel(); } catch (ignored) { /* already closed */ }
+      throw error;
+    } finally {
+      try { reader.releaseLock(); } catch (ignored) { /* already released */ }
+    }
+    if (!terminal) {
+      const error = new Error('对话连接提前结束；请检查网络后重试。');
+      error.retryable = true;
+      throw error;
+    }
+    return terminal;
+  }
+
   async function requestAssistantReply(skillSubmission) {
     const dot = pending();
+    let streamCard = null;
+    const abortController = pageMode ? new AbortController() : null;
+    if (abortController) {
+      activeGenerationController = abortController;
+      updateSkillComposerUI(false);
+    }
     try {
       const selected = selectedQuestionRows();
       const payload = {
         messages: messages.slice(-12).map(function (message) {
+          const hintedContent = message.role === 'user' && message.skill_label
+            ? '（本轮提到的可选方向：' + cleanSkillText(message.skill_label, 100)
+              + '；仅作上下文提示，不锁定模式或权限）\n' + message.content
+            : message.content;
           return {role: message.role, content: message.image_solve_analysis
-            ? imageAnalysisContext(message.image_solve_analysis) : message.content};
+            ? imageAnalysisContext(message.image_solve_analysis) : hintedContent};
         }),
         question_url: questionContext ? questionContext.url : ''
       };
+      if (abortController) payload.stream = true;
       if (root.dataset.role === 'student' && skillSubmission && isChatToolSkill(skillSubmission.skill)) {
         payload.skill_id = skillSubmission.skill.id;
         payload.skill_args = skillSubmission.skillArgs
@@ -3036,13 +3650,29 @@
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Accept': abortController ? 'text/event-stream' : 'application/json',
           'X-CSRF-Token': csrf ? csrf.content : ''
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: abortController ? abortController.signal : undefined,
       });
-      const data = await resp.json().catch(function () { return {}; });
+      let data;
+      if (abortController) {
+        data = await readAssistantReplyStream(resp, function (event) {
+          if (event.type === 'status') {
+            updatePendingStatus(dot, event.message || '正在整理你的问题…');
+          } else if (event.type === 'delta') {
+            dot.remove();
+            if (!streamCard) streamCard = createAssistantStreamCard();
+            queueAssistantStreamText(streamCard, event.text);
+          }
+        });
+      } else {
+        data = await resp.json().catch(function () { return {}; });
+      }
       dot.remove();
-      if (!resp.ok) {
+      if (!resp.ok || data.type === 'error' || data.error) {
+        if (streamCard && data.error) failAssistantStreamCard(streamCard, data.error);
         bubble('error', data.error || ('请求失败（' + resp.status + '）'));
         if (data.selections) renderWrongQuestionSelections(data.selections);
         return false;
@@ -3060,15 +3690,26 @@
         setQuestionContext(data.reference, bridge);
       }
       messages.push({ role: 'assistant', content: answer, answer_model: data.answer_model, generated_by: data.generated_by });
-      bubble('assistant', answer, data.answer_model, data.generated_by);
+      if (streamCard) finishAssistantStreamCard(streamCard, answer, data.answer_model, data.generated_by);
+      else bubble('assistant', answer, data.answer_model, data.generated_by);
       renderWorkflowActions(data.actions);
       renderWrongQuestionSelections(data.selections);
       save();
       return true;
     } catch (e) {
       dot.remove();
+      if (e && e.name === 'AbortError') {
+        if (streamCard) failAssistantStreamCard(streamCard, '已停止；部分内容未保存为完整答案。');
+        addSystemMessage('已停止本次回答。上方部分内容未保存为完整答案；你可以继续追问或重新发送。');
+        return false;
+      }
+      if (streamCard) failAssistantStreamCard(streamCard, '回答未完整结束；没有保存为完整答案。');
       bubble('error', '网络异常：' + e.message);
       return false;
+    } finally {
+      if (abortController && activeGenerationController === abortController) {
+        activeGenerationController = null;
+      }
     }
   }
 
@@ -3076,6 +3717,72 @@
     const settings = options || {};
     const content = String(text || '').trim();
     if (!content) return;
+    if (pageMode && activeChatPractice) {
+      if (isPracticeEndIntent(content)) {
+        input.value = '';
+        fitAssistantInput();
+        await endChatPractice(activeChatPractice.sessionId);
+        return true;
+      }
+      if (activeChatPractice.state === 'awaiting_answer') {
+        if (isPracticeHelpRequest(content)) {
+          input.value = '';
+          fitAssistantInput();
+          const requestHint = {role: 'user', content: content};
+          messages.push(requestHint);
+          bubble('user', content, '', '', requestHint);
+          addSystemMessage('提示：先回想「' + cleanSkillText(activeChatPractice.title || '这个知识点', 100)
+            + '」相关概念，把题目已知和所求分开，再尝试写出第一步。参考答案仍会等你作答并自评后显示。');
+          return true;
+        }
+        if (isPracticeSkipIntent(content)) {
+          input.value = '';
+          fitAssistantInput();
+          const skipped = {role: 'user', content: '我选择跳过这道题。',
+            practice_session_id: activeChatPractice.sessionId,
+            practice_item_index: activeChatPractice.itemIndex,
+            practice_state: 'awaiting_self_judge'};
+          messages.push(skipped);
+          activeChatPractice.state = 'awaiting_self_judge';
+          const node = bubble('user', skipped.content, '', '', skipped);
+          save();
+          const actions = node.querySelector('.assistant-practice-actions');
+          const buttons = actions ? actions.querySelectorAll('button') : [];
+          if (actions && buttons.length) {
+            await submitChatPracticeSelfJudge(skipped, 'skip', buttons[buttons.length - 1], actions);
+          }
+          return true;
+        }
+        input.value = '';
+        fitAssistantInput();
+        return sendChatPracticeAnswer(content);
+      }
+      if (activeChatPractice.state === 'awaiting_self_judge') {
+        addSystemMessage('请先在刚才的作答卡中选择自评，之后才能查看参考答案；也可以选择结束练习。');
+        return false;
+      }
+      if (activeChatPractice.state === 'awaiting_next' && isPracticeNextIntent(content)) {
+        const sessionId = activeChatPractice.sessionId;
+        const itemIndex = activeChatPractice.itemIndex;
+        input.value = '';
+        fitAssistantInput();
+        const command = {role: 'user', content: content, practice_session_id: sessionId,
+          practice_item_index: itemIndex, practice_state: 'answered'};
+        messages.push(command);
+        bubble('user', content, '', '', command);
+        save();
+        await advanceChatPractice(sessionId);
+        return true;
+      }
+    }
+    if (pageMode && !activeChatPractice && !imageFile && !imageSolveDraft
+        && isPracticeIntent(content)) {
+      const hintSkill = Object.prototype.hasOwnProperty.call(settings, 'chatSkill')
+        ? settings.chatSkill : selectedSkill;
+      return beginChatPracticeOptions(content,
+        isChatToolSkill(hintSkill) ? hintSkill : null,
+        settings.historySkillAlias || selectedSkillAlias);
+    }
     const candidateSkill = Object.prototype.hasOwnProperty.call(settings, 'chatSkill')
       ? settings.chatSkill : (pageMode ? selectedSkill : null);
     const activeSkill = isChatToolSkill(candidateSkill) ? candidateSkill : null;
@@ -3202,10 +3909,9 @@
     if (analysis.image_status === 'ready' && analysis.solution) {
       const details = document.createElement('details');
       details.className = 'assistant-image-solve-explanation';
+      details.open = true;
       const label = document.createElement('summary');
-      label.textContent = parts.length
-        ? '解题思路与步骤（AI 教学说明，默认收起）'
-        : '解题思路与步骤（AI 教学说明，默认收起）';
+      label.textContent = '解题思路与步骤（AI 教学说明）';
       const solution = document.createElement('div');
       solution.className = 'assistant-md assistant-image-solve-solution';
       solution.innerHTML = renderMarkdown(formatImageSolution(analysis.solution, parts));
@@ -3416,7 +4122,7 @@
     details.className = 'assistant-image-solve-explanation';
     details.open = true;
     const detailsLabel = document.createElement('summary');
-    detailsLabel.textContent = '解题思路与步骤（生成中实时展示，完成后自动收起）';
+    detailsLabel.textContent = '解题思路与步骤（生成中实时展示，完成后保持展开）';
     const solution = document.createElement('div');
     solution.className = 'assistant-md assistant-image-solve-solution';
     details.append(detailsLabel, solution);
@@ -3439,6 +4145,7 @@
 
   function flushImageSolveStreamCard(card) {
     if (!card) return;
+    const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
     if (card.timer) {
       window.clearTimeout(card.timer);
       card.timer = null;
@@ -3453,7 +4160,7 @@
       card.renderedSolution = card.solutionText;
       renderMath(card.solutionNode);
     }
-    body.scrollTop = body.scrollHeight;
+    if (followOutput) body.scrollTop = body.scrollHeight;
   }
 
   function queueImageSolveStreamText(card, field, text) {
@@ -3470,10 +4177,26 @@
   function finishImageSolveStreamCard(card, analysis) {
     if (!card) return null;
     flushImageSolveStreamCard(card);
-    while (card.node.firstChild) card.node.removeChild(card.node.firstChild);
-    renderImageSolveAnalysisContent(card.node, analysis);
+    const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
+    const streamedAnswer = card.node.querySelector('.assistant-image-solve-stream-box');
+    if (streamedAnswer) {
+      const validatedAnswer = document.createElement('div');
+      renderImageSolveAnswerBox(validatedAnswer, analysis,
+        Array.isArray(analysis.subquestions) ? analysis.subquestions : []);
+      const finalAnswer = validatedAnswer.firstElementChild;
+      if (finalAnswer) streamedAnswer.replaceWith(finalAnswer);
+      else streamedAnswer.remove();
+    }
+    const summary = document.createElement('div');
+    summary.className = 'assistant-md';
+    summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
+    card.node.insertBefore(summary, card.node.firstChild);
     const finalDetails = card.node.querySelector('.assistant-image-solve-explanation');
-    if (finalDetails) finalDetails.open = false;
+    if (finalDetails) {
+      finalDetails.open = true;
+      const label = finalDetails.querySelector('summary');
+      if (label) label.textContent = '解题思路与步骤（AI 教学说明）';
+    }
     const credit = document.createElement('p');
     credit.className = 'assistant-model-credit';
     const aiLabel = document.createElement('span');
@@ -3483,8 +4206,15 @@
     model.textContent = '解答模型：' + (card.answerModel || '当前配置模型');
     credit.append(aiLabel, model);
     credit.title = '接口返回的模型标识；第三方网关内部路由无法核验。';
-    card.node.appendChild(credit);
-    body.scrollTop = body.scrollHeight;
+    renderImageSolveLabelBox(card.node, analysis,
+      Array.isArray(analysis.subquestions) ? analysis.subquestions : []);
+    const disclaimer = document.createElement('p');
+    disclaimer.className = 'assistant-image-solve-disclaimer assistant-image-solve-note';
+    disclaimer.textContent = 'AI 学习参考，不替代教师批改。会话文字已自动保存；题图不会保留。加入错题本仍需单独确认。';
+    card.node.append(disclaimer, credit);
+    renderMath(card.node);
+    card.statusNode.remove();
+    if (followOutput) body.scrollTop = body.scrollHeight;
     return card.node;
   }
 
@@ -3622,6 +4352,13 @@
       ? parametersForComposer(submission.skill).find(isSubjectParameter) : null;
     const subject = subjectParameter && submission.skillArgs
       ? submission.skillArgs[subjectParameter.id] : '';
+    const historySkill = submission && (submission.historySkill || submission.skill);
+    const historySkillAlias = submission && (submission.historySkillAlias || submission.alias);
+    const hintPrefix = submission && submission.historySkill
+      ? '（可选学习方向：' + cleanSkillText(historySkillAlias || historySkill.label, 100)
+        + '；仅作上下文提示，不锁定任务）\n' : '';
+    const analysisPrompt = hintPrefix && text.length + hintPrefix.length <= 1000
+      ? hintPrefix + text : text;
     if (!retry && input) {
       input.value = '';
       fitAssistantInput();
@@ -3631,9 +4368,9 @@
       role: 'user',
       content: text || '请检查这张图片，并讲解图片中的一道题。'
     };
-    if (skill) {
-      userMessage.skill_id = skill.id;
-      userMessage.skill_label = submission.alias || skill.label;
+    if (historySkill) {
+      userMessage.skill_id = historySkill.id;
+      userMessage.skill_label = historySkillAlias || historySkill.label;
     }
     if (!retry) {
       messages.push(userMessage);
@@ -3651,7 +4388,7 @@
     bodyData.append('confirm_ai', '1');
     bodyData.append('stream', '1');
     bodyData.append('subject', subject || '');
-    bodyData.append('student_prompt', text);
+    bodyData.append('student_prompt', analysisPrompt);
     bodyData.append('file', analysisFile, analysisFile.name || 'student-question.png');
     const prep = imagePreparationMetrics || {};
     ['original_bytes', 'prepared_bytes', 'optimization_ms', 'ready_ms',
@@ -3664,10 +4401,14 @@
           + '请求仍在处理中；不会自动保存，完成后可继续提问或保存。', false);
       }
     }, 15000);
+    const abortController = new AbortController();
+    activeGenerationController = abortController;
+    updateSkillComposerUI(false);
     try {
       const response = await fetch(endpoint, {
         method: 'POST', credentials: 'same-origin', body: bodyData,
-        headers: {'Accept': 'text/event-stream', 'X-CSRF-Token': csrf ? csrf.content : ''}
+        headers: {'Accept': 'text/event-stream', 'X-CSRF-Token': csrf ? csrf.content : ''},
+        signal: abortController.signal,
       });
       const result = await readImageSolveStream(response, function (event) {
         if (event.type === 'status') {
@@ -3706,6 +4447,9 @@
       }
       addImageSolveSaveAction(messageNode, result.analysis, result.draft_token);
       save();
+      if (submission && submission.historySkill && selectedSkill === submission.historySkill) {
+        removeSelectedSkill();
+      }
       if (retryButton) {
         retryButton.disabled = true;
         retryButton.textContent = '已重新分析';
@@ -3724,6 +4468,11 @@
       if (streamCard) {
         failImageSolveStreamCard(streamCard,
           error.code === 'output_too_long' || /输出长度|超出本次/i.test(error.message || ''));
+      }
+      if (error && error.name === 'AbortError') {
+        showImageStatus('已停止生成；部分内容没有作为完整解答保存。', false);
+        addSystemMessage('已停止本次图片解题。上方部分内容仅供参考，没有保存完整答案；题图未写入会话历史。');
+        return;
       }
       if (retryButton) {
         retryButton.disabled = true;
@@ -3776,6 +4525,7 @@
       }
     } finally {
       window.clearTimeout(slowNoticeTimer);
+      if (activeGenerationController === abortController) activeGenerationController = null;
       isAssistantBusy = false;
       updateSkillComposerUI(false);
       if (input) input.focus();
@@ -3947,13 +4697,17 @@
   }
 
   async function send() {
+    if (isAssistantBusy && activeGenerationController) {
+      activeGenerationController.abort();
+      return;
+    }
     if (isComposing || sendBtn.disabled) return;
     const text = pageMode && selectedSkill
       ? composerTextWithoutSkillToken() : input.value.trim();
     if (pageMode) {
       if (selectedSkill) {
         const validation = validateSelectedSkill(selectedSkill, selectedSkillValues);
-        if (validation.missing.length) {
+        if (validation.missing.length && !isChatToolSkill(selectedSkill)) {
           updateSkillComposerUI(false);
           const firstMissing = skillParametersBox
             && skillParametersBox.querySelector('select:not(:disabled),input:not(:disabled)');
@@ -3993,6 +4747,17 @@
         }
         if (!isChatToolSkill(selectedSkill)) {
           addSystemMessage('这个学习技能暂时不可用。你仍可以直接输入问题，或从学习空间入口继续。');
+          return;
+        }
+        if (imageFile && !imageSolveDraft) {
+          const solveSkill = findStudentSkill('solve_image_question')
+            || {id: 'solve_image_question', label: '图片解题', parameters: []};
+          await analyzeImageQuestion(text, {
+            skill: solveSkill,
+            skillArgs: validation.args,
+            historySkill: selectedSkill,
+            historySkillAlias: selectedSkillAlias,
+          });
           return;
         }
         const content = text || ('请帮我使用“' + selectedSkill.label + '”。');
@@ -4333,8 +5098,18 @@
     if (!studentWorkspace) loadStudentWorkspace();
     imageFileInput.click();
   });
-  if (pageAttachButton) pageAttachButton.addEventListener('click', openImageCapture);
-  if (pageSolveImageButton) pageSolveImageButton.addEventListener('click', openImageSolve);
+  if (pageAttachButton) pageAttachButton.addEventListener('click', openImageSolve);
+  if (imageOptionsToggle) imageOptionsToggle.addEventListener('click', function () {
+    if (!imageCaptureMenu) return;
+    const openMenu = imageCaptureMenu.hidden;
+    imageCaptureMenu.hidden = !openMenu;
+    imageOptionsToggle.setAttribute('aria-expanded', openMenu ? 'true' : 'false');
+  });
+  if (imageCaptureOption) imageCaptureOption.addEventListener('click', function () {
+    if (imageCaptureMenu) imageCaptureMenu.hidden = true;
+    if (imageOptionsToggle) imageOptionsToggle.setAttribute('aria-expanded', 'false');
+    openImageCapture();
+  });
   if (skillToggle) skillToggle.addEventListener('click', function () {
     if (skillPickerOpen) {
       closeSkillPicker(false);
@@ -4378,6 +5153,12 @@
   }
   if (pageMode) {
     document.addEventListener('click', function (event) {
+      if (imageCaptureMenu && !imageCaptureMenu.hidden
+          && !event.target.closest('#assistant-image-capture-menu')
+          && !event.target.closest('#assistant-image-options-toggle')) {
+        imageCaptureMenu.hidden = true;
+        if (imageOptionsToggle) imageOptionsToggle.setAttribute('aria-expanded', 'false');
+      }
       if (!skillPickerOpen || !skillMenu) return;
       if (event.target.closest('#assistant-skill-menu') || event.target.closest('#assistant-skill-toggle')
           || event.target.closest('#assistant-skill-change')) return;
@@ -4534,6 +5315,10 @@
   }
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (isAssistantBusy && activeGenerationController) {
+      activeGenerationController.abort();
+      return;
+    }
     if (isComposing || e.isComposing) return;
     send();
   });

@@ -23,9 +23,14 @@
       data-student-skills-url="/student/assistant/skills"
       data-image-solve-url="{{ url_for('student_assistant_image_solve') if _role == 'student' else '' }}"
        data-image-solve-save-url="{{ url_for('student_assistant_image_solve_save') if _role == 'student' else '' }}"
-       data-conversations-url="{{ url_for('student_assistant_conversations') if _role == 'student' else '' }}"
-       data-conversation-url-template="{{ url_for('student_assistant_conversation', conversation_id=0) if _role == 'student' else '' }}"
-       data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
+        data-conversations-url="{{ url_for('student_assistant_conversations') if _role == 'student' else '' }}"
+        data-conversation-url-template="{{ url_for('student_assistant_conversation', conversation_id=0) if _role == 'student' else '' }}"
+        data-practice-options-url="{{ '/student/assistant/practice/options' if _role == 'student' else '' }}"
+        data-practice-start-url="{{ '/student/assistant/practice/start' if _role == 'student' else '' }}"
+        data-practice-current-url-template="{{ '/student/assistant/practice/0/current' if _role == 'student' else '' }}"
+        data-practice-answer-url-template="{{ '/student/assistant/practice/0/answer' if _role == 'student' else '' }}"
+        data-practice-end-url-template="{{ '/student/assistant/practice/0/end' if _role == 'student' else '' }}"
+        data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
   <div class="assistant-callout" id="assistant-callout" hidden>
     <span>{{ _callout }}</span>
   </div>
@@ -123,24 +128,6 @@
       <a class="ghost assistant-workflow-link" href="{{ url_for('student_practice_questions') }}">我的专属题库</a>
     </div>
     {% endif %}
-    {% if _role == 'student' %}
-     <div class="assistant-image-composer" id="assistant-image-composer" aria-label="图片题目工作流"{% if _page_mode %} hidden{% endif %}>
-       <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
-       <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道题图片，或选择图片">
-         <span>拖入一道题图先看预览；再点「开始解题」，或补充问题后发送</span>
-         <button type="button" class="ghost" id="assistant-image-choose">选择图片</button>
-      </div>
-      <div class="assistant-image-preview" id="assistant-image-preview" hidden>
-        <img id="assistant-image-preview-img" alt="待录入错题预览">
-        <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove">移除图片</button></div>
-      </div>
-      <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
-        <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
-      </label>
-       <p class="assistant-image-note" id="assistant-image-note" hidden>点击「开始解题」会把图片发送给 AI；分析不会自动保存。保存到个人错题本需另行确认，且不关联课程。选择「图片录题」仍使用课程关联的原流程。</p>
-      <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
-    </div>
-    {% endif %}
     <form class="assistant-form" id="assistant-form">
       {% if _role == 'student' and _page_mode %}
       <div class="assistant-page-skill-state" aria-live="polite">
@@ -153,11 +140,15 @@
         <div class="assistant-skill-parameters" id="assistant-skill-parameters" aria-label="技能必填参数" hidden></div>
         <p class="assistant-skill-feedback" id="assistant-skill-feedback" role="status" aria-live="polite" hidden></p>
       </div>
-      <div class="assistant-page-composer-tools">
+       <div class="assistant-page-composer-tools">
         <button type="button" class="assistant-attach-button" id="assistant-home-attach"
-                aria-label="添加错题图片" aria-describedby="assistant-image-note">＋ 图片录题</button>
-        <button type="button" class="assistant-attach-button" id="assistant-home-solve-image"
-                aria-label="上传题目图片直接解题" aria-describedby="assistant-image-note">＋ 图片解题</button>
+                aria-label="添加题目图片并解题" aria-describedby="assistant-image-note">＋ 添加题图</button>
+        <button type="button" class="assistant-attach-button" id="assistant-image-options-toggle"
+                aria-label="打开图片录题选项" aria-haspopup="true" aria-expanded="false"
+                aria-controls="assistant-image-capture-menu">⌄</button>
+        <div class="assistant-image-capture-menu" id="assistant-image-capture-menu" hidden>
+          <button type="button" id="assistant-image-capture-option">图片录题 · 选课程并确认入库</button>
+        </div>
         <button type="button" class="assistant-skill-menu-button" id="assistant-skill-toggle"
                 aria-label="打开学习技能和快捷指令" aria-haspopup="listbox"
                 aria-controls="assistant-skill-listbox" aria-expanded="false">
@@ -173,9 +164,27 @@
                aria-label="学习技能与快捷指令" aria-busy="true"></div>
           <p class="assistant-skill-menu-status" id="assistant-skill-menu-status" role="status" aria-live="polite">正在读取学习技能…</p>
         </div>
-      </div>
-      {% endif %}
-      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接描述题目、练习目标或错因；输入 @ 搜索学习技能…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+       </div>
+       {% endif %}
+       {% if _role == 'student' %}
+       <div class="assistant-image-composer" id="assistant-image-composer" aria-label="题目图片附件"{% if _page_mode %} hidden{% endif %}>
+         <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
+         <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道题图片，或选择图片">
+           <span>拖入一道题图先看预览；发送前不会交给 AI</span>
+           <button type="button" class="ghost" id="assistant-image-choose">选择图片</button>
+         </div>
+         <div class="assistant-image-preview" id="assistant-image-preview" hidden>
+           <img id="assistant-image-preview-img" alt="待处理题目图片预览">
+           <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove">移除图片</button></div>
+         </div>
+         <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
+           <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
+         </label>
+         <p class="assistant-image-note" id="assistant-image-note" hidden>题图只会在你点击发送并分析后交给 AI；不会自动保存，加入错题本需另行确认。</p>
+         <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
+       </div>
+       {% endif %}
+       <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接描述题目、练习目标或错因；输入 @ 搜索学习技能…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
       {% if _role == 'student' and _page_mode %}
       <nav class="assistant-task-categories" id="assistant-task-categories" aria-label="学习助手可选方向">

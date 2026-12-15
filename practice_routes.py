@@ -30,6 +30,140 @@ def register(routes, role_required, *, weak_point_groups, student_ai_teacher,
              start_ai_operation, finish_ai_operation):
     """注册全部练习相关路由。"""
 
+    def chat_json(payload, status=200):
+        response = jsonify(payload)
+        response.status_code = status
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @routes.route("/student/assistant/practice/options")
+    @role_required("student")
+    def assistant_practice_options():
+        """Return only labels/statistics for this student's selectable weak-point ranges."""
+        db = get_db()
+        groups = weak_point_groups(db, g.user["id"])
+        options = []
+        for group in groups.values():
+            course_id = group.get("course_id")
+            title = str(group.get("title") or "").strip()
+            group_key = str(group.get("key") or "")
+            if (type(course_id) is not int or course_id <= 0 or not title
+                    or not group_key or len(group_key) > 200):
+                continue
+            tags = group.get("tags") if isinstance(group.get("tags"), list) else []
+            options.append({
+                "group_key": group_key, "course_id": course_id,
+                "course_name": str(group.get("course_name") or "")[:160],
+                "subject": str(group.get("subject") or "")[:60],
+                "title": title[:200],
+                "tags": [tag[:100] for tag in tags[:20]
+                         if isinstance(tag, str) and tag.strip()],
+                "wrong_count": max(0, int(group.get("wrong_count") or 0)),
+                "partial_count": max(0, int(group.get("partial_count") or 0)),
+                "total_count": max(0, int(group.get("total_count") or 0)),
+            })
+        options.sort(key=lambda item: (item["course_name"], item["title"], item["group_key"]))
+        return chat_json({"ok": True, "options": options[:40]})
+
+    @routes.route("/student/assistant/practice/start", methods=["POST"])
+    @role_required("student")
+    def assistant_practice_start():
+        """Prepare a server-held practice pack after the student chooses one weak-point range."""
+        db = get_db()
+        student_id = g.user["id"]
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) != {"course_id", "group_key"}:
+            return chat_json({"ok": False, "error": "练习范围参数无效"}, 400)
+        course_id, group_key = data.get("course_id"), data.get("group_key")
+        if (type(course_id) is not int or course_id <= 0 or not isinstance(group_key, str)
+                or not group_key.strip() or len(group_key) > 200):
+            return chat_json({"ok": False, "error": "练习范围参数无效"}, 400)
+        group = weak_point_groups(db, student_id).get(group_key)
+        if not group or int(group.get("course_id") or 0) != course_id:
+            return chat_json({"ok": False, "error": "该练习范围不存在或不属于你的课程"}, 404)
+        course = db.execute(
+            "SELECT c.subject FROM courses c JOIN enrollments e ON e.course_id=c.id "
+            "WHERE c.id=? AND e.student_id=?", (course_id, student_id)).fetchone()
+        if not course:
+            return chat_json({"ok": False, "error": "课程不存在或你尚未加入该课程"}, 404)
+        raw_tags = group.get("tags") if isinstance(group.get("tags"), list) else []
+        if not raw_tags:
+            raw_tags = [group.get("title")]
+        tags = list(dict.fromkeys(str(tag).strip() for tag in raw_tags
+                                  if isinstance(tag, str) and str(tag).strip()))[:30]
+        if not tags:
+            return chat_json({"ok": False, "error": "该范围暂时没有可用于练习的知识点"}, 409)
+        try:
+            request_id = ps.reserve_request(db, student_id, group_key)
+        except PermissionError as exc:
+            return chat_json({"ok": False, "error": str(exc)}, 429)
+        try:
+            prepared = ps.prepare_session(
+                db, student_id, course_id, group_key,
+                str(group.get("title") or group_key)[:200], tags,
+                str(course["subject"] or ""), api_endpoint=None, request_id=request_id,
+                chat_mode=True)
+            item = ps.get_chat_item(db, prepared["session_id"], student_id=student_id)
+            if not item or item.get("done") or not item.get("stem"):
+                ps.abandon_session(db, prepared["session_id"], student_id=student_id)
+                return chat_json({"ok": False,
+                                  "error": "暂时找不到此范围的练习题，请换个范围试试"}, 404)
+        except PermissionError as exc:
+            ps.release_request(db, student_id, request_id)
+            return chat_json({"ok": False, "error": str(exc)}, 429)
+        except RuntimeError as exc:
+            ps.release_request(db, student_id, request_id)
+            return chat_json({"ok": False, "error": str(exc)[:240]}, 409)
+        except Exception:
+            ps.release_request(db, student_id, request_id)
+            log.exception("准备助手对话练习失败 student=%s course=%s", student_id, course_id)
+            return chat_json({"ok": False, "error": "准备练习失败，请稍后重试"}, 500)
+        return chat_json({"ok": True, "session_id": prepared["session_id"],
+                          "item_count": prepared["item_count"], "item": item,
+                          "ai_used": False})
+
+    @routes.route("/student/assistant/practice/<int:session_id>/current")
+    @role_required("student")
+    def assistant_practice_current(session_id):
+        db = get_db()
+        item = ps.get_chat_item(db, session_id, student_id=g.user["id"])
+        if item is None:
+            return chat_json({"ok": False, "error": "练习不存在或无权访问"}, 404)
+        return chat_json({"ok": True, "item": item})
+
+    @routes.route("/student/assistant/practice/<int:session_id>/answer", methods=["POST"])
+    @role_required("student")
+    def assistant_practice_answer(session_id):
+        db = get_db()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) != {"item_index", "answer", "self_judge"}:
+            return chat_json({"ok": False, "error": "作答格式无效"}, 400)
+        item_index, answer, self_judge = (data.get("item_index"), data.get("answer"),
+                                          data.get("self_judge"))
+        if (type(item_index) is not int or item_index <= 0 or not isinstance(answer, str)
+                or len(answer) > 5000 or self_judge not in ("right", "partial", "wrong", "skip")
+                or (not answer.strip() and self_judge != "skip")):
+            return chat_json({"ok": False, "error": "作答或自评无效"}, 400)
+        try:
+            result = ps.submit_chat_item(db, session_id, item_index, answer.strip(), self_judge,
+                                         student_id=g.user["id"])
+        except PermissionError:
+            return chat_json({"ok": False, "error": "练习不存在或无权访问"}, 404)
+        except ValueError as exc:
+            return chat_json({"ok": False, "error": str(exc)}, 409)
+        return chat_json({"ok": True, **result})
+
+    @routes.route("/student/assistant/practice/<int:session_id>/end", methods=["POST"])
+    @role_required("student")
+    def assistant_practice_end(session_id):
+        db = get_db()
+        try:
+            ps.abandon_session(db, session_id, student_id=g.user["id"])
+        except PermissionError:
+            return chat_json({"ok": False, "error": "练习不存在或无权访问"}, 404)
+        return chat_json({"ok": True, "ended": True,
+                          "message": "已结束练习；不会自动把未答或自评错误的题目加入错题本。"})
+
     @routes.route("/student/practice/prepare", methods=["POST"])
     @role_required("student")
     def prepare():

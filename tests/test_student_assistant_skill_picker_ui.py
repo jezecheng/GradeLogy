@@ -85,10 +85,21 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "bodyData.append('stream', '1')" in ASSISTANT_JS
     assert "response.body.getReader()" in ASSISTANT_JS
     assert "text/event-stream" in ASSISTANT_JS
-    assert "解题思路与步骤（AI 教学说明，默认收起）" in ASSISTANT_JS
+    assert "async function readAssistantReplyStream(response, onEvent)" in ASSISTANT_JS
+    assert "if (abortController) payload.stream = true" in ASSISTANT_JS
+    assert "queueAssistantStreamText(streamCard, event.text)" in ASSISTANT_JS
+    assert "failAssistantStreamCard(streamCard, '已停止；部分内容未保存为完整答案。')" in ASSISTANT_JS
+    assert "const abortController = new AbortController()" in ASSISTANT_JS
+    assert "signal: abortController.signal" in ASSISTANT_JS
+    assert "activeGenerationController.abort()" in ASSISTANT_JS
+    assert "已停止生成；部分内容没有作为完整解答保存。" in ASSISTANT_JS
+    assert "解题思路与步骤（AI 教学说明）" in ASSISTANT_JS
     assert "details.open = true" in ASSISTANT_JS
-    assert "finalDetails.open = false" in ASSISTANT_JS
-    assert "生成中实时展示，完成后自动收起" in ASSISTANT_JS
+    assert "finalDetails.open = true" in ASSISTANT_JS
+    assert "生成中实时展示，完成后保持展开" in ASSISTANT_JS
+    assert "if (followOutput) body.scrollTop = body.scrollHeight;" in ASSISTANT_JS
+    assert "if (historyNeedsSave && (saved || revision !== historySaveRevision))" in ASSISTANT_JS
+    assert "historyNeedsSave = false;\n      return syncConversationHistory();" not in ASSISTANT_JS
     assert "function imageAnalysisContext(analysis)" in ASSISTANT_JS
     assert "imageAnalysisContext(message.image_solve_analysis)" in ASSISTANT_JS
     assert "assistant-image-solve-answer-box" in ASSISTANT_JS
@@ -131,7 +142,7 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "window.confirm" not in ASSISTANT_JS[analyze_start:analyze_end]
     composer_start = ASSISTANT_JS.index("const solvePrompt = selectedSkill")
     assert "solvePrompt ? '发送并分析' : '开始解题'" in ASSISTANT_JS[composer_start:]
-    assert 'id="assistant-home-solve-image"' in ASSISTANT_TEMPLATE
+    assert 'id="assistant-image-options-toggle"' in ASSISTANT_TEMPLATE
     assert "bodyData.append('file', imageFile" in ASSISTANT_JS
     assert "data-manual-upload-url=" in ASSISTANT_TEMPLATE
     assert "md.innerHTML = renderMarkdown(text)" in ASSISTANT_JS

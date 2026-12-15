@@ -100,6 +100,34 @@ def test_chat_completion_stream_accepts_gateways_that_ignore_stream_flag(monkeyp
     assert events[-1]["finish_reason"] == "stop"
     assert events[-1]["transport"] == "json_fallback"
     assert isinstance(events[-1]["first_content_ms"], int)
+    assert events[-1]["message"] == {"content": "full response", "tool_calls": []}
+
+
+def test_chat_completion_stream_reassembles_tool_calls_without_exposing_arguments_as_text(monkeypatch):
+    body = b"".join([
+        _sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-1",
+              "type": "function", "function": {"name": "my_weak_", "arguments": '{"sub'}}]},
+              "finish_reason": None}]}),
+        _sse({"choices": [{"delta": {"tool_calls": [{"index": 0,
+              "function": {"name": "points", "arguments": 'ject":"物理"}'}}]},
+              "finish_reason": None}]}),
+        _sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        b"data: [DONE]\n\n",
+    ])
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda *_args, **_kwargs: _FakeResponse(body))
+
+    events = list(llm.chat_completion_stream(
+        "https://offline.example/v1", "key", {
+            "model": "compat-model", "messages": [{"role": "user", "content": "分析薄弱点"}],
+        }))
+
+    assert not [event for event in events if event["type"] == "delta"]
+    assert events[-1]["message"] == {
+        "content": "",
+        "tool_calls": [{"id": "call-1", "type": "function",
+                        "function": {"name": "my_weak_points",
+                                     "arguments": '{"subject":"物理"}'}}],
+    }
 
 
 def test_chat_completion_stream_marks_explicitly_unsupported_gateways_for_fallback(monkeypatch):
