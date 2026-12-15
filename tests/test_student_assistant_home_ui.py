@@ -178,6 +178,20 @@ def test_attaching_a_picture_never_auto_selects_a_required_skill():
     assert "if (imageFile && !(selectedSkill" in source
 
 
+def test_image_analysis_keeps_visible_wait_status_until_public_stream_content_arrives():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+    start = source.index("async function analyzeImageQuestion")
+    end = source.index("async function saveImageSolveDraft", start)
+    image_flow = source[start:end]
+
+    assert "pending('正在分析这张题目图片…', '正在连接图片分析服务…')" in image_flow
+    assert "updatePendingStatus(dot, event.message || '正在分析图片并准备公开解答…')" in image_flow
+    assert "模型仍在分析题目，已等待 ' + elapsedSeconds" in image_flow
+    assert "updatePendingStatus(dot, message)" in image_flow
+    assert ".assistant-pending-message" in css
+
+
 def test_workspace_csp_allows_blob_image_preview_without_weakening_other_sources(client_for):
     response = client_for(3).get("/student")
     policy = response.headers.get("Content-Security-Policy", "")

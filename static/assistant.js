@@ -3647,7 +3647,7 @@
     appendCardSuggestionOutput();
   }
 
-  function pending(announcementText) {
+  function pending(announcementText, visibleMessage) {
     const row = document.createElement('div');
     row.className = 'assistant-msg-row';
     row.appendChild(avatar());
@@ -3656,6 +3656,12 @@
     div.setAttribute('role', 'status');
     div.setAttribute('aria-live', 'polite');
     div.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+    if (visibleMessage) {
+      const visibleStatus = document.createElement('span');
+      visibleStatus.className = 'assistant-pending-message';
+      visibleStatus.textContent = visibleMessage;
+      div.appendChild(visibleStatus);
+    }
     if (pageMode) {
       const announcement = document.createElement('span');
       announcement.className = 'assistant-sr-only';
@@ -3671,6 +3677,8 @@
   function updatePendingStatus(row, message) {
     const announcement = row && row.querySelector('.assistant-sr-only');
     if (announcement && message) announcement.textContent = message;
+    const visibleStatus = row && row.querySelector('.assistant-pending-message');
+    if (visibleStatus && message) visibleStatus.textContent = message;
   }
 
   function createAssistantStreamCard() {
@@ -4580,7 +4588,7 @@
     updateSkillComposerUI(false);
     showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
       + (retry ? '正在重试图片分析…' : '正在把图片发送给 AI 分析；本次不会保存错题…'), false);
-    const dot = pending('正在分析这张题目图片…');
+    const dot = pending('正在分析这张题目图片…', '正在连接图片分析服务…');
     let streamCard = null;
     const bodyData = new FormData();
     bodyData.append('_csrf', csrf ? csrf.content : '');
@@ -4594,12 +4602,20 @@
       'source_width', 'source_height', 'prepared_width', 'prepared_height'].forEach(function (key) {
       if (Number.isFinite(Number(prep[key]))) bodyData.append('client_' + key, String(prep[key]));
     });
-    const slowNoticeTimer = window.setTimeout(function () {
-      if (isAssistantBusy) {
-        showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-          + '请求仍在处理中；不会自动保存，完成后可继续提问或保存。', false);
-      }
-    }, 15000);
+    const waitStarted = performance.now();
+    let slowNoticeTimer = null;
+    function scheduleVisibleWaitNotice() {
+      slowNoticeTimer = window.setTimeout(function () {
+        if (!isAssistantBusy || streamCard) return;
+        const elapsedSeconds = Math.max(1, Math.floor((performance.now() - waitStarted) / 1000));
+        const message = '模型仍在分析题目，已等待 ' + elapsedSeconds
+          + ' 秒；公开解答到达后会显示在这里。你可以随时点击“停止”。';
+        updatePendingStatus(dot, message);
+        showImageStatus('仍在等待公开解答；可以随时停止。', false);
+        scheduleVisibleWaitNotice();
+      }, 15000);
+    }
+    scheduleVisibleWaitNotice();
     const abortController = new AbortController();
     activeGenerationController = abortController;
     updateSkillComposerUI(false);
@@ -4611,12 +4627,13 @@
       });
       const result = await readImageSolveStream(response, function (event) {
         if (event.type === 'status') {
-          dot.remove();
+          updatePendingStatus(dot, event.message || '正在分析图片并准备公开解答…');
           showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
             + (event.message || '正在分析图片…'), false, true);
         } else if (event.type === 'answer_delta' || event.type === 'solution_delta') {
-          dot.remove();
           window.clearTimeout(slowNoticeTimer);
+          slowNoticeTimer = null;
+          dot.remove();
           if (!streamCard) streamCard = createImageSolveStreamCard('');
           queueImageSolveStreamText(streamCard,
             event.type === 'answer_delta' ? 'answer' : 'solution', event.text);

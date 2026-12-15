@@ -332,7 +332,9 @@ body.student-assistant-home-page > main.container {
 .assistant[data-mode="page"] .assistant-panel :focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
 .assistant[data-mode="page"] .assistant-skill-menu :focus-visible,
 .assistant[data-mode="page"] .assistant-form textarea:focus-visible { outline: 3px solid #8cb2ff; outline-offset: 2px; }
-.assistant[data-mode="page"] .assistant-pending { min-height: 42px; }
+.assistant-pending-message { color: #5f6368; font-size: 13px; line-height: 1.55; }
+.assistant[data-mode="page"] .assistant-pending { max-width: min(920px, 100%); min-height: 42px; padding: 10px 0;
+  border: 0; border-radius: 0; background: transparent; color: #5f6368; box-shadow: none; }
 .assistant-sr-only, .sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important;
   margin: -1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important; border: 0 !important; }
 
