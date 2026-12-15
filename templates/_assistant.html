@@ -129,6 +129,7 @@
     </div>
     {% endif %}
     <form class="assistant-form" id="assistant-form">
+      {% if _role == 'student' and _page_mode %}<div class="assistant-input-shell">{% endif %}
       {% if _role == 'student' and _page_mode %}
       <div class="assistant-page-skill-state" aria-live="polite">
         <div class="assistant-selected-skill" id="assistant-selected-skill" role="group"
@@ -141,19 +142,19 @@
         <p class="assistant-skill-feedback" id="assistant-skill-feedback" role="status" aria-live="polite" hidden></p>
       </div>
        <div class="assistant-page-composer-tools">
-        <button type="button" class="assistant-attach-button" id="assistant-home-attach"
-                aria-label="添加题目图片并解题" aria-describedby="assistant-image-note">＋ 添加题图</button>
+         <button type="button" class="assistant-attach-button" id="assistant-home-attach"
+                 aria-label="添加题目图片并解题">＋</button>
         <button type="button" class="assistant-attach-button" id="assistant-image-options-toggle"
                 aria-label="打开图片录题选项" aria-haspopup="true" aria-expanded="false"
                 aria-controls="assistant-image-capture-menu">⌄</button>
         <div class="assistant-image-capture-menu" id="assistant-image-capture-menu" hidden>
           <button type="button" id="assistant-image-capture-option">图片录题 · 选课程并确认入库</button>
         </div>
-        <button type="button" class="assistant-skill-menu-button" id="assistant-skill-toggle"
-                aria-label="打开学习技能和快捷指令" aria-haspopup="listbox"
-                aria-controls="assistant-skill-listbox" aria-expanded="false">
-          @ 学习技能 / 快捷指令
-        </button>
+         <button type="button" class="assistant-skill-menu-button" id="assistant-skill-toggle"
+                 aria-label="打开可选学习提示" aria-haspopup="listbox"
+                 aria-controls="assistant-skill-listbox" aria-expanded="false">
+           @
+         </button>
         <div class="assistant-skill-menu" id="assistant-skill-menu" hidden>
           <label class="sr-only" for="assistant-skill-search">搜索学习技能或快捷指令</label>
           <input type="search" id="assistant-skill-search" role="combobox"
@@ -186,15 +187,7 @@
        {% endif %}
        <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接描述题目、练习目标或错因；输入 @ 搜索学习技能…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
-      {% if _role == 'student' and _page_mode %}
-      <nav class="assistant-task-categories" id="assistant-task-categories" aria-label="学习助手可选方向">
-        <span class="assistant-task-categories-label">试试</span>
-        <button type="button" data-assistant-category="solve" aria-pressed="false" data-assistant-starter="我想讨论一道题。请根据我提供的题目和思路分步骤讲解；如果我附了题图，请先检查题目是否完整。">解题</button>
-        <button type="button" data-assistant-category="practice" aria-pressed="false" data-assistant-starter="我想以对话方式练习自己的错题。请先让我选择学科、题目或练习范围，然后每次只出一道题，等我作答后再给提示和讲解。">练习</button>
-        <button type="button" data-assistant-category="analysis" aria-pressed="false" data-assistant-starter="请结合我本人可见的错题与学习记录，分析知识薄弱点和我常见的错因；按题目证据说明，不确定时先问我。">分析</button>
-        <span class="assistant-task-categories-hint">可选，不选也能直接提问</span>
-      </nav>
-      {% endif %}
+       {% if _role == 'student' and _page_mode %}</div>{% endif %}
     </form>
   </section>
 </div>

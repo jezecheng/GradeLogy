@@ -36,7 +36,7 @@ def test_page_mode_has_one_picker_and_structured_composer_controls(client_for):
     html = client_for(3).get("/student").get_data(as_text=True)
 
     assert 'id="assistant-skill-toggle"' in html
-    assert '学习技能 / 快捷指令' in html
+    assert 'aria-label="打开可选学习提示"' in html
     assert 'id="assistant-skill-menu"' in html
     assert 'id="assistant-skill-search"' in html
     assert 'id="assistant-skill-listbox"' in html
@@ -44,7 +44,7 @@ def test_page_mode_has_one_picker_and_structured_composer_controls(client_for):
     assert 'id="assistant-skill-parameters"' in html
     assert 'id="assistant-home-attach"' in html
     assert 'id="assistant-image-options-toggle"' in html
-    assert '＋ 添加题图' in html
+    assert 'aria-label="添加题目图片并解题">＋' in html
     assert 'id="assistant-image-capture-option"' in html
     assert 'data-practice-options-url="/student/assistant/practice/options"' in html
     assert 'data-practice-answer-url-template="/student/assistant/practice/0/answer"' in html
@@ -149,6 +149,43 @@ def test_conversation_history_exposes_versioned_rename_action():
     assert "重命名会话：" in source
     assert "JSON.stringify({title: title, version: version})" in source
     assert ".assistant-history-rename" in css
+
+
+def test_student_workspace_has_only_one_bottom_composer_with_inline_attachment():
+    html = (ROOT / "templates" / "_assistant.html").read_text(encoding="utf-8")
+    form_start = html.index('<form class="assistant-form"')
+    form_end = html.index('</form>', form_start)
+    form = html[form_start:form_end]
+
+    assert '<div class="assistant-input-shell">' in form
+    assert form.index('id="assistant-image-composer"') < form.index('id="assistant-input"')
+    assert 'id="assistant-task-categories"' not in form
+    assert 'id="assistant-home-attach"' in form
+
+
+def test_attaching_a_picture_never_auto_selects_a_required_skill():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    attach_start = source.index("function openImageSolve()")
+    attach_end = source.index("function showImageStatus", attach_start)
+    attach = source[attach_start:attach_end]
+    preparation_start = source.index("async function setAssistantImage")
+    preparation_end = source.index("function invalidateImageSolveDraft", preparation_start)
+    preparation = source[preparation_start:preparation_end]
+
+    assert "selectStudentSkill" not in attach
+    assert "selectStudentSkill" not in preparation
+    assert "const imageSolvePending = pageMode && !!imageFile" in source
+    assert "if (imageFile && !(selectedSkill" in source
+
+
+def test_workspace_csp_allows_blob_image_preview_without_weakening_other_sources(client_for):
+    response = client_for(3).get("/student")
+    policy = response.headers.get("Content-Security-Policy", "")
+
+    assert response.status_code == 200
+    assert "img-src 'self' data: blob:" in policy
+    assert "script-src 'self'" in policy
+    assert "object-src 'none'" in policy
 
 
 def test_chat_practice_natural_skip_advances_without_another_command():

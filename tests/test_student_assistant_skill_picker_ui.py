@@ -115,7 +115,7 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert 'id="assistant-history-list"' in ASSISTANT_HOME_TEMPLATE
     assert 'id="assistant-new-conversation"' in ASSISTANT_HOME_TEMPLATE
     assert 'id="assistant-history-toggle"' in ASSISTANT_TEMPLATE
-    assert 'id="assistant-task-categories"' in ASSISTANT_TEMPLATE
+    assert 'id="assistant-task-categories"' not in ASSISTANT_TEMPLATE
     assert "assistant-history-sidebar.is-open" in HOME_CSS
     assert "function formatImageSolution(value, parts)" in ASSISTANT_JS
     assert "scheduleConversationSave();" in ASSISTANT_JS
@@ -127,9 +127,7 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "data-conversation-url-template=" in ASSISTANT_TEMPLATE
     assert "scheduleConversationSave()" in ASSISTANT_JS
     assert "fetch(endpoint" in ASSISTANT_JS and "image_solve_analysis" in ASSISTANT_JS
-    assert 'data-assistant-category="solve"' in ASSISTANT_TEMPLATE
-    assert 'data-assistant-category="practice"' in ASSISTANT_TEMPLATE
-    assert 'data-assistant-category="analysis"' in ASSISTANT_TEMPLATE
+    assert 'data-assistant-category=' not in ASSISTANT_TEMPLATE
     assert "imageSolveNeedsClarification" in ASSISTANT_JS
     image_set_start = ASSISTANT_JS.index("async function setAssistantImage")
     image_set_end = ASSISTANT_JS.index("function invalidateImageSolveDraft", image_set_start)

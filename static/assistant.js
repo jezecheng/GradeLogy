@@ -494,10 +494,6 @@
           const skill = findStudentSkill(pending);
           if (skill) selectStudentSkill(skill, '', null, false);
         }
-        if (imageFile && !selectedSkill) {
-          const solveSkill = findStudentSkill('solve_image_question');
-          if (solveSkill) selectStudentSkill(solveSkill, '', null, false);
-        }
       } catch (error) {
         if (skillListbox) skillListbox.setAttribute('aria-busy', 'false');
         if (skillMenuStatus) skillMenuStatus.textContent = error.message || '学习技能暂不可用；你仍可以直接输入问题。';
@@ -1116,7 +1112,7 @@
       }
     }
     if (pageAttachButton) {
-      pageAttachButton.textContent = imageFile ? '✓ 题图已添加' : '＋ 添加题图';
+      pageAttachButton.textContent = '＋';
       pageAttachButton.disabled = isAssistantBusy || isImagePreparing;
     }
     if (imageOptionsToggle) {
@@ -1132,23 +1128,29 @@
       control.disabled = isAssistantBusy || isImagePreparing || control.dataset.noOptions === 'true';
     });
     const hasDraft = !!String(input && input.value || '').trim();
+    const imageSolvePending = pageMode && !!imageFile
+      && !(selectedSkill && selectedSkill.id === 'capture_wrong_question');
     const solvePrompt = selectedSkill && selectedSkill.id === 'solve_image_question'
       ? composerTextWithoutSkillToken() : '';
     const waitingForExampleSkill = !!pendingExampleSkillId;
     const chatHint = !!(selectedSkill && isChatToolSkill(selectedSkill));
     const waitingForPracticeSelfJudge = !!(activeChatPractice
       && activeChatPractice.state === 'awaiting_self_judge');
-    const canSend = !waitingForExampleSkill && !waitingForPracticeSelfJudge && (!!selectedSkill
-      ? ((chatHint ? (hasDraft || (!!imageFile && !imageSolveDraft)) : !validation.missing.length)
-        && !(selectedSkill.id === 'solve_image_question'
-          && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt)))
-      : (!selectedSkill && hasDraft && (!imageFile || !!imageSolveDraft)));
-    const wrongModeFile = !!imageFile && (selectedSkill
-      ? !(IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id) || isChatToolSkill(selectedSkill))
-      : !imageSolveDraft);
+    const canSend = !waitingForExampleSkill && !waitingForPracticeSelfJudge && (imageSolvePending
+      ? (!imageSolveDraft || hasDraft)
+      : (!!selectedSkill
+        ? ((chatHint ? (hasDraft || (!!imageFile && !imageSolveDraft)) : !validation.missing.length)
+          && !(selectedSkill.id === 'solve_image_question'
+            && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt)))
+        : (!selectedSkill && hasDraft)));
+    const wrongModeFile = !!imageFile && !imageSolvePending && (selectedSkill
+      ? !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id)
+      : true);
     const canStopGeneration = isAssistantBusy && !!activeGenerationController;
     let idleSendLabel = '发送';
-    if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
+    if (imageSolvePending) {
+      idleSendLabel = imageSolveDraft ? '继续提问' : (hasDraft ? '发送并分析' : '开始解题');
+    } else if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
       idleSendLabel = '识别并录入';
     } else if (selectedSkill && selectedSkill.id === 'solve_image_question') {
       idleSendLabel = imageSolveNeedsClarification && !solvePrompt ? '补充问题后再发送'
@@ -1264,15 +1266,6 @@
       if (imageFileInput) imageFileInput.click();
       return;
     }
-    if (!skillRegistryLoaded) {
-      pendingExampleSkillId = 'solve_image_question';
-      loadStudentSkills();
-    }
-    const solveSkill = findStudentSkill('solve_image_question');
-    if (solveSkill && selectedSkill !== solveSkill) {
-      selectStudentSkill(solveSkill, '', null, false);
-    }
-    if (imageComposer) imageComposer.hidden = false;
     if (imageCourseWrap) imageCourseWrap.hidden = true;
     loadStudentWorkspace();
     if (imageFileInput) imageFileInput.click();
@@ -1306,6 +1299,8 @@
     invalidateImageSolveDraft('原图片已移除，不能再保存这条分析结果。');
     isImagePreparing = false;
     imageFile = null;
+    if (pageMode && form) form.classList.remove('has-image-attachment');
+    if (pageMode && imageComposer) imageComposer.hidden = true;
     imageSolveNeedsClarification = false;
     imageCompressionNotice = '';
     imagePreparationMetrics = null;
@@ -1468,6 +1463,7 @@
     imageSolveNeedsClarification = false;
     if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
     imageFile = file;
+    if (pageMode && form) form.classList.add('has-image-attachment');
     imageCompressionNotice = '';
     imagePreparationMetrics = {
       original_bytes: file.size,
@@ -1545,6 +1541,8 @@
     }
     if (selectedFile.size > maxBytes) {
       imageFile = null;
+      if (pageMode && form) form.classList.remove('has-image-attachment');
+      if (pageMode && imageComposer) imageComposer.hidden = true;
       isImagePreparing = false;
       showImageStatus('本机压缩后图片仍超过上传上限，请裁剪题目后重试。', true);
       refreshImagePreparationUI();
@@ -1559,12 +1557,6 @@
     }
     if (imageName) imageName.textContent = (selectedFile.name || '剪贴板图片')
       + ' · ' + formatImageSize(selectedFile.size);
-    if (pageMode && !selectedSkill) {
-      if (!skillRegistryLoaded) await loadStudentSkills();
-      if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
-      const solveSkill = findStudentSkill('solve_image_question');
-      if (solveSkill) selectStudentSkill(solveSkill, '', null, false);
-    }
     const captureMode = !pageMode || !!(selectedSkill && selectedSkill.id === 'capture_wrong_question');
     if (imageCourseWrap) imageCourseWrap.hidden = !captureMode;
     if (captureMode && (!workspace || !workspace.courses.length)) {
@@ -4912,6 +4904,22 @@
     const text = pageMode && selectedSkill
       ? composerTextWithoutSkillToken() : input.value.trim();
     if (pageMode) {
+      if (imageFile && !(selectedSkill && selectedSkill.id === 'capture_wrong_question')) {
+        const hintSkill = selectedSkill && selectedSkill.id !== 'solve_image_question'
+          && isChatToolSkill(selectedSkill) ? selectedSkill : null;
+        if (imageSolveDraft) {
+          if (text) await sendTextMessage(text, {
+            historySkill: hintSkill,
+            historySkillAlias: selectedSkillAlias,
+            chatSkill: null,
+          });
+        } else {
+          await analyzeImageQuestion(text, hintSkill ? {
+            historySkill: hintSkill, historySkillAlias: selectedSkillAlias,
+          } : null);
+        }
+        return;
+      }
       if (selectedSkill) {
         const validation = validateSelectedSkill(selectedSkill, selectedSkillValues);
         if (validation.missing.length && !isChatToolSkill(selectedSkill)) {
