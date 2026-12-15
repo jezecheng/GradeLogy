@@ -176,7 +176,7 @@
          </div>
          <div class="assistant-image-preview" id="assistant-image-preview" hidden>
            <img id="assistant-image-preview-img" alt="待处理题目图片预览">
-           <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove">移除图片</button></div>
+            <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove" aria-label="移除题目图片" title="移除图片">×</button></div>
          </div>
          <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
            <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
@@ -185,7 +185,7 @@
          <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
        </div>
        {% endif %}
-       <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接描述题目、练习目标或错因；输入 @ 搜索学习技能…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+       <textarea id="assistant-input" rows="{{ 1 if _role == 'student' and _page_mode else 2 }}"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接输入学习问题；需要时用 @ 添加可选提示{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
        {% if _role == 'student' and _page_mode %}</div>{% endif %}
     </form>
