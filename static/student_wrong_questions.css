@@ -52,6 +52,8 @@
 .wq-card-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px;min-height:24px}
 .wq-tag-chip{padding:4px 9px;border:1px solid #e2e8f0;border-radius:999px;background:#f8fafc;color:#475569;text-decoration:none;font-size:11px;line-height:1.2}
 .wq-tag-chip:hover{border-color:#bfdbfe;background:#eff6ff;color:#1d4ed8}
+.wq-difficulty-stars{vertical-align:-3px}
+.wq-difficulty-stars .difficulty-star{width:15px;min-height:18px;font-size:15px}
 .wq-detail{margin:4px 14px 10px;border-top:1px solid #f1f5f9}
 .wq-detail>summary{display:flex;justify-content:space-between;gap:10px;padding:10px 0 3px;color:#64748b;font-size:12px;cursor:pointer;list-style:none}
 .wq-detail>summary::-webkit-details-marker{display:none}

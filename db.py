@@ -803,6 +803,16 @@ CREATE TABLE IF NOT EXISTS student_manual_question_attempts(
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_student_manual_question_attempts
   ON student_manual_question_attempts(student_id,created_at);
+-- 学生学习助手会话只保存对话文字/结构化答案，不保存上传的原始图片。
+CREATE TABLE IF NOT EXISTS student_assistant_conversations(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '新对话',
+  messages_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_student_assistant_conversations_recent
+  ON student_assistant_conversations(student_id,updated_at DESC,id DESC);
 CREATE TABLE IF NOT EXISTS student_variant_requests(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import re
 import time
 
@@ -19,7 +20,8 @@ _IMAGE_MIME_TYPES = {
 }
 _IMAGE_STATUSES = frozenset({"ready", "needs_crop", "not_question", "multiple_questions"})
 _WORK_ASSESSMENTS = frozenset({"not_shown", "correct", "incorrect", "partial", "uncertain"})
-_DIFFICULTIES = frozenset({"基础", "中等", "较难", "无法判断"})
+_DIFFICULTY_ALIASES = {"基础": 1.0, "简单": 2.0, "中等": 3.0,
+                       "较难": 4.0, "困难": 5.0, "无法判断": None}
 _CONTROL_RE = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]")
 _SUBJECT_ALIASES = {"政治": "道法", "道德与法治": "道法"}
 
@@ -29,6 +31,30 @@ def _canonical_subject(value):
     if subject.startswith(("初中", "高中")):
         subject = subject[2:]
     return _SUBJECT_ALIASES.get(subject, subject)
+
+
+def _difficulty_stars(value):
+    """Normalize legacy labels and numbers to the system's 1–5 half-star scale."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        rating = float(value)
+    elif isinstance(value, str):
+        label = value.strip()
+        if label in _DIFFICULTY_ALIASES:
+            return _DIFFICULTY_ALIASES[label]
+        match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])", label)
+        if not match:
+            return None
+        try:
+            rating = float(match.group(1))
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(rating) or not 1 <= rating <= 5:
+        return None
+    return math.floor(rating * 2 + 0.5) / 2
 
 
 def image_mime_type(filename):
@@ -254,9 +280,7 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
         assessment = "uncertain" if work_present else "not_shown"
     if not work_present:
         assessment = "not_shown"
-    difficulty = data.get("difficulty")
-    if difficulty not in _DIFFICULTIES:
-        difficulty = "无法判断"
+    difficulty = _difficulty_stars(data.get("difficulty"))
 
     subquestions = []
     raw_subquestions = data.get("subquestions")
@@ -272,9 +296,7 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
             part_solution_limit = min(8000, remaining_solution)
             part_solution = _text(raw_part_solution, part_solution_limit)
             remaining_solution = max(0, remaining_solution - len(part_solution))
-            part_difficulty = part.get("difficulty")
-            if part_difficulty not in _DIFFICULTIES:
-                part_difficulty = "无法判断"
+            part_difficulty = _difficulty_stars(part.get("difficulty"))
             part_knowledge_tags = _labels(part.get("knowledge_tags"), limit=5)
             part_method_tags = _labels(part.get("method_tags"), limit=5)
             part_core_method = _text(part.get("core_method"), 600)
@@ -291,6 +313,12 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
                 "method_tags": part_method_tags,
                 "core_method": part_core_method,
             })
+
+    if difficulty is None:
+        part_ratings = [part["difficulty"] for part in subquestions
+                        if part["difficulty"] is not None]
+        if part_ratings:
+            difficulty = max(part_ratings)
 
     knowledge_tags = _labels(data.get("knowledge_tags"), limit=5)
     if not knowledge_tags:

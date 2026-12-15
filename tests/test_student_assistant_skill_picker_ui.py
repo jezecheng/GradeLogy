@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSISTANT_TEMPLATE = (ROOT / "templates/_assistant.html").read_text(encoding="utf-8")
+ASSISTANT_HOME_TEMPLATE = (ROOT / "templates/student_assistant_home.html").read_text(encoding="utf-8")
 ASSISTANT_JS = (ROOT / "static/assistant.js").read_text(encoding="utf-8")
 HOME_CSS = (ROOT / "static/student_assistant_home.css").read_text(encoding="utf-8")
 WORKFLOW_CSS = (ROOT / "static/assistant_workflows.css").read_text(encoding="utf-8")
@@ -85,15 +86,39 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "response.body.getReader()" in ASSISTANT_JS
     assert "text/event-stream" in ASSISTANT_JS
     assert "解题思路与步骤（AI 教学说明，默认收起）" in ASSISTANT_JS
-    assert "details.open = true" not in ASSISTANT_JS
+    assert "details.open = true" in ASSISTANT_JS
+    assert "finalDetails.open = false" in ASSISTANT_JS
+    assert "生成中实时展示，完成后自动收起" in ASSISTANT_JS
     assert "function imageAnalysisContext(analysis)" in ASSISTANT_JS
     assert "imageAnalysisContext(message.image_solve_analysis)" in ASSISTANT_JS
-    assert "assistant-image-subquestions" in ASSISTANT_JS
-    assert "appendImageSubquestionTags(card, '考点'" in ASSISTANT_JS
-    assert "难度参考：' + (part.difficulty || '无法判断')" in ASSISTANT_JS
+    assert "assistant-image-solve-answer-box" in ASSISTANT_JS
+    assert "assistant-image-solve-label-box" in ASSISTANT_JS
+    assert "difficulty-stars assistant-image-solve-stars" in ASSISTANT_JS
+    assert "function difficultyRating(value)" in ASSISTANT_JS
+    assert "难度与学习标签（AI 参考）" in ASSISTANT_JS
+    assert "appendImageDifficulty(box, '整体难度'" in ASSISTANT_JS
+    assert "appendImageDifficulty(group, '难度参考', part.difficulty)" in ASSISTANT_JS
+    assert ".assistant-image-solve-answer-box{" in WORKFLOW_CSS
+    assert ".assistant-image-solve-label-box{" in WORKFLOW_CSS
+    assert 'id="assistant-history-sidebar"' in ASSISTANT_HOME_TEMPLATE
+    assert 'id="assistant-history-list"' in ASSISTANT_HOME_TEMPLATE
+    assert 'id="assistant-new-conversation"' in ASSISTANT_HOME_TEMPLATE
+    assert 'id="assistant-history-toggle"' in ASSISTANT_TEMPLATE
+    assert 'id="assistant-task-categories"' in ASSISTANT_TEMPLATE
+    assert "assistant-history-sidebar.is-open" in HOME_CSS
     assert "function formatImageSolution(value, parts)" in ASSISTANT_JS
+    assert "scheduleConversationSave();" in ASSISTANT_JS
+    assert "loadConversationHistory()" in ASSISTANT_JS
     assert ".assistant-image-subquestion{" in WORKFLOW_CSS
     assert ".assistant-image-subquestion-tags" in WORKFLOW_CSS
+    assert 'id="assistant-history-sidebar"' in ASSISTANT_HOME_TEMPLATE
+    assert "data-conversations-url=" in ASSISTANT_TEMPLATE
+    assert "data-conversation-url-template=" in ASSISTANT_TEMPLATE
+    assert "scheduleConversationSave()" in ASSISTANT_JS
+    assert "fetch(endpoint" in ASSISTANT_JS and "image_solve_analysis" in ASSISTANT_JS
+    assert 'data-assistant-category="solve"' in ASSISTANT_TEMPLATE
+    assert 'data-assistant-category="practice"' in ASSISTANT_TEMPLATE
+    assert 'data-assistant-category="analysis"' in ASSISTANT_TEMPLATE
     assert "imageSolveNeedsClarification" in ASSISTANT_JS
     image_set_start = ASSISTANT_JS.index("async function setAssistantImage")
     image_set_end = ASSISTANT_JS.index("function invalidateImageSolveDraft", image_set_start)

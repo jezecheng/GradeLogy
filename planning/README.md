@@ -30,4 +30,4 @@ Do not mark a plan completed merely because code changes are present. Update the
 | [公共 Anki 切换/回滚手册](public-anki-cutover-runbook-2026-12-09.md) | blocked pending sanitized copy and approvals | 执行前清单、隔离副本演练和回滚限制；不授权访问生产数据。 |
 | [UX × 教研统一审阅意见](ux-education-unified-review-2026-12-10.md) | completed (review only) | 独立 UX/教研模型审阅、当前代码核对及学习辅助建议；未实施代码改动。 |
 | [UX 与教研分阶段实施计划](ux-education-implementation-plan-2026-12-10.md) | completed (Stage 8 deferred) | 阶段 0–7 完成；1470 项与 162 子测试通过；移动/缩放/键盘/读屏终验由用户确认通过，具体设备与逐项证据未提供。 |
-| [学生图片题目分析 UX 需求重整](student-image-question-ux-reframe-plan-2026-12-15.md) | in progress | Gemini 3.8 Flash UX 审查已纳入；B 方案预览确认与 SSE 流式输出已实现；待浏览器/真实网关验收并继续诊断时延。 |
+| [学生图片题目分析 UX 需求重整](student-image-question-ux-reframe-plan-2026-12-15.md) | in progress | 已加入答案框、逐小问星级标签、流式展开/完成后折叠、可选三类自然语言入口及无图会话历史；待全量与浏览器/真实网关验收。 |

@@ -50,6 +50,12 @@
   const imageStatus = document.getElementById('assistant-image-status');
   const pageAttachButton = document.getElementById('assistant-home-attach');
   const pageSolveImageButton = document.getElementById('assistant-home-solve-image');
+  const assistantTaskCategories = document.getElementById('assistant-task-categories');
+  const assistantTaskCategoryButtons = Array.from(document.querySelectorAll('[data-assistant-category]'));
+  const conversationSidebar = document.getElementById('assistant-history-sidebar');
+  const conversationList = document.getElementById('assistant-history-list');
+  const conversationNewButton = document.getElementById('assistant-new-conversation');
+  const conversationToggleButton = document.getElementById('assistant-history-toggle');
   const skillToggle = document.getElementById('assistant-skill-toggle');
   const skillMenu = document.getElementById('assistant-skill-menu');
   const skillSearch = document.getElementById('assistant-skill-search');
@@ -98,6 +104,22 @@
     input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
   }
   const contextKey = key + '.question';
+  const conversationKey = key + '.conversation_id';
+  const conversationsEndpoint = root.dataset.conversationsUrl || '';
+  const conversationEndpointTemplate = root.dataset.conversationUrlTemplate || '';
+  let conversationId = null;
+  let historySaveTimer = null;
+  let historySavePromise = null;
+  let historyNeedsSave = false;
+  let historyLastSaveFailed = false;
+  let historyListLoading = false;
+  let historyListNeedsReload = false;
+  let historySaveRevision = 0;
+  try {
+    const storedConversationId = Number(sessionStorage.getItem(conversationKey));
+    conversationId = Number.isSafeInteger(storedConversationId) && storedConversationId > 0
+      ? storedConversationId : null;
+  } catch (e) { conversationId = null; }
   let questionContext = null;
   let imageFile = null;
   let imageObjectUrl = '';
@@ -119,6 +141,19 @@
           || url.search || url.hash || !pathPattern.test(url.pathname)) return '';
       return url.origin + url.pathname;
     } catch (e) { return ''; }
+  }
+
+  function conversationsUrl() {
+    return sameOriginPath(root.dataset.conversationsUrl,
+      /^\/student\/assistant\/conversations$/);
+  }
+
+  function conversationUrl(conversationID) {
+    const id = Number(conversationID);
+    if (!Number.isSafeInteger(id) || id < 1) return '';
+    const template = sameOriginPath(root.dataset.conversationUrlTemplate,
+      /^\/student\/assistant\/conversations\/0$/);
+    return template ? template.replace(/\/0$/, '/' + id) : '';
   }
 
   const VARIANTS_PATH = /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/variants$/;
@@ -1500,6 +1535,274 @@
     messages = [];
   }
 
+  function showConversationHistoryStatus(message, isError) {
+    if (!conversationList) return;
+    conversationList.innerHTML = '';
+    const status = document.createElement('p');
+    status.className = 'assistant-history-empty' + (isError ? ' is-error' : '');
+    status.textContent = message;
+    conversationList.appendChild(status);
+  }
+
+  function renderConversationHistory(items) {
+    if (!conversationList) return;
+    conversationList.innerHTML = '';
+    if (!Array.isArray(items) || !items.length) {
+      showConversationHistoryStatus('自动保存的会话会显示在这里；上传的题图不会保留。', false);
+      return;
+    }
+    items.forEach(function (item) {
+      if (!item || !Number.isSafeInteger(Number(item.id))) return;
+      const row = document.createElement('div');
+      row.className = 'assistant-history-row'
+        + (Number(item.id) === conversationId ? ' is-active' : '');
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'assistant-history-open';
+      open.setAttribute('role', 'listitem');
+      const title = document.createElement('span');
+      title.className = 'assistant-history-title';
+      title.textContent = String(item.title || '学习助手对话');
+      const date = document.createElement('small');
+      date.className = 'assistant-history-date';
+      date.textContent = String(item.updated_at || '').replace('T', ' ').slice(0, 16);
+      open.append(title, date);
+      open.addEventListener('click', function () { openSavedConversation(Number(item.id)); });
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'assistant-history-delete';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', '删除会话：' + String(item.title || '学习助手对话'));
+      remove.addEventListener('click', function (event) {
+        event.stopPropagation();
+        deleteSavedConversation(Number(item.id), String(item.title || '学习助手对话'));
+      });
+      row.append(open, remove);
+      conversationList.appendChild(row);
+    });
+  }
+
+  async function loadConversationHistory() {
+    if (!pageMode || !conversationList) return;
+    const endpoint = conversationsUrl();
+    if (!endpoint) {
+      showConversationHistoryStatus('会话历史入口暂不可用。', true);
+      return;
+    }
+    if (historyListLoading) {
+      historyListNeedsReload = true;
+      return;
+    }
+    historyListLoading = true;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET', credentials: 'same-origin',
+        headers: {'Accept': 'application/json'}, cache: 'no-store',
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || '暂时无法读取会话历史。');
+      }
+      renderConversationHistory(data.conversations);
+    } catch (error) {
+      showConversationHistoryStatus(error.message || '暂时无法读取会话历史。', true);
+    } finally {
+      historyListLoading = false;
+      if (historyListNeedsReload) {
+        historyListNeedsReload = false;
+        loadConversationHistory();
+      }
+    }
+  }
+
+  function scheduleConversationSave(delay) {
+    if (!pageMode || root.dataset.role !== 'student' || !messages.length) return;
+    historyNeedsSave = true;
+    historySaveRevision += 1;
+    if (historySavePromise) return;
+    if (historySaveTimer) window.clearTimeout(historySaveTimer);
+    historySaveTimer = window.setTimeout(function () {
+      historySaveTimer = null;
+      syncConversationHistory();
+    }, Number.isFinite(Number(delay)) ? Number(delay) : 650);
+  }
+
+  async function syncConversationHistory() {
+    if (!pageMode || !messages.length) return true;
+    if (historySaveTimer) {
+      window.clearTimeout(historySaveTimer);
+      historySaveTimer = null;
+    }
+    if (historySavePromise) {
+      const waitingRevision = historySaveRevision;
+      await historySavePromise;
+      if (historyNeedsSave && historySaveRevision !== waitingRevision) {
+        return syncConversationHistory();
+      }
+      return true;
+    }
+    if (!historyNeedsSave) return true;
+
+    const base = conversationsUrl();
+    const endpoint = conversationId ? conversationUrl(conversationId) : base;
+    if (!endpoint) {
+      showConversationHistoryStatus('会话历史入口暂不可用；当前对话仍保留在此浏览器标签页。', true);
+      historyNeedsSave = false;
+      historyLastSaveFailed = true;
+      return false;
+    }
+    const revision = historySaveRevision;
+    const snapshot = messages.slice(-200);
+    historyNeedsSave = false;
+    const method = conversationId ? 'PUT' : 'POST';
+    const promise = (async function () {
+      const response = await fetch(endpoint, {
+        method: method, credentials: 'same-origin',
+        headers: {
+          'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : '',
+        },
+        body: JSON.stringify({messages: snapshot}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) {
+        const error = new Error(data.error || '会话自动保存失败。');
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    })();
+    historySavePromise = promise;
+    let saved = false;
+    try {
+      const data = await promise;
+      if (!conversationId && Number.isSafeInteger(Number(data.conversation_id))) {
+        conversationId = Number(data.conversation_id);
+        try { sessionStorage.setItem(conversationKey, String(conversationId)); } catch (e) { /* 忽略本地状态故障 */ }
+      }
+      saved = true;
+      historyLastSaveFailed = false;
+      loadConversationHistory();
+    } catch (error) {
+      if (error.status === 404 && conversationId) {
+        conversationId = null;
+        try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
+        historyNeedsSave = true;
+        historySaveRevision += 1;
+      }
+      historyLastSaveFailed = true;
+      showConversationHistoryStatus(error.message || '会话自动保存失败；当前对话仍保留在此标签页。', true);
+    } finally {
+      if (historySavePromise === promise) historySavePromise = null;
+    }
+    if (historyNeedsSave && (saved || revision !== historySaveRevision)) {
+      historyNeedsSave = false;
+      return syncConversationHistory();
+    }
+    return saved;
+  }
+
+  async function flushConversationSave() {
+    if (historySaveTimer) {
+      window.clearTimeout(historySaveTimer);
+      historySaveTimer = null;
+    }
+    if (historySavePromise) {
+      await historySavePromise.catch(function () { return null; });
+    }
+    if (historyNeedsSave) return syncConversationHistory();
+    return !historyLastSaveFailed;
+  }
+
+  async function openSavedConversation(id) {
+    if (isAssistantBusy || isImagePreparing || id === conversationId) return;
+    if ((String(input && input.value || '').trim() || imageFile)
+        && !window.confirm('切换会话会清除当前未发送的文字或图片，确定继续吗？')) return;
+    if (!(await flushConversationSave())
+        && !window.confirm('当前会话暂未成功保存。仍要切换并暂时放弃未保存内容吗？')) return;
+    const endpoint = conversationUrl(id);
+    if (!endpoint) return;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET', credentials: 'same-origin',
+        headers: {'Accept': 'application/json'}, cache: 'no-store',
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok || !Array.isArray(data.messages)) {
+        throw new Error(data.error || '无法打开这条会话。');
+      }
+      conversationId = id;
+      historyNeedsSave = false;
+      historyLastSaveFailed = false;
+      try { sessionStorage.setItem(conversationKey, String(id)); } catch (e) { /* 忽略本地状态故障 */ }
+      messages = data.messages;
+      selectedWrongQuestions.clear();
+      cardSuggestionState = null;
+      assistantTaskCategoryButtons.forEach(function (button) {
+        button.classList.remove('is-active');
+        button.setAttribute('aria-pressed', 'false');
+      });
+      if (skillPickerOpen) closeSkillPicker(false);
+      selectedSkill = null;
+      selectedSkillAlias = '';
+      selectedSkillTokenText = '';
+      selectedSkillTokenStart = -1;
+      selectedSkillValues = {};
+      if (input) input.value = '';
+      clearAssistantImage();
+      showImageStatus('', false);
+      setQuestionContext(null);
+      saveLocalMessages();
+      renderAll();
+      renderSkillParameterSlots();
+      updateSkillComposerUI(false);
+      if (conversationSidebar) conversationSidebar.classList.remove('is-open');
+      if (conversationToggleButton) conversationToggleButton.setAttribute('aria-expanded', 'false');
+      loadConversationHistory();
+    } catch (error) {
+      showConversationHistoryStatus(error.message || '无法打开这条会话。', true);
+    }
+  }
+
+  async function deleteSavedConversation(id, title) {
+    if (!window.confirm('确定删除会话“' + title + '”吗？删除后无法恢复。')) return;
+    if (id === conversationId) await flushConversationSave();
+    const endpoint = conversationUrl(id);
+    if (!endpoint) return;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'DELETE', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : ''},
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || '删除会话失败。');
+      if (conversationId === id) {
+        conversationId = null;
+        historyNeedsSave = false;
+        historyLastSaveFailed = false;
+        messages = [];
+        selectedWrongQuestions.clear();
+        cardSuggestionState = null;
+        assistantTaskCategoryButtons.forEach(function (button) {
+          button.classList.remove('is-active');
+          button.setAttribute('aria-pressed', 'false');
+        });
+        if (input) input.value = '';
+        clearAssistantImage();
+        showImageStatus('', false);
+        setQuestionContext(null);
+        try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
+        saveLocalMessages();
+        renderAll();
+        updateSkillComposerUI(false);
+      }
+      loadConversationHistory();
+    } catch (error) {
+      showConversationHistoryStatus(error.message || '删除会话失败。', true);
+    }
+  }
+
   function hasSeen() {
     try { return localStorage.getItem(seenKey) === '1'; } catch (e) { return true; }
   }
@@ -1531,10 +1834,14 @@
     admin_ai_usage: '查 AI 用量'
   };
 
+  function saveLocalMessages() {
+    try { sessionStorage.setItem(key, JSON.stringify(messages.slice(-20))); }
+    catch (e) { /* 隐私模式或配额不足时忽略本地副本 */ }
+  }
+
   function save() {
-    try {
-      sessionStorage.setItem(key, JSON.stringify(messages.slice(-20)));
-    } catch (e) { /* 隐私模式忽略 */ }
+    saveLocalMessages();
+    scheduleConversationSave();
   }
 
   function avatar() {
@@ -2833,12 +3140,12 @@
     ].filter(Boolean);
     if (analysis.image_status !== 'ready') {
       lines.push('请补充清晰、完整的一道题图片；我不会猜测看不清的题干或答案。',
-        '本次分析没有保存到错题本。');
+        '本次没有保存到个人错题本；会话仅保留文字分析，不保留题图。');
       return lines.join('\n\n');
     }
     const confidence = {high: '较高', medium: '一般', low: '较低'}[analysis.subject_confidence] || '一般';
-    lines.push('**学科：** ' + (analysis.subject || '跨学科') + '（把握' + confidence + '）'
-      + ' · **难度参考：** ' + (analysis.difficulty || '无法判断'));
+    lines.push('**学科：** ' + (analysis.subject || '跨学科')
+      + '（识别把握' + confidence + '）');
     lines.push('**识别出的题目**\n\n' + (analysis.question || '（未识别到完整题干）'));
     if (analysis.student_work_present) {
       lines.push('**图片中的学生作答**\n\n' + (analysis.student_work || '（能看到作答痕迹，但文字无法准确识别）'));
@@ -2846,23 +3153,9 @@
     lines.push('**作答参考判断（AI 生成，不是教师判定）**\n\n'
       + (assessmentLabels[analysis.work_assessment] || '暂时无法确定')
       + (analysis.assessment_note ? '：' + analysis.assessment_note : ''));
-    const subquestions = Array.isArray(analysis.subquestions) ? analysis.subquestions : [];
-    const hasPartAnswers = subquestions.some(function (part) { return !!part.answer; });
-    if (analysis.answer && !hasPartAnswers) {
-      lines.push((subquestions.length ? '**答案概览**\n\n' : '**参考答案**\n\n')
-        + analysis.answer);
+    if (includeSolution !== false && analysis.solution) {
+      lines.push('**解题思路：** ' + analysis.solution);
     }
-    if (analysis.solution && includeSolution !== false) {
-      lines.push('**解题过程**\n\n' + analysis.solution);
-    }
-    if (Array.isArray(analysis.knowledge_tags) && analysis.knowledge_tags.length) {
-      lines.push('**知识点：** ' + analysis.knowledge_tags.join('、'));
-    }
-    if (Array.isArray(analysis.method_tags) && analysis.method_tags.length) {
-      lines.push('**方法标签：** ' + analysis.method_tags.join('、'));
-    }
-    if (analysis.core_method) lines.push('**核心方法：** ' + analysis.core_method);
-    lines.push('以上内容是 AI 学习参考，不替代教师批改；本次分析尚未保存。你可以继续提问，或单独确认保存到个人错题本。');
     return lines.join('\n\n');
   }
 
@@ -2905,62 +3198,13 @@
     summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
     messageNode.appendChild(summary);
     const parts = Array.isArray(analysis.subquestions) ? analysis.subquestions : [];
-    if (analysis.image_status === 'ready' && parts.length) {
-      const partList = document.createElement('div');
-      partList.className = 'assistant-image-subquestions';
-      parts.forEach(function (part, index) {
-        const card = document.createElement('section');
-        card.className = 'assistant-image-subquestion';
-        const heading = document.createElement('h3');
-        heading.textContent = part.label || '小问 ' + (index + 1);
-        card.appendChild(heading);
-        if (part.question) {
-          const question = document.createElement('div');
-          question.className = 'assistant-md assistant-image-subquestion-text';
-          question.innerHTML = renderMarkdown(part.question);
-          card.appendChild(question);
-        }
-        const difficulty = document.createElement('p');
-        difficulty.className = 'assistant-image-subquestion-difficulty';
-        difficulty.textContent = '难度参考：' + (part.difficulty || '无法判断');
-        card.appendChild(difficulty);
-        appendImageSubquestionTags(card, '考点', part.knowledge_tags);
-        appendImageSubquestionTags(card, '方法', part.method_tags);
-        if (part.answer) {
-          const answer = document.createElement('div');
-          answer.className = 'assistant-md assistant-image-subquestion-answer';
-          answer.innerHTML = renderMarkdown('**本小问参考答案**\n\n' + part.answer);
-          card.appendChild(answer);
-        }
-        if (part.core_method) {
-          const core = document.createElement('p');
-          core.className = 'assistant-image-subquestion-core';
-          const label = document.createElement('strong');
-          label.textContent = '解题要点：';
-          core.append(label, document.createTextNode(part.core_method));
-          card.appendChild(core);
-        }
-        if (part.solution) {
-          const details = document.createElement('details');
-          details.className = 'assistant-image-solve-explanation';
-          const label = document.createElement('summary');
-          label.textContent = (part.label || '本小问') + '解题步骤（默认收起）';
-          const steps = document.createElement('div');
-          steps.className = 'assistant-md assistant-image-solve-solution';
-          steps.innerHTML = renderMarkdown(formatImageSolution(part.solution, []));
-          details.append(label, steps);
-          card.appendChild(details);
-        }
-        partList.appendChild(card);
-      });
-      messageNode.appendChild(partList);
-    }
+    if (analysis.image_status === 'ready') renderImageSolveAnswerBox(messageNode, analysis, parts);
     if (analysis.image_status === 'ready' && analysis.solution) {
       const details = document.createElement('details');
       details.className = 'assistant-image-solve-explanation';
       const label = document.createElement('summary');
       label.textContent = parts.length
-        ? '完整解题思路（按小问分段，AI 教学说明，默认收起）'
+        ? '解题思路与步骤（AI 教学说明，默认收起）'
         : '解题思路与步骤（AI 教学说明，默认收起）';
       const solution = document.createElement('div');
       solution.className = 'assistant-md assistant-image-solve-solution';
@@ -2968,7 +3212,148 @@
       details.append(label, solution);
       messageNode.appendChild(details);
     }
+    if (analysis.image_status === 'ready') renderImageSolveLabelBox(messageNode, analysis, parts);
+    const disclaimer = document.createElement('p');
+    disclaimer.className = 'assistant-image-solve-disclaimer assistant-image-solve-note';
+    disclaimer.textContent = 'AI 学习参考，不替代教师批改。会话文字已自动保存；题图不会保留。加入错题本仍需单独确认。';
+    messageNode.appendChild(disclaimer);
     renderMath(messageNode);
+  }
+
+  function renderImageSolveAnswerBox(messageNode, analysis, parts) {
+    const hasPartAnswers = parts.some(function (part) { return !!part.answer; });
+    if (!analysis.answer && !hasPartAnswers) return;
+    const box = document.createElement('section');
+    box.className = 'assistant-image-solve-answer-box';
+    const title = document.createElement('h3');
+    title.textContent = '参考答案';
+    box.appendChild(title);
+    if (hasPartAnswers) {
+      parts.forEach(function (part, index) {
+        if (!part.answer) return;
+        const row = document.createElement('div');
+        row.className = 'assistant-image-solve-answer-part';
+        const label = document.createElement('strong');
+        label.className = 'assistant-image-solve-answer-label';
+        label.textContent = part.label || '小问 ' + (index + 1);
+        const answer = document.createElement('div');
+        answer.className = 'assistant-md assistant-image-solve-answer-text';
+        answer.innerHTML = renderMarkdown(formatImageAnswer(part.answer));
+        row.append(label, answer);
+        box.appendChild(row);
+      });
+      if (parts.some(function (part) { return !part.answer; }) && analysis.answer) {
+        const overview = document.createElement('div');
+        overview.className = 'assistant-md assistant-image-solve-answer-overview';
+        overview.innerHTML = renderMarkdown('整体答案概览：' + formatImageAnswer(analysis.answer));
+        box.appendChild(overview);
+      }
+    } else {
+      const answer = document.createElement('div');
+      answer.className = 'assistant-md assistant-image-solve-answer-text';
+      answer.innerHTML = renderMarkdown(analysis.answer);
+      box.appendChild(answer);
+    }
+    messageNode.appendChild(box);
+  }
+
+  function difficultyRating(value) {
+    const aliases = {基础: 1, 简单: 2, 中等: 3, 较难: 4, 困难: 5, 无法判断: null};
+    if (typeof value === 'string' && Object.prototype.hasOwnProperty.call(aliases, value.trim())) {
+      return aliases[value.trim()];
+    }
+    const rating = Number(value);
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) return null;
+    return Math.floor(rating * 2 + 0.5) / 2;
+  }
+
+  function appendImageDifficulty(parent, label, value) {
+    const row = document.createElement('div');
+    row.className = 'assistant-image-solve-difficulty-row';
+    const caption = document.createElement('strong');
+    caption.textContent = label + '：';
+    row.appendChild(caption);
+    const rating = difficultyRating(value);
+    if (rating == null) {
+      const unknown = document.createElement('span');
+      unknown.className = 'assistant-image-solve-difficulty-unknown';
+      unknown.textContent = '未评估';
+      row.appendChild(unknown);
+    } else {
+      const stars = document.createElement('span');
+      stars.className = 'difficulty-stars assistant-image-solve-stars';
+      stars.setAttribute('role', 'img');
+      stars.setAttribute('aria-label', label + ' ' + rating + ' / 5 星');
+      for (let index = 1; index <= 5; index += 1) {
+        const star = document.createElement('span');
+        star.className = 'difficulty-star' + (rating >= index ? ' is-full'
+          : (rating >= index - 0.5 ? ' is-half' : ''));
+        star.setAttribute('aria-hidden', 'true');
+        star.textContent = '★';
+        stars.appendChild(star);
+      }
+      const number = document.createElement('span');
+      number.className = 'assistant-image-solve-rating-number';
+      number.textContent = String(rating).replace(/\.0$/, '') + ' / 5 星';
+      row.append(stars, number);
+    }
+    parent.appendChild(row);
+  }
+
+  function renderImageSolveLabelBox(messageNode, analysis, parts) {
+    const hasPartLabels = parts.some(function (part) {
+      return (part.knowledge_tags && part.knowledge_tags.length)
+        || (part.method_tags && part.method_tags.length) || part.core_method;
+    });
+    const hasOverallLabels = (analysis.knowledge_tags && analysis.knowledge_tags.length)
+      || (analysis.method_tags && analysis.method_tags.length) || analysis.core_method;
+    if (difficultyRating(analysis.difficulty) == null && !hasPartLabels && !hasOverallLabels) return;
+
+    const box = document.createElement('section');
+    box.className = 'assistant-image-solve-label-box';
+    const title = document.createElement('h3');
+    title.textContent = '难度与学习标签（AI 参考）';
+    box.appendChild(title);
+    if (analysis.difficulty != null) {
+      appendImageDifficulty(box, '整体难度', analysis.difficulty);
+    }
+    if (parts.length) {
+      parts.forEach(function (part, index) {
+        const group = document.createElement('div');
+        group.className = 'assistant-image-solve-label-group';
+        const heading = document.createElement('h4');
+        heading.textContent = part.label || '小问 ' + (index + 1);
+        group.appendChild(heading);
+        appendImageDifficulty(group, '难度参考', part.difficulty);
+        appendImageSubquestionTags(group, '知识点', part.knowledge_tags);
+        appendImageSubquestionTags(group, '方法', part.method_tags);
+        if (part.core_method) {
+          const core = document.createElement('p');
+          core.className = 'assistant-image-solve-label-core';
+          const label = document.createElement('strong');
+          label.textContent = '核心方法：';
+          core.append(label, document.createTextNode(part.core_method));
+          group.appendChild(core);
+        }
+        box.appendChild(group);
+      });
+    }
+    if (hasOverallLabels && (!parts.length || !hasPartLabels)) {
+      const group = document.createElement('div');
+      group.className = 'assistant-image-solve-label-group assistant-image-solve-label-overall';
+      appendImageSubquestionTags(group, '整体知识点', analysis.knowledge_tags);
+      appendImageSubquestionTags(group, '整体方法', analysis.method_tags);
+      if (analysis.core_method) {
+        const core = document.createElement('p');
+        core.className = 'assistant-image-solve-label-core';
+        const label = document.createElement('strong');
+        label.textContent = '核心方法：';
+        core.append(label, document.createTextNode(analysis.core_method));
+        group.appendChild(core);
+      }
+      box.appendChild(group);
+    }
+    messageNode.appendChild(box);
   }
 
   function appendImageSubquestionTags(card, label, values) {
@@ -2978,9 +3363,11 @@
     const title = document.createElement('strong');
     title.textContent = label + '：';
     row.appendChild(title);
-    values.forEach(function (value, index) {
-      if (index) row.appendChild(document.createTextNode('、'));
-      row.appendChild(document.createTextNode(String(value)));
+    values.forEach(function (value) {
+      const chip = document.createElement('span');
+      chip.className = 'assistant-image-solve-tag';
+      chip.textContent = String(value);
+      row.appendChild(chip);
     });
     card.appendChild(row);
   }
@@ -3017,16 +3404,19 @@
     const initialCredit = node.querySelector('.assistant-model-credit');
     if (initialCredit) initialCredit.remove();
 
-    const answerLabel = document.createElement('p');
-    answerLabel.className = 'assistant-image-solve-stream-label';
+    const answerBox = document.createElement('section');
+    answerBox.className = 'assistant-image-solve-answer-box assistant-image-solve-stream-box';
+    const answerLabel = document.createElement('h3');
     answerLabel.textContent = '参考答案';
     const answer = document.createElement('div');
     answer.className = 'assistant-md assistant-image-solve-stream-answer';
+    answerBox.append(answerLabel, answer);
 
     const details = document.createElement('details');
     details.className = 'assistant-image-solve-explanation';
+    details.open = true;
     const detailsLabel = document.createElement('summary');
-    detailsLabel.textContent = '解题思路与步骤（AI 教学说明，默认收起）';
+    detailsLabel.textContent = '解题思路与步骤（生成中实时展示，完成后自动收起）';
     const solution = document.createElement('div');
     solution.className = 'assistant-md assistant-image-solve-solution';
     details.append(detailsLabel, solution);
@@ -3036,7 +3426,7 @@
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     status.textContent = '正在生成解题内容…';
-    [answerLabel, answer, details, status].forEach(function (element) {
+    [answerBox, details, status].forEach(function (element) {
       node.appendChild(element);
     });
     return {
@@ -3080,12 +3470,10 @@
   function finishImageSolveStreamCard(card, analysis) {
     if (!card) return null;
     flushImageSolveStreamCard(card);
-    const details = card.details;
-    const wasOpen = !!(details && details.open);
     while (card.node.firstChild) card.node.removeChild(card.node.firstChild);
     renderImageSolveAnalysisContent(card.node, analysis);
     const finalDetails = card.node.querySelector('.assistant-image-solve-explanation');
-    if (finalDetails) finalDetails.open = wasOpen;
+    if (finalDetails) finalDetails.open = false;
     const credit = document.createElement('p');
     credit.className = 'assistant-model-credit';
     const aiLabel = document.createElement('span');
@@ -4071,9 +4459,22 @@
     }
   });
   if (generateVariantsBtn) generateVariantsBtn.addEventListener('click', generateVariants);
-  resetBtn.addEventListener('click', function () {
+  resetBtn.addEventListener('click', async function () {
     if (!messages.length || confirm('清空当前对话？')) {
+      if (pageMode) {
+        const saved = await flushConversationSave();
+        if (!saved && messages.length
+            && !confirm('当前会话尚未成功同步到历史记录。仍要开始新对话吗？')) return;
+      }
       messages = [];
+      conversationId = null;
+      historyNeedsSave = false;
+      historyLastSaveFailed = false;
+      try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
+      assistantTaskCategoryButtons.forEach(function (button) {
+        button.classList.remove('is-active');
+        button.setAttribute('aria-pressed', 'false');
+      });
       selectedWrongQuestions.clear();
       cardSuggestionState = null;
       if (pageMode) {
@@ -4092,8 +4493,45 @@
       renderSkillParameterSlots();
       updateSkillComposerUI(false);
       renderAll();
+      if (pageMode) loadConversationHistory();
     }
   });
+  if (conversationNewButton) conversationNewButton.addEventListener('click', function () {
+    resetBtn.click();
+  });
+  if (conversationToggleButton && conversationSidebar) {
+    conversationToggleButton.addEventListener('click', function () {
+      const open = !conversationSidebar.classList.contains('is-open');
+      conversationSidebar.classList.toggle('is-open', open);
+      conversationToggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.addEventListener('click', function (event) {
+      if (!conversationSidebar.classList.contains('is-open')
+          || conversationSidebar.contains(event.target)
+          || conversationToggleButton.contains(event.target)) return;
+      conversationSidebar.classList.remove('is-open');
+      conversationToggleButton.setAttribute('aria-expanded', 'false');
+    });
+  }
+  if (assistantTaskCategoryButtons.length) {
+    assistantTaskCategoryButtons.forEach(function (button) {
+      button.addEventListener('click', function () {
+        assistantTaskCategoryButtons.forEach(function (item) {
+          const active = item === button;
+          item.classList.toggle('is-active', active);
+          item.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        const starter = String(button.dataset.assistantStarter || '').trim();
+        if (starter && !String(input.value || '').trim()) {
+          input.value = starter;
+          fitAssistantInput();
+          handleAssistantInput({target: input, isComposing: false});
+        } else {
+          input.focus();
+        }
+      });
+    });
+  }
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     if (isComposing || e.isComposing) return;
@@ -4125,6 +4563,8 @@
     loadModel();
     loadStudentWorkspace();
     loadStudentSkills();
+    loadConversationHistory();
+    if (messages.length && !conversationId) scheduleConversationSave(150);
   } else {
     startAttention();
   }

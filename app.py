@@ -6377,7 +6377,7 @@ def _image_analysis_reply_text(analysis):
     subject = analysis.get("subject") or "跨学科"
     confidence = {"high": "较高", "medium": "一般", "low": "较低"}.get(
         analysis.get("subject_confidence"), "一般")
-    lines.append(f"**学科：** {subject}（识别把握{confidence}） · **难度参考：** {analysis.get('difficulty') or '无法判断'}")
+    lines.append(f"**学科：** {subject}（识别把握{confidence}）")
     lines.append("**识别出的题目**\n\n" + (analysis.get("question") or "（未识别到完整题干）"))
     if analysis.get("student_work_present"):
         lines.append("**图片中的学生作答**\n\n" + (analysis.get("student_work") or "（能看到作答痕迹，但无法准确识别文字）"))
@@ -6389,32 +6389,49 @@ def _image_analysis_reply_text(analysis):
     if parts:
         for part in parts:
             label = part.get("label") or "小问"
-            lines.append("**%s · 难度参考：%s**" % (
-                label, part.get("difficulty") or "无法判断"))
-            if part.get("question"):
-                lines.append(part["question"])
             if part.get("answer"):
                 has_part_answer = True
-                lines.append("参考答案：" + part["answer"])
+                lines.append("**%s 参考答案**\n\n%s" % (label, part["answer"]))
+    if analysis.get("answer") and not has_part_answer:
+        lines.append(("**答案概览**\n\n" if parts else "**参考答案**\n\n")
+                     + analysis["answer"])
+    if analysis.get("solution"):
+        lines.append("**解题思路与步骤**\n\n" + analysis["solution"])
+
+    difficulty = _student_image_difficulty_text(analysis.get("difficulty"))
+    if difficulty != "未评估":
+        lines.append("**整体难度参考：** " + difficulty)
+    if parts:
+        lines.append("**逐小问学习标签（AI 参考）**")
+        for part in parts:
+            label = part.get("label") or "小问"
+            lines.append("**%s · 难度参考：%s**" % (
+                label, _student_image_difficulty_text(part.get("difficulty"))))
             if part.get("knowledge_tags"):
                 lines.append("考点：" + "、".join(part["knowledge_tags"]))
             if part.get("method_tags"):
                 lines.append("方法：" + "、".join(part["method_tags"]))
             if part.get("core_method"):
-                lines.append("解题要点：" + part["core_method"])
-    if analysis.get("answer") and not has_part_answer:
-        lines.append(("**答案概览**\n\n" if parts else "**参考答案**\n\n")
-                     + analysis["answer"])
-    if analysis.get("solution"):
-        lines.append("**解题思路（按小问分段）**\n\n" + analysis["solution"])
+                lines.append("核心方法：" + part["core_method"])
     if analysis.get("knowledge_tags"):
-        lines.append("**知识点：** " + "、".join(analysis["knowledge_tags"]))
+        lines.append("**整题知识点：** " + "、".join(analysis["knowledge_tags"]))
     if analysis.get("method_tags"):
-        lines.append("**方法标签：** " + "、".join(analysis["method_tags"]))
+        lines.append("**整题方法：** " + "、".join(analysis["method_tags"]))
     if analysis.get("core_method"):
-        lines.append("**核心方法：** " + analysis["core_method"])
-    lines.append("以上内容是 AI 学习参考，不替代教师批改；本次分析尚未保存。你可以继续提问，或单独确认保存到个人错题本。")
+        lines.append("**整体核心方法：** " + analysis["core_method"])
+    lines.append("以上内容是 AI 学习参考，不替代教师批改。会话文字会自动保存；题图不会保留，加入个人错题本需单独确认保存。")
     return "\n\n".join(lines)
+
+
+def _student_image_difficulty_rating(value):
+    from utilities import student_image_solver as image_solver
+
+    return image_solver._difficulty_stars(value)
+
+
+def _student_image_difficulty_text(value):
+    rating = _student_image_difficulty_rating(value)
+    return "%g / 5 星" % rating if rating is not None else "未评估"
 
 
 def _student_image_subquestions(analysis):
@@ -6463,7 +6480,7 @@ def _student_image_solution_for_storage(analysis):
     for part in parts:
         label = str(part.get("label") or "小问")[:40]
         lines = ["### %s · 难度参考：%s" % (
-            label, str(part.get("difficulty") or "无法判断")[:24])]
+            label, _student_image_difficulty_text(part.get("difficulty")))]
         if part.get("knowledge_tags"):
             lines.append("考点：" + "、".join(str(tag)[:80] for tag in part["knowledge_tags"][:5]))
         if part.get("method_tags"):
@@ -6876,6 +6893,8 @@ def student_assistant_image_solve_save():
     assessment = analysis.get("work_assessment")
     if assessment not in ("not_shown", "correct", "incorrect", "partial", "uncertain"):
         assessment = "uncertain" if analysis.get("student_work_present") else "not_shown"
+    difficulty_rating = _student_image_difficulty_rating(analysis.get("difficulty"))
+    stored_difficulty = "%g" % difficulty_rating if difficulty_rating is not None else ""
     image_path = ""
     saved = False
     try:
@@ -6892,7 +6911,7 @@ def student_assistant_image_solve_save():
             (student_id, subject, str(analysis.get("source_no") or "")[:80], stem,
              _student_image_answer_for_storage(analysis),
              _student_image_solution_for_storage(analysis), image_path,
-             str(analysis.get("difficulty") or "无法判断")[:24],
+             stored_difficulty[:24],
              json.dumps(knowledge_tags[:8], ensure_ascii=False),
              json.dumps(method_tags[:8], ensure_ascii=False),
              str(analysis.get("core_method") or "")[:1000],
@@ -6944,6 +6963,190 @@ def student_assistant_image_solve_save():
     return jsonify(ok=True, already_saved=not saved, record_id=record_id,
                    detail_url=detail_url,
                    message="已保存到你的个人错题本（自主收录，未关联课程，也不是教师判定）")
+
+
+def _student_assistant_history_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", value).strip()[:limit]
+
+
+def _student_assistant_history_tags(value):
+    if not isinstance(value, list):
+        return []
+    result, seen = [], set()
+    for item in value[:8]:
+        tag = _student_assistant_history_text(item, 80)
+        if tag and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            result.append(tag)
+    return result
+
+
+def _student_assistant_history_analysis(raw):
+    if not isinstance(raw, dict):
+        return None
+    image_status = raw.get("image_status")
+    if image_status not in ("ready", "needs_crop", "not_question", "multiple_questions"):
+        return None
+    result = {
+        "image_status": image_status,
+        "image_note": _student_assistant_history_text(raw.get("image_note"), 1200),
+        "question": _student_assistant_history_text(raw.get("question"), 8000),
+        "source_no": _student_assistant_history_text(raw.get("source_no"), 80),
+        "subject": _student_assistant_history_text(raw.get("subject"), 40),
+        "subject_confidence": raw.get("subject_confidence")
+        if raw.get("subject_confidence") in ("high", "medium", "low") else "low",
+        "student_work_present": raw.get("student_work_present") is True,
+        "student_work": _student_assistant_history_text(raw.get("student_work"), 5000),
+        "work_assessment": raw.get("work_assessment")
+        if raw.get("work_assessment") in ("not_shown", "correct", "incorrect", "partial", "uncertain")
+        else "uncertain",
+        "assessment_note": _student_assistant_history_text(raw.get("assessment_note"), 1200),
+        "answer": _student_assistant_history_text(raw.get("answer"), 4000),
+        "solution": _student_assistant_history_text(raw.get("solution"), 80000),
+        "difficulty": _student_image_difficulty_rating(raw.get("difficulty")),
+        "knowledge_tags": _student_assistant_history_tags(raw.get("knowledge_tags")),
+        "method_tags": _student_assistant_history_tags(raw.get("method_tags")),
+        "core_method": _student_assistant_history_text(raw.get("core_method"), 1000),
+        "save_allowed": raw.get("save_allowed") is True,
+    }
+    parts = []
+    raw_parts = raw.get("subquestions")
+    if isinstance(raw_parts, list):
+        for part in raw_parts[:12]:
+            if not isinstance(part, dict):
+                continue
+            parts.append({
+                "label": _student_assistant_history_text(part.get("label"), 40),
+                "question": _student_assistant_history_text(part.get("question"), 1800),
+                "answer": _student_assistant_history_text(part.get("answer"), 2400),
+                "solution": _student_assistant_history_text(part.get("solution"), 8000),
+                "difficulty": _student_image_difficulty_rating(part.get("difficulty")),
+                "knowledge_tags": _student_assistant_history_tags(part.get("knowledge_tags")),
+                "method_tags": _student_assistant_history_tags(part.get("method_tags")),
+                "core_method": _student_assistant_history_text(part.get("core_method"), 600),
+            })
+    result["subquestions"] = parts
+    return result
+
+
+def _student_assistant_history_messages(raw):
+    if not isinstance(raw, list):
+        return None, "会话内容格式无效"
+    messages = []
+    for item in raw[-200:]:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        role = item["role"]
+        content_limit = 8000 if role == "user" else 16000
+        content = _student_assistant_history_text(item.get("content"), content_limit)
+        if not content:
+            continue
+        message = {"role": role, "content": content}
+        if role == "user":
+            skill_id = _student_assistant_history_text(item.get("skill_id"), 80)
+            skill_label = _student_assistant_history_text(item.get("skill_label"), 120)
+            if skill_id:
+                message["skill_id"] = skill_id
+            if skill_label:
+                message["skill_label"] = skill_label
+        else:
+            answer_model = _student_assistant_history_text(item.get("answer_model"), 160)
+            generated_by = item.get("generated_by")
+            if answer_model:
+                message["answer_model"] = answer_model
+            if generated_by in ("ai", "system"):
+                message["generated_by"] = generated_by
+            analysis = _student_assistant_history_analysis(item.get("image_solve_analysis"))
+            if analysis:
+                message["image_solve_analysis"] = analysis
+        messages.append(message)
+    if not messages:
+        return None, "至少需要一条对话内容才能保存会话"
+    if len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) > 1800000:
+        return None, "会话内容过长，暂时无法保存；请开始新对话"
+    return messages, ""
+
+
+def _student_assistant_conversation_title(messages):
+    for message in messages:
+        analysis = message.get("image_solve_analysis") if isinstance(message, dict) else None
+        if isinstance(analysis, dict) and analysis.get("question"):
+            title = _student_assistant_history_text(analysis["question"], 72)
+            if title:
+                return title
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        title = _student_assistant_history_text(message.get("content"), 72)
+        if title and title not in ("请检查这张图片，并讲解图片中的一道题。", "做题"):
+            return title
+    return "学习助手对话"
+
+
+@_routes.route("/student/assistant/conversations", methods=["GET", "POST"])
+@role_required("student")
+def student_assistant_conversations():
+    student_id = g.user["id"]
+    db = get_db()
+    if request.method == "GET":
+        rows = db.execute(
+            "SELECT id,title,updated_at,created_at FROM student_assistant_conversations "
+            "WHERE student_id=? ORDER BY updated_at DESC,id DESC LIMIT 100",
+            (student_id,)).fetchall()
+        return jsonify(ok=True, conversations=[dict(row) for row in rows])
+
+    data = request.get_json(silent=True) or {}
+    messages, error = _student_assistant_history_messages(data.get("messages"))
+    if error:
+        return jsonify(ok=False, error=error), 400
+    title = _student_assistant_history_text(data.get("title"), 80) \
+        or _student_assistant_conversation_title(messages)
+    cursor = db.execute(
+        "INSERT INTO student_assistant_conversations(student_id,title,messages_json) VALUES(?,?,?)",
+        (student_id, title, json.dumps(messages, ensure_ascii=False)))
+    db.commit()
+    return jsonify(ok=True, conversation_id=cursor.lastrowid, title=title), 201
+
+
+@_routes.route("/student/assistant/conversations/<int:conversation_id>",
+               methods=["GET", "PUT", "DELETE"])
+@role_required("student")
+def student_assistant_conversation(conversation_id):
+    student_id = g.user["id"]
+    db = get_db()
+    row = db.execute(
+        "SELECT id,title,messages_json,created_at,updated_at "
+        "FROM student_assistant_conversations WHERE id=? AND student_id=?",
+        (conversation_id, student_id)).fetchone()
+    if row is None:
+        return jsonify(ok=False, error="会话不存在或无权访问"), 404
+    if request.method == "GET":
+        try:
+            messages = json.loads(row["messages_json"] or "[]")
+        except (TypeError, ValueError):
+            messages = []
+        return jsonify(ok=True, conversation_id=row["id"], title=row["title"],
+                       messages=messages)
+    if request.method == "DELETE":
+        db.execute("DELETE FROM student_assistant_conversations WHERE id=? AND student_id=?",
+                   (conversation_id, student_id))
+        db.commit()
+        return jsonify(ok=True, conversation_id=conversation_id)
+
+    data = request.get_json(silent=True) or {}
+    messages, error = _student_assistant_history_messages(data.get("messages"))
+    if error:
+        return jsonify(ok=False, error=error), 400
+    title = _student_assistant_history_text(data.get("title"), 80) \
+        or _student_assistant_conversation_title(messages)
+    db.execute(
+        "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
+        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+        (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id))
+    db.commit()
+    return jsonify(ok=True, conversation_id=conversation_id, title=title)
 
 
 @_routes.route("/assistant/chat", methods=["POST"])

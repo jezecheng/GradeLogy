@@ -245,7 +245,7 @@ def test_long_solution_survives_signed_draft_and_personal_notebook_save(
     client = client_for(3)
     result = _image_request(client)
     assert result.status_code == 200, result.get_data(as_text=True)[:500]
-    assert "（1） · 难度参考：基础" in result.json["reply"]
+    assert "（1） · 难度参考：1 / 5 星" in result.json["reply"]
     assert "考点：匀变速运动" in result.json["reply"]
     saved = _save_request(client, result.json["draft_token"])
     assert saved.status_code == 200, saved.get_data(as_text=True)[:500]
@@ -257,7 +257,7 @@ def test_long_solution_survives_signed_draft_and_personal_notebook_save(
             (saved.json["record_id"],)).fetchone()
     assert row[0] == "（1） $6\\,\\mathrm{m/s}$"
     assert analysis["solution"] in row[1]
-    assert "难度参考：基础" in row[1] and "方法：速度公式" in row[1]
+    assert "难度参考：1 / 5 星" in row[1] and "方法：速度公式" in row[1]
     assert "匀变速运动" in json.loads(row[2])
     assert "速度公式" in json.loads(row[3])
 
@@ -352,7 +352,7 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
             "FROM student_manual_wrong_questions WHERE id=? AND student_id=7", (record_id,)).fetchone()
         assert row[0] is None and row[1] == "物理"
         assert row[2] == _analysis()["question"] and row[3] == _analysis()["answer"]
-        assert row[5] == "基础" and json.loads(row[6]) == ["匀变速直线运动"]
+        assert row[5] == "1" and json.loads(row[6]) == ["匀变速直线运动"]
         assert json.loads(row[7]) == ["公式代入"] and row[8] == _analysis()["core_method"]
         assert row[9] == _analysis()["student_work"] and row[10] == "partial"
         assert row[11] == _analysis()["assessment_note"]
@@ -380,11 +380,13 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
     assert detail.status_code == 200
     assert "AI 参考答案（未核验）" in detail.text
     assert "作答参考判断（AI 生成，不是教师判定）" in detail.text
+    assert 'class="difficulty-stars"' in detail.text and "1 / 5 星" in detail.text
     assert "个人错题本" in detail.text
     notebook_page = client.get("/student/wrong-questions?source=manual")
     assert notebook_page.status_code == 200
     assert f'id="manual-{record_id}"' in notebook_page.text
     assert "AI 难度参考" in notebook_page.text and "公式代入" in notebook_page.text
+    assert "wq-difficulty-stars" in notebook_page.text
 
     monkeypatch.setattr(assistant, "DB_PATH", teaching_app.config["DB_PATH"])
     notebook = assistant.my_wrong_questions(7, source="manual")

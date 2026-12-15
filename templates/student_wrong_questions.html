@@ -113,7 +113,7 @@
             {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
               {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
             </div>{% endif %}
-            {% if q.difficulty %}<p class="muted small"><strong>AI 难度参考：</strong>{{ q.difficulty }}（非教师评级）</p>{% endif %}
+            {% if q.difficulty %}<p class="muted small"><strong>AI 难度参考：</strong>{% set image_difficulty = q.difficulty|float %}{% if q.source_type == 'manual' and image_difficulty >= 1 and image_difficulty <= 5 %}<span class="difficulty-stars wq-difficulty-stars" role="img" aria-label="AI 难度参考 {{ image_difficulty }} / 5 星">{% for star in range(1, 6) %}<span class="difficulty-star{% if star <= image_difficulty %} is-full{% elif star - 0.5 <= image_difficulty %} is-half{% endif %}" aria-hidden="true">★</span>{% endfor %}</span> {{ '%g'|format(image_difficulty) }} / 5 星（非教师评级）{% else %}{{ q.difficulty }}（非教师评级）{% endif %}</p>{% endif %}
             {% if q.method_tags %}<div class="wq-card-tags" aria-label="解题方法">{% for tag in q.method_tags %}<span class="wq-tag-chip">{{ tag }}</span>{% endfor %}</div>{% endif %}
             {% if q.core_method %}<p class="muted small"><strong>核心方法：</strong>{{ q.core_method }}</p>{% endif %}
             {% set note = q.answer_note %}

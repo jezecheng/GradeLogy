@@ -22,8 +22,10 @@
       data-student-context-url="{{ url_for('student_assistant_context') if _role == 'student' else '' }}"
       data-student-skills-url="/student/assistant/skills"
       data-image-solve-url="{{ url_for('student_assistant_image_solve') if _role == 'student' else '' }}"
-      data-image-solve-save-url="{{ url_for('student_assistant_image_solve_save') if _role == 'student' else '' }}"
-      data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
+       data-image-solve-save-url="{{ url_for('student_assistant_image_solve_save') if _role == 'student' else '' }}"
+       data-conversations-url="{{ url_for('student_assistant_conversations') if _role == 'student' else '' }}"
+       data-conversation-url-template="{{ url_for('student_assistant_conversation', conversation_id=0) if _role == 'student' else '' }}"
+       data-manual-upload-url="{{ url_for('student_manual_wrong_question_upload') if _role == 'student' else '' }}">
   <div class="assistant-callout" id="assistant-callout" hidden>
     <span>{{ _callout }}</span>
   </div>
@@ -49,7 +51,7 @@
       <div class="assistant-title">
         <strong>{{ _label }}</strong>
         <span class="muted small">
-          {%- if _role == 'student' %}对话只读 · 保存错题需单独确认
+          {%- if _role == 'student' %}对话文字自动保存 · 图片不保留 · 错题需单独确认
           {%- elif _role == 'admin' %}只读 · 系统概况与操作说明
           {%- else %}只读查询 · 仅你可见{% endif -%}
         </span>
@@ -57,6 +59,7 @@
         {% if _page_mode and _role == 'student' %}<span class="muted small assistant-risk-label">AI 生成 · 请核对，不替代教师判定</span>{% endif %}
       </div>
       <div class="assistant-head-actions">
+        {% if _page_mode and _role == 'student' %}<button type="button" class="btn-link assistant-history-toggle" id="assistant-history-toggle" aria-controls="assistant-history-sidebar" aria-expanded="false">历史</button>{% endif %}
         <button type="button" class="btn-link assistant-font-choice" id="assistant-font-small"
                 data-font-size="15" aria-label="小字号，15号字体" aria-pressed="false">小</button>
         <button type="button" class="btn-link assistant-font-choice" id="assistant-font-large"
@@ -172,8 +175,17 @@
         </div>
       </div>
       {% endif %}
-      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}可以多说几句：题目背景、自己的思路、哪里卡住或想怎么复习…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+      <textarea id="assistant-input" rows="2"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接描述题目、练习目标或错因；输入 @ 搜索学习技能…{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
+      {% if _role == 'student' and _page_mode %}
+      <nav class="assistant-task-categories" id="assistant-task-categories" aria-label="学习助手可选方向">
+        <span class="assistant-task-categories-label">试试</span>
+        <button type="button" data-assistant-category="solve" aria-pressed="false" data-assistant-starter="我想讨论一道题。请根据我提供的题目和思路分步骤讲解；如果我附了题图，请先检查题目是否完整。">解题</button>
+        <button type="button" data-assistant-category="practice" aria-pressed="false" data-assistant-starter="我想以对话方式练习自己的错题。请先让我选择学科、题目或练习范围，然后每次只出一道题，等我作答后再给提示和讲解。">练习</button>
+        <button type="button" data-assistant-category="analysis" aria-pressed="false" data-assistant-starter="请结合我本人可见的错题与学习记录，分析知识薄弱点和我常见的错因；按题目证据说明，不确定时先问我。">分析</button>
+        <span class="assistant-task-categories-hint">可选，不选也能直接提问</span>
+      </nav>
+      {% endif %}
     </form>
   </section>
 </div>

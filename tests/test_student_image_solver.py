@@ -115,10 +115,19 @@ def test_multi_part_assessments_keep_per_part_difficulty_and_tags(monkeypatch):
 
     assert not error
     assert [part["label"] for part in result["subquestions"]] == ["（1）", "（2）"]
-    assert result["subquestions"][0]["difficulty"] == "基础"
-    assert result["subquestions"][1]["difficulty"] == "较难"
+    assert result["subquestions"][0]["difficulty"] == 1.0
+    assert result["subquestions"][1]["difficulty"] == 4.0
+    assert result["difficulty"] == 4.0
     assert result["subquestions"][1]["knowledge_tags"] == ["垂心"]
     assert result["knowledge_tags"] == ["二次函数"]
+
+
+def test_difficulty_is_normalized_to_system_half_star_scale():
+    assert solver._difficulty_stars(2.25) == 2.5
+    assert solver._difficulty_stars("3.5 星") == 3.5
+    assert solver._difficulty_stars("较难") == 4.0
+    assert solver._difficulty_stars("无法判断") is None
+    assert solver._difficulty_stars(5.5) is None
 
 
 def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validation(monkeypatch):

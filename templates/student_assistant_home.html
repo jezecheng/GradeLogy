@@ -186,6 +186,16 @@
   </div>
 
   <section class="student-dialog-conversation" aria-label="学习助手对话">
+    <aside class="assistant-history-sidebar" id="assistant-history-sidebar" aria-label="会话历史">
+      <div class="assistant-history-header">
+        <h2>对话历史</h2>
+        <button type="button" class="assistant-history-new" id="assistant-new-conversation">＋ 新对话</button>
+      </div>
+      <div class="assistant-history-list" id="assistant-history-list" role="list" aria-live="polite">
+        <p class="assistant-history-empty">会话会自动保存文字和解答，题图不会保留。</p>
+      </div>
+      <p class="assistant-history-note">需要保存题目图片时，请单独加入个人错题本。</p>
+    </aside>
     <template id="assistant-page-empty-state">
       <div class="assistant-page-empty-state">
         <img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="" aria-hidden="true">
