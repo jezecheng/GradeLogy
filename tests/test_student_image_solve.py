@@ -115,7 +115,8 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
         yield {"type": "complete", "analysis": _analysis()}
 
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
-    response = _image_request(client_for(3), stream=True)
+    response = _image_request(client_for(3), stream=True,
+                              data={"batch_id": "batch-7", "image_id": "q2"})
     assert response.status_code == 200
     assert response.mimetype == "text/event-stream"
     events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
@@ -127,11 +128,17 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     assert events[2]["text"] == "$6\\,\\mathrm{m/s}$"
     assert events[3]["text"] == "先列公式，再代入。"
     assert events[-1]["draft_token"]
+    assert all(event["batch_id"] == "batch-7" and event["image_id"] == "q2"
+               for event in events)
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert events[-1]["analysis"]["save_allowed"] is True
     with teaching_app.app_context():
         assert a.get_db().execute(
             "SELECT COUNT(*) FROM student_manual_wrong_questions WHERE student_id=3"
         ).fetchone()[0] == 0
+        claims = a._student_image_solve_serializer().loads(events[-1]["draft_token"])
+        assert claims["batch_id"] == "batch-7"
+        assert claims["image_id"] == "q2"
         metadata = a.get_db().execute(
             "SELECT result_json FROM ai_operations WHERE teacher_id=3 "
             "AND operation_type='student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
@@ -139,6 +146,43 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     assert json.loads(metadata)["stream_metrics"]["transport"] == "sse"
     assert json.loads(metadata)["stream_metrics"]["first_answer_delta_ms"] == 80
     assert "先列公式" not in metadata
+
+
+def test_image_batch_identifiers_are_validated_before_model_call(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    called = []
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream",
+                        lambda *args, **kwargs: called.append(args))
+
+    response = _image_request(client_for(3), stream=True,
+                              data={"batch_id": "../other-student", "image_id": "img-1"})
+
+    assert response.status_code == 400
+    assert "标识无效" in response.json["error"]
+    assert called == []
+
+
+def test_student_context_exposes_remaining_image_analysis_quota(teaching_app, client_for):
+    client = client_for(3)
+    initial = client.get("/student/assistant/context",
+                         headers={"X-CSRF-Token": "regression-token"})
+    assert initial.status_code == 200
+    assert initial.json["image_solve_limit_per_minute"] == 3
+    assert initial.json["image_solve_remaining"] == 3
+
+    with teaching_app.app_context():
+        db = a.get_db()
+        db.executemany(
+            "INSERT INTO student_manual_question_attempts(student_id) VALUES(3)",
+            [(), ()])
+        db.commit()
+
+    after_attempts = client.get("/student/assistant/context",
+                                headers={"X-CSRF-Token": "regression-token"})
+    assert after_attempts.json["image_solve_remaining"] == 1
 
 
 def test_stream_failure_is_sent_as_non_retryable_event_for_output_limit(client_for, monkeypatch):

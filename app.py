@@ -6256,9 +6256,17 @@ def student_assistant_context():
     ):
         subjects.update(str(row[0] or "").strip() for row in db.execute(sql, params)
                         if str(row[0] or "").strip())
+    image_solve_limit = int(current_app.config.get(
+        "STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
+    recent_image_attempts = db.execute(
+        "SELECT COUNT(*) FROM student_manual_question_attempts "
+        "WHERE student_id=? AND created_at>=datetime('now','-1 minute')",
+        (student_id,)).fetchone()[0]
     response = jsonify(
         courses=courses, subjects=sorted(subjects),
-        max_upload_mb=int(current_app.config.get("MAX_UPLOAD_MB", 20)))
+        max_upload_mb=int(current_app.config.get("MAX_UPLOAD_MB", 20)),
+        image_solve_limit_per_minute=image_solve_limit,
+        image_solve_remaining=max(0, image_solve_limit - recent_image_attempts))
     response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -6502,6 +6510,11 @@ def student_assistant_image_solve():
     """Analyze one image after explicit consent; retain only a short-lived signed draft."""
     if request.form.get("confirm_ai") != "1":
         return jsonify(ok=False, error="请先确认使用 AI 分析这张图片；目前尚未发送或处理图片"), 409
+    batch_id = request.form.get("batch_id") or secrets.token_hex(12)
+    image_id = request.form.get("image_id") or secrets.token_hex(12)
+    if (not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", batch_id)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", image_id)):
+        return jsonify(ok=False, error="图片批次或题图标识无效"), 400
     upload = request.files.get("file")
     if not upload or not upload.filename:
         return jsonify(ok=False, error="请选择一道题目的图片"), 400
@@ -6562,7 +6575,8 @@ def student_assistant_image_solve():
     attempts = db.execute(
         "SELECT COUNT(*) FROM student_manual_question_attempts WHERE student_id=? "
         "AND created_at>=datetime('now','-1 minute')", (student_id,)).fetchone()[0]
-    if attempts >= 3:
+    rate_limit = int(current_app.config.get("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
+    if attempts >= rate_limit:
         return jsonify(ok=False, error="图片分析次数较频繁，请稍等一分钟后重试"), 429
     db.execute("DELETE FROM student_manual_question_attempts "
                "WHERE created_at<datetime('now','-1 day')")
@@ -6602,9 +6616,15 @@ def student_assistant_image_solve():
                 finalized = False
                 stream_content_sent = False
                 stream_metrics = {}
+                sequence = 0
 
                 def send(payload):
-                    return "data: " + json.dumps(payload, ensure_ascii=False,
+                    nonlocal sequence
+                    sequence += 1
+                    envelope = dict(payload)
+                    envelope.update({"version": 1, "batch_id": batch_id,
+                                     "image_id": image_id, "sequence": sequence})
+                    return "data: " + json.dumps(envelope, ensure_ascii=False,
                                                 separators=(",", ":")) + "\n\n"
 
                 def finish_operation(status, failure=""):
@@ -6617,12 +6637,14 @@ def student_assistant_image_solve():
                         _finish_ai_operation(operation, "success", result={
                             "image_status": analysis.get("image_status"),
                             "subject": analysis.get("subject"),
+                            "batch_id": batch_id, "image_id": image_id,
                             "save_allowed": analysis.get("save_allowed") is True,
                             "metrics": client_metrics,
                             "stream_metrics": stream_metrics,
                         })
                     else:
                         _finish_ai_operation(operation, "failed", failure, result={
+                            "batch_id": batch_id, "image_id": image_id,
                             "metrics": client_metrics,
                             "stream_metrics": stream_metrics,
                         })
@@ -6687,6 +6709,8 @@ def student_assistant_image_solve():
                                 "student_id": student_id,
                                 "session_id": session.get("sid"),
                                 "analysis_id": analysis_id,
+                                "batch_id": batch_id,
+                                "image_id": image_id,
                                 "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
                                 "mime_type": mime_type,
                                 "analysis": analysis,
@@ -6794,6 +6818,7 @@ def student_assistant_image_solve():
             _finish_ai_operation(operation, "success", result={
                 "image_status": analysis.get("image_status"),
                 "subject": analysis.get("subject"),
+                "batch_id": batch_id, "image_id": image_id,
                 "save_allowed": analysis.get("save_allowed") is True,
                 "metrics": client_metrics,
             })
@@ -6827,6 +6852,8 @@ def student_assistant_image_solve():
         "student_id": student_id,
         "session_id": session.get("sid"),
         "analysis_id": analysis_id,
+        "batch_id": batch_id,
+        "image_id": image_id,
         "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
         "mime_type": mime_type,
         "analysis": analysis,
@@ -6834,7 +6861,8 @@ def student_assistant_image_solve():
     draft_token = _student_image_solve_serializer().dumps(claims)
     return jsonify(ok=True, analysis=analysis,
                    reply=_image_analysis_reply_text(analysis), draft_token=draft_token,
-                   draft_expires_in=30 * 60, model=model)
+                   draft_expires_in=30 * 60, model=model,
+                   batch_id=batch_id, image_id=image_id)
 
 
 @_routes.route("/student/assistant/image-solve/save", methods=["POST"])

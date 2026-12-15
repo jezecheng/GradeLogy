@@ -89,18 +89,20 @@
 
 P1 当前实现提交后应检查 `STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED` 未配置时仍走原有单图流程；测试中可将 app config 设为 true 查看多图准备视图。该 flag 暂不在正式部署打开。
 
-### P2：后端 batch API 与隐私边界
+### P2：后端逐题身份、配额与隐私边界
 
-- [ ] 新增版本化 batch endpoint（或在单图 route 上兼容扩展），输入 `batch_id`、有序 `items[{image_id, file, group_id?}]` 和短文本指令；保留现有单图 route 适配器。
-- [ ] 用 `getlist` 读取文件并逐项验证 MIME 魔数、文件数、单图/总字节数、尺寸和学生权限；请求中止时关闭所有上游生成器并释放临时缓冲。
-- [ ] 每张独立题有独立签名草稿，绑定 student/session/batch/image hash/item id/expiry；错题保存按题逐项确认，不能把一批题默认写入错题本。
+- [x] 兼容扩展现有单图 route：允许客户端附带校验过的 `batch_id` / `image_id`；SSE 事件带 `version,image_id,sequence`，旧客户端省略 ID 时仍正常工作。
+- [x] 向学生上下文提供每分钟剩余图片分析额度；每个 item 仍计一次现有 AI 尝试，不绕过速率限制、不自动增加额度。
+- [x] 每张独立题的签名草稿绑定 student/session/batch/image hash/item id/expiry；每次错题保存仍需原有二次确认。
 - [ ] 图像 binary、base64 和 provider Files API ID 不进入会话消息、日志、错误响应或操作审计正文。历史保留“图片未保留”和题目文字/答案。
 
-**测试：**跨学生访问、CSRF、超限、重复 image id、坏 MIME、重排、部分缺文件、批次取消、history storage 无图。
+**测试：**旧单图请求向后兼容；跨学生访问、CSRF、超限、无效/重复 item id、坏 MIME、剩余额度、每张草稿绑定正确 image hash、history storage 无图。
+
+P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容策略，不新增接收多文件的 route；前端 P3 批次调度器负责同一 `batch_id` 下为每张图分配不同 `image_id`。实际 gateway 对高并发的限速仍须后续 staging 验证。
 
 ### P3：每题流式调度与前端任务状态
 
-- [ ] 事件带 `version, batch_id, item_id, sequence`；事件至少包括 `batch_started`, `item_status`, `answer_delta`, `solution_delta`, `item_complete`, `item_error`, `batch_complete`。
+- [ ] 前端按图片创建 job，并以 `batch_id,image_id` 调用现有单图 SSE route；事件至少包括 item status、answer/solution delta、item complete/error。保留单题路由，不必在首版把图片 binary 放进会话/历史。
 - [ ] 单图 job 使用独立 AbortController；“停止本题”只中断该项，“停止全部”中断所有在途/排队项。失败只影响该题，可单独重试，不自动发起收费重试。
 - [ ] 独立题最多并发 2，其余显式排队；每个 image id 只能更新自己的 card，不按完成顺序错配题目。
 - [ ] 每题消息区即刻显示收到/排队/连接/等待首个公开解答；15 秒后显示已等待时间，每 15 秒更新；第一段公开正文到达后同一位置切成答案/步骤流；完成后保持展开。
@@ -139,7 +141,7 @@ P1 当前实现提交后应检查 `STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED` 未配
 ## 7. 首版推荐默认值
 
 1. 用户一次最多选 **10 张**；超出时就地提示，而不是静默丢弃。总压缩后请求体按当前 provider/服务器限制设上限并留 base64/JSON 余量。
-2. 默认 **一张图一道题**，一次点击启动整批；每题独立请求、并发 2、独立结果与停止。按钮旁明确“最多 N 次 AI 分析”。
+2. 默认 **一张图一道题**，一次点击启动整批；每题独立请求、并发 2、独立结果与停止。因当前后端每分钟默认最多 3 次图片分析，首版一次实际发送的题数不得超过当前剩余额度，按钮旁明确“最多 N 次 AI 分析”。将配额调高须单独授权。
 3. 用户把多张图标成同一道题时，合并为一个多图 request，不额外创建多份答案。
 4. 选图不触发 AI；只有发送按钮触发；不自动重试收费请求；不保存题图。
 5. first-public-token 未到时，显示可读耗时/状态；只有真实 answer/solution delta 到达后才显示流式正文。
