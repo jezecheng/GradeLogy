@@ -11,6 +11,7 @@
   const input = document.getElementById('assistant-input');
   const sendBtn = document.getElementById('assistant-send');
   const pageMode = root.dataset.mode === 'page' && root.dataset.role === 'student';
+  const multiImageEnabled = pageMode && root.dataset.multiImageEnabled === '1';
   const resetBtn = document.getElementById('assistant-reset');
   const closeBtn = document.getElementById('assistant-close');
   const fontButtons = Array.from(document.querySelectorAll('.assistant-font-choice'));
@@ -41,6 +42,8 @@
   const imageDrop = document.getElementById('assistant-image-drop');
   const imageChooseBtn = document.getElementById('assistant-image-choose');
   const imagePreview = document.getElementById('assistant-image-preview');
+  const imageBatchPreview = document.getElementById('assistant-image-batch-preview');
+  const imageBatchCount = document.getElementById('assistant-image-batch-count');
   const imagePreviewImg = document.getElementById('assistant-image-preview-img');
   const imageName = document.getElementById('assistant-image-name');
   const imageRemoveBtn = document.getElementById('assistant-image-remove');
@@ -139,6 +142,7 @@
   let questionContext = null;
   let activeChatPractice = null;
   let imageFile = null;
+  let imageBatchFiles = [];
   let imageObjectUrl = '';
   let imageSolveDraft = null;
   let imageSolveNeedsClarification = false;
@@ -1128,7 +1132,9 @@
       control.disabled = isAssistantBusy || isImagePreparing || control.dataset.noOptions === 'true';
     });
     const hasDraft = !!String(input && input.value || '').trim();
-    const imageSolvePending = pageMode && !!imageFile
+    const hasImageAttachment = !!imageFile || imageBatchFiles.length > 0;
+    const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1;
+    const imageSolvePending = pageMode && hasImageAttachment
       && !(selectedSkill && selectedSkill.id === 'capture_wrong_question');
     const solvePrompt = selectedSkill && selectedSkill.id === 'solve_image_question'
       ? composerTextWithoutSkillToken() : '';
@@ -1137,18 +1143,20 @@
     const waitingForPracticeSelfJudge = !!(activeChatPractice
       && activeChatPractice.state === 'awaiting_self_judge');
     const canSend = !waitingForExampleSkill && !waitingForPracticeSelfJudge && (imageSolvePending
-      ? (!imageSolveDraft || hasDraft)
+      ? (!multiBatchPending && (!imageSolveDraft || hasDraft))
       : (!!selectedSkill
-        ? ((chatHint ? (hasDraft || (!!imageFile && !imageSolveDraft)) : !validation.missing.length)
+        ? ((chatHint ? (hasDraft || (!!hasImageAttachment && !imageSolveDraft)) : !validation.missing.length)
           && !(selectedSkill.id === 'solve_image_question'
             && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt)))
         : (!selectedSkill && hasDraft)));
-    const wrongModeFile = !!imageFile && !imageSolvePending && (selectedSkill
+    const wrongModeFile = hasImageAttachment && !imageSolvePending && (selectedSkill
       ? !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id)
       : true);
     const canStopGeneration = isAssistantBusy && !!activeGenerationController;
     let idleSendLabel = '发送';
-    if (imageSolvePending) {
+    if (multiBatchPending) {
+      idleSendLabel = '批量解题即将开放';
+    } else if (imageSolvePending) {
       idleSendLabel = imageSolveDraft ? '继续提问' : (hasDraft ? '发送并分析' : '开始解题');
     } else if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
       idleSendLabel = '识别并录入';
@@ -1299,6 +1307,7 @@
     invalidateImageSolveDraft('原图片已移除，不能再保存这条分析结果。');
     isImagePreparing = false;
     imageFile = null;
+    clearImageBatchAttachments();
     if (pageMode && form) form.classList.remove('has-image-attachment');
     if (pageMode && imageComposer) imageComposer.hidden = true;
     imageSolveNeedsClarification = false;
@@ -1441,9 +1450,211 @@
     }
   }
 
+  function clearImageBatchAttachments() {
+    imageBatchFiles.forEach(function (item) {
+      if (item.objectUrl) URL.revokeObjectURL(item.objectUrl);
+    });
+    imageBatchFiles = [];
+    if (imageBatchPreview) {
+      imageBatchPreview.replaceChildren();
+      imageBatchPreview.hidden = true;
+    }
+  }
+
+  function renderImageBatchAttachments() {
+    if (!imageBatchPreview) return;
+    imageBatchPreview.replaceChildren();
+    imageBatchPreview.hidden = !imageBatchFiles.length;
+    imageBatchPreview.setAttribute('aria-label', '已选 ' + imageBatchFiles.length + ' 张题图，最多 10 张');
+    if (imageBatchCount) {
+      imageBatchCount.textContent = imageBatchFiles.length + '/10';
+      imageBatchPreview.appendChild(imageBatchCount);
+    }
+    imageBatchFiles.forEach(function (item, index) {
+      const chip = document.createElement('div');
+      chip.className = 'assistant-image-batch-item';
+      chip.setAttribute('role', 'listitem');
+      chip.setAttribute('aria-label', '第 ' + (index + 1) + ' 张题图');
+      chip.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+      chip.setAttribute('tabindex', '0');
+      chip.setAttribute('draggable', 'true');
+      chip.dataset.imageId = item.id;
+      chip.addEventListener('keydown', function (event) {
+        if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+        event.preventDefault();
+        moveImageBatchItem(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+      });
+      chip.addEventListener('dragstart', function (event) {
+        if (!event.dataTransfer) return;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', item.id);
+      });
+      chip.addEventListener('dragover', function (event) {
+        event.preventDefault();
+        chip.classList.add('is-drop-target');
+      });
+      chip.addEventListener('dragleave', function () { chip.classList.remove('is-drop-target'); });
+      chip.addEventListener('drop', function (event) {
+        event.preventDefault();
+        chip.classList.remove('is-drop-target');
+        const draggedId = event.dataTransfer && event.dataTransfer.getData('text/plain');
+        const from = imageBatchFiles.findIndex(function (candidate) { return candidate.id === draggedId; });
+        if (from >= 0 && from !== index) moveImageBatchItem(from, index);
+      });
+      const preview = document.createElement('img');
+      preview.src = item.objectUrl;
+      preview.alt = '';
+      const order = document.createElement('span');
+      order.className = 'assistant-image-batch-order';
+      order.textContent = String(index + 1);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'assistant-image-batch-remove';
+      remove.setAttribute('aria-label', '移除第 ' + (index + 1) + ' 张题图');
+      remove.textContent = '×';
+      remove.disabled = isAssistantBusy || isImagePreparing;
+      remove.addEventListener('click', function () {
+        if (isAssistantBusy || isImagePreparing) return;
+        const removed = imageBatchFiles.splice(index, 1)[0];
+        if (removed && removed.objectUrl) URL.revokeObjectURL(removed.objectUrl);
+        if (imageBatchFiles.length === 1) {
+          const remaining = imageBatchFiles[0].file;
+          clearImageBatchAttachments();
+          setAssistantImage(remaining);
+          return;
+        }
+        if (!imageBatchFiles.length) {
+          clearAssistantImage();
+          showImageStatus('', false);
+          return;
+        }
+        renderImageBatchAttachments();
+        showImageStatus('已移除图片；剩余 ' + imageBatchFiles.length + ' 张题图。', false);
+        refreshImagePreparationUI();
+      });
+      chip.append(preview, order, remove);
+      imageBatchPreview.appendChild(chip);
+    });
+  }
+
+  function moveImageBatchItem(from, to) {
+    if (from < 0 || from >= imageBatchFiles.length || to < 0 || to >= imageBatchFiles.length
+        || from === to) return;
+    const item = imageBatchFiles.splice(from, 1)[0];
+    imageBatchFiles.splice(to, 0, item);
+    renderImageBatchAttachments();
+    const chips = imageBatchPreview.querySelectorAll('.assistant-image-batch-item');
+    if (chips[to]) chips[to].focus();
+    showImageStatus('题图顺序已更新。', false);
+  }
+
+  async function setAssistantImageFiles(files) {
+    const selectedFiles = Array.from(files || []).filter(Boolean);
+    if (!selectedFiles.length) return;
+    if (selectedFiles.length === 1) {
+      return setAssistantImage(selectedFiles[0]);
+    }
+    if (!multiImageEnabled) {
+      showImageStatus('当前版本暂不开放多图批量解题；请一次选择一道题图。', true);
+      return;
+    }
+    if (selectedSkill && selectedSkill.id === 'capture_wrong_question') {
+      showImageStatus('图片录题仍一次处理一道题；请先选择一张，其他题图可稍后分别录入。', true);
+      return;
+    }
+    if (isAssistantBusy || isImagePreparing) {
+      showImageStatus('当前图片请求/准备尚未结束，请稍后再选一批。', true);
+      return;
+    }
+    if (selectedFiles.length > 10) {
+      showImageStatus('一批最多选择 10 张题图；请删减后再继续。', true);
+      return;
+    }
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    const invalid = selectedFiles.find(function (file) {
+      return !allowed.includes(file.type) || !file.size;
+    });
+    if (invalid) {
+      showImageStatus('批量题图仅支持非空 PNG、JPG 或 WEBP 文件；请检查后重选。', true);
+      return;
+    }
+
+    clearAssistantImage();
+    const selectionId = imageSelectionGeneration;
+    imageFile = null;
+    if (pageMode && form) form.classList.add('has-image-attachment');
+    if (imageComposer) imageComposer.hidden = false;
+    if (imageDrop) imageDrop.hidden = true;
+    if (imagePreview) imagePreview.hidden = true;
+    if (imageBatchPreview) imageBatchPreview.hidden = false;
+    if (imageCourseWrap) imageCourseWrap.hidden = true;
+    if (imageNote) imageNote.hidden = true;
+    if (imageFileInput) imageFileInput.value = '';
+    imageBatchFiles = selectedFiles.map(function (file, index) {
+      return {id: 'image-' + selectionId + '-' + (index + 1), file: file,
+        originalBytes: file.size, objectUrl: URL.createObjectURL(file),
+        sourceWidth: 0, sourceHeight: 0, preparedWidth: 0, preparedHeight: 0,
+        optimizationMs: 0};
+    });
+    renderImageBatchAttachments();
+    isImagePreparing = true;
+    showImageStatus('正在本机检查 ' + imageBatchFiles.length + ' 张题图；尚未发送给 AI。', false, true);
+    refreshImagePreparationUI();
+
+    const workspace = studentWorkspace || await loadStudentWorkspace();
+    if (selectionId !== imageSelectionGeneration) return;
+    const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20)
+      * 1024 * 1024;
+    const perImageTarget = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82));
+    const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3);
+    let totalPreparedBytes = 0;
+    let overLimit = false;
+    for (const item of imageBatchFiles) {
+      const started = performance.now();
+      const optimized = await compressImageLocally(item.file, perImageTarget);
+      if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
+      const prepared = optimized.file || item.file;
+      if (prepared.size > maxBytes) {
+        overLimit = true;
+        break;
+      }
+      totalPreparedBytes += prepared.size;
+      if (totalPreparedBytes > batchTarget) {
+        overLimit = true;
+        break;
+      }
+      item.optimizationMs = Math.max(0, Math.round(performance.now() - started));
+      item.sourceWidth = Number(optimized.sourceWidth) || 0;
+      item.sourceHeight = Number(optimized.sourceHeight) || 0;
+      item.preparedWidth = Number(optimized.width || optimized.sourceWidth) || 0;
+      item.preparedHeight = Number(optimized.height || optimized.sourceHeight) || 0;
+      item.compressionNotice = optimized.compressed || optimized.resized
+        ? '已在本机优化；原图不会上传。' : '';
+      if (prepared !== item.file) {
+        URL.revokeObjectURL(item.objectUrl);
+        item.file = prepared;
+        item.objectUrl = URL.createObjectURL(prepared);
+      }
+      renderImageBatchAttachments();
+      showImageStatus('已检查 ' + (imageBatchFiles.indexOf(item) + 1) + ' / '
+        + imageBatchFiles.length + ' 张题图；尚未发送给 AI。', false, true);
+    }
+    if (overLimit) {
+      isImagePreparing = false;
+      showImageStatus('批次图片总量超过当前上限；请移除部分图片或选择更小的图片。', true);
+      refreshImagePreparationUI();
+      return;
+    }
+    isImagePreparing = false;
+    imageCompressionNotice = '已准备 ' + imageBatchFiles.length
+      + ' 张题图；多图批量分析将在后续阶段开放。';
+    showImageStatus(imageCompressionNotice, false);
+    refreshImagePreparationUI();
+  }
+
   async function setAssistantImage(file) {
     if (!file || !imageFileInput) return;
-    if (isAssistantBusy) {
+    if (isAssistantBusy || isImagePreparing) {
       showImageStatus('当前请求正在处理，请等完成后再更换图片。', true);
       return;
     }
@@ -1456,6 +1667,7 @@
       showImageStatus('图片文件为空，请重新选择。', true);
       return;
     }
+    clearImageBatchAttachments();
     if (pageMode && imageComposer) imageComposer.hidden = false;
     const selectionId = ++imageSelectionGeneration;
     const preparationStarted = performance.now();
@@ -5398,7 +5610,9 @@
     });
   }
   if (imageFileInput) imageFileInput.addEventListener('change', function () {
-    setAssistantImage(imageFileInput.files && imageFileInput.files[0]);
+    const files = Array.from(imageFileInput.files || []);
+    imageFileInput.value = '';
+    setAssistantImageFiles(files);
   });
   if (imageCourseSelect) imageCourseSelect.addEventListener('change', function () {
     if (!pageMode || !selectedSkill || selectedSkill.id !== 'capture_wrong_question') return;
@@ -5433,9 +5647,9 @@
         event.preventDefault();
         if (name === 'drop') {
           event.stopPropagation();
-          const file = event.dataTransfer && event.dataTransfer.files
-            ? event.dataTransfer.files[0] : null;
-          if (file) setAssistantImage(file);
+          const files = event.dataTransfer && event.dataTransfer.files
+            ? Array.from(event.dataTransfer.files) : [];
+          if (files.length) setAssistantImageFiles(files);
         }
         imageDrop.classList.remove('is-dragging');
       });
@@ -5450,25 +5664,29 @@
     });
     panel.addEventListener('drop', function (event) {
       if (event.target.closest('#assistant-image-drop')) return;
-      const file = event.dataTransfer && event.dataTransfer.files
-        ? event.dataTransfer.files[0] : null;
-      if (!file) return;
+      const files = event.dataTransfer && event.dataTransfer.files
+        ? Array.from(event.dataTransfer.files) : [];
+      if (!files.length) return;
       event.preventDefault();
       if (isAssistantBusy) {
         showImageStatus('当前请求正在处理，请等完成后再更换图片。', true);
         return;
       }
-      setAssistantImage(file);
+      setAssistantImageFiles(files);
     });
   }
   document.addEventListener('paste', function (event) {
     if (root.dataset.role !== 'student' || panel.hidden) return;
     const items = Array.from((event.clipboardData && event.clipboardData.items) || []);
-    const imageItem = items.find(function (item) { return item.type.indexOf('image/') === 0; });
-    const file = imageItem && imageItem.getAsFile();
-    if (file) {
+    const files = items.filter(function (item) { return item.type.indexOf('image/') === 0; })
+      .map(function (item) { return item.getAsFile(); }).filter(Boolean);
+    if (files.length) {
       event.preventDefault();
-      setAssistantImage(new File([file], 'clipboard.png', {type: file.type || 'image/png'}));
+      const named = files.map(function (file, index) {
+        return new File([file], 'clipboard-' + (index + 1) + '.png',
+          {type: file.type || 'image/png'});
+      });
+      setAssistantImageFiles(named);
     }
   });
   if (generateVariantsBtn) generateVariantsBtn.addEventListener('click', generateVariants);

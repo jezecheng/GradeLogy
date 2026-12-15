@@ -16,6 +16,7 @@
 }.get(_role, '有问题可以问我') %}
 <div class="assistant{% if _page_mode %} assistant-page-mode{% endif %}" id="assistant"
      data-mode="{{ _assistant_mode }}" data-user="{{ g.user.username }}" data-role="{{ _role }}"
+     data-multi-image-enabled="{{ '1' if config.get('STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED', false) else '0' }}"
      data-resize-anchor="{{ 'top' if _role == 'teacher' else 'bottom' }}"
      data-avatar="{{ url_for('static', filename='gradelogy-mark.png') }}"
       data-hint="{{ _hint }}"
@@ -169,15 +170,18 @@
        {% endif %}
        {% if _role == 'student' %}
        <div class="assistant-image-composer" id="assistant-image-composer" aria-label="题目图片附件"{% if _page_mode %} hidden{% endif %}>
-         <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
+          <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp"{% if _page_mode and config.get('STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED', false) %} multiple{% endif %} hidden>
          <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道题图片，或选择图片">
            <span>拖入一道题图先看预览；发送前不会交给 AI</span>
            <button type="button" class="ghost" id="assistant-image-choose">选择图片</button>
          </div>
-         <div class="assistant-image-preview" id="assistant-image-preview" hidden>
-           <img id="assistant-image-preview-img" alt="待处理题目图片预览">
+          <div class="assistant-image-preview" id="assistant-image-preview" hidden>
+            <img id="assistant-image-preview-img" alt="待处理题目图片预览">
             <div><span id="assistant-image-name"></span><button type="button" class="btn-link" id="assistant-image-remove" aria-label="移除题目图片" title="移除图片">×</button></div>
-         </div>
+          </div>
+          <div class="assistant-image-batch-preview" id="assistant-image-batch-preview" role="list" aria-label="待解题目图片，最多 10 张" hidden>
+            <span class="assistant-image-batch-count" id="assistant-image-batch-count" aria-live="polite"></span>
+          </div>
          <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
            <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
          </label>

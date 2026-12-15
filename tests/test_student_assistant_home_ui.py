@@ -117,7 +117,7 @@ def test_direct_workflow_skills_stay_out_of_assistant_chat():
     assert "isChatToolSkill(skillSubmission.skill)" in request
     assert "payload.skill_id = skillSubmission.skill.id" in request
     assert "WORKFLOW_API_SKILL_IDS" in source
-    assert "(hasDraft || (!!imageFile && !imageSolveDraft))" in source
+    assert "(hasDraft || (!!hasImageAttachment && !imageSolveDraft))" in source
     assert "historySkill: selectedSkill" in send
     assert "const analysisPrompt = hintPrefix" in source
     assert "function beginChatPracticeOptions" in source
@@ -174,8 +174,40 @@ def test_attaching_a_picture_never_auto_selects_a_required_skill():
 
     assert "selectStudentSkill" not in attach
     assert "selectStudentSkill" not in preparation
-    assert "const imageSolvePending = pageMode && !!imageFile" in source
+    assert "const imageSolvePending = pageMode && hasImageAttachment" in source
     assert "if (imageFile && !(selectedSkill" in source
+
+
+def test_multi_image_composer_is_opt_in_and_starts_with_provider_safe_ui(teaching_app, client_for):
+    teaching_app.config["STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED"] = False
+    default_html = client_for(3).get("/student").get_data(as_text=True)
+    assert 'data-multi-image-enabled="0"' in default_html
+    assert 'id="assistant-image-file"' in default_html
+    assert 'id="assistant-image-file" accept="image/png,image/jpeg,image/webp" multiple' not in default_html
+
+    teaching_app.config["STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED"] = True
+    enabled_html = client_for(3).get("/student").get_data(as_text=True)
+    assert 'data-multi-image-enabled="1"' in enabled_html
+    assert 'id="assistant-image-file" accept="image/png,image/jpeg,image/webp" multiple' in enabled_html
+    assert 'id="assistant-image-batch-preview"' in enabled_html
+    assert '最多 10 张' in enabled_html
+
+
+def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_send():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    start = source.index("async function setAssistantImageFiles")
+    end = source.index("async function setAssistantImage(file)", start)
+    batch = source[start:end]
+
+    assert "compressImageLocally(item.file, perImageTarget)" in batch
+    assert "URL.createObjectURL" in batch
+    assert "fetch(" not in batch
+    assert "if (selectedFiles.length === 1)" in batch
+    assert "if (!multiImageEnabled)" in batch
+    assert "function moveImageBatchItem(from, to)" in source
+    assert "Alt+ArrowUp Alt+ArrowDown" in source
+    assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source
+    assert "? (!multiBatchPending && (!imageSolveDraft || hasDraft))" in source
 
 
 def test_image_analysis_keeps_visible_wait_status_until_public_stream_content_arrives():
