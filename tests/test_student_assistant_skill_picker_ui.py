@@ -89,7 +89,7 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "if (abortController) payload.stream = true" in ASSISTANT_JS
     assert "queueAssistantStreamText(streamCard, event.text)" in ASSISTANT_JS
     assert "failAssistantStreamCard(streamCard, '已停止；部分内容未保存为完整答案。')" in ASSISTANT_JS
-    assert "const abortController = new AbortController()" in ASSISTANT_JS
+    assert "const abortController = batchManaged ? retryContext.batchController : new AbortController()" in ASSISTANT_JS
     assert "signal: abortController.signal" in ASSISTANT_JS
     assert "activeGenerationController.abort()" in ASSISTANT_JS
     assert "已停止生成；部分内容没有作为完整解答保存。" in ASSISTANT_JS
