@@ -118,7 +118,7 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 - [x] 不显示 `reasoning_content`；用可公开的等待语句和阶段提示替代。既有 fake-provider 测试覆盖 CoT 不泄漏。
 - [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
 
-已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 输出上限 2048 tokens，A/B 请求不对非 SSE 自动发起第二次收费 fallback。按用户授权每模式最多 3 次、总预算 $5 已完成 9 次合成题请求；按 DeepSeek 公开峰时费率估算约 **$0.0122**（low 首题发生在错误用量摘要补丁部署前，按 2048-token 上限保守估算；实际 gateway 账单未读取）。完成授权集合后，已将分支 QA 的 thinking-mode override 关闭，避免额外调用；多图 QA 功能开关保持开启。
+已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 输出上限 2048 tokens，A/B 请求不对非 SSE 自动发起第二次收费 fallback。按用户授权每模式最多 3 次、总预算 $5 已完成 9 次合成题请求；按 DeepSeek 公开峰时费率估算约 **$0.0122**（low 首题发生在错误用量摘要补丁部署前，按 2048-token 上限保守估算；实际 gateway 账单未读取）。完成授权集合后，已关闭分支 QA thinking-mode override；登录会话中的无图片 `low` 模式探测返回 403，未触发模型调用；多图 QA 功能开关保持开启。
 
 ### P5：视觉与交互验收、灰度发布
 
