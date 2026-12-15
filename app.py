@@ -6384,10 +6384,29 @@ def _image_analysis_reply_text(analysis):
     lines.append("**作答参考判断（AI 生成，不是教师判定）**\n\n"
                  + work_labels.get(analysis.get("work_assessment"), "暂时无法确定")
                  + (("：" + analysis["assessment_note"]) if analysis.get("assessment_note") else ""))
-    if analysis.get("answer"):
-        lines.append("**参考答案**\n\n" + analysis["answer"])
+    parts = _student_image_subquestions(analysis)
+    has_part_answer = False
+    if parts:
+        for part in parts:
+            label = part.get("label") or "小问"
+            lines.append("**%s · 难度参考：%s**" % (
+                label, part.get("difficulty") or "无法判断"))
+            if part.get("question"):
+                lines.append(part["question"])
+            if part.get("answer"):
+                has_part_answer = True
+                lines.append("参考答案：" + part["answer"])
+            if part.get("knowledge_tags"):
+                lines.append("考点：" + "、".join(part["knowledge_tags"]))
+            if part.get("method_tags"):
+                lines.append("方法：" + "、".join(part["method_tags"]))
+            if part.get("core_method"):
+                lines.append("解题要点：" + part["core_method"])
+    if analysis.get("answer") and not has_part_answer:
+        lines.append(("**答案概览**\n\n" if parts else "**参考答案**\n\n")
+                     + analysis["answer"])
     if analysis.get("solution"):
-        lines.append("**解题过程**\n\n" + analysis["solution"])
+        lines.append("**解题思路（按小问分段）**\n\n" + analysis["solution"])
     if analysis.get("knowledge_tags"):
         lines.append("**知识点：** " + "、".join(analysis["knowledge_tags"]))
     if analysis.get("method_tags"):
@@ -6396,6 +6415,68 @@ def _image_analysis_reply_text(analysis):
         lines.append("**核心方法：** " + analysis["core_method"])
     lines.append("以上内容是 AI 学习参考，不替代教师批改；本次分析尚未保存。你可以继续提问，或单独确认保存到个人错题本。")
     return "\n\n".join(lines)
+
+
+def _student_image_subquestions(analysis):
+    parts = analysis.get("subquestions") if isinstance(analysis, dict) else None
+    return [part for part in parts[:12] if isinstance(part, dict)] if isinstance(parts, list) else []
+
+
+def _student_image_merged_tags(analysis, field):
+    values = []
+    source = analysis.get(field) if isinstance(analysis, dict) else None
+    if isinstance(source, list):
+        values.extend(source)
+    for part in _student_image_subquestions(analysis):
+        tags = part.get(field)
+        if isinstance(tags, list):
+            values.extend(tags)
+    result, seen = [], set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        tag = value.strip()[:80]
+        key = tag.casefold()
+        if tag and key not in seen:
+            seen.add(key)
+            result.append(tag)
+        if len(result) == 8:
+            break
+    return result
+
+
+def _student_image_answer_for_storage(analysis):
+    lines = ["%s %s" % (part.get("label") or "小问", str(part.get("answer") or "").strip())
+             for part in _student_image_subquestions(analysis) if str(part.get("answer") or "").strip()]
+    if lines:
+        return "\n".join(lines)[:4000]
+    return str(analysis.get("answer") or "")[:4000]
+
+
+def _student_image_solution_for_storage(analysis):
+    solution = str(analysis.get("solution") or "").strip()
+    parts = _student_image_subquestions(analysis)
+    if not parts:
+        return solution[:80000]
+
+    labels = []
+    for part in parts:
+        label = str(part.get("label") or "小问")[:40]
+        lines = ["### %s · 难度参考：%s" % (
+            label, str(part.get("difficulty") or "无法判断")[:24])]
+        if part.get("knowledge_tags"):
+            lines.append("考点：" + "、".join(str(tag)[:80] for tag in part["knowledge_tags"][:5]))
+        if part.get("method_tags"):
+            lines.append("方法：" + "、".join(str(tag)[:80] for tag in part["method_tags"][:5]))
+        if part.get("core_method"):
+            lines.append("解题要点：" + str(part["core_method"])[:600])
+        if part.get("solution"):
+            lines.append(str(part["solution"])[:8000])
+        labels.append("\n".join(lines))
+    metadata = "逐小问学习参考（AI 标签，未经教师核验）：\n\n" + "\n\n".join(labels)
+    if solution:
+        metadata += "\n\n完整解题思路：\n" + solution
+    return metadata[:80000]
 
 
 @_routes.route("/student/assistant/image-solve", methods=["POST"])
@@ -6503,6 +6584,7 @@ def student_assistant_image_solve():
                 nonlocal analysis, error
                 finalized = False
                 stream_content_sent = False
+                stream_metrics = {}
 
                 def send(payload):
                     return "data: " + json.dumps(payload, ensure_ascii=False,
@@ -6520,10 +6602,12 @@ def student_assistant_image_solve():
                             "subject": analysis.get("subject"),
                             "save_allowed": analysis.get("save_allowed") is True,
                             "metrics": client_metrics,
+                            "stream_metrics": stream_metrics,
                         })
                     else:
                         _finish_ai_operation(operation, "failed", failure, result={
                             "metrics": client_metrics,
+                            "stream_metrics": stream_metrics,
                         })
                     too_long = failure.startswith("解答内容超出本次输出长度")
                     activity_log.record_assistant_call(
@@ -6550,6 +6634,26 @@ def student_assistant_image_solve():
                         if event_type in ("answer_delta", "solution_delta"):
                             stream_content_sent = True
                             yield send(item)
+                        elif event_type == "thinking":
+                            yield send({
+                                "type": "status",
+                                "message": "模型正在分析题意并组织可核验的解题步骤…",
+                            })
+                        elif event_type == "transport":
+                            stream_metrics["transport"] = item.get("transport") or "unknown"
+                            if stream_metrics["transport"] == "json_fallback":
+                                yield send({
+                                    "type": "status",
+                                    "message": "当前网关返回完整响应，无法逐字显示；正在等待并校验完整解答…",
+                                })
+                        elif event_type == "stream_metrics":
+                            stream_metrics.update({
+                                key: item[key] for key in (
+                                    "transport", "first_content_ms", "first_reasoning_ms",
+                                    "reasoning_char_count", "first_answer_delta_ms",
+                                    "first_solution_delta_ms", "public_delta_count",
+                                ) if key in item
+                            })
                         elif event_type == "complete":
                             analysis = item.get("analysis")
                             if not isinstance(analysis, dict):
@@ -6593,6 +6697,7 @@ def student_assistant_image_solve():
                                     api_key=api_key, model=model,
                                     usage_hook=record_usage_without_payload)
                                 if not error and isinstance(analysis, dict):
+                                    stream_metrics["transport"] = "nonstream_fallback"
                                     finish_operation("success")
                                     analysis_id = secrets.token_hex(16)
                                     claims = {
@@ -6615,6 +6720,8 @@ def student_assistant_image_solve():
                                 failure_code = ("output_too_long"
                                                 if error.startswith("解答内容超出本次输出长度")
                                                 else "analysis_failed")
+                                if unsupported_stream:
+                                    stream_metrics["transport"] = "nonstream_fallback_failed"
                             finish_operation("failed", error)
                             too_long = (failure_code == "output_too_long"
                                         or error.startswith("解答内容超出本次输出长度"))
@@ -6764,12 +6871,8 @@ def student_assistant_image_solve_save():
                                           source_type="manual", record_id=existing["id"]),
                        message="这份图片分析已经保存，无需重复添加"), 200
 
-    knowledge_tags = analysis.get("knowledge_tags")
-    method_tags = analysis.get("method_tags")
-    if not isinstance(knowledge_tags, list):
-        knowledge_tags = []
-    if not isinstance(method_tags, list):
-        method_tags = []
+    knowledge_tags = _student_image_merged_tags(analysis, "knowledge_tags")
+    method_tags = _student_image_merged_tags(analysis, "method_tags")
     assessment = analysis.get("work_assessment")
     if assessment not in ("not_shown", "correct", "incorrect", "partial", "uncertain"):
         assessment = "uncertain" if analysis.get("student_work_present") else "not_shown"
@@ -6787,8 +6890,8 @@ def student_assistant_image_solve_save():
             "work_assessment,assessment_note,image_analysis_id) "
             "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (student_id, subject, str(analysis.get("source_no") or "")[:80], stem,
-             str(analysis.get("answer") or "")[:4000],
-             str(analysis.get("solution") or "")[:80000], image_path,
+             _student_image_answer_for_storage(analysis),
+             _student_image_solution_for_storage(analysis), image_path,
              str(analysis.get("difficulty") or "无法判断")[:24],
              json.dumps(knowledge_tags[:8], ensure_ascii=False),
              json.dumps(method_tags[:8], ensure_ascii=False),

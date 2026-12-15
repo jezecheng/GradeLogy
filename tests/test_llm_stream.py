@@ -68,12 +68,17 @@ def test_chat_completion_stream_forwards_content_but_never_reasoning_or_payloads
     assert captured["timeout"] == 120
     assert "private CoT" not in "".join(
         event.get("content", "") for event in events if event["type"] == "delta")
+    assert [event["type"] for event in events].count("thinking") == 1
+    assert all("private CoT" not in json.dumps(event, ensure_ascii=False) for event in events)
     assert "".join(event["content"] for event in events if event["type"] == "delta") == "答案"
     assert events[-1]["type"] == "done" and events[-1]["finish_reason"] == "stop"
     assert len(usage_events) == 2
     assert usage_events[-1]["status"] == "success"
     assert usage_events[-1]["completion_tokens"] == 2
     assert "first_content_ms" in usage_events[-1]["debug"]
+    assert "first_reasoning_ms" in usage_events[-1]["debug"]
+    assert usage_events[-1]["debug"]["reasoning_char_count"] > 0
+    assert "private CoT" not in json.dumps(usage_events, ensure_ascii=False)
     assert all("request_body" not in event and "response_body" not in event
                for event in usage_events)
     assert all(event.get("_debug_secrets") == ("secret",) for event in usage_events)
@@ -89,10 +94,12 @@ def test_chat_completion_stream_accepts_gateways_that_ignore_stream_flag(monkeyp
     events = list(llm.chat_stream("https://offline.example/v1", "key", "compat-model",
                                   "prompt", stage="assistant.image_problem_analysis"))
 
-    assert events == [
-        {"type": "delta", "content": "full response"},
-        {"type": "done", "finish_reason": "stop", "model": "compat-model", "usage": {}},
-    ]
+    assert events[0] == {"type": "transport", "transport": "json_fallback"}
+    assert events[1] == {"type": "delta", "content": "full response"}
+    assert events[-1]["type"] == "done"
+    assert events[-1]["finish_reason"] == "stop"
+    assert events[-1]["transport"] == "json_fallback"
+    assert isinstance(events[-1]["first_content_ms"], int)
 
 
 def test_chat_completion_stream_marks_explicitly_unsupported_gateways_for_fallback(monkeypatch):

@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import time
 
 from utilities import llm
 from utilities.prompt_registry import render_prompt_text
@@ -257,6 +258,49 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
     if difficulty not in _DIFFICULTIES:
         difficulty = "无法判断"
 
+    subquestions = []
+    raw_subquestions = data.get("subquestions")
+    if isinstance(raw_subquestions, list):
+        remaining_solution = 40000
+        for index, part in enumerate(raw_subquestions[:12]):
+            if not isinstance(part, dict):
+                continue
+            label = _text(part.get("label"), 40) or "（%s）" % (index + 1)
+            part_question = _text(part.get("question") or part.get("prompt"), 1800)
+            part_answer = _text(part.get("answer"), 2400)
+            raw_part_solution = part.get("solution")
+            part_solution_limit = min(8000, remaining_solution)
+            part_solution = _text(raw_part_solution, part_solution_limit)
+            remaining_solution = max(0, remaining_solution - len(part_solution))
+            part_difficulty = part.get("difficulty")
+            if part_difficulty not in _DIFFICULTIES:
+                part_difficulty = "无法判断"
+            part_knowledge_tags = _labels(part.get("knowledge_tags"), limit=5)
+            part_method_tags = _labels(part.get("method_tags"), limit=5)
+            part_core_method = _text(part.get("core_method"), 600)
+            if not any((part_question, part_answer, part_solution,
+                        part_knowledge_tags, part_method_tags, part_core_method)):
+                continue
+            subquestions.append({
+                "label": label,
+                "question": part_question,
+                "answer": part_answer,
+                "solution": part_solution,
+                "difficulty": part_difficulty,
+                "knowledge_tags": part_knowledge_tags,
+                "method_tags": part_method_tags,
+                "core_method": part_core_method,
+            })
+
+    knowledge_tags = _labels(data.get("knowledge_tags"), limit=5)
+    if not knowledge_tags:
+        knowledge_tags = _labels(
+            [tag for part in subquestions for tag in part["knowledge_tags"]], limit=5)
+    method_tags = _labels(data.get("method_tags"), limit=5)
+    if not method_tags:
+        method_tags = _labels(
+            [tag for part in subquestions for tag in part["method_tags"]], limit=5)
+
     result = {
         "image_status": image_status,
         "image_note": image_note or ("图片中题目条件看起来完整。" if image_status == "ready"
@@ -272,13 +316,15 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
         "answer": _text(data.get("answer"), 4000),
         "solution": _text(data.get("solution"), 80000),
         "difficulty": difficulty,
-        "knowledge_tags": _labels(data.get("knowledge_tags"), limit=5),
-        "method_tags": _labels(data.get("method_tags"), limit=5),
+        "knowledge_tags": knowledge_tags,
+        "method_tags": method_tags,
         "core_method": _text(data.get("core_method"), 1000),
+        "subquestions": subquestions,
     }
     result["save_allowed"] = bool(image_status == "ready" and question and subject)
     if image_status != "ready":
-        result.update(answer="", solution="", knowledge_tags=[], method_tags=[], core_method="")
+        result.update(answer="", solution="", knowledge_tags=[], method_tags=[],
+                      core_method="", subquestions=[])
         result["save_allowed"] = False
     return result, ""
 
@@ -349,6 +395,22 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
     solution_stream = _JSONTextFieldStream("solution")
     finish = ""
     provider_stream = None
+    stream_started = time.perf_counter()
+    stream_metrics = {"transport": "unknown", "first_content_ms": None,
+                      "first_reasoning_ms": None, "reasoning_char_count": 0,
+                      "first_answer_delta_ms": None, "first_solution_delta_ms": None,
+                      "public_delta_count": 0}
+
+    def public_delta(event_type, text):
+        if not text:
+            return None
+        elapsed_ms = max(0, round((time.perf_counter() - stream_started) * 1000))
+        metric_key = "first_answer_delta_ms" if event_type == "answer_delta" \
+            else "first_solution_delta_ms"
+        if stream_metrics[metric_key] is None:
+            stream_metrics[metric_key] = elapsed_ms
+        stream_metrics["public_delta_count"] += 1
+        return {"type": event_type, "text": text}
 
     try:
         provider_stream = llm.chat_stream(
@@ -370,20 +432,31 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
                         answer_delta = answer_stream.feed_prefix(parse_prefix)
                         solution_delta = solution_stream.feed_prefix(parse_prefix)
                         if answer_delta:
-                            yield {"type": "answer_delta", "text": answer_delta}
+                            yield public_delta("answer_delta", answer_delta)
                         if solution_delta:
-                            yield {"type": "solution_delta", "text": solution_delta}
+                            yield public_delta("solution_delta", solution_delta)
                         parse_prefix = ""
                 else:
                     answer_delta = answer_stream.feed(text)
                     solution_delta = solution_stream.feed(text)
                     if answer_delta:
-                        yield {"type": "answer_delta", "text": answer_delta}
+                        yield public_delta("answer_delta", answer_delta)
                     if solution_delta:
-                        yield {"type": "solution_delta", "text": solution_delta}
+                        yield public_delta("solution_delta", solution_delta)
+            elif event.get("type") == "thinking":
+                yield {"type": "thinking"}
+            elif event.get("type") == "transport":
+                stream_metrics["transport"] = event.get("transport") or "unknown"
+                yield {"type": "transport", "transport": stream_metrics["transport"]}
             elif event.get("type") == "done":
                 finish = str(event.get("finish_reason") or "").lower()
+                for key in ("transport", "first_content_ms", "first_reasoning_ms",
+                            "reasoning_char_count"):
+                    if key in event:
+                        stream_metrics[key] = event[key]
             elif event.get("type") == "error":
+                stream_metrics["transport"] = event.get("transport") or stream_metrics["transport"]
+                yield {"type": "stream_metrics", **stream_metrics}
                 yield {"type": "error", "error": "图片分析失败：" + str(
                     event.get("error") or "模型流式请求失败"),
                     "error_code": event.get("error_code") or "provider_error",
@@ -400,6 +473,7 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
             if close:
                 close()
 
+    yield {"type": "stream_metrics", **stream_metrics}
     response = "".join(response_parts)
     result, error = _normalize_response(response, finish, allowed_subjects, subject_hint)
     if error:

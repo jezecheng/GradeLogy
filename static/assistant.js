@@ -2846,7 +2846,12 @@
     lines.push('**作答参考判断（AI 生成，不是教师判定）**\n\n'
       + (assessmentLabels[analysis.work_assessment] || '暂时无法确定')
       + (analysis.assessment_note ? '：' + analysis.assessment_note : ''));
-    if (analysis.answer) lines.push('**参考答案**\n\n' + analysis.answer);
+    const subquestions = Array.isArray(analysis.subquestions) ? analysis.subquestions : [];
+    const hasPartAnswers = subquestions.some(function (part) { return !!part.answer; });
+    if (analysis.answer && !hasPartAnswers) {
+      lines.push((subquestions.length ? '**答案概览**\n\n' : '**参考答案**\n\n')
+        + analysis.answer);
+    }
     if (analysis.solution && includeSolution !== false) {
       lines.push('**解题过程**\n\n' + analysis.solution);
     }
@@ -2865,7 +2870,19 @@
     function clip(value, limit) {
       return String(value || '').trim().slice(0, limit);
     }
-    const solution = clip(analysis.solution, 2800);
+    const solution = clip(analysis.solution, 2300);
+    const parts = Array.isArray(analysis.subquestions) ? analysis.subquestions : [];
+    const partContext = parts.map(function (part) {
+      return [
+        (part.label || '小问') + '（难度：' + (part.difficulty || '无法判断') + '）',
+        part.question ? clip(part.question, 350) : '',
+        part.answer ? '答案：' + clip(part.answer, 300) : '',
+        part.knowledge_tags && part.knowledge_tags.length
+          ? '考点：' + part.knowledge_tags.join('、') : '',
+        part.method_tags && part.method_tags.length
+          ? '方法：' + part.method_tags.join('、') : '',
+      ].filter(Boolean).join('；');
+    }).join('\n').slice(0, 2600);
     return [
       '此前的题图分析上下文（原图未随本轮对话重发）：',
       '题目：' + clip(analysis.question, 2000),
@@ -2875,7 +2892,8 @@
       '作答参考判断（AI，非教师判定）：'
         + clip(analysis.work_assessment, 40)
         + (analysis.assessment_note ? '；' + clip(analysis.assessment_note, 350) : ''),
-      analysis.answer ? '参考答案：' + clip(analysis.answer, 700) : '',
+      partContext ? '分小问分析：\n' + partContext
+        : (analysis.answer ? '参考答案：' + clip(analysis.answer, 700) : ''),
       solution ? '解题思路节选：' + solution
         + (String(analysis.solution || '').length > solution.length ? '…（原解析较长）' : '') : '',
     ].filter(Boolean).join('\n\n').slice(0, 7600);
@@ -2886,18 +2904,110 @@
     summary.className = 'assistant-md';
     summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
     messageNode.appendChild(summary);
+    const parts = Array.isArray(analysis.subquestions) ? analysis.subquestions : [];
+    if (analysis.image_status === 'ready' && parts.length) {
+      const partList = document.createElement('div');
+      partList.className = 'assistant-image-subquestions';
+      parts.forEach(function (part, index) {
+        const card = document.createElement('section');
+        card.className = 'assistant-image-subquestion';
+        const heading = document.createElement('h3');
+        heading.textContent = part.label || '小问 ' + (index + 1);
+        card.appendChild(heading);
+        if (part.question) {
+          const question = document.createElement('div');
+          question.className = 'assistant-md assistant-image-subquestion-text';
+          question.innerHTML = renderMarkdown(part.question);
+          card.appendChild(question);
+        }
+        const difficulty = document.createElement('p');
+        difficulty.className = 'assistant-image-subquestion-difficulty';
+        difficulty.textContent = '难度参考：' + (part.difficulty || '无法判断');
+        card.appendChild(difficulty);
+        appendImageSubquestionTags(card, '考点', part.knowledge_tags);
+        appendImageSubquestionTags(card, '方法', part.method_tags);
+        if (part.answer) {
+          const answer = document.createElement('div');
+          answer.className = 'assistant-md assistant-image-subquestion-answer';
+          answer.innerHTML = renderMarkdown('**本小问参考答案**\n\n' + part.answer);
+          card.appendChild(answer);
+        }
+        if (part.core_method) {
+          const core = document.createElement('p');
+          core.className = 'assistant-image-subquestion-core';
+          const label = document.createElement('strong');
+          label.textContent = '解题要点：';
+          core.append(label, document.createTextNode(part.core_method));
+          card.appendChild(core);
+        }
+        if (part.solution) {
+          const details = document.createElement('details');
+          details.className = 'assistant-image-solve-explanation';
+          const label = document.createElement('summary');
+          label.textContent = (part.label || '本小问') + '解题步骤（默认收起）';
+          const steps = document.createElement('div');
+          steps.className = 'assistant-md assistant-image-solve-solution';
+          steps.innerHTML = renderMarkdown(formatImageSolution(part.solution, []));
+          details.append(label, steps);
+          card.appendChild(details);
+        }
+        partList.appendChild(card);
+      });
+      messageNode.appendChild(partList);
+    }
     if (analysis.image_status === 'ready' && analysis.solution) {
       const details = document.createElement('details');
       details.className = 'assistant-image-solve-explanation';
       const label = document.createElement('summary');
-      label.textContent = '解题思路与步骤（AI 教学说明，默认收起）';
+      label.textContent = parts.length
+        ? '完整解题思路（按小问分段，AI 教学说明，默认收起）'
+        : '解题思路与步骤（AI 教学说明，默认收起）';
       const solution = document.createElement('div');
       solution.className = 'assistant-md assistant-image-solve-solution';
-      solution.innerHTML = renderMarkdown(analysis.solution);
+      solution.innerHTML = renderMarkdown(formatImageSolution(analysis.solution, parts));
       details.append(label, solution);
       messageNode.appendChild(details);
     }
     renderMath(messageNode);
+  }
+
+  function appendImageSubquestionTags(card, label, values) {
+    if (!Array.isArray(values) || !values.length) return;
+    const row = document.createElement('p');
+    row.className = 'assistant-image-subquestion-tags';
+    const title = document.createElement('strong');
+    title.textContent = label + '：';
+    row.appendChild(title);
+    values.forEach(function (value, index) {
+      if (index) row.appendChild(document.createTextNode('、'));
+      row.appendChild(document.createTextNode(String(value)));
+    });
+    card.appendChild(row);
+  }
+
+  function imagePartMarkerCount(text) {
+    const labels = String(text || '').match(/（\s*\d+\s*）|\(\s*\d+\s*\)/g) || [];
+    return new Set(labels.map(function (label) { return label.replace(/\s/g, ''); })).size;
+  }
+
+  function formatImageAnswer(value) {
+    let text = String(value || '').trim();
+    if (imagePartMarkerCount(text) < 2 || /\n/.test(text)) return text;
+    return text.replace(/\s*(（\s*\d+\s*）|\(\s*\d+\s*\))/g, '\n$1').trim();
+  }
+
+  function formatImageSolution(value, parts) {
+    let text = String(value || '').trim();
+    if (!text) return '';
+    const hasParts = (parts && parts.length > 1) || imagePartMarkerCount(text) > 1;
+    if (!/\n/.test(text) && hasParts) {
+      text = text.replace(/\s*(（\s*\d+\s*）|\(\s*\d+\s*\))/g,
+        '\n\n### $1').trim();
+    }
+    if (!/\n/.test(text)) {
+      text = text.replace(/([。；;])\s*(\d+[.、])/g, '$1\n$2');
+    }
+    return text;
   }
 
   function createImageSolveStreamCard(answerModel) {
@@ -2944,12 +3054,12 @@
       card.timer = null;
     }
     if (card.renderedAnswer !== card.answerText) {
-      card.answerNode.innerHTML = renderMarkdown(card.answerText);
+      card.answerNode.innerHTML = renderMarkdown(formatImageAnswer(card.answerText));
       card.renderedAnswer = card.answerText;
       renderMath(card.answerNode);
     }
     if (card.renderedSolution !== card.solutionText) {
-      card.solutionNode.innerHTML = renderMarkdown(card.solutionText);
+      card.solutionNode.innerHTML = renderMarkdown(formatImageSolution(card.solutionText, []));
       card.renderedSolution = card.solutionText;
       renderMath(card.solutionNode);
     }

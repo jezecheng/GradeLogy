@@ -105,8 +105,13 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "deepseek-4.1-flash"})
     def fake_stream(*args, **kwargs):
+        yield {"type": "thinking"}
         yield {"type": "answer_delta", "text": "$6\\,\\mathrm{m/s}$"}
         yield {"type": "solution_delta", "text": "先列公式，再代入。"}
+        yield {"type": "stream_metrics", "transport": "sse",
+               "first_content_ms": 50, "first_reasoning_ms": 20,
+               "reasoning_char_count": 120, "first_answer_delta_ms": 80,
+               "first_solution_delta_ms": 90, "public_delta_count": 2}
         yield {"type": "complete", "analysis": _analysis()}
 
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
@@ -117,15 +122,23 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
               if line.startswith("data: ")]
 
     assert [event["type"] for event in events] == [
-        "status", "answer_delta", "solution_delta", "complete"]
-    assert events[1]["text"] == "$6\\,\\mathrm{m/s}$"
-    assert events[2]["text"] == "先列公式，再代入。"
+        "status", "status", "answer_delta", "solution_delta", "complete"]
+    assert "组织可核验" in events[1]["message"]
+    assert events[2]["text"] == "$6\\,\\mathrm{m/s}$"
+    assert events[3]["text"] == "先列公式，再代入。"
     assert events[-1]["draft_token"]
     assert events[-1]["analysis"]["save_allowed"] is True
     with teaching_app.app_context():
         assert a.get_db().execute(
             "SELECT COUNT(*) FROM student_manual_wrong_questions WHERE student_id=3"
         ).fetchone()[0] == 0
+        metadata = a.get_db().execute(
+            "SELECT result_json FROM ai_operations WHERE teacher_id=3 "
+            "AND operation_type='student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+    assert json.loads(metadata)["stream_metrics"]["transport"] == "sse"
+    assert json.loads(metadata)["stream_metrics"]["first_answer_delta_ms"] == 80
+    assert "先列公式" not in metadata
 
 
 def test_stream_failure_is_sent_as_non_retryable_event_for_output_limit(client_for, monkeypatch):
@@ -172,6 +185,28 @@ def test_image_analysis_falls_back_to_nonstream_when_gateway_rejects_sse(client_
     assert events[-1]["draft_token"]
 
 
+def test_json_compatibility_response_explains_why_live_tokens_are_unavailable(
+        client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
+        {"type": "transport", "transport": "json_fallback"},
+        {"type": "stream_metrics", "transport": "json_fallback",
+         "public_delta_count": 0},
+        {"type": "complete", "analysis": _analysis()},
+    ]))
+
+    response = _image_request(client_for(3), stream=True)
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert events[0]["type"] == "status"
+    assert "无法逐字显示" in events[1]["message"]
+    assert events[-1]["type"] == "complete"
+
+
 def test_stream_disconnect_marks_operation_failed_instead_of_leaving_it_running(
         teaching_app, client_for, monkeypatch):
     monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
@@ -197,6 +232,11 @@ def test_long_solution_survives_signed_draft_and_personal_notebook_save(
 
     analysis = _analysis()
     analysis["solution"] = "推导步骤与必要说明。" * 2500
+    analysis["subquestions"] = [{
+        "label": "（1）", "question": "求最终速度。", "answer": "$6\\,\\mathrm{m/s}$",
+        "difficulty": "基础", "knowledge_tags": ["匀变速运动"],
+        "method_tags": ["速度公式"], "core_method": "代入速度公式。",
+    }]
     monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
@@ -205,14 +245,21 @@ def test_long_solution_survives_signed_draft_and_personal_notebook_save(
     client = client_for(3)
     result = _image_request(client)
     assert result.status_code == 200, result.get_data(as_text=True)[:500]
+    assert "（1） · 难度参考：基础" in result.json["reply"]
+    assert "考点：匀变速运动" in result.json["reply"]
     saved = _save_request(client, result.json["draft_token"])
     assert saved.status_code == 200, saved.get_data(as_text=True)[:500]
 
     with teaching_app.app_context():
         row = a.get_db().execute(
-            "SELECT solution FROM student_manual_wrong_questions WHERE id=?",
+            "SELECT answer,solution,knowledge_tags_json,method_tags_json "
+            "FROM student_manual_wrong_questions WHERE id=?",
             (saved.json["record_id"],)).fetchone()
-    assert row[0] == analysis["solution"]
+    assert row[0] == "（1） $6\\,\\mathrm{m/s}$"
+    assert analysis["solution"] in row[1]
+    assert "难度参考：基础" in row[1] and "方法：速度公式" in row[1]
+    assert "匀变速运动" in json.loads(row[2])
+    assert "速度公式" in json.loads(row[3])
 
 
 def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation(

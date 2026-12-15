@@ -254,7 +254,11 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
     response_model = ""
     usage = None
     finish = ""
+    transport = "unknown"
     first_content_ms = None
+    first_reasoning_ms = None
+    reasoning_chars = 0
+    reasoning_notice_sent = False
 
     def event(status="success", error="", exception=None):
         item = _usage_event(
@@ -269,6 +273,11 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
             response_headers=response_headers, exception=exception)
         if first_content_ms is not None:
             item["debug"]["first_content_ms"] = first_content_ms
+        item["debug"]["stream_transport"] = transport
+        if first_reasoning_ms is not None:
+            item["debug"]["first_reasoning_ms"] = first_reasoning_ms
+        if reasoning_chars:
+            item["debug"]["reasoning_char_count"] = reasoning_chars
         return item
 
     event_id = _emit_usage(usage_hook, event(status="running"))
@@ -288,6 +297,8 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
             # Some compatible gateways ignore stream=true and return one regular
             # completion. Treat it as a single delta so the caller still works.
             if "text/event-stream" not in content_type:
+                transport = "json_fallback"
+                yield {"type": "transport", "transport": transport}
                 response_body = resp.read()
                 data = json.loads(response_body)
                 choice = data["choices"][0]
@@ -300,6 +311,8 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                     first_content_ms = round((time.perf_counter() - attempt_started) * 1000)
                     yield {"type": "delta", "content": text}
             else:
+                transport = "sse"
+                yield {"type": "transport", "transport": transport}
                 saw_done = False
                 while True:
                     line = resp.readline()
@@ -328,6 +341,18 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                         if choice.get("finish_reason"):
                             finish = str(choice["finish_reason"]).lower()
                         delta = choice.get("delta") or {}
+                        # DeepSeek-style private reasoning is not sent to the UI.
+                        # Emit one content-free signal so the app can show progress
+                        # and record safe timing/count metadata only.
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                        if isinstance(reasoning, str) and reasoning:
+                            reasoning_chars += len(reasoning)
+                            if first_reasoning_ms is None:
+                                first_reasoning_ms = round(
+                                    (time.perf_counter() - attempt_started) * 1000)
+                            if not reasoning_notice_sent:
+                                reasoning_notice_sent = True
+                                yield {"type": "thinking"}
                         # Only stream user-facing content. In particular, do not
                         # forward DeepSeek-style reasoning_content/CoT fields.
                         text = delta.get("content")
@@ -354,7 +379,10 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
             _log.info("AI 流式调用 model=%s %.1fs finish=%s",
                       model, time.perf_counter() - started, finish or "-")
         yield {"type": "done", "finish_reason": finish, "model": response_model,
-               "usage": usage}
+               "usage": usage, "transport": transport,
+               "first_content_ms": first_content_ms,
+               "first_reasoning_ms": first_reasoning_ms,
+               "reasoning_char_count": reasoning_chars}
     except GeneratorExit:
         record(event(status="error", error="流式连接已中断"))
         raise
@@ -379,7 +407,8 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
                 "not allowed", "invalid parameter", "disabled")))
         yield {"type": "error", "error": error, "http_status": exc.code,
                "retryable": retryable,
-               "error_code": "stream_unsupported" if stream_unsupported else "provider_error"}
+               "error_code": "stream_unsupported" if stream_unsupported else "provider_error",
+               "transport": "sse_rejected" if stream_unsupported else transport}
     except Exception as exc:
         error = str(exc)[:500] or "模型流式请求失败"
         record(event(status="error", error=error, exception=exc))

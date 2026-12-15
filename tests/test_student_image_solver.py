@@ -48,6 +48,8 @@ def test_analyzer_sends_one_image_and_normalizes_reference_fields(monkeypatch):
     assert "先解释单位" in prompt["text"]
     assert image["image_url"]["url"].startswith("data:image/png;base64,")
     assert "AI 学习参考" in prompt["text"] and "教师批改" in prompt["text"]
+    assert '"subquestions"' in prompt["text"]
+    assert "编号列表" in prompt["text"]
 
 
 def test_unreadable_or_unknown_results_are_not_saveable(monkeypatch):
@@ -90,6 +92,35 @@ def test_long_solution_is_not_clipped_at_the_old_small_field_limit(monkeypatch):
     assert len(result["solution"]) == len(long_solution)
 
 
+def test_multi_part_assessments_keep_per_part_difficulty_and_tags(monkeypatch):
+    payload = {
+        "image_status": "ready", "question": "（1）求 a。（2）证明结论。",
+        "subject": "数学", "difficulty": "较难",
+        "knowledge_tags": ["二次函数"], "method_tags": ["坐标法"],
+        "subquestions": [
+            {"label": "（1）", "question": "求 a。", "answer": "a=2", "difficulty": "基础",
+             "knowledge_tags": ["抛物线顶点"], "method_tags": ["配方法"],
+             "core_method": "化为顶点式。"},
+            {"label": "（2）", "question": "证明结论。", "answer": "见解析。",
+             "difficulty": "较难", "knowledge_tags": ["垂心"],
+             "method_tags": ["坐标法", "垂直关系"], "core_method": "设坐标并列垂直条件。"},
+        ],
+    }
+    monkeypatch.setattr(solver.llm, "chat", lambda *args, **kwargs: (
+        json.dumps(payload, ensure_ascii=False), "stop", ""))
+
+    result, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="vision-model")
+
+    assert not error
+    assert [part["label"] for part in result["subquestions"]] == ["（1）", "（2）"]
+    assert result["subquestions"][0]["difficulty"] == "基础"
+    assert result["subquestions"][1]["difficulty"] == "较难"
+    assert result["subquestions"][1]["knowledge_tags"] == ["垂心"]
+    assert result["knowledge_tags"] == ["二次函数"]
+
+
 def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validation(monkeypatch):
     answer = '结果是“正确”。\n下一行'
     solution = '步骤一：令 x="题"。\n步骤二：代入公式。'
@@ -100,9 +131,12 @@ def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validatio
 
     def fake_stream(api_url, api_key, model, content, **kwargs):
         captured.update(content=content, kwargs=kwargs)
+        yield {"type": "thinking"}
         for char in raw:
             yield {"type": "delta", "content": char}
-        yield {"type": "done", "finish_reason": "stop", "model": model}
+        yield {"type": "done", "finish_reason": "stop", "model": model,
+               "transport": "sse", "first_content_ms": 3,
+               "first_reasoning_ms": 1, "reasoning_char_count": 24}
 
     monkeypatch.setattr(solver.llm, "chat_stream", fake_stream)
     events = list(solver.analyze_image_stream(
@@ -116,6 +150,9 @@ def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validatio
     assert "reasoning_content" not in json.dumps(captured["content"])
     assert "".join(event["text"] for event in events if event["type"] == "answer_delta") == answer
     assert "".join(event["text"] for event in events if event["type"] == "solution_delta") == solution
+    assert any(event["type"] == "thinking" for event in events)
+    metrics = next(event for event in events if event["type"] == "stream_metrics")
+    assert metrics["transport"] == "sse" and metrics["reasoning_char_count"] == 24
     assert events[-1]["type"] == "complete"
     assert events[-1]["analysis"]["solution"] == solution
 
