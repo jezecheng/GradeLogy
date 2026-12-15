@@ -114,21 +114,21 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 ### P4：首 token 延迟与推理模式评估
 
 - [x] 分别记录 `upstream_sse_open_ms`、`first_answer_delta_ms` / `first_solution_delta_ms`，并在上游 SSE 建立时向用户显示“等待首段公开解答”；不把首 status/首 reasoning 说成首字。
-- [ ] 对当前 `deepseek-flash` compatible endpoint 核对 thinking 默认值。可在测试网关比较 default/high、low 和 disabled；用独立数学题集盲测正确率、步骤完整性和 TTFT，再决定是否提供快速/准确档。
+- [ ] 对当前 `deepseek/deepseek-flash` QA endpoint 用独立数学题集做盲测后，再决定是否提供快速/准确档。已完成非盲 exploratory A/B（每模式 3 题/请求）：default/high 与 disabled 各 3/3 正确；low 仅 1/3 可解析（另 2 题 JSON 解析失败）；disabled 首公开 delta 中位约 1.91s，default/high 约 4.16s。样本太小且 low 结构化输出不稳定，不改生产默认或新增学生档位。
 - [x] 不显示 `reasoning_content`；用可公开的等待语句和阶段提示替代。既有 fake-provider 测试覆盖 CoT 不泄漏。
 - [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
 
-已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 测试输出上限 2048 tokens，且 A/B 请求不对非 SSE 自动发起第二次收费 fallback。真实 QA A/B 尚待部署后按用户授权最多 3 次/模式执行；费用估算用 usage token 数及 DeepSeek 公开峰时费率，累计上限 $5。
+已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 输出上限 2048 tokens，A/B 请求不对非 SSE 自动发起第二次收费 fallback。按用户授权每模式最多 3 次、总预算 $5 已完成 9 次合成题请求；按 DeepSeek 公开峰时费率估算约 **$0.0122**（low 首题发生在错误用量摘要补丁部署前，按 2048-token 上限保守估算；实际 gateway 账单未读取）。
 
 ### P5：视觉与交互验收、灰度发布
 
 - [ ] 固定同一浏览器 viewport / zoom 做完整矩阵（同题多页合并、乱序视觉完成、刷新历史等仍需验收）；本轮在桌面与 390px iframe 视口检查空态/4 图附件条，无整页横向溢出。烟测发现本机压缩结束后移除按钮仍 disabled，已补充完成态重绘与回归断言。
 - [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
-- [ ] 多图功能先 feature flag 灰度：分支 Compose 首次仅设默认值，登录后实测仍为 `0`；已准备在 QA-only Compose 中强制 `1` 并重新部署。`config.py` / 生产配置默认仍关闭；生产环境不受此覆盖。
-- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2011 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。未触发真实模型请求。
-- [ ] 完整乱序/长等待矩阵、线上权限审计和经授权的灰度验收完成后再推广；测试站学生页需登录、gateway A/B 需要明确的费用授权。
+- [x] 多图功能在隔离分支 QA 环境直接开启；登录核验 `data-multi-image-enabled=1`、文件输入为多选。生产 `config.py` 默认仍关闭，未改生产开关。
+- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2012 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。全量测试本身无真实模型请求；另有上述经授权的 9 次 QA A/B。
+- [ ] 完整乱序/长等待矩阵、同题多页合并、线上权限审计仍待完成；QA 分支不是生产发布，暂不变更生产默认开关。
 
-**P4/P5 阻塞：**测试站 `/healthz` 正常且 `/static/assistant.js` 已包含 P3 调度器标记（资源修改时间晚于 commit `e72e373`）；健康接口只报应用版本 `1.0.0`，不报 Git SHA。无学生会话时无法核对运行时 feature flag。真实 endpoint/model/thinking 参数、代理 buffering 与 default/low/disabled 正确率/费用 A/B 未验证；禁止在无明确费用授权时试调真实模型。
+**P4/P5 剩余：**QA 学生会话已验证分支开关为 `1`；匿名 `/healthz` 正常，但只返回应用版本 `1.0.0`，不暴露 Git SHA。A/B 使用页面显示的 `deepseek/deepseek-flash` 模型标识与 provider 公开费率估算，未读取实际 gateway 账单；反向代理/SSE buffering、长等待 DOM 定时器、乱序完成视觉和同题多页尚未验收。生产仍默认关闭。
 
 ## 6. 关键测试矩阵
 
