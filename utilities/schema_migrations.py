@@ -15,7 +15,8 @@ from utilities.flashcard_migrations import (
     migrate_legacy_flashcards_to_decks)
 from utilities.legacy_schema_migrations import rename_homeworks_to_lectures
 from utilities.legacy_additive_migrations import (
-    add_core_application_columns, add_student_variant_metadata)
+    add_core_application_columns, add_student_variant_metadata,
+    add_student_assistant_conversation_version)
 from utilities.knowledge_graph_schema_migrations import add_build_recovery_state
 from utilities.prompt_schema_migrations import remove_prompt_kind_check
 from utilities.tag_schema_migrations import ensure_tag_sync_schema
@@ -113,7 +114,9 @@ MIGRATIONS = (
     Migration(29, "student-latex-compile-jobs-and-local-packages",
               create_student_latex_v29, repair=True),
     Migration(30, "student-manual-questions-course-optional-and-image-analysis",
-              make_manual_questions_standalone, repair=True),
+               make_manual_questions_standalone, repair=True),
+    Migration(31, "student-assistant-conversation-optimistic-version",
+              add_student_assistant_conversation_version, repair=True),
 )
 
 

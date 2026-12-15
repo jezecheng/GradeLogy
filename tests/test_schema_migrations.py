@@ -206,7 +206,7 @@ def test_student_manual_question_migration_makes_course_optional_and_preserves_r
         VALUES(44,90,901,0.88);
     """)
 
-    migration = MIGRATIONS[-1]
+    migration = next(item for item in MIGRATIONS if item.version == 30)
     assert migration.version == 30
     assert apply_pending(db, (migration,)) == [30]
     columns = {row[1]: row for row in db.execute(
@@ -401,6 +401,27 @@ def test_core_legacy_additive_columns_and_weak_point_backfill_are_versioned():
     ).fetchone() == (3, "student", 1, 0)
     assert db.execute("SELECT api_key,model FROM ai_api_keys WHERE id=12").fetchone() == (
         "keep-secret", "")
+    assert apply_pending(db, (migration,)) == []
+    db.close()
+
+
+def test_student_assistant_conversation_version_migration_preserves_existing_rows():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE student_assistant_conversations(
+            id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL,
+            title TEXT NOT NULL, messages_json TEXT NOT NULL,
+            created_at TEXT, updated_at TEXT);
+        INSERT INTO student_assistant_conversations VALUES
+            (7,3,'existing','[{"role":"user","content":"保留我"}]','created','updated');
+    """)
+    migration = next(item for item in MIGRATIONS if item.version == 31)
+
+    assert apply_pending(db, (migration,)) == [31]
+    row = db.execute(
+        "SELECT student_id,title,messages_json,version FROM student_assistant_conversations "
+        "WHERE id=7").fetchone()
+    assert row == (3, "existing", '[{"role":"user","content":"保留我"}]', 1)
     assert apply_pending(db, (migration,)) == []
     db.close()
 

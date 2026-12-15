@@ -73,3 +73,10 @@ def add_student_variant_metadata(db):
         ("tested_concepts_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("source_parts_json", "TEXT NOT NULL DEFAULT '[]'"),
     ))
+
+
+def add_student_assistant_conversation_version(db):
+    """Add optimistic-lock revisions to existing student assistant conversations."""
+    return _add_columns(db, "student_assistant_conversations", (
+        ("version", "INTEGER NOT NULL DEFAULT 1"),
+    ))

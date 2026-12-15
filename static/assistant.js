@@ -108,6 +108,7 @@
   }
   const contextKey = key + '.question';
   const conversationKey = key + '.conversation_id';
+  const conversationVersionKey = key + '.conversation_version';
   const conversationsEndpoint = root.dataset.conversationsUrl || '';
   const conversationEndpointTemplate = root.dataset.conversationUrlTemplate || '';
   const practiceOptionsEndpoint = root.dataset.practiceOptionsUrl || '';
@@ -116,6 +117,7 @@
   const practiceAnswerEndpointTemplate = root.dataset.practiceAnswerUrlTemplate || '';
   const practiceEndEndpointTemplate = root.dataset.practiceEndUrlTemplate || '';
   let conversationId = null;
+  let conversationVersion = null;
   let historySaveTimer = null;
   let historySavePromise = null;
   let historyNeedsSave = false;
@@ -123,11 +125,17 @@
   let historyListLoading = false;
   let historyListNeedsReload = false;
   let historySaveRevision = 0;
+  let historySaveConflict = false;
   try {
     const storedConversationId = Number(sessionStorage.getItem(conversationKey));
     conversationId = Number.isSafeInteger(storedConversationId) && storedConversationId > 0
       ? storedConversationId : null;
   } catch (e) { conversationId = null; }
+  try {
+    const storedVersion = Number(sessionStorage.getItem(conversationVersionKey));
+    conversationVersion = Number.isSafeInteger(storedVersion) && storedVersion > 0
+      ? storedVersion : null;
+  } catch (e) { conversationVersion = null; }
   let questionContext = null;
   let activeChatPractice = null;
   let imageFile = null;
@@ -183,6 +191,28 @@
     const template = sameOriginPath(root.dataset.conversationUrlTemplate,
       /^\/student\/assistant\/conversations\/0$/);
     return template ? template.replace(/\/0$/, '/' + id) : '';
+  }
+
+  function storeConversationIdentity(id, version) {
+    conversationId = Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : null;
+    conversationVersion = Number.isSafeInteger(Number(version)) && Number(version) > 0
+      ? Number(version) : null;
+    try {
+      if (conversationId) sessionStorage.setItem(conversationKey, String(conversationId));
+      else sessionStorage.removeItem(conversationKey);
+      if (conversationVersion) sessionStorage.setItem(conversationVersionKey, String(conversationVersion));
+      else sessionStorage.removeItem(conversationVersionKey);
+    } catch (e) { /* 隐私模式忽略本地身份缓存 */ }
+  }
+
+  function ensureConversationVersion() {
+    if (!conversationId || Number.isSafeInteger(conversationVersion)) return true;
+    historySaveConflict = true;
+    historyNeedsSave = true;
+    historyLastSaveFailed = true;
+    showConversationConflictStatus(
+      '此本地会话没有可验证的版本号；为防止覆盖服务器内容，请重新打开或另存为新会话。');
+    return false;
   }
 
   const VARIANTS_PATH = /^\/student\/wrong-question\/(?:homework|bank|school|manual)\/[1-9]\d*\/variants$/;
@@ -1622,6 +1652,54 @@
     conversationList.appendChild(status);
   }
 
+  function showConversationConflictStatus(message) {
+    showConversationHistoryStatus(message || '此会话已在其他标签页更新。', true);
+    if (!conversationList) return;
+    const actions = document.createElement('div');
+    actions.className = 'assistant-history-conflict-actions';
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'assistant-history-new';
+    reload.textContent = '打开服务器最新版本';
+    reload.addEventListener('click', function () {
+      if (conversationId) openSavedConversation(conversationId, true);
+    });
+    const keepLocal = document.createElement('button');
+    keepLocal.type = 'button';
+    keepLocal.className = 'assistant-history-new';
+    keepLocal.textContent = '本地内容另存为新会话';
+    keepLocal.addEventListener('click', saveConflictCopyAsNewConversation);
+    actions.append(reload, keepLocal);
+    conversationList.appendChild(actions);
+  }
+
+  async function saveConflictCopyAsNewConversation() {
+    const endpoint = conversationsUrl();
+    if (!endpoint || !messages.length) return;
+    const button = conversationList
+      && conversationList.querySelector('.assistant-history-conflict-actions button:last-child');
+    if (button) { button.disabled = true; button.textContent = '正在另存…'; }
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify({messages: messages.slice(-200)}),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw new Error(data.error || '另存本地会话失败。');
+      storeConversationIdentity(data.conversation_id, data.version);
+      historySaveConflict = false;
+      historyNeedsSave = false;
+      historyLastSaveFailed = false;
+      showConversationHistoryStatus('本地内容已另存为新会话；服务器上的原版本未被覆盖。', false);
+      saveLocalMessages();
+      loadConversationHistory();
+    } catch (error) {
+      showConversationConflictStatus(error.message || '另存本地会话失败。');
+    }
+  }
+
   function renderConversationHistory(items) {
     if (!conversationList) return;
     conversationList.innerHTML = '';
@@ -1654,7 +1732,8 @@
       remove.setAttribute('aria-label', '删除会话：' + String(item.title || '学习助手对话'));
       remove.addEventListener('click', function (event) {
         event.stopPropagation();
-        deleteSavedConversation(Number(item.id), String(item.title || '学习助手对话'));
+        deleteSavedConversation(Number(item.id), String(item.title || '学习助手对话'),
+          Number(item.version) || null);
       });
       row.append(open, remove);
       conversationList.appendChild(row);
@@ -1698,6 +1777,7 @@
     if (!pageMode || root.dataset.role !== 'student' || !messages.length) return;
     historyNeedsSave = true;
     historySaveRevision += 1;
+    if (historySaveConflict) return;
     if (historySavePromise) return;
     if (historySaveTimer) window.clearTimeout(historySaveTimer);
     historySaveTimer = window.setTimeout(function () {
@@ -1708,19 +1788,35 @@
 
   async function syncConversationHistory() {
     if (!pageMode || !messages.length) return true;
+    if (historySaveConflict) return false;
     if (historySaveTimer) {
       window.clearTimeout(historySaveTimer);
       historySaveTimer = null;
     }
     if (historySavePromise) {
       const waitingRevision = historySaveRevision;
-      await historySavePromise;
+      await historySavePromise.catch(function () { return null; });
+      if (historySaveConflict) return false;
       if (historyNeedsSave && historySaveRevision !== waitingRevision) {
         return syncConversationHistory();
       }
       return true;
     }
     if (!historyNeedsSave) return true;
+    if (conversationId && !(await ensureConversationVersion())) {
+      historyNeedsSave = true;
+      historyLastSaveFailed = true;
+      return false;
+    }
+    if (historySavePromise) {
+      const waitingRevision = historySaveRevision;
+      await historySavePromise.catch(function () { return null; });
+      if (historySaveConflict) return false;
+      if (historyNeedsSave && historySaveRevision !== waitingRevision) {
+        return syncConversationHistory();
+      }
+      return true;
+    }
 
     const base = conversationsUrl();
     const endpoint = conversationId ? conversationUrl(conversationId) : base;
@@ -1741,7 +1837,9 @@
           'Accept': 'application/json', 'Content-Type': 'application/json',
           'X-CSRF-Token': csrf ? csrf.content : '',
         },
-        body: JSON.stringify({messages: snapshot}),
+        body: JSON.stringify(Object.assign({messages: snapshot},
+          method === 'PUT' && Number.isSafeInteger(conversationVersion)
+            ? {version: conversationVersion} : {})),
       });
       const data = await response.json().catch(function () { return {}; });
       if (!response.ok || !data.ok) {
@@ -1756,18 +1854,25 @@
     try {
       const data = await promise;
       if (!conversationId && Number.isSafeInteger(Number(data.conversation_id))) {
-        conversationId = Number(data.conversation_id);
-        try { sessionStorage.setItem(conversationKey, String(conversationId)); } catch (e) { /* 忽略本地状态故障 */ }
+        storeConversationIdentity(data.conversation_id, data.version);
+      } else if (Number.isSafeInteger(Number(data.version)) && Number(data.version) > 0) {
+        storeConversationIdentity(conversationId, data.version);
       }
       saved = true;
       historyLastSaveFailed = false;
       loadConversationHistory();
     } catch (error) {
       if (error.status === 404 && conversationId) {
-        conversationId = null;
-        try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
+        storeConversationIdentity(null, null);
         historyNeedsSave = true;
         historySaveRevision += 1;
+      }
+      if (error.status === 409) {
+        historySaveConflict = true;
+        historyNeedsSave = true;
+        historyLastSaveFailed = true;
+        showConversationConflictStatus(error.message);
+        return false;
       }
       historyLastSaveFailed = true;
       showConversationHistoryStatus(error.message || '会话自动保存失败；当前对话仍保留在此标签页。', true);
@@ -1788,16 +1893,22 @@
     if (historySavePromise) {
       await historySavePromise.catch(function () { return null; });
     }
+    if (historySaveConflict) return false;
     if (historyNeedsSave) return syncConversationHistory();
     return !historyLastSaveFailed;
   }
 
-  async function openSavedConversation(id) {
-    if (isAssistantBusy || isImagePreparing || id === conversationId) return;
-    if ((String(input && input.value || '').trim() || imageFile)
-        && !window.confirm('切换会话会清除当前未发送的文字或图片，确定继续吗？')) return;
-    if (!(await flushConversationSave())
-        && !window.confirm('当前会话暂未成功保存。仍要切换并暂时放弃未保存内容吗？')) return;
+  async function openSavedConversation(id, forceReload) {
+    const reloadCurrent = forceReload === true && id === conversationId;
+    if (isAssistantBusy || isImagePreparing || (id === conversationId && !reloadCurrent)) return;
+    if (reloadCurrent) {
+      if (!window.confirm('服务器上的会话已更新。重新加载会丢弃本标签页尚未同步的内容，继续吗？')) return;
+    } else {
+      if ((String(input && input.value || '').trim() || imageFile)
+          && !window.confirm('切换会话会清除当前未发送的文字或图片，确定继续吗？')) return;
+      if (!(await flushConversationSave())
+          && !window.confirm('当前会话暂未成功保存。仍要切换并暂时放弃未保存内容吗？')) return;
+    }
     const endpoint = conversationUrl(id);
     if (!endpoint) return;
     try {
@@ -1809,10 +1920,10 @@
       if (!response.ok || !data.ok || !Array.isArray(data.messages)) {
         throw new Error(data.error || '无法打开这条会话。');
       }
-      conversationId = id;
+      storeConversationIdentity(id, data.version);
       historyNeedsSave = false;
       historyLastSaveFailed = false;
-      try { sessionStorage.setItem(conversationKey, String(id)); } catch (e) { /* 忽略本地状态故障 */ }
+      historySaveConflict = false;
       messages = data.messages;
       selectedWrongQuestions.clear();
       cardSuggestionState = null;
@@ -1842,22 +1953,31 @@
     }
   }
 
-  async function deleteSavedConversation(id, title) {
+  async function deleteSavedConversation(id, title, listedVersion) {
     if (!window.confirm('确定删除会话“' + title + '”吗？删除后无法恢复。')) return;
-    if (id === conversationId) await flushConversationSave();
+    if (id === conversationId && !(await flushConversationSave())) return;
     const endpoint = conversationUrl(id);
     if (!endpoint) return;
+    const expectedVersion = id === conversationId ? conversationVersion : listedVersion;
     try {
       const response = await fetch(endpoint, {
         method: 'DELETE', credentials: 'same-origin',
-        headers: {'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : ''},
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf ? csrf.content : ''},
+        body: JSON.stringify(Number.isSafeInteger(expectedVersion) && expectedVersion > 0
+          ? {version: expectedVersion} : {}),
       });
       const data = await response.json().catch(function () { return {}; });
-      if (!response.ok || !data.ok) throw new Error(data.error || '删除会话失败。');
+      if (!response.ok || !data.ok) {
+        const error = new Error(data.error || '删除会话失败。');
+        error.status = response.status;
+        throw error;
+      }
       if (conversationId === id) {
-        conversationId = null;
+        storeConversationIdentity(null, null);
         historyNeedsSave = false;
         historyLastSaveFailed = false;
+        historySaveConflict = false;
         messages = [];
         selectedWrongQuestions.clear();
         cardSuggestionState = null;
@@ -1869,13 +1989,13 @@
         clearAssistantImage();
         showImageStatus('', false);
         setQuestionContext(null);
-        try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
         saveLocalMessages();
         renderAll();
         updateSkillComposerUI(false);
       }
       loadConversationHistory();
     } catch (error) {
+      if (error.status === 409) loadConversationHistory();
       showConversationHistoryStatus(error.message || '删除会话失败。', true);
     }
   }
@@ -5271,10 +5391,10 @@
             && !confirm('当前会话尚未成功同步到历史记录。仍要开始新对话吗？')) return;
       }
       messages = [];
-      conversationId = null;
+      storeConversationIdentity(null, null);
       historyNeedsSave = false;
       historyLastSaveFailed = false;
-      try { sessionStorage.removeItem(conversationKey); } catch (e) { /* 忽略 */ }
+      historySaveConflict = false;
       assistantTaskCategoryButtons.forEach(function (button) {
         button.classList.remove('is-active');
         button.setAttribute('aria-pressed', 'false');

@@ -7106,7 +7106,7 @@ def student_assistant_conversations():
     db = get_db()
     if request.method == "GET":
         rows = db.execute(
-            "SELECT id,title,updated_at,created_at FROM student_assistant_conversations "
+            "SELECT id,title,version,updated_at,created_at FROM student_assistant_conversations "
             "WHERE student_id=? ORDER BY updated_at DESC,id DESC LIMIT 100",
             (student_id,)).fetchall()
         return jsonify(ok=True, conversations=[dict(row) for row in rows])
@@ -7121,7 +7121,7 @@ def student_assistant_conversations():
         "INSERT INTO student_assistant_conversations(student_id,title,messages_json) VALUES(?,?,?)",
         (student_id, title, json.dumps(messages, ensure_ascii=False)))
     db.commit()
-    return jsonify(ok=True, conversation_id=cursor.lastrowid, title=title), 201
+    return jsonify(ok=True, conversation_id=cursor.lastrowid, title=title, version=1), 201
 
 
 @_routes.route("/student/assistant/conversations/<int:conversation_id>",
@@ -7131,7 +7131,7 @@ def student_assistant_conversation(conversation_id):
     student_id = g.user["id"]
     db = get_db()
     row = db.execute(
-        "SELECT id,title,messages_json,created_at,updated_at "
+        "SELECT id,title,messages_json,version,created_at,updated_at "
         "FROM student_assistant_conversations WHERE id=? AND student_id=?",
         (conversation_id, student_id)).fetchone()
     if row is None:
@@ -7142,25 +7142,69 @@ def student_assistant_conversation(conversation_id):
         except (TypeError, ValueError):
             messages = []
         return jsonify(ok=True, conversation_id=row["id"], title=row["title"],
-                       messages=messages)
+                       version=row["version"], messages=messages)
     if request.method == "DELETE":
-        db.execute("DELETE FROM student_assistant_conversations WHERE id=? AND student_id=?",
-                   (conversation_id, student_id))
+        data = request.get_json(silent=True) or {}
+        expected_version = data.get("version") if isinstance(data, dict) else None
+        if expected_version is not None and (type(expected_version) is not int or expected_version < 1):
+            return jsonify(ok=False, error="会话版本无效"), 400
+        if expected_version is None:
+            db.execute("DELETE FROM student_assistant_conversations WHERE id=? AND student_id=?",
+                       (conversation_id, student_id))
+        else:
+            cursor = db.execute(
+                "DELETE FROM student_assistant_conversations "
+                "WHERE id=? AND student_id=? AND version=?",
+                (conversation_id, student_id, expected_version))
+            if cursor.rowcount != 1:
+                current = db.execute(
+                    "SELECT version FROM student_assistant_conversations "
+                    "WHERE id=? AND student_id=?", (conversation_id, student_id)).fetchone()
+                return jsonify(ok=False,
+                               error="此会话已在其他标签页更新；为避免误删，请刷新历史后再删除。",
+                               version=current["version"] if current else None), 409
         db.commit()
         return jsonify(ok=True, conversation_id=conversation_id)
 
     data = request.get_json(silent=True) or {}
+    expected_version = data.get("version") if isinstance(data, dict) else None
+    if expected_version is not None and (type(expected_version) is not int or expected_version < 1):
+        return jsonify(ok=False, error="会话版本无效"), 400
     messages, error = _student_assistant_history_messages(data.get("messages"))
     if error:
         return jsonify(ok=False, error=error), 400
     title = _student_assistant_history_text(data.get("title"), 80) \
         or _student_assistant_conversation_title(messages)
-    db.execute(
-        "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
-        "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
-        (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id))
+    if expected_version is None:
+        # Compatibility for older clients; newly updated Workspace clients send
+        # version and receive optimistic concurrency protection below.
+        db.execute(
+            "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
+            "version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+            (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id))
+        current = db.execute(
+            "SELECT version FROM student_assistant_conversations WHERE id=? AND student_id=?",
+            (conversation_id, student_id)).fetchone()
+        version = current["version"] if current else None
+    else:
+        cursor = db.execute(
+            "UPDATE student_assistant_conversations SET title=?,messages_json=?,"
+            "version=version+1,updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND student_id=? AND version=?",
+            (title, json.dumps(messages, ensure_ascii=False), conversation_id, student_id,
+             expected_version))
+        if cursor.rowcount != 1:
+            current = db.execute(
+                "SELECT version,updated_at FROM student_assistant_conversations "
+                "WHERE id=? AND student_id=?", (conversation_id, student_id)).fetchone()
+            if current is None:
+                return jsonify(ok=False, error="会话不存在或无权访问"), 404
+            return jsonify(ok=False,
+                           error="此会话已在其他标签页更新；本地内容未覆盖，请重新打开服务器版本或另存新对话。",
+                           version=current["version"], updated_at=current["updated_at"]), 409
+        version = expected_version + 1
     db.commit()
-    return jsonify(ok=True, conversation_id=conversation_id, title=title)
+    return jsonify(ok=True, conversation_id=conversation_id, title=title, version=version)
 
 
 @_routes.route("/assistant/chat", methods=["POST"])

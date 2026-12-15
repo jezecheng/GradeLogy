@@ -76,3 +76,44 @@ def test_history_rejects_empty_messages_and_requires_csrf(client_for):
 
     assert empty.status_code == 400
     assert no_csrf.status_code == 401
+
+
+def test_conversation_revision_rejects_stale_updates_and_deletes(client_for):
+    client = client_for(3)
+    created = client.post("/student/assistant/conversations", json={
+        "messages": [{"role": "user", "content": "第一轮内容"}],
+    }, headers=CSRF)
+    assert created.status_code == 201
+    conversation_id = created.json["conversation_id"]
+    assert created.json["version"] == 1
+
+    first_update = client.put(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"version": 1, "messages": [
+            {"role": "user", "content": "第一轮内容"},
+            {"role": "assistant", "content": "另一个标签页的新回答"},
+        ]}, headers=CSRF)
+    assert first_update.status_code == 200
+    assert first_update.json["version"] == 2
+
+    stale_update = client.put(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"version": 1, "messages": [
+            {"role": "user", "content": "第一轮内容"},
+            {"role": "assistant", "content": "旧标签页的旧回答"},
+        ]}, headers=CSRF)
+    assert stale_update.status_code == 409
+    assert stale_update.json["version"] == 2
+    assert "其他标签页更新" in stale_update.json["error"]
+    stored = client.get(f"/student/assistant/conversations/{conversation_id}", headers=CSRF)
+    assert stored.json["messages"][1]["content"] == "另一个标签页的新回答"
+    assert stored.json["version"] == 2
+
+    stale_delete = client.delete(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"version": 1}, headers=CSRF)
+    assert stale_delete.status_code == 409
+    current_delete = client.delete(
+        f"/student/assistant/conversations/{conversation_id}",
+        json={"version": 2}, headers=CSRF)
+    assert current_delete.status_code == 200
