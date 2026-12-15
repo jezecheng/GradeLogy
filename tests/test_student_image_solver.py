@@ -43,6 +43,7 @@ def test_analyzer_sends_one_image_and_normalizes_reference_fields(monkeypatch):
     assert result["method_tags"] == ["列式计算"]
     assert captured["kwargs"]["stage"] == "assistant.image_problem_analysis"
     assert captured["kwargs"]["retries"] == 1
+    assert captured["kwargs"]["max_tokens"] == 32768
     prompt, image = captured["content"]
     assert "先解释单位" in prompt["text"]
     assert image["image_url"]["url"].startswith("data:image/png;base64,")
@@ -61,6 +62,80 @@ def test_unreadable_or_unknown_results_are_not_saveable(monkeypatch):
     assert result["image_status"] == "needs_crop"
     assert result["save_allowed"] is False
     assert result["answer"] == result["solution"] == ""
+
+
+def test_output_limit_error_does_not_ask_to_reupload_the_same_image(monkeypatch):
+    monkeypatch.setattr(solver.llm, "chat", lambda *args, **kwargs: ("", "length", ""))
+    result, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="vision-model")
+
+    assert result is None
+    assert "解答内容超出" in error
+    assert "无需重新上传图片" in error
+
+
+def test_long_solution_is_not_clipped_at_the_old_small_field_limit(monkeypatch):
+    long_solution = "关键推导步骤。" * 6000
+    payload = {"image_status": "ready", "question": "复杂题目", "subject": "数学",
+               "solution": long_solution, "work_assessment": "not_shown"}
+    monkeypatch.setattr(solver.llm, "chat", lambda *args, **kwargs: (
+        json.dumps(payload, ensure_ascii=False), "stop", ""))
+
+    result, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="vision-model")
+
+    assert not error
+    assert len(result["solution"]) == len(long_solution)
+
+
+def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validation(monkeypatch):
+    answer = '结果是“正确”。\n下一行'
+    solution = '步骤一：令 x="题"。\n步骤二：代入公式。'
+    payload = {"image_status": "ready", "question": "求 $x$。", "subject": "数学",
+               "answer": answer, "solution": solution, "work_assessment": "not_shown"}
+    raw = json.dumps(payload, ensure_ascii=True)
+    captured = {}
+
+    def fake_stream(api_url, api_key, model, content, **kwargs):
+        captured.update(content=content, kwargs=kwargs)
+        for char in raw:
+            yield {"type": "delta", "content": char}
+        yield {"type": "done", "finish_reason": "stop", "model": model}
+
+    monkeypatch.setattr(solver.llm, "chat_stream", fake_stream)
+    events = list(solver.analyze_image_stream(
+        b"image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="deepseek-4.1-flash"))
+
+    assert captured["kwargs"]["max_tokens"] == 32768
+    assert captured["kwargs"]["timeout"] == 120
+    assert "image_url" in str(captured["content"])
+    assert answer not in json.dumps(captured["content"], ensure_ascii=False)
+    assert "reasoning_content" not in json.dumps(captured["content"])
+    assert "".join(event["text"] for event in events if event["type"] == "answer_delta") == answer
+    assert "".join(event["text"] for event in events if event["type"] == "solution_delta") == solution
+    assert events[-1]["type"] == "complete"
+    assert events[-1]["analysis"]["solution"] == solution
+
+
+def test_stream_analyzer_never_streams_a_solution_for_unreadable_image(monkeypatch):
+    payload = {"image_status": "needs_crop", "question": '模糊题干提到 "image_status":"ready"',
+               "subject": "数学", "answer": "猜测答案", "solution": "猜测过程"}
+    raw = json.dumps(payload, ensure_ascii=False)
+    monkeypatch.setattr(solver.llm, "chat_stream", lambda *args, **kwargs: iter(
+        [{"type": "delta", "content": raw},
+         {"type": "done", "finish_reason": "stop"}]))
+
+    events = list(solver.analyze_image_stream(
+        b"image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="vision-model"))
+
+    assert not any(event["type"] in ("answer_delta", "solution_delta") for event in events)
+    assert events[-1]["type"] == "complete"
+    assert events[-1]["analysis"]["image_status"] == "needs_crop"
+    assert events[-1]["analysis"]["solution"] == ""
 
 
 def test_invalid_subject_or_image_is_rejected_without_model_call(monkeypatch):

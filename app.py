@@ -6332,7 +6332,7 @@ def _student_image_solve_serializer():
 
 
 def _student_image_solve_token_error(token, student_id):
-    if not isinstance(token, str) or not token or len(token) > 256000:
+    if not isinstance(token, str) or not token or len(token) > 800000:
         return None, "分析草稿无效，请重新分析图片", 400
     try:
         claims = _student_image_solve_serializer().loads(token, max_age=30 * 60)
@@ -6420,6 +6420,24 @@ def student_assistant_image_solve():
     if not image_bytes:
         return jsonify(ok=False, error="图片文件为空，请重新选择"), 400
 
+    metric_limits = {
+        "original_bytes": 100 * 1024 * 1024,
+        "prepared_bytes": 100 * 1024 * 1024,
+        "optimization_ms": 120000,
+        "ready_ms": 120000,
+        "source_width": 50000,
+        "source_height": 50000,
+        "prepared_width": 50000,
+        "prepared_height": 50000,
+    }
+    client_metrics = {"received_bytes": len(image_bytes)}
+    for name, maximum in metric_limits.items():
+        try:
+            value = int(request.form.get("client_" + name, "0"))
+        except (TypeError, ValueError):
+            value = 0
+        client_metrics[name] = max(0, min(value, maximum))
+
     subject_hint = (request.form.get("subject") or "").strip()
     student_prompt = (request.form.get("student_prompt") or "").strip()
     if len(subject_hint) > 80 or len(student_prompt) > 1000 or "\x00" in subject_hint + student_prompt:
@@ -6462,6 +6480,9 @@ def student_assistant_image_solve():
         operation = _start_ai_operation(
             student_id, "student_image_problem_analysis", model,
             resource_key=f"student:{student_id}")
+        _log_ai_progress(
+            operation, "图片预处理完成，开始视觉分析",
+            {"image_metrics": client_metrics})
 
         def record_usage_without_payload(event):
             # The shared AI debugger normally archives request/response bodies.
@@ -6475,33 +6496,204 @@ def student_assistant_image_solve():
                                  if key != "_debug_secrets"})
             return operation["usage_hook"](safe_event)
 
+        if request.form.get("stream") == "1":
+            from flask import stream_with_context
+
+            def stream_events():
+                nonlocal analysis, error
+                finalized = False
+                stream_content_sent = False
+
+                def send(payload):
+                    return "data: " + json.dumps(payload, ensure_ascii=False,
+                                                separators=(",", ":")) + "\n\n"
+
+                def finish_operation(status, failure=""):
+                    nonlocal finalized
+                    if finalized:
+                        return
+                    finalized = True
+                    duration_ms = (time.perf_counter() - started) * 1000
+                    if status == "success":
+                        _finish_ai_operation(operation, "success", result={
+                            "image_status": analysis.get("image_status"),
+                            "subject": analysis.get("subject"),
+                            "save_allowed": analysis.get("save_allowed") is True,
+                            "metrics": client_metrics,
+                        })
+                    else:
+                        _finish_ai_operation(operation, "failed", failure, result={
+                            "metrics": client_metrics,
+                        })
+                    too_long = failure.startswith("解答内容超出本次输出长度")
+                    activity_log.record_assistant_call(
+                        student_id, role="student",
+                        question="图片题目分析（图片内容不会写入操作日志）",
+                        reply=("分析状态：%s；学科：%s；另行确认后可保存：%s" % (
+                            analysis.get("image_status"), analysis.get("subject"),
+                            "是" if analysis.get("save_allowed") else "否"))
+                        if analysis else "",
+                        usage_events=usage_events, duration_ms=duration_ms, model=model,
+                        error=failure,
+                        status_code=422 if too_long else (200 if status == "success" else 502),
+                        action="student_assistant_image_solve", path=request.path)
+
+                stream = None
+                try:
+                    yield send({"type": "status", "message": "正在识别题目并生成参考解答…"})
+                    stream = image_solver.analyze_image_stream(
+                        image_bytes, mime_type, subject_hint=subject_hint,
+                        student_prompt=student_prompt, api_url=api_url, api_key=api_key,
+                        model=model, usage_hook=record_usage_without_payload)
+                    for item in stream:
+                        event_type = item.get("type")
+                        if event_type in ("answer_delta", "solution_delta"):
+                            stream_content_sent = True
+                            yield send(item)
+                        elif event_type == "complete":
+                            analysis = item.get("analysis")
+                            if not isinstance(analysis, dict):
+                                error = "图片分析结果暂不可用"
+                                finish_operation("failed", error)
+                                yield send({"type": "error", "error": error,
+                                            "error_code": "analysis_invalid",
+                                            "retryable": True})
+                                return
+                            finish_operation("success")
+                            analysis_id = secrets.token_hex(16)
+                            claims = {
+                                "version": 1,
+                                "student_id": student_id,
+                                "session_id": session.get("sid"),
+                                "analysis_id": analysis_id,
+                                "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                                "mime_type": mime_type,
+                                "analysis": analysis,
+                            }
+                            draft_token = _student_image_solve_serializer().dumps(claims)
+                            yield send({
+                                "type": "complete", "ok": True, "analysis": analysis,
+                                "draft_token": draft_token, "draft_expires_in": 30 * 60,
+                                "model": model,
+                            })
+                            return
+                        elif event_type == "error":
+                            error = str(item.get("error") or "图片分析暂时失败，请稍后重试")
+                            failure_code = item.get("error_code") or "analysis_failed"
+                            unsupported_stream = failure_code == "stream_unsupported"
+                            if (unsupported_stream
+                                    and not stream_content_sent):
+                                yield send({
+                                    "type": "status",
+                                    "message": "当前网关未接受流式连接，正在切换兼容方式…",
+                                })
+                                analysis, error = image_solver.analyze_image(
+                                    image_bytes, mime_type, subject_hint=subject_hint,
+                                    student_prompt=student_prompt, api_url=api_url,
+                                    api_key=api_key, model=model,
+                                    usage_hook=record_usage_without_payload)
+                                if not error and isinstance(analysis, dict):
+                                    finish_operation("success")
+                                    analysis_id = secrets.token_hex(16)
+                                    claims = {
+                                        "version": 1,
+                                        "student_id": student_id,
+                                        "session_id": session.get("sid"),
+                                        "analysis_id": analysis_id,
+                                        "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                                        "mime_type": mime_type,
+                                        "analysis": analysis,
+                                    }
+                                    draft_token = _student_image_solve_serializer().dumps(claims)
+                                    yield send({
+                                        "type": "complete", "ok": True,
+                                        "analysis": analysis, "draft_token": draft_token,
+                                        "draft_expires_in": 30 * 60, "model": model,
+                                        "stream_fallback": True,
+                                    })
+                                    return
+                                failure_code = ("output_too_long"
+                                                if error.startswith("解答内容超出本次输出长度")
+                                                else "analysis_failed")
+                            finish_operation("failed", error)
+                            too_long = (failure_code == "output_too_long"
+                                        or error.startswith("解答内容超出本次输出长度"))
+                            yield send({
+                                "type": "error", "error": error,
+                                "error_code": "output_too_long" if too_long else failure_code,
+                                "retryable": False if too_long else (
+                                    item.get("retryable") is not False),
+                                "status": 422 if too_long else (
+                                    502 if unsupported_stream else
+                                    (item.get("http_status") or 502)),
+                            })
+                            return
+                    error = "图片分析流意外结束，请重试"
+                    finish_operation("failed", error)
+                    yield send({"type": "error", "error": error,
+                                "error_code": "stream_ended", "retryable": True,
+                                "status": 502})
+                except GeneratorExit:
+                    error = "图片分析连接已中断"
+                    finish_operation("failed", error)
+                    raise
+                except Exception as exc:
+                    error = "图片分析暂时失败，请稍后重试"
+                    log.exception("学生图片解题流式请求失败 student=%s", student_id)
+                    finish_operation("failed", str(exc))
+                    yield send({"type": "error", "error": error,
+                                "error_code": "analysis_failed", "retryable": True,
+                                "status": 502})
+                finally:
+                    if stream is not None:
+                        close = getattr(stream, "close", None)
+                        if close:
+                            close()
+                    if not finalized:
+                        finish_operation("failed", error or "图片分析流已结束")
+
+            response = Response(stream_with_context(stream_events()),
+                                mimetype="text/event-stream")
+            response.headers["Cache-Control"] = "no-cache, no-transform"
+            response.headers["X-Accel-Buffering"] = "no"
+            return response
+
         analysis, error = image_solver.analyze_image(
             image_bytes, mime_type, subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
             model=model, usage_hook=record_usage_without_payload)
         if error:
-            _finish_ai_operation(operation, "failed", error)
+            _finish_ai_operation(operation, "failed", error, result={
+                "metrics": client_metrics,
+            })
         else:
             _finish_ai_operation(operation, "success", result={
                 "image_status": analysis.get("image_status"),
                 "subject": analysis.get("subject"),
                 "save_allowed": analysis.get("save_allowed") is True,
+                "metrics": client_metrics,
             })
     except Exception as exc:
         error = "图片分析暂时失败，请稍后重试"
         log.exception("学生图片解题失败 student=%s", student_id)
         if operation:
-            _finish_ai_operation(operation, "failed", str(exc))
+            _finish_ai_operation(operation, "failed", str(exc), result={
+                "metrics": client_metrics,
+            })
 
     duration_ms = (time.perf_counter() - started) * 1000
+    output_too_long = error.startswith("解答内容超出本次输出长度")
     activity_log.record_assistant_call(
         student_id, role="student", question="图片题目分析（图片内容不会写入操作日志）",
         reply=("分析状态：%s；学科：%s；另行确认后可保存：%s" % (
             analysis.get("image_status"), analysis.get("subject"),
             "是" if analysis.get("save_allowed") else "否")) if analysis else "",
         usage_events=usage_events, duration_ms=duration_ms, model=model,
-        error=error, status_code=502 if error else 200,
+        error=error, status_code=422 if output_too_long else (502 if error else 200),
         action="student_assistant_image_solve", path=request.path)
+    if output_too_long:
+        return jsonify(ok=False, error=error, error_code="output_too_long",
+                       retryable=False), 422
     if error or not isinstance(analysis, dict):
         return jsonify(ok=False, error=error or "图片分析结果暂不可用"), 502
 
@@ -6596,7 +6788,7 @@ def student_assistant_image_solve_save():
             "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (student_id, subject, str(analysis.get("source_no") or "")[:80], stem,
              str(analysis.get("answer") or "")[:4000],
-             str(analysis.get("solution") or "")[:10000], image_path,
+             str(analysis.get("solution") or "")[:80000], image_path,
              str(analysis.get("difficulty") or "无法判断")[:24],
              json.dumps(knowledge_tags[:8], ensure_ascii=False),
              json.dumps(method_tags[:8], ensure_ascii=False),

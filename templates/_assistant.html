@@ -8,7 +8,7 @@
   'teacher': '可以问我：某次作业的完成情况、某个学生的批改结果、某个功能怎么用。',
   'student': '可以问我：汇总我的错题、分析知识点、查找有出处和链接的相似练习。主动收录不等于老师判错，已复习不等于已掌握。'
 }.get(_role, '可以问我系统怎么用，或查询你的数据。') %}
-{% set _hint = _hint ~ (' 支持学科知识、解题过程和较长的自然语言描述；具体卷内题须核实题号与小问。拖入题图且未输入文字时，确认 AI 调用后会自动开始图片解题；分析不会自动保存，保存到个人错题本需另行确认。课程关联的图片录题流程仍可单独使用。解答由 AI 生成，请核对。' if _role == 'student' else ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。') %}
+{% set _hint = _hint ~ (' 支持学科知识、解题过程和较长的自然语言描述；具体卷内题须核实题号与小问。图片先预览，点击「开始解题」才会发送给 AI；分析不会自动保存，保存到个人错题本需另行确认。课程关联的图片录题流程仍可单独使用。解答由 AI 生成，请核对。' if _role == 'student' else ' 仅回答本平台操作、平台内数据及学科知识，不支持闲聊或其他无关问题。') %}
 {% set _callout = {
   'admin': '系统数据、操作流程，问我最快',
   'teacher': '作业情况、批改结果，问我最快',
@@ -124,7 +124,7 @@
      <div class="assistant-image-composer" id="assistant-image-composer" aria-label="图片题目工作流"{% if _page_mode %} hidden{% endif %}>
        <input type="file" id="assistant-image-file" accept="image/png,image/jpeg,image/webp" hidden>
        <div class="assistant-image-drop" id="assistant-image-drop" tabindex="0" role="button" aria-label="拖入一道题图片，或选择图片">
-         <span>拖入一道题图；未输入文字时，确认 AI 后自动开始图片解题</span>
+         <span>拖入一道题图先看预览；再点「开始解题」，或补充问题后发送</span>
          <button type="button" class="ghost" id="assistant-image-choose">选择图片</button>
       </div>
       <div class="assistant-image-preview" id="assistant-image-preview" hidden>
@@ -134,7 +134,7 @@
       <label class="assistant-image-course" id="assistant-image-course-wrap" hidden>课程与学科
         <select id="assistant-image-course" aria-label="选择错题所属课程"></select>
       </label>
-       <p class="assistant-image-note" id="assistant-image-note" hidden>图片解题会先确认 AI 调用；分析不会自动保存。保存到个人错题本需另行确认，且不关联课程。选择「图片录题」仍使用课程关联的原流程。</p>
+       <p class="assistant-image-note" id="assistant-image-note" hidden>点击「开始解题」会把图片发送给 AI；分析不会自动保存。保存到个人错题本需另行确认，且不关联课程。选择「图片录题」仍使用课程关联的原流程。</p>
       <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
     </div>
     {% endif %}

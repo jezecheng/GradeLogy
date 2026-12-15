@@ -68,17 +68,37 @@ def test_selection_is_a_draft_and_skill_metadata_stays_in_local_transcript():
 
 def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "window.confirm('将使用平台 AI 识别这张错题图片" in ASSISTANT_JS
-    assert "将把这张题目图片和补充说明发送给平台 AI 做一次分析" in ASSISTANT_JS
     assert "确定把这道题和 AI 生成的参考解答保存到你的个人错题本吗" in ASSISTANT_JS
     assert "imageSolveDraft" in ASSISTANT_JS
     assert "图片已更换，旧的分析结果不能再保存" in ASSISTANT_JS
+    assert "imageSolveRetry" in ASSISTANT_JS and "重试分析" in ASSISTANT_JS
     assert "async function compressImageLocally" in ASSISTANT_JS
+    assert "Math.max(sourceWidth, sourceHeight) > 3200" in ASSISTANT_JS
+    assert "bodyData.append('client_' + key" in ASSISTANT_JS
+    assert "'source_width', 'source_height', 'prepared_width', 'prepared_height'" in ASSISTANT_JS
     assert "正在本机压缩" in ASSISTANT_JS
-    assert "图片较大，已在本机压缩：" in ASSISTANT_JS
-    assert "const currentPrompt = selectedSkill ? composerTextWithoutSkillToken()" in ASSISTANT_JS
-    assert "if (autoAnalyze && aiConsentGranted && !captureMode && !currentPrompt" in ASSISTANT_JS
-    assert "未填写文字，确认后会立即把这张题目图片发送给平台 AI 分析" in ASSISTANT_JS
-    assert "}, {confirmed: true});" in ASSISTANT_JS
+    assert "已在本机优化：" in ASSISTANT_JS
+    assert "error.code = data.error_code || ''" in ASSISTANT_JS
+    assert "error.retryable !== false && error.code !== 'output_too_long'" in ASSISTANT_JS
+    assert "bodyData.append('stream', '1')" in ASSISTANT_JS
+    assert "response.body.getReader()" in ASSISTANT_JS
+    assert "text/event-stream" in ASSISTANT_JS
+    assert "解题思路与步骤（AI 教学说明，默认收起）" in ASSISTANT_JS
+    assert "details.open = true" not in ASSISTANT_JS
+    assert "function imageAnalysisContext(analysis)" in ASSISTANT_JS
+    assert "imageAnalysisContext(message.image_solve_analysis)" in ASSISTANT_JS
+    assert "imageSolveNeedsClarification" in ASSISTANT_JS
+    image_set_start = ASSISTANT_JS.index("async function setAssistantImage")
+    image_set_end = ASSISTANT_JS.index("function invalidateImageSolveDraft", image_set_start)
+    image_set = ASSISTANT_JS[image_set_start:image_set_end]
+    assert "analyzeImageQuestion(" not in image_set
+    assert image_set.index("imagePreviewImg.src = imageObjectUrl") < image_set.index("compressImageLocally(file")
+    assert "图片已就绪；点击“开始解题”后才会发送给 AI" in ASSISTANT_JS
+    analyze_start = ASSISTANT_JS.index("async function analyzeImageQuestion")
+    analyze_end = ASSISTANT_JS.index("async function saveImageSolveDraft", analyze_start)
+    assert "window.confirm" not in ASSISTANT_JS[analyze_start:analyze_end]
+    composer_start = ASSISTANT_JS.index("const solvePrompt = selectedSkill")
+    assert "solvePrompt ? '发送并分析' : '开始解题'" in ASSISTANT_JS[composer_start:]
     assert 'id="assistant-home-solve-image"' in ASSISTANT_TEMPLATE
     assert "bodyData.append('file', imageFile" in ASSISTANT_JS
     assert "data-manual-upload-url=" in ASSISTANT_TEMPLATE

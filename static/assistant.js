@@ -102,7 +102,10 @@
   let imageFile = null;
   let imageObjectUrl = '';
   let imageSolveDraft = null;
+  let imageSolveNeedsClarification = false;
   let imageCompressionNotice = '';
+  let imagePreparationMetrics = null;
+  let isImagePreparing = false;
   let imageSelectionGeneration = 0;
   let studentWorkspace = null;
   let selectedWrongQuestions = new Map();
@@ -990,7 +993,9 @@
       } else {
         skillFeedback.hidden = false;
         skillFeedback.classList.remove('is-error', 'is-ready');
-        if (isAssistantBusy) {
+        if (isImagePreparing) {
+          skillFeedback.textContent = '正在准备图片…';
+        } else if (isAssistantBusy) {
           skillFeedback.textContent = '正在发送' + selectedSkill.label + '…';
         } else if (validation.missing.length) {
           skillFeedback.textContent = '还需要：' + validation.missing.join('、');
@@ -998,6 +1003,13 @@
         } else if (selectedSkill.id === 'memory_card' && !cardSuggestionEndpoints()) {
           skillFeedback.textContent = '请先从错题本或题目页打开一道本人可见的错题；点击发送会提示如何选择。';
           skillFeedback.classList.add('is-error');
+        } else if (selectedSkill.id === 'solve_image_question' && !imageSolveDraft) {
+          skillFeedback.textContent = '图片已就绪；点击“开始解题”后才会发送给 AI，结果不会自动保存。';
+          skillFeedback.classList.add('is-ready');
+        } else if (selectedSkill.id === 'solve_image_question' && imageSolveDraft
+            && !composerTextWithoutSkillToken()) {
+          skillFeedback.textContent = '图片分析已完成；可继续输入问题，或在结果卡单独保存。';
+          skillFeedback.classList.add('is-ready');
         } else {
           skillFeedback.textContent = '已准备好；点击发送后才会开始查询。';
           skillFeedback.classList.add('is-ready');
@@ -1007,33 +1019,38 @@
     if (pageAttachButton) {
       pageAttachButton.textContent = imageFile && selectedSkill
         && selectedSkill.id === 'capture_wrong_question' ? '✓ 图片已选 · 录题' : '＋ 图片录题';
-      pageAttachButton.disabled = isAssistantBusy;
+      pageAttachButton.disabled = isAssistantBusy || isImagePreparing;
     }
     if (pageSolveImageButton) {
       pageSolveImageButton.textContent = imageFile && selectedSkill
         && selectedSkill.id === 'solve_image_question' ? '✓ 图片已选 · 解题' : '＋ 图片解题';
-      pageSolveImageButton.disabled = isAssistantBusy;
+      pageSolveImageButton.disabled = isAssistantBusy || isImagePreparing;
     }
-    if (imageChooseBtn) imageChooseBtn.disabled = isAssistantBusy;
-    if (imageRemoveBtn) imageRemoveBtn.disabled = isAssistantBusy;
-    if (resetBtn) resetBtn.disabled = isAssistantBusy;
-    if (skillToggle) skillToggle.disabled = isAssistantBusy;
-    if (skillChangeButton) skillChangeButton.disabled = isAssistantBusy;
-    if (skillRemoveButton) skillRemoveButton.disabled = isAssistantBusy;
+    if (imageChooseBtn) imageChooseBtn.disabled = isAssistantBusy || isImagePreparing;
+    if (imageRemoveBtn) imageRemoveBtn.disabled = isAssistantBusy || isImagePreparing;
+    if (resetBtn) resetBtn.disabled = isAssistantBusy || isImagePreparing;
+    if (skillToggle) skillToggle.disabled = isAssistantBusy || isImagePreparing;
+    if (skillChangeButton) skillChangeButton.disabled = isAssistantBusy || isImagePreparing;
+    if (skillRemoveButton) skillRemoveButton.disabled = isAssistantBusy || isImagePreparing;
     if (skillParametersBox) skillParametersBox.querySelectorAll('select,input,button').forEach(function (control) {
-      control.disabled = isAssistantBusy || control.dataset.noOptions === 'true';
+      control.disabled = isAssistantBusy || isImagePreparing || control.dataset.noOptions === 'true';
     });
     const hasDraft = !!String(input && input.value || '').trim();
+    const solvePrompt = selectedSkill && selectedSkill.id === 'solve_image_question'
+      ? composerTextWithoutSkillToken() : '';
     const waitingForExampleSkill = !!pendingExampleSkillId;
     const canSend = !waitingForExampleSkill && (!!selectedSkill && !validation.missing.length
-      ? true : (!selectedSkill && hasDraft && (!imageFile || !!imageSolveDraft)));
+      ? !(selectedSkill.id === 'solve_image_question'
+        && ((imageSolveDraft || imageSolveNeedsClarification) && !solvePrompt))
+      : (!selectedSkill && hasDraft && (!imageFile || !!imageSolveDraft)));
     const wrongModeFile = !!imageFile && (selectedSkill
       ? !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id) : !imageSolveDraft);
-    sendBtn.textContent = isAssistantBusy ? '发送中…'
+    sendBtn.textContent = isAssistantBusy ? '发送中…' : (isImagePreparing ? '准备图片…'
       : (selectedSkill && selectedSkill.id === 'capture_wrong_question' ? '识别并录入'
         : (selectedSkill && selectedSkill.id === 'solve_image_question'
-          ? (imageSolveDraft ? '继续提问' : '确认后分析') : '发送'));
-    sendBtn.disabled = isAssistantBusy || isComposing || !canSend || wrongModeFile;
+          ? (imageSolveNeedsClarification && !solvePrompt ? '补充问题后再发送'
+            : (imageSolveDraft ? '继续提问' : (solvePrompt ? '发送并分析' : '开始解题'))) : '发送')));
+    sendBtn.disabled = isAssistantBusy || isImagePreparing || isComposing || !canSend || wrongModeFile;
   }
 
   function updateSkillSendState() {
@@ -1146,11 +1163,25 @@
     if (imageFileInput) imageFileInput.click();
   }
 
-  function showImageStatus(message, isError) {
+  function showImageStatus(message, isError, isLoading) {
     if (!imageStatus) return;
     imageStatus.textContent = message || '';
     imageStatus.hidden = !message;
     imageStatus.classList.toggle('is-error', !!isError);
+    imageStatus.classList.toggle('is-loading', !!isLoading && !!message);
+  }
+
+  function refreshImagePreparationUI() {
+    if (pageMode) updateSkillComposerUI();
+    else {
+      if (sendBtn) {
+        sendBtn.disabled = isAssistantBusy || isImagePreparing;
+        sendBtn.textContent = isImagePreparing ? '准备图片…' : (imageFile ? '识别并录入' : '发送');
+      }
+      if (imageChooseBtn) imageChooseBtn.disabled = isAssistantBusy || isImagePreparing;
+      if (imageRemoveBtn) imageRemoveBtn.disabled = isAssistantBusy || isImagePreparing;
+    }
+    if (imageCourseSelect) imageCourseSelect.disabled = isAssistantBusy || isImagePreparing;
   }
 
   function clearAssistantImage() {
@@ -1158,8 +1189,11 @@
     const removeImageSolveSkill = pageMode && selectedSkill
       && selectedSkill.id === 'solve_image_question';
     invalidateImageSolveDraft('原图片已移除，不能再保存这条分析结果。');
+    isImagePreparing = false;
     imageFile = null;
+    imageSolveNeedsClarification = false;
     imageCompressionNotice = '';
+    imagePreparationMetrics = null;
     if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
     imageObjectUrl = '';
     if (imageFileInput) imageFileInput.value = '';
@@ -1217,6 +1251,13 @@
     let decoded;
     try {
       decoded = await decodeImageForCompression(file);
+      const sourceWidth = decoded.width;
+      const sourceHeight = decoded.height;
+      const needsResize = Math.max(sourceWidth, sourceHeight) > 3200;
+      if (file.size <= targetBytes && !needsResize) {
+        return {file: file, compressed: false, resized: false, targetReached: true,
+          sourceWidth: sourceWidth, sourceHeight: sourceHeight};
+      }
       const canvas = document.createElement('canvas');
       const context = canvas.getContext('2d', {alpha: true});
       if (!context || !decoded.width || !decoded.height) throw new Error('图片尺寸无效');
@@ -1226,6 +1267,8 @@
         ? ['image/jpeg'] : ['image/webp', 'image/jpeg'];
       const qualities = [0.92, 0.86, 0.78, 0.70];
       let bestBlob = null;
+      let bestWidth = sourceWidth;
+      let bestHeight = sourceHeight;
       let scale = initialScale;
       for (let resizePass = 0; resizePass < 6; resizePass += 1) {
         const width = Math.max(1, Math.round(decoded.width * scale));
@@ -1242,7 +1285,11 @@
           for (const quality of qualities) {
             const blob = await encodeCanvasBlob(canvas, mimeType, quality);
             if (!blob || !blob.size) continue;
-            if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
+            if (!bestBlob || blob.size < bestBlob.size) {
+              bestBlob = blob;
+              bestWidth = width;
+              bestHeight = height;
+            }
             if (blob.size <= targetBytes) {
               const actualType = blob.type || mimeType;
               return {
@@ -1250,23 +1297,32 @@
                   type: actualType, lastModified: file.lastModified || Date.now()
                 }),
                 compressed: blob.size < file.size,
+                resized: width < sourceWidth || height < sourceHeight,
                 targetReached: true,
+                sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+                width: width, height: height,
               };
             }
           }
         }
         scale *= 0.82;
       }
-      if (!bestBlob || bestBlob.size >= file.size) {
-        return {file: file, compressed: false, targetReached: false};
+      if (!bestBlob || (bestBlob.size >= file.size
+          && bestWidth >= sourceWidth && bestHeight >= sourceHeight)) {
+        return {file: file, compressed: false, resized: false, targetReached: false,
+          sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+          width: sourceWidth, height: sourceHeight};
       }
       const actualType = bestBlob.type || requestedTypes[0];
       return {
         file: new File([bestBlob], imageFileNameForMime(file.name, actualType), {
           type: actualType, lastModified: file.lastModified || Date.now()
         }),
-        compressed: true,
+        compressed: bestBlob.size < file.size,
+        resized: bestWidth < sourceWidth || bestHeight < sourceHeight,
         targetReached: false,
+        sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+        width: bestWidth, height: bestHeight,
       };
     } catch (error) {
       return {file: file, compressed: false, targetReached: false, error: error};
@@ -1291,107 +1347,129 @@
       return;
     }
     if (pageMode && imageComposer) imageComposer.hidden = false;
-    const explicitCapture = pageMode && ((selectedSkill
-      && selectedSkill.id === 'capture_wrong_question')
-      || pendingExampleSkillId === 'capture_wrong_question');
-    const promptBeforeUpload = pageMode && selectedSkill
-      ? composerTextWithoutSkillToken() : String(input && input.value || '').trim();
-    let autoAnalyze = pageMode && !explicitCapture && !isComposing && !promptBeforeUpload;
-    let aiConsentGranted = false;
-    if (autoAnalyze) {
-      aiConsentGranted = window.confirm(
-        '未填写文字，确认后会立即把这张题目图片发送给平台 AI 分析。'
-        + '如图片较大，会先在本机压缩；图片分析不会自动保存到错题本。现在继续吗？');
-    }
     const selectionId = ++imageSelectionGeneration;
+    const preparationStarted = performance.now();
+    invalidateImageSolveDraft('图片已更换，旧的分析结果不能再保存。');
+    imageSolveNeedsClarification = false;
+    if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
+    imageFile = file;
+    imageCompressionNotice = '';
+    imagePreparationMetrics = {
+      original_bytes: file.size,
+      optimization_ms: 0,
+      source_width: 0,
+      source_height: 0,
+      prepared_width: 0,
+      prepared_height: 0,
+      ready_ms: 0,
+    };
+    imageObjectUrl = URL.createObjectURL(file);
+    if (imagePreviewImg) imagePreviewImg.src = imageObjectUrl;
+    if (imageName) imageName.textContent = (file.name || '剪贴板图片')
+      + ' · ' + formatImageSize(file.size);
+    if (imagePreview) imagePreview.hidden = false;
+    if (imageDrop) imageDrop.hidden = true;
+    const initialCaptureMode = !pageMode || !!(selectedSkill
+      && selectedSkill.id === 'capture_wrong_question')
+      || pendingExampleSkillId === 'capture_wrong_question';
+    if (imageCourseWrap) imageCourseWrap.hidden = !initialCaptureMode;
+    if (imageNote) imageNote.hidden = false;
+    if (imageNote) imageNote.textContent = initialCaptureMode
+      ? '图片录题会在确认后调用 AI，并立即保存到你选择课程的错题本。'
+      : '图片会先在此预览；点击“开始解题”或“发送并分析”前不会交给 AI，也不会自动保存。';
+    isImagePreparing = true;
+    showImageStatus('图片已接收，正在准备预览…', false, true);
+    refreshImagePreparationUI();
+
     const workspace = studentWorkspace || await loadStudentWorkspace();
     if (selectionId !== imageSelectionGeneration) return;
-    if (isAssistantBusy) return;
+    if (isAssistantBusy) {
+      isImagePreparing = false;
+      refreshImagePreparationUI();
+      return;
+    }
     const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20) * 1024 * 1024;
     const targetBytes = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82));
     let selectedFile = file;
     let compressionNotice = '';
-    let compressionNeedsExplicitSend = false;
-    if (file.size > targetBytes) {
-      showImageStatus('图片较大，正在本机压缩；原图不会上传…', false);
-      const compressed = await compressImageLocally(file, targetBytes);
-      if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
-      selectedFile = compressed.file || file;
-      if (compressed.compressed) {
-        compressionNotice = '图片较大，已在本机压缩：' + formatImageSize(file.size)
-          + ' → ' + formatImageSize(selectedFile.size) + '；原图不会上传。';
-      } else if (compressed.error) {
-        compressionNotice = '本机压缩不可用，暂保留原图。';
-        compressionNeedsExplicitSend = true;
-        autoAnalyze = false;
-        aiConsentGranted = false;
-      } else if (!compressed.targetReached) {
-        compressionNotice = compressed.compressed
-          ? '已在本机压缩；压缩效果有限，当前压缩图仍在上传限制内，原图不会上传。'
-          : '已尝试本机压缩；压缩效果有限，当前文件仍在上传限制内。';
-        if (!compressed.compressed) {
-          compressionNeedsExplicitSend = true;
-          autoAnalyze = false;
-          aiConsentGranted = false;
-        }
+    showImageStatus(file.size > targetBytes
+      ? '图片较大，正在本机压缩；原图不会上传…'
+      : '正在检查图片尺寸…', false, true);
+    const compressionStarted = performance.now();
+    const optimized = await compressImageLocally(file, targetBytes);
+    if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
+    selectedFile = optimized.file || file;
+    imagePreparationMetrics = Object.assign({}, imagePreparationMetrics, {
+      optimization_ms: Math.max(0, Math.round(performance.now() - compressionStarted)),
+      source_width: Number(optimized.sourceWidth) || 0,
+      source_height: Number(optimized.sourceHeight) || 0,
+      prepared_width: Number(optimized.width || optimized.sourceWidth) || 0,
+      prepared_height: Number(optimized.height || optimized.sourceHeight) || 0,
+    });
+    if (optimized.compressed || optimized.resized) {
+      const changes = [];
+      if (selectedFile !== file) {
+        changes.push(formatImageSize(file.size) + ' → ' + formatImageSize(selectedFile.size));
       }
+      if (optimized.resized) {
+        changes.push(optimized.sourceWidth + '×' + optimized.sourceHeight + ' → '
+          + optimized.width + '×' + optimized.height + ' px');
+      }
+      compressionNotice = '已在本机优化：' + changes.join('；') + '；原图不会上传。'
+        + (optimized.targetReached ? '' : '优化效果有限，仍请确认图片清晰可读。');
+    } else if (optimized.error) {
+      compressionNotice = file.size > targetBytes
+        ? '本机压缩不可用，暂保留原图。'
+        : '图片尺寸暂无法检查，保留当前图片。';
+    } else if (!optimized.targetReached) {
+      compressionNotice = '未能有效压缩，保留当前图片；请检查题目文字是否清晰。';
+    }
+    if (selectedFile.size > maxBytes && file.size <= maxBytes) {
+      selectedFile = file;
+      compressionNotice = '本机优化会增加图片体积，已保留原图；文件仍在上传限制内。';
     }
     if (selectedFile.size > maxBytes) {
+      imageFile = null;
+      isImagePreparing = false;
       showImageStatus('本机压缩后图片仍超过上传上限，请裁剪题目后重试。', true);
+      refreshImagePreparationUI();
       return;
     }
+    imageFile = selectedFile;
+    imageCompressionNotice = compressionNotice;
+    if (selectedFile !== file) {
+      if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
+      imageObjectUrl = URL.createObjectURL(selectedFile);
+      if (imagePreviewImg) imagePreviewImg.src = imageObjectUrl;
+    }
+    if (imageName) imageName.textContent = (selectedFile.name || '剪贴板图片')
+      + ' · ' + formatImageSize(selectedFile.size);
     if (pageMode && (!selectedSkill || !['capture_wrong_question', 'solve_image_question'].includes(selectedSkill.id))) {
       if (!skillRegistryLoaded) await loadStudentSkills();
+      if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
       if (!selectedSkill || !IMAGE_WORKFLOW_SKILL_IDS.has(selectedSkill.id)) {
         const solveSkill = findStudentSkill('solve_image_question');
         if (solveSkill) selectStudentSkill(solveSkill, '', null, false);
       }
     }
     const captureMode = !pageMode || !!(selectedSkill && selectedSkill.id === 'capture_wrong_question');
+    if (imageCourseWrap) imageCourseWrap.hidden = !captureMode;
     if (captureMode && (!workspace || !workspace.courses.length)) {
+      isImagePreparing = false;
       showImageStatus('图片录题需要先加入至少一门课程；图片解题无需选择课程。', true);
+      refreshImagePreparationUI();
       return;
     }
-    invalidateImageSolveDraft('图片已更换，旧的分析结果不能再保存。');
-    if (imageObjectUrl) URL.revokeObjectURL(imageObjectUrl);
-    imageFile = selectedFile;
-    imageCompressionNotice = compressionNotice;
-    imageObjectUrl = URL.createObjectURL(selectedFile);
-    if (imagePreviewImg) imagePreviewImg.src = imageObjectUrl;
-    if (imageName) imageName.textContent = selectedFile.name || '剪贴板图片';
-    if (imagePreview) imagePreview.hidden = false;
-    if (imageDrop) imageDrop.hidden = true;
-    if (imageComposer && pageMode) imageComposer.hidden = false;
-    if (imageCourseWrap) imageCourseWrap.hidden = !captureMode;
-    if (imageNote) imageNote.hidden = false;
     if (imageNote) imageNote.textContent = captureMode
       ? '图片录题会在确认后调用 AI，并立即保存到你选择课程的错题本；补充说明前 1000 字会保存为个人回忆/错因笔记，更长内容只用于本轮对话。'
-      : '图片解题会先再次确认 AI 调用；分析和后续对话都不会自动保存。需要留存时，再单独确认保存到个人错题本（不关联课程）。';
-    showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
-      + (autoAnalyze && !aiConsentGranted
-        ? '图片已添加，但尚未发送给 AI；点击“确认后分析”可稍后开始。'
-        : (compressionNeedsExplicitSend ? '请点击“确认后分析”以确认是否发送当前图片。' : '')), false);
-    if (pageMode) {
-      if (!skillRegistryLoaded) await loadStudentSkills();
-      if (selectionId !== imageSelectionGeneration || isAssistantBusy) return;
-      const expectedSkill = captureMode ? findStudentSkill('capture_wrong_question')
-        : findStudentSkill('solve_image_question');
-      if (expectedSkill && selectedSkill !== expectedSkill) {
-        selectStudentSkill(expectedSkill, '', null, false);
-      }
-      updateSkillComposerUI();
-      const currentPrompt = selectedSkill ? composerTextWithoutSkillToken()
-        : String(input && input.value || '').trim();
-      if (autoAnalyze && aiConsentGranted && !captureMode && !currentPrompt
-          && selectedSkill && selectedSkill.id === 'solve_image_question') {
-        const validation = validateSelectedSkill(selectedSkill, selectedSkillValues);
-        if (!validation.missing.length) {
-          analyzeImageQuestion(currentPrompt, {
-            skill: selectedSkill, alias: selectedSkillAlias, skillArgs: validation.args
-          }, {confirmed: true});
-        }
-      }
-    }
+      : '点击“开始解题”会将图片发送给 AI；分析和后续对话都不会自动保存。需要留存时，再单独确认保存到个人错题本（不关联课程）。';
+    imagePreparationMetrics = Object.assign({}, imagePreparationMetrics, {
+      prepared_bytes: selectedFile.size,
+      ready_ms: Math.max(0, Math.round(performance.now() - preparationStarted)),
+    });
+    isImagePreparing = false;
+    showImageStatus(compressionNotice, false);
+    refreshImagePreparationUI();
   }
 
   function invalidateImageSolveDraft(message) {
@@ -1399,6 +1477,15 @@
     if (body) body.querySelectorAll('[data-image-solve-save]').forEach(function (button) {
       button.disabled = true;
       button.textContent = message || '原图片已更换，不能再保存';
+    });
+    if (body) body.querySelectorAll('[data-image-solve-retry]').forEach(function (button) {
+      button.disabled = true;
+      button.textContent = '原图片已更换，不能再重试';
+      if (button._imageSolveRetryState) {
+        button._imageSolveRetryState.imageFile = null;
+        button._imageSolveRetryState.submission = null;
+        button._imageSolveRetryState.text = '';
+      }
     });
   }
 
@@ -1685,10 +1772,15 @@
     div.className = 'assistant-msg assistant-' + role;
     if (role === 'error') div.setAttribute('role', 'alert');
     if (role === 'assistant') {
-      const md = document.createElement('div');
-      md.className = 'assistant-md';
-      md.innerHTML = renderMarkdown(text);
-      div.appendChild(md);
+      if (skillMeta && skillMeta.image_solve_analysis
+          && typeof skillMeta.image_solve_analysis === 'object') {
+        renderImageSolveAnalysisContent(div, skillMeta.image_solve_analysis);
+      } else {
+        const md = document.createElement('div');
+        md.className = 'assistant-md';
+        md.innerHTML = renderMarkdown(text);
+        div.appendChild(md);
+      }
       const credit = document.createElement('p');
       credit.className = 'assistant-model-credit';
       const label = document.createElement('span');
@@ -2617,7 +2709,8 @@
       const selected = selectedQuestionRows();
       const payload = {
         messages: messages.slice(-12).map(function (message) {
-          return {role: message.role, content: message.content};
+          return {role: message.role, content: message.image_solve_analysis
+            ? imageAnalysisContext(message.image_solve_analysis) : message.content};
         }),
         question_url: questionContext ? questionContext.url : ''
       };
@@ -2720,7 +2813,7 @@
     return replyOk;
   }
 
-  function imageAnalysisMessage(analysis) {
+  function imageAnalysisMessage(analysis, includeSolution) {
     const statusLabels = {
       ready: '图片中有一道内容可辨的题目',
       needs_crop: '图片信息不足，需要补拍或裁剪',
@@ -2754,7 +2847,9 @@
       + (assessmentLabels[analysis.work_assessment] || '暂时无法确定')
       + (analysis.assessment_note ? '：' + analysis.assessment_note : ''));
     if (analysis.answer) lines.push('**参考答案**\n\n' + analysis.answer);
-    if (analysis.solution) lines.push('**解题过程**\n\n' + analysis.solution);
+    if (analysis.solution && includeSolution !== false) {
+      lines.push('**解题过程**\n\n' + analysis.solution);
+    }
     if (Array.isArray(analysis.knowledge_tags) && analysis.knowledge_tags.length) {
       lines.push('**知识点：** ' + analysis.knowledge_tags.join('、'));
     }
@@ -2764,6 +2859,144 @@
     if (analysis.core_method) lines.push('**核心方法：** ' + analysis.core_method);
     lines.push('以上内容是 AI 学习参考，不替代教师批改；本次分析尚未保存。你可以继续提问，或单独确认保存到个人错题本。');
     return lines.join('\n\n');
+  }
+
+  function imageAnalysisContext(analysis) {
+    function clip(value, limit) {
+      return String(value || '').trim().slice(0, limit);
+    }
+    const solution = clip(analysis.solution, 2800);
+    return [
+      '此前的题图分析上下文（原图未随本轮对话重发）：',
+      '题目：' + clip(analysis.question, 2000),
+      '学科：' + clip(analysis.subject, 40) + '；难度参考：' + clip(analysis.difficulty, 40),
+      analysis.student_work_present
+        ? '学生作答：' + clip(analysis.student_work, 500) : '图片中未显示学生作答。',
+      '作答参考判断（AI，非教师判定）：'
+        + clip(analysis.work_assessment, 40)
+        + (analysis.assessment_note ? '；' + clip(analysis.assessment_note, 350) : ''),
+      analysis.answer ? '参考答案：' + clip(analysis.answer, 700) : '',
+      solution ? '解题思路节选：' + solution
+        + (String(analysis.solution || '').length > solution.length ? '…（原解析较长）' : '') : '',
+    ].filter(Boolean).join('\n\n').slice(0, 7600);
+  }
+
+  function renderImageSolveAnalysisContent(messageNode, analysis) {
+    const summary = document.createElement('div');
+    summary.className = 'assistant-md';
+    summary.innerHTML = renderMarkdown(imageAnalysisMessage(analysis, false));
+    messageNode.appendChild(summary);
+    if (analysis.image_status === 'ready' && analysis.solution) {
+      const details = document.createElement('details');
+      details.className = 'assistant-image-solve-explanation';
+      const label = document.createElement('summary');
+      label.textContent = '解题思路与步骤（AI 教学说明，默认收起）';
+      const solution = document.createElement('div');
+      solution.className = 'assistant-md assistant-image-solve-solution';
+      solution.innerHTML = renderMarkdown(analysis.solution);
+      details.append(label, solution);
+      messageNode.appendChild(details);
+    }
+    renderMath(messageNode);
+  }
+
+  function createImageSolveStreamCard(answerModel) {
+    const node = bubble('assistant', '', answerModel, 'ai');
+    const initial = node.querySelector('.assistant-md');
+    if (initial) initial.remove();
+    const initialCredit = node.querySelector('.assistant-model-credit');
+    if (initialCredit) initialCredit.remove();
+
+    const answerLabel = document.createElement('p');
+    answerLabel.className = 'assistant-image-solve-stream-label';
+    answerLabel.textContent = '参考答案';
+    const answer = document.createElement('div');
+    answer.className = 'assistant-md assistant-image-solve-stream-answer';
+
+    const details = document.createElement('details');
+    details.className = 'assistant-image-solve-explanation';
+    const detailsLabel = document.createElement('summary');
+    detailsLabel.textContent = '解题思路与步骤（AI 教学说明，默认收起）';
+    const solution = document.createElement('div');
+    solution.className = 'assistant-md assistant-image-solve-solution';
+    details.append(detailsLabel, solution);
+
+    const status = document.createElement('p');
+    status.className = 'assistant-image-solve-stream-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.textContent = '正在生成解题内容…';
+    [answerLabel, answer, details, status].forEach(function (element) {
+      node.appendChild(element);
+    });
+    return {
+      node: node, answerNode: answer, solutionNode: solution, details: details,
+      answerModel: answerModel,
+      statusNode: status, answerText: '', solutionText: '', timer: null,
+      renderedAnswer: null, renderedSolution: null,
+    };
+  }
+
+  function flushImageSolveStreamCard(card) {
+    if (!card) return;
+    if (card.timer) {
+      window.clearTimeout(card.timer);
+      card.timer = null;
+    }
+    if (card.renderedAnswer !== card.answerText) {
+      card.answerNode.innerHTML = renderMarkdown(card.answerText);
+      card.renderedAnswer = card.answerText;
+      renderMath(card.answerNode);
+    }
+    if (card.renderedSolution !== card.solutionText) {
+      card.solutionNode.innerHTML = renderMarkdown(card.solutionText);
+      card.renderedSolution = card.solutionText;
+      renderMath(card.solutionNode);
+    }
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function queueImageSolveStreamText(card, field, text) {
+    if (!card || !text) return;
+    const key = field === 'answer' ? 'answerText' : 'solutionText';
+    card[key] += text;
+    if (!card.timer) {
+      card.timer = window.setTimeout(function () {
+        flushImageSolveStreamCard(card);
+      }, 45);
+    }
+  }
+
+  function finishImageSolveStreamCard(card, analysis) {
+    if (!card) return null;
+    flushImageSolveStreamCard(card);
+    const details = card.details;
+    const wasOpen = !!(details && details.open);
+    while (card.node.firstChild) card.node.removeChild(card.node.firstChild);
+    renderImageSolveAnalysisContent(card.node, analysis);
+    const finalDetails = card.node.querySelector('.assistant-image-solve-explanation');
+    if (finalDetails) finalDetails.open = wasOpen;
+    const credit = document.createElement('p');
+    credit.className = 'assistant-model-credit';
+    const aiLabel = document.createElement('span');
+    aiLabel.className = 'assistant-ai-label';
+    aiLabel.textContent = 'AI 生成 · 请核对';
+    const model = document.createElement('span');
+    model.textContent = '解答模型：' + (card.answerModel || '当前配置模型');
+    credit.append(aiLabel, model);
+    credit.title = '接口返回的模型标识；第三方网关内部路由无法核验。';
+    card.node.appendChild(credit);
+    body.scrollTop = body.scrollHeight;
+    return card.node;
+  }
+
+  function failImageSolveStreamCard(card, incomplete) {
+    if (!card) return;
+    flushImageSolveStreamCard(card);
+    card.statusNode.classList.add('is-error');
+    card.statusNode.textContent = incomplete
+      ? '输出未完整结束；本次没有保存。'
+      : '本次分析失败；没有保存。';
   }
 
   function addImageSolveSaveAction(messageNode, analysis, draftToken) {
@@ -2791,8 +3024,85 @@
     body.scrollTop = body.scrollHeight;
   }
 
-  async function analyzeImageQuestion(studentPrompt, submission, options) {
-    if (root.dataset.role !== 'student' || !imageFile) return;
+  function imageSolveStreamError(payload, status) {
+    const data = payload && typeof payload === 'object' ? payload : {};
+    const error = new Error(data.error || '图片分析失败，请稍后重试。');
+    error.status = Number(data.status || status) || 0;
+    error.code = data.error_code || '';
+    error.retryable = data.retryable !== false;
+    return error;
+  }
+
+  async function readImageSolveStream(response, onEvent) {
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok || !data.ok) throw imageSolveStreamError(data, response.status);
+      const complete = Object.assign({type: 'complete'}, data);
+      onEvent(complete);
+      return complete;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let complete = null;
+    function dispatch(block) {
+      const dataLines = block.split(/\r?\n/).filter(function (line) {
+        return line.indexOf('data:') === 0;
+      }).map(function (line) {
+        return line.slice(5).replace(/^ /, '');
+      });
+      if (!dataLines.length) return;
+      let payload;
+      try { payload = JSON.parse(dataLines.join('\n')); }
+      catch (e) { throw new Error('图片分析流格式无效，请稍后重试。'); }
+      if (!payload || typeof payload !== 'object') return;
+      if (payload.type === 'error') throw imageSolveStreamError(payload, response.status);
+      if (payload.type === 'complete') complete = payload;
+      onEvent(payload);
+    }
+
+    try {
+      while (true) {
+        const part = await reader.read();
+        buffer += decoder.decode(part.value || new Uint8Array(), {stream: !part.done});
+        let separator;
+        while ((separator = /\r?\n\r?\n/.exec(buffer))) {
+          dispatch(buffer.slice(0, separator.index));
+          buffer = buffer.slice(separator.index + separator[0].length);
+        }
+        if (part.done) break;
+      }
+      if (buffer.trim()) dispatch(buffer);
+    } catch (error) {
+      try { await reader.cancel(); } catch (ignored) { /* already closed */ }
+      throw error;
+    } finally {
+      try { reader.releaseLock(); } catch (ignored) { /* already released */ }
+    }
+    if (!complete) {
+      const error = new Error('图片分析连接提前结束；请检查网络后重试。');
+      error.retryable = true;
+      throw error;
+    }
+    return complete;
+  }
+
+  async function analyzeImageQuestion(studentPrompt, submission, retryContext) {
+    const retry = retryContext && retryContext.retry === true;
+    const analysisFile = retry ? retryContext.imageFile : imageFile;
+    const selectionId = retry ? retryContext.selectionId : imageSelectionGeneration;
+    const compressionNotice = retry ? retryContext.compressionNotice : imageCompressionNotice;
+    const retryButton = retry ? retryContext.button : null;
+    if (root.dataset.role !== 'student' || !analysisFile) return;
+    if (selectionId !== imageSelectionGeneration || imageFile !== analysisFile) {
+      if (retryButton) {
+        retryButton.disabled = true;
+        retryButton.textContent = '原图片已更换，不能再重试';
+      }
+      return;
+    }
     const endpoint = sameOriginPath(root.dataset.imageSolveUrl,
       /^\/student\/assistant\/image-solve$/);
     if (!endpoint) {
@@ -2800,6 +3110,11 @@
       return;
     }
     const text = String(studentPrompt || '').trim();
+    if (imageSolveNeedsClarification && !retry && !text) {
+      showImageStatus('请先在输入框指定小问或要求简明解法；无需重新上传图片。', true);
+      if (input) input.focus();
+      return;
+    }
     if (text.length > 1000) {
       showImageStatus('图片分析的补充说明最多 1000 字，请先删减后再继续。', true);
       if (input) input.focus();
@@ -2809,14 +3124,7 @@
       ? parametersForComposer(submission.skill).find(isSubjectParameter) : null;
     const subject = subjectParameter && submission.skillArgs
       ? submission.skillArgs[subjectParameter.id] : '';
-    if (!(options && options.confirmed) && !window.confirm('将把这张题目图片和补充说明发送给平台 AI 做一次分析。'
-        + (imageCompressionNotice ? ' ' + imageCompressionNotice : '')
-        + '分析结果先用于当前对话，不会自动保存错题；保存时会另行确认。现在继续吗？')) {
-      showImageStatus('图片已添加，但尚未发送给 AI；点击“确认后分析”可稍后开始。', false);
-      return;
-    }
-
-    if (input) {
+    if (!retry && input) {
       input.value = '';
       fitAssistantInput();
     }
@@ -2829,54 +3137,147 @@
       userMessage.skill_id = skill.id;
       userMessage.skill_label = submission.alias || skill.label;
     }
-    messages.push(userMessage);
-    bubble('user', userMessage.content, '', '', userMessage);
-    save();
+    if (!retry) {
+      messages.push(userMessage);
+      bubble('user', userMessage.content, '', '', userMessage);
+      save();
+    }
     isAssistantBusy = true;
     updateSkillComposerUI(false);
-    showImageStatus((imageCompressionNotice ? imageCompressionNotice + ' ' : '')
-      + '正在把图片发送给 AI 分析；本次不会保存错题…', false);
+    showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+      + (retry ? '正在重试图片分析…' : '正在把图片发送给 AI 分析；本次不会保存错题…'), false);
     const dot = pending('正在分析这张题目图片…');
+    let streamCard = null;
     const bodyData = new FormData();
     bodyData.append('_csrf', csrf ? csrf.content : '');
     bodyData.append('confirm_ai', '1');
+    bodyData.append('stream', '1');
     bodyData.append('subject', subject || '');
     bodyData.append('student_prompt', text);
-    bodyData.append('file', imageFile, imageFile.name || 'student-question.png');
+    bodyData.append('file', analysisFile, analysisFile.name || 'student-question.png');
+    const prep = imagePreparationMetrics || {};
+    ['original_bytes', 'prepared_bytes', 'optimization_ms', 'ready_ms',
+      'source_width', 'source_height', 'prepared_width', 'prepared_height'].forEach(function (key) {
+      if (Number.isFinite(Number(prep[key]))) bodyData.append('client_' + key, String(prep[key]));
+    });
+    const slowNoticeTimer = window.setTimeout(function () {
+      if (isAssistantBusy) {
+        showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+          + '请求仍在处理中；不会自动保存，完成后可继续提问或保存。', false);
+      }
+    }, 15000);
     try {
       const response = await fetch(endpoint, {
         method: 'POST', credentials: 'same-origin', body: bodyData,
-        headers: {'Accept': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : ''}
+        headers: {'Accept': 'text/event-stream', 'X-CSRF-Token': csrf ? csrf.content : ''}
       });
-      const result = await response.json().catch(function () { return {}; });
+      const result = await readImageSolveStream(response, function (event) {
+        if (event.type === 'status') {
+          dot.remove();
+          showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+            + (event.message || '正在分析图片…'), false, true);
+        } else if (event.type === 'answer_delta' || event.type === 'solution_delta') {
+          dot.remove();
+          window.clearTimeout(slowNoticeTimer);
+          if (!streamCard) streamCard = createImageSolveStreamCard('');
+          queueImageSolveStreamText(streamCard,
+            event.type === 'answer_delta' ? 'answer' : 'solution', event.text);
+          showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
+            + '正在逐步生成解答；本次不会自动保存。', false);
+        }
+      });
       dot.remove();
       if (!response.ok || !result.ok || !result.analysis) {
-        throw new Error(result.error || '图片分析失败，请稍后重试。');
+        throw imageSolveStreamError(result, response.status);
       }
       imageSolveDraft = {token: result.draft_token, analysis: result.analysis};
-      const reply = typeof result.reply === 'string' && result.reply
-        ? result.reply : imageAnalysisMessage(result.analysis);
+      imageSolveNeedsClarification = false;
       const assistantMessage = {
-        role: 'assistant', content: reply,
-        answer_model: result.model || '', generated_by: 'ai'
+        role: 'assistant', content: imageAnalysisMessage(result.analysis, false),
+        answer_model: result.model || '', generated_by: 'ai',
+        image_solve_analysis: result.analysis,
       };
       messages.push(assistantMessage);
-      const messageNode = bubble('assistant', reply, assistantMessage.answer_model, 'ai');
+      let messageNode;
+      if (streamCard) {
+        streamCard.answerModel = assistantMessage.answer_model;
+        messageNode = finishImageSolveStreamCard(streamCard, result.analysis);
+      } else {
+        messageNode = bubble('assistant', assistantMessage.content,
+          assistantMessage.answer_model, 'ai', assistantMessage);
+      }
       addImageSolveSaveAction(messageNode, result.analysis, result.draft_token);
       save();
-      showImageStatus((imageCompressionNotice ? imageCompressionNotice + ' ' : '')
+      if (retryButton) {
+        retryButton.disabled = true;
+        retryButton.textContent = '已重新分析';
+      }
+      if (retry && input && input.value.trim() === text) {
+        input.value = '';
+        fitAssistantInput();
+      }
+      showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
         + (result.analysis.save_allowed
           ? '分析已完成，未保存。你可以继续提问，或单独确认保存。'
           : '分析已完成，未保存；请按提示补充图片后再试。'), false);
     } catch (error) {
       dot.remove();
-      if (text && input && !input.value) {
+      if (error.code === 'output_too_long') imageSolveNeedsClarification = true;
+      if (streamCard) {
+        failImageSolveStreamCard(streamCard,
+          error.code === 'output_too_long' || /输出长度|超出本次/i.test(error.message || ''));
+      }
+      if (retryButton) {
+        retryButton.disabled = true;
+        retryButton.textContent = '已重试';
+      }
+      if (!retry && text && input && !input.value) {
         input.value = text;
         fitAssistantInput();
       }
       showImageStatus(error.message || '图片分析失败，请稍后重试。', true);
-      bubble('error', error.message || '图片分析失败，请稍后重试。');
+      const errorNode = bubble('error', error.message || '图片分析失败，请稍后重试。');
+      if (error.retryable !== false && error.code !== 'output_too_long') {
+        const actions = document.createElement('div');
+        actions.className = 'assistant-image-solve-actions';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'assistant-image-solve-retry';
+        button.dataset.imageSolveRetry = 'true';
+        const rateLimited = error.status === 429 || /(?:429|限频|频繁)/i.test(error.message || '');
+        button.textContent = rateLimited ? '稍后重试分析' : '重试分析';
+        button._imageSolveRetryState = {
+          imageFile: analysisFile, selectionId: selectionId,
+          text: text, submission: submission, compressionNotice: compressionNotice,
+        };
+        button.addEventListener('click', function () {
+          if (isAssistantBusy || isImagePreparing) return;
+          const state = button._imageSolveRetryState;
+          if (!state || !state.imageFile || imageFile !== state.imageFile
+              || imageSelectionGeneration !== state.selectionId) {
+            button.disabled = true;
+            button.textContent = '原图片已更换，不能再重试';
+            return;
+          }
+          button.disabled = true;
+          button.textContent = '正在重试…';
+          const request = analyzeImageQuestion(state.text, state.submission, {
+            retry: true, imageFile: state.imageFile,
+            selectionId: state.selectionId, compressionNotice: state.compressionNotice,
+            button: button,
+          });
+          const releaseRetryFile = function () {
+            state.imageFile = null;
+            state.submission = null;
+            state.text = '';
+          };
+          request.then(releaseRetryFile, releaseRetryFile);
+        });
+        actions.appendChild(button);
+        errorNode.appendChild(actions);
+      }
     } finally {
+      window.clearTimeout(slowNoticeTimer);
       isAssistantBusy = false;
       updateSkillComposerUI(false);
       if (input) input.focus();

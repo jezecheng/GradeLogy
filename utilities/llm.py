@@ -227,6 +227,178 @@ def chat(api_url, api_key, model, content, max_tokens=32768, timeout=180, retrie
     return (message.get("content") or ""), finish, error
 
 
+def chat_completion_stream(api_url, api_key, payload, timeout=180,
+                           usage_hook=None, stage="", log_events=True):
+    """Yield OpenAI-compatible text deltas, then one final or error event.
+
+    Provider reasoning-only fields are deliberately ignored: callers may stream
+    user-facing answer text, but must not expose a model's private reasoning trace.
+    Request/response bodies are also omitted from telemetry because this path can
+    carry transient student images and generated work.
+    """
+    payload = dict(payload)
+    payload["stream"] = True
+    model = payload.get("model") or ""
+    body = json.dumps(payload).encode()
+    url = f"{api_url}/chat/completions"
+    req = urllib.request.Request(
+        url, data=body,
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream",
+                 "Authorization": f"Bearer {api_key}"})
+    started = time.perf_counter()
+    attempt_started = started
+    call_key = uuid.uuid4().hex
+    response_headers = {}
+    http_status = None
+    provider_request_id = None
+    response_model = ""
+    usage = None
+    finish = ""
+    first_content_ms = None
+
+    def event(status="success", error="", exception=None):
+        item = _usage_event(
+            usage, model, 1,
+            round((time.perf_counter() - attempt_started) * 1000)
+            if status != "running" else None,
+            finish, status=status, error=error,
+            provider_request_id=provider_request_id, response_model=response_model)
+        item = _debug_fields(
+            item, call_key=call_key, request_kind="chat_completion_stream", stage=stage,
+            url=url, method="POST", api_key=api_key, http_status=http_status,
+            response_headers=response_headers, exception=exception)
+        if first_content_ms is not None:
+            item["debug"]["first_content_ms"] = first_content_ms
+        return item
+
+    event_id = _emit_usage(usage_hook, event(status="running"))
+
+    def record(item):
+        if event_id is not None:
+            item["usage_event_id"] = event_id
+        _emit_usage(usage_hook, item)
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            response_headers = _safe_headers(resp.headers)
+            http_status = getattr(resp, "status", None) or resp.getcode()
+            provider_request_id = resp.headers.get("x-request-id")
+            content_type = str(resp.headers.get("content-type") or "").lower()
+
+            # Some compatible gateways ignore stream=true and return one regular
+            # completion. Treat it as a single delta so the caller still works.
+            if "text/event-stream" not in content_type:
+                response_body = resp.read()
+                data = json.loads(response_body)
+                choice = data["choices"][0]
+                text = (choice.get("message") or {}).get("content") or ""
+                finish = str(choice.get("finish_reason") or "").lower()
+                usage = data.get("usage")
+                response_model = data.get("model") or ""
+                provider_request_id = data.get("id") or provider_request_id
+                if text:
+                    first_content_ms = round((time.perf_counter() - attempt_started) * 1000)
+                    yield {"type": "delta", "content": text}
+            else:
+                saw_done = False
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    line = line.decode("utf-8", "replace").strip()
+                    if not line or line.startswith(":") or not line.startswith("data:"):
+                        continue
+                    data_line = line[5:].strip()
+                    if data_line == "[DONE]":
+                        saw_done = True
+                        break
+                    try:
+                        data = json.loads(data_line)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    provider_request_id = data.get("id") or provider_request_id
+                    response_model = data.get("model") or response_model
+                    if isinstance(data.get("usage"), dict):
+                        usage = data["usage"]
+                    for choice in data.get("choices") or []:
+                        if not isinstance(choice, dict):
+                            continue
+                        if choice.get("finish_reason"):
+                            finish = str(choice["finish_reason"]).lower()
+                        delta = choice.get("delta") or {}
+                        # Only stream user-facing content. In particular, do not
+                        # forward DeepSeek-style reasoning_content/CoT fields.
+                        text = delta.get("content")
+                        if isinstance(text, str) and text:
+                            if first_content_ms is None:
+                                first_content_ms = round(
+                                    (time.perf_counter() - attempt_started) * 1000)
+                            yield {"type": "delta", "content": text}
+                        elif isinstance(text, list):
+                            for part in text:
+                                if not isinstance(part, dict) or part.get("type") != "text":
+                                    continue
+                                part_text = part.get("text")
+                                if isinstance(part_text, str) and part_text:
+                                    if first_content_ms is None:
+                                        first_content_ms = round(
+                                            (time.perf_counter() - attempt_started) * 1000)
+                                    yield {"type": "delta", "content": part_text}
+                if not saw_done and not finish:
+                    raise ConnectionError("模型输出流意外结束")
+
+        record(event())
+        if log_events:
+            _log.info("AI 流式调用 model=%s %.1fs finish=%s",
+                      model, time.perf_counter() - started, finish or "-")
+        yield {"type": "done", "finish_reason": finish, "model": response_model,
+               "usage": usage}
+    except GeneratorExit:
+        record(event(status="error", error="流式连接已中断"))
+        raise
+    except urllib.error.HTTPError as exc:
+        response_body = exc.read()
+        response_headers = _safe_headers(exc.headers)
+        http_status = exc.code
+        provider_request_id = exc.headers.get("x-request-id") if exc.headers else None
+        detail = response_body.decode("utf-8", "replace")
+        error = f"HTTP {exc.code} {detail[:200]}"
+        record(event(status="error", error=error, exception=exc))
+        if log_events:
+            _log.warning("AI 流式请求失败 model=%s HTTP %s", model, exc.code)
+        retryable = (exc.code == 429 or exc.code in (408, 425)
+                     or 500 <= exc.code < 600)
+        lowered_detail = detail.lower()
+        stream_unsupported = (
+            exc.code in (400, 404, 405, 406, 415, 501)
+            and "stream" in lowered_detail
+            and any(marker in lowered_detail for marker in (
+                "not support", "unsupported", "unknown", "unrecognized",
+                "not allowed", "invalid parameter", "disabled")))
+        yield {"type": "error", "error": error, "http_status": exc.code,
+               "retryable": retryable,
+               "error_code": "stream_unsupported" if stream_unsupported else "provider_error"}
+    except Exception as exc:
+        error = str(exc)[:500] or "模型流式请求失败"
+        record(event(status="error", error=error, exception=exc))
+        if log_events:
+            _log.warning("AI 流式请求异常 model=%s %s", model, error)
+        yield {"type": "error", "error": error, "http_status": http_status,
+               "retryable": True}
+
+
+def chat_stream(api_url, api_key, model, content, max_tokens=32768, timeout=180,
+                usage_hook=None, stage=""):
+    """Stream OpenAI-compatible user-facing text deltas and final status events."""
+    yield from chat_completion_stream(
+        api_url, api_key,
+        {"model": model, "messages": [{"role": "user", "content": content}],
+         "max_tokens": max_tokens},
+        timeout=timeout, usage_hook=usage_hook, stage=stage)
+
+
 def get_json(url, api_key, timeout=20, usage_hook=None, stage=""):
     """记录一次无 body 的鉴权 GET；成功返回 JSON，失败保留现场后继续抛出原异常。"""
     req = urllib.request.Request(

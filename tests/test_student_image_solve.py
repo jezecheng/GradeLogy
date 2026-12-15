@@ -24,14 +24,16 @@ def _analysis():
     }
 
 
-def _image_request(client, *, confirm="1", data=None, filename="question.png"):
+def _image_request(client, *, confirm="1", data=None, filename="question.png", stream=False):
     fields = {"_csrf": "regression-token", "confirm_ai": confirm,
               "student_prompt": "请解释单位", "subject": ""}
     fields.update(data or {})
+    if stream:
+        fields["stream"] = "1"
     fields["file"] = (io.BytesIO(PNG), filename)
     return client.post("/student/assistant/image-solve", data=fields,
                        headers={"X-CSRF-Token": "regression-token",
-                                "Accept": "application/json"},
+                                "Accept": "text/event-stream" if stream else "application/json"},
                        content_type="multipart/form-data")
 
 
@@ -80,6 +82,139 @@ def test_image_analysis_rate_limit_runs_before_the_model(teaching_app, client_fo
     assert called == []
 
 
+def test_output_length_error_returns_actionable_non_retryable_422(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
+        None, "解答内容超出本次输出长度；无需重新上传图片。请指定小问后再试。"))
+
+    response = _image_request(client_for(3))
+
+    assert response.status_code == 422
+    assert response.json["error_code"] == "output_too_long"
+    assert response.json["retryable"] is False
+    assert "无需重新上传图片" in response.json["error"]
+
+
+def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "deepseek-4.1-flash"})
+    def fake_stream(*args, **kwargs):
+        yield {"type": "answer_delta", "text": "$6\\,\\mathrm{m/s}$"}
+        yield {"type": "solution_delta", "text": "先列公式，再代入。"}
+        yield {"type": "complete", "analysis": _analysis()}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
+    response = _image_request(client_for(3), stream=True)
+    assert response.status_code == 200
+    assert response.mimetype == "text/event-stream"
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert [event["type"] for event in events] == [
+        "status", "answer_delta", "solution_delta", "complete"]
+    assert events[1]["text"] == "$6\\,\\mathrm{m/s}$"
+    assert events[2]["text"] == "先列公式，再代入。"
+    assert events[-1]["draft_token"]
+    assert events[-1]["analysis"]["save_allowed"] is True
+    with teaching_app.app_context():
+        assert a.get_db().execute(
+            "SELECT COUNT(*) FROM student_manual_wrong_questions WHERE student_id=3"
+        ).fetchone()[0] == 0
+
+
+def test_stream_failure_is_sent_as_non_retryable_event_for_output_limit(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
+        {"type": "answer_delta", "text": "临时答案"},
+        {"type": "error", "error": "解答内容超出本次输出长度，请补充具体问题。",
+         "error_code": "output_too_long", "retryable": False},
+    ]))
+
+    response = _image_request(client_for(3), stream=True)
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert response.status_code == 200
+    assert events[-1]["type"] == "error"
+    assert events[-1]["error_code"] == "output_too_long"
+    assert events[-1]["retryable"] is False
+
+
+def test_image_analysis_falls_back_to_nonstream_when_gateway_rejects_sse(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
+        {"type": "error", "error": "HTTP 400 stream not supported",
+         "error_code": "stream_unsupported", "http_status": 400, "retryable": False},
+    ]))
+    fallback_calls = []
+    monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
+        fallback_calls.append(args) or _analysis(), ""))
+
+    response = _image_request(client_for(3), stream=True)
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert len(fallback_calls) == 1
+    assert [event["type"] for event in events] == ["status", "status", "complete"]
+    assert events[-1]["stream_fallback"] is True
+    assert events[-1]["draft_token"]
+
+
+def test_stream_disconnect_marks_operation_failed_instead_of_leaving_it_running(
+        teaching_app, client_for, monkeypatch):
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    response = _image_request(client_for(3), stream=True)
+    iterator = iter(response.response)
+
+    first = next(iterator).decode("utf-8")
+    assert '"type":"status"' in first
+    iterator.close()
+
+    with teaching_app.app_context():
+        status = a.get_db().execute(
+            "SELECT status FROM ai_operations WHERE teacher_id=3 "
+            "AND operation_type='student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+    assert status == "failed"
+
+
+def test_long_solution_survives_signed_draft_and_personal_notebook_save(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    analysis = _analysis()
+    analysis["solution"] = "推导步骤与必要说明。" * 2500
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
+        analysis, ""))
+
+    client = client_for(3)
+    result = _image_request(client)
+    assert result.status_code == 200, result.get_data(as_text=True)[:500]
+    saved = _save_request(client, result.json["draft_token"])
+    assert saved.status_code == 200, saved.get_data(as_text=True)[:500]
+
+    with teaching_app.app_context():
+        row = a.get_db().execute(
+            "SELECT solution FROM student_manual_wrong_questions WHERE id=?",
+            (saved.json["record_id"],)).fetchone()
+    assert row[0] == analysis["solution"]
+
+
 def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation(
         teaching_app, client_for, monkeypatch):
     with teaching_app.app_context():
@@ -107,7 +242,12 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
     monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
         "api_url": "https://offline.example/v1", "api_key": "test-secret", "model": "vision-model"})
     monkeypatch.setattr(a.llm, "chat", fake_chat)
-    result = _image_request(client)
+    result = _image_request(client, data={
+        "client_original_bytes": "12000000", "client_prepared_bytes": str(len(PNG)),
+        "client_optimization_ms": "480", "client_ready_ms": "760",
+        "client_source_width": "4032", "client_source_height": "3024",
+        "client_prepared_width": "3200", "client_prepared_height": "2400",
+    })
 
     assert result.status_code == 200, result.get_data(as_text=True)
     payload = result.json
@@ -121,10 +261,20 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
             "SELECT COUNT(*) FROM student_manual_wrong_questions WHERE student_id=7"
         ).fetchone()[0] == 0
         operation = db.execute(
-            "SELECT operation_type,result_json FROM ai_operations WHERE teacher_id=7"
+            "SELECT operation_type,result_json,metadata_json FROM ai_operations WHERE teacher_id=7"
         ).fetchone()
         assert operation[0] == "student_image_problem_analysis"
         assert "物理" in operation[1] and "公式代入" not in operation[1]
+        metrics = json.loads(operation[1])["metrics"]
+        assert metrics == {
+            "received_bytes": len(PNG), "original_bytes": 12000000,
+            "prepared_bytes": len(PNG), "optimization_ms": 480,
+            "ready_ms": 760, "source_width": 4032,
+            "source_height": 3024, "prepared_width": 3200,
+            "prepared_height": 2400,
+        }
+        assert json.loads(operation[2])["image_metrics"] == metrics
+        assert "private generated solution" not in operation[1]
         usage = db.execute(
             "SELECT request_path,response_path,request_sha256,response_sha256 "
             "FROM ai_usage_events WHERE operation_id=(SELECT id FROM ai_operations WHERE teacher_id=7)"

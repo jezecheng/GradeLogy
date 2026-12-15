@@ -1,0 +1,110 @@
+"""OpenAI-compatible SSE streaming and safe usage telemetry contracts."""
+
+import io
+import json
+import urllib.error
+
+from utilities import llm
+
+
+class _FakeResponse:
+    def __init__(self, body, *, content_type="text/event-stream"):
+        self._lines = list(body.splitlines(keepends=True))
+        self.headers = {"content-type": content_type, "x-request-id": "stream-request-1"}
+        self.status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+    def read(self):
+        return b"".join(self._lines)
+
+    def getcode(self):
+        return self.status
+
+
+def _sse(payload):
+    return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+def test_chat_completion_stream_forwards_content_but_never_reasoning_or_payloads(monkeypatch):
+    body = b"".join([
+        _sse({"id": "provider-id", "model": "deepseek-4.1-flash", "choices": [
+            {"delta": {"reasoning_content": "private CoT must not leak", "content": "答"},
+             "finish_reason": None}]}),
+        _sse({"model": "deepseek-4.1-flash", "choices": [
+            {"delta": {"reasoning_content": "also private", "content": "案"},
+             "finish_reason": None}]}),
+        _sse({"choices": [{"delta": {}, "finish_reason": "stop"}],
+              "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}),
+        b"data: [DONE]\n\n",
+    ])
+    captured = {}
+    usage_events = []
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return _FakeResponse(body)
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    events = list(llm.chat_completion_stream(
+        "https://offline.example/v1", "secret", {
+            "model": "deepseek-4.1-flash", "messages": [{"role": "user", "content": "image prompt"}],
+            "max_tokens": 32768,
+        }, timeout=120, stage="assistant.image_problem_analysis",
+        usage_hook=lambda event: usage_events.append(event)))
+
+    sent = json.loads(captured["request"].data)
+    assert sent["stream"] is True
+    assert sent["max_tokens"] == 32768
+    assert captured["request"].get_header("Accept") == "text/event-stream"
+    assert captured["timeout"] == 120
+    assert "private CoT" not in "".join(
+        event.get("content", "") for event in events if event["type"] == "delta")
+    assert "".join(event["content"] for event in events if event["type"] == "delta") == "答案"
+    assert events[-1]["type"] == "done" and events[-1]["finish_reason"] == "stop"
+    assert len(usage_events) == 2
+    assert usage_events[-1]["status"] == "success"
+    assert usage_events[-1]["completion_tokens"] == 2
+    assert "first_content_ms" in usage_events[-1]["debug"]
+    assert all("request_body" not in event and "response_body" not in event
+               for event in usage_events)
+    assert all(event.get("_debug_secrets") == ("secret",) for event in usage_events)
+
+
+def test_chat_completion_stream_accepts_gateways_that_ignore_stream_flag(monkeypatch):
+    completion = {"model": "compat-model", "choices": [{
+        "message": {"content": "full response"}, "finish_reason": "stop"}], "usage": {}}
+    response = _FakeResponse(json.dumps(completion).encode("utf-8"),
+                             content_type="application/json")
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+
+    events = list(llm.chat_stream("https://offline.example/v1", "key", "compat-model",
+                                  "prompt", stage="assistant.image_problem_analysis"))
+
+    assert events == [
+        {"type": "delta", "content": "full response"},
+        {"type": "done", "finish_reason": "stop", "model": "compat-model", "usage": {}},
+    ]
+
+
+def test_chat_completion_stream_marks_explicitly_unsupported_gateways_for_fallback(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://offline.example/v1/chat/completions", 400, "Bad Request",
+        {"content-type": "application/json"},
+        io.BytesIO(b'{"error":"stream not supported by this gateway"}'))
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(error))
+
+    events = list(llm.chat_stream("https://offline.example/v1", "key", "compat-model",
+                                  "prompt", stage="assistant.image_problem_analysis"))
+
+    assert events[-1]["type"] == "error"
+    assert events[-1]["error_code"] == "stream_unsupported"
+    assert events[-1]["retryable"] is False

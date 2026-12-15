@@ -108,6 +108,11 @@ def register_request_hooks(registry, *, get_db, session_epoch, auth_session_acti
             cap = settings.get("KG_MAX_UPLOAD_MB")
         elif request.endpoint == "system_bank_import":
             cap = settings.get("SYSTEM_BANK_MAX_UPLOAD_MB")
+        elif request.endpoint == "student_assistant_image_solve_save":
+            cap = settings.get("MAX_UPLOAD_MB")
+            # The signed temporary draft may contain a long, validated solution;
+            # allow its bounded form field without increasing the upload limit.
+            request.max_form_memory_size = 1024 * 1024
         elif (request.endpoint or "").startswith("anki."):
             cap = 16
             request.max_form_memory_size = cap * 1024 * 1024

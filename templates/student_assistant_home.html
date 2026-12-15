@@ -191,7 +191,7 @@
         <img src="{{ url_for('static', filename='gradelogy-mark.png') }}" alt="" aria-hidden="true">
         <p class="assistant-page-eyebrow">GRADELOGY · 学习助手</p>
         <h1>今天想先解决什么？</h1>
-        <p class="assistant-page-intro">可以直接问学习问题，也可以选择学习技能整理课业、复盘错题。选择技能只会准备草稿，点击发送后才会开始查询。</p>
+         <p class="assistant-page-intro">可以直接问学习问题，也可以选择学习技能整理课业、复盘错题。题目图片可直接拖入；预览后点「开始解题」，也可先写下疑问再发送。</p>
         <button type="button" class="assistant-page-start" data-open-student-assistant>开始提问</button>
         <div class="assistant-page-examples" aria-label="根据我的学习情况推荐">
           {% if _sentinel_kind in ('overdue', 'upcoming') or _overview.get('pending', 0)|int > 0 %}

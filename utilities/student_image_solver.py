@@ -1,6 +1,7 @@
 """Multimodal, one-shot analysis of a student's uploaded exercise image."""
 
 import base64
+import json
 import re
 
 from utilities import llm
@@ -57,37 +58,173 @@ def _labels(value, *, limit=8):
     return result
 
 
-def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
-                  api_url, api_key, model, usage_hook=None):
-    """Analyze one image and return a validated, transient result; this never writes data."""
-    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
-        return None, "请选择一道题目的图片后再继续"
-    if mime_type not in set(_IMAGE_MIME_TYPES.values()):
-        return None, "图片解题仅支持 PNG、JPG 或 WEBP 图片"
+def _json_top_level_string_field(text, wanted):
+    """Read a completed top-level JSON string field from a partial response."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    decoder = json.JSONDecoder()
+    position = start + 1
+    while position < len(text):
+        while position < len(text) and (text[position].isspace() or text[position] == ","):
+            position += 1
+        if position >= len(text) or text[position] == "}":
+            return None
+        try:
+            key, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(key, str):
+            return None
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position >= len(text) or text[position] != ":":
+            return None
+        position += 1
+        while position < len(text) and text[position].isspace():
+            position += 1
+        try:
+            value, value_end = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            return None
+        if key == wanted:
+            return value if isinstance(value, str) else None
+        position = value_end
+    return None
 
-    allowed_subjects = set(supported_subjects())
-    subject_hint = _canonical_subject(subject_hint)
-    if subject_hint and subject_hint not in allowed_subjects:
-        return None, "学科提示无效，请重新选择或留空让助手自动识别"
-    student_prompt = _text(student_prompt, 1000)
-    prompt = render_prompt_text(
-        "student.image_problem_analysis.v1",
-        subject_hint=subject_hint or "未指定，请从图片判断",
-        student_prompt=student_prompt or "无额外要求",
-    )
-    image_part = {
-        "type": "image_url",
-        "image_url": {"url": "data:%s;base64,%s" % (
-            mime_type, base64.b64encode(bytes(image_bytes)).decode("ascii"))},
-    }
-    response, finish, error = llm.chat(
-        api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
-        max_tokens=7000, timeout=120, retries=1, usage_hook=usage_hook,
-        stage="assistant.image_problem_analysis")
-    if error:
-        return None, f"图片分析失败：{error}"
+
+def _json_top_level_string_field_start(text, wanted):
+    """Find the content offset of a top-level string field before it is complete."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    decoder = json.JSONDecoder()
+    position = start + 1
+    while position < len(text):
+        while position < len(text) and (text[position].isspace() or text[position] == ","):
+            position += 1
+        if position >= len(text) or text[position] == "}":
+            return None
+        try:
+            key, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(key, str):
+            return None
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position >= len(text) or text[position] != ":":
+            return None
+        position += 1
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if key == wanted:
+            return position + 1 if position < len(text) and text[position] == '"' else None
+        try:
+            _, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+class _JSONTextFieldStream:
+    """Incrementally decode one JSON string field without exposing raw JSON."""
+
+    _ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b",
+                "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+    def __init__(self, field):
+        self.field = field
+        self.search_buffer = ""
+        self.started = False
+        self.ended = False
+        self.invalid = False
+        self.escaped = False
+        self.unicode_remaining = 0
+        self.unicode_value = 0
+        self.pending_high_surrogate = None
+
+    def feed_prefix(self, text):
+        if self.started or self.ended or self.invalid:
+            return ""
+        self.search_buffer += text
+        value_start = _json_top_level_string_field_start(self.search_buffer, self.field)
+        if value_start is None:
+            return ""
+        segment = self.search_buffer[value_start:]
+        self.search_buffer = ""
+        self.started = True
+        return self._decode(segment)
+
+    def feed(self, text):
+        if not self.started:
+            return self.feed_prefix(text)
+        if self.ended or self.invalid:
+            return ""
+        return self._decode(text)
+
+    def _decode(self, segment):
+        output = []
+
+        def append_codepoint(codepoint):
+            if self.pending_high_surrogate is not None:
+                high = self.pending_high_surrogate
+                self.pending_high_surrogate = None
+                if 0xDC00 <= codepoint <= 0xDFFF:
+                    output.append(chr(0x10000 + ((high - 0xD800) << 10) + codepoint - 0xDC00))
+                    return
+                output.append("\uFFFD")
+            if 0xD800 <= codepoint <= 0xDBFF:
+                self.pending_high_surrogate = codepoint
+            elif 0xDC00 <= codepoint <= 0xDFFF:
+                output.append("\uFFFD")
+            else:
+                output.append(chr(codepoint))
+
+        for char in segment:
+            if self.ended or self.invalid:
+                break
+            if self.unicode_remaining:
+                if char not in "0123456789abcdefABCDEF":
+                    self.invalid = True
+                    break
+                self.unicode_value = (self.unicode_value << 4) | int(char, 16)
+                self.unicode_remaining -= 1
+                if not self.unicode_remaining:
+                    append_codepoint(self.unicode_value)
+                    self.unicode_value = 0
+                continue
+            if self.escaped:
+                self.escaped = False
+                if char == "u":
+                    self.unicode_remaining = 4
+                    self.unicode_value = 0
+                elif char in self._ESCAPES:
+                    append_codepoint(ord(self._ESCAPES[char]))
+                else:
+                    self.invalid = True
+                continue
+            if char == "\\":
+                self.escaped = True
+            elif char == '"':
+                self.ended = True
+                if self.pending_high_surrogate is not None:
+                    output.append("\uFFFD")
+                    self.pending_high_surrogate = None
+            elif ord(char) < 0x20:
+                self.invalid = True
+            else:
+                if self.pending_high_surrogate is not None:
+                    output.append("\uFFFD")
+                    self.pending_high_surrogate = None
+                output.append(char)
+        return "".join(output)
+
+
+def _normalize_response(response, finish, allowed_subjects, subject_hint):
     if finish == "length":
-        return None, "分析结果过长，请重新上传单题图片或补充更具体的问题"
+        return None, ("解答内容超出本次输出长度，未保存任何结果。图片仍保留在当前对话中；"
+                      "请指定要讲解的小问或要求简明解法后，再点击“发送并分析”，无需重新上传图片。")
     data = llm.extract_json(response)
     if not isinstance(data, dict):
         return None, "图片分析结果暂时无法解析，请换一张更清晰的图片后重试"
@@ -133,7 +270,7 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
         "work_assessment": assessment,
         "assessment_note": _text(data.get("assessment_note"), 1200),
         "answer": _text(data.get("answer"), 4000),
-        "solution": _text(data.get("solution"), 10000),
+        "solution": _text(data.get("solution"), 80000),
         "difficulty": difficulty,
         "knowledge_tags": _labels(data.get("knowledge_tags"), limit=5),
         "method_tags": _labels(data.get("method_tags"), limit=5),
@@ -144,3 +281,131 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
         result.update(answer="", solution="", knowledge_tags=[], method_tags=[], core_method="")
         result["save_allowed"] = False
     return result, ""
+
+
+def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
+                  api_url, api_key, model, usage_hook=None):
+    """Analyze one image and return a validated, transient result; this never writes data."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        return None, "请选择一道题目的图片后再继续"
+    if mime_type not in set(_IMAGE_MIME_TYPES.values()):
+        return None, "图片解题仅支持 PNG、JPG 或 WEBP 图片"
+
+    allowed_subjects = set(supported_subjects())
+    subject_hint = _canonical_subject(subject_hint)
+    if subject_hint and subject_hint not in allowed_subjects:
+        return None, "学科提示无效，请重新选择或留空让助手自动识别"
+    student_prompt = _text(student_prompt, 1000)
+    prompt = render_prompt_text(
+        "student.image_problem_analysis.v1",
+        subject_hint=subject_hint or "未指定，请从图片判断",
+        student_prompt=student_prompt or "无额外要求",
+    )
+    image_part = {
+        "type": "image_url",
+        "image_url": {"url": "data:%s;base64,%s" % (
+            mime_type, base64.b64encode(bytes(image_bytes)).decode("ascii"))},
+    }
+    response, finish, error = llm.chat(
+        api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
+        max_tokens=32768, timeout=120, retries=1, usage_hook=usage_hook,
+        stage="assistant.image_problem_analysis")
+    if error:
+        return None, f"图片分析失败：{error}"
+    return _normalize_response(response, finish, allowed_subjects, subject_hint)
+
+
+def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_prompt="",
+                         api_url, api_key, model, usage_hook=None):
+    """Stream answer/solution string fields while keeping JSON and image transient."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        yield {"type": "error", "error": "请选择一道题目的图片后再继续", "retryable": False}
+        return
+    if mime_type not in set(_IMAGE_MIME_TYPES.values()):
+        yield {"type": "error", "error": "图片解题仅支持 PNG、JPG 或 WEBP 图片", "retryable": False}
+        return
+
+    allowed_subjects = set(supported_subjects())
+    subject_hint = _canonical_subject(subject_hint)
+    if subject_hint and subject_hint not in allowed_subjects:
+        yield {"type": "error", "error": "学科提示无效，请重新选择或留空让助手自动识别",
+               "retryable": False}
+        return
+    student_prompt = _text(student_prompt, 1000)
+    prompt = render_prompt_text(
+        "student.image_problem_analysis.v1",
+        subject_hint=subject_hint or "未指定，请从图片判断",
+        student_prompt=student_prompt or "无额外要求",
+    )
+    image_part = {
+        "type": "image_url",
+        "image_url": {"url": "data:%s;base64,%s" % (
+            mime_type, base64.b64encode(bytes(image_bytes)).decode("ascii"))},
+    }
+    response_parts = []
+    parse_prefix = ""
+    readiness_checked = False
+    answer_stream = _JSONTextFieldStream("answer")
+    solution_stream = _JSONTextFieldStream("solution")
+    finish = ""
+    provider_stream = None
+
+    try:
+        provider_stream = llm.chat_stream(
+            api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
+            max_tokens=32768, timeout=120, usage_hook=usage_hook,
+            stage="assistant.image_problem_analysis")
+        for event in provider_stream:
+            if event.get("type") == "delta":
+                text = event.get("content")
+                if not isinstance(text, str) or not text:
+                    continue
+                response_parts.append(text)
+                if not readiness_checked:
+                    parse_prefix += text
+                    status = _json_top_level_string_field(parse_prefix, "image_status")
+                    question = _json_top_level_string_field(parse_prefix, "question")
+                    if status == "ready" and question and question.strip():
+                        readiness_checked = True
+                        answer_delta = answer_stream.feed_prefix(parse_prefix)
+                        solution_delta = solution_stream.feed_prefix(parse_prefix)
+                        if answer_delta:
+                            yield {"type": "answer_delta", "text": answer_delta}
+                        if solution_delta:
+                            yield {"type": "solution_delta", "text": solution_delta}
+                        parse_prefix = ""
+                else:
+                    answer_delta = answer_stream.feed(text)
+                    solution_delta = solution_stream.feed(text)
+                    if answer_delta:
+                        yield {"type": "answer_delta", "text": answer_delta}
+                    if solution_delta:
+                        yield {"type": "solution_delta", "text": solution_delta}
+            elif event.get("type") == "done":
+                finish = str(event.get("finish_reason") or "").lower()
+            elif event.get("type") == "error":
+                yield {"type": "error", "error": "图片分析失败：" + str(
+                    event.get("error") or "模型流式请求失败"),
+                    "error_code": event.get("error_code") or "provider_error",
+                    "http_status": event.get("http_status"),
+                    "retryable": event.get("retryable") is not False}
+                return
+    except Exception as exc:
+        yield {"type": "error", "error": "图片分析失败：" + str(exc)[:300],
+               "retryable": True}
+        return
+    finally:
+        if provider_stream is not None:
+            close = getattr(provider_stream, "close", None)
+            if close:
+                close()
+
+    response = "".join(response_parts)
+    result, error = _normalize_response(response, finish, allowed_subjects, subject_hint)
+    if error:
+        too_long = error.startswith("解答内容超出本次输出长度")
+        yield {"type": "error", "error": error,
+               "error_code": "output_too_long" if too_long else "analysis_invalid",
+               "retryable": not too_long}
+        return
+    yield {"type": "complete", "analysis": result}
