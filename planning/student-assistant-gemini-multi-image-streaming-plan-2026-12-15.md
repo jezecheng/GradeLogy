@@ -122,7 +122,7 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 
 - [ ] 固定同一浏览器 viewport / zoom 做完整矩阵（同题多页合并、乱序视觉完成、刷新历史等仍需验收）；本轮在桌面与 390px iframe 视口检查空态/4 图附件条，无整页横向溢出。烟测发现本机压缩结束后移除按钮仍 disabled，已补充完成态重绘与回归断言。
 - [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
-- [x] 多图功能先 feature flag 灰度：已将 flag 设为隔离分支 QA 部署默认开启，`config.py` / 生产配置默认仍关闭；需有权限的学生会话核验页面实际 flag。
+- [ ] 多图功能先 feature flag 灰度：分支 Compose 首次仅设默认值，登录后实测仍为 `0`；已准备在 QA-only Compose 中强制 `1` 并重新部署。`config.py` / 生产配置默认仍关闭；生产环境不受此覆盖。
 - [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；全量结果 **2005 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。未触发真实模型请求。
 - [ ] 完整乱序/长等待矩阵、线上权限审计和经授权的灰度验收完成后再推广；测试站学生页需登录、gateway A/B 需要明确的费用授权。
 
