@@ -22,6 +22,8 @@ services:
       AI_API_URL: ${AI_API_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-}
+      # Enable multi-image only for the isolated branch QA deployment; production config.py stays off.
+      STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: ${STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED:-1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       TEMPORARY_GLOBAL_TEACHER_ACCESS: ${TEMPORARY_GLOBAL_TEACHER_ACCESS:-1}
       SYSTEM_BANK_MAX_UPLOAD_MB: ${SYSTEM_BANK_MAX_UPLOAD_MB:-100}
