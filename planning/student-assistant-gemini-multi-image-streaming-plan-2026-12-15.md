@@ -1,0 +1,153 @@
+# 学生 Workspace：Gemini 风格多图解题与顺滑流式改造计划
+
+日期：2026-12-15
+分支：`feat/multi-subject-phase1`
+规划基线：`57c2cf9`
+状态：执行中；P0 有离线多图 SSE 契约测试，真实 gateway 能力与多图功能仍未完成。
+
+## 1. 目标
+
+让学生在一个 Gemini 风格的统一 composer 中一次添加多张题图、一次发送，并能分别看到每道题的识别、等待、公开解答流、完成或失败状态。交互应短、可预期、可停止；选择/拖入图片不触发模型，点击发送才授权分析。
+
+对齐 Gemini 可见的交互模式，不复制其内部实现、模型答案或私有推理。保留 GradeLogy 的学习数据权限、错题本二次确认和“不保存题图”边界。
+
+## 2. 研究依据与结论
+
+### 2.1 Gemini 网页的文件交互
+
+- [Gemini Apps Help：Attach & analyze files](https://support.google.com/gemini/answer/14903178?hl=en) 描述在同一个 prompt 中添加文件；网页端最多可加 **10 个文件（视可用性而定）**。官方说明还列出非视频文件的大小上限为 100 MB，视频另有大小/时长限制。
+- [Gemini Apps limits & feature availability](https://support.google.com/gemini/answer/16275805?hl=en) 说明可用量、功能和上下文额度依套餐/可用性变化，不能把一个静态额度当成长期服务承诺。
+- 对 GradeLogy 的启示：**一次提交多图是 UI/产品动作**，不要求底层一定是一次模型调用；附件应在同一 composer 内预览，任务状态进入消息区，而不是展开第二块大面板。
+
+### 2.2 DeepSeek 图片和流式协议
+
+- [DeepSeek Vision 文档](https://api-docs.deepseek.com/guides/vision) 说明 `deepseek-flash` 支持图片与文本混合的 content parts，并明确支持多图；接口文档给出高于产品 UI 所需的技术上限。其 inline 图片仍受单图、请求体和总大小限制。Files API 能复用上传文件，但会改变图片是否被远端保留的隐私假设。
+- [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion) 说明 `stream: true` 时以 SSE 返回 partial deltas。
+- [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode) 说明 thinking 默认开启、默认 effort 为 high；`reasoning_content` 与最终 `content` 分开返回。官方提供禁用 thinking 或降低 effort 的参数，但切换前必须验证数学正确率。
+- 这能解释“已连接流，但很久没有公开答案”：SSE 已建立不等于公开答案 token 已生成。不能将 reasoning/CoT 转发给学生；应立即显示明确的公开状态，并另测 `first_reasoning_ms`、`first_answer_delta_ms`。
+
+### 2.3 长耗时任务的用户反馈
+
+- [Nielsen Norman Group：Visibility of System Status](https://www.nngroup.com/articles/visibility-system-status/) 建议持续、及时地向用户反馈状态；对耗时操作，进度反馈能减少重复操作和不确定感。
+- GradeLogy 当前实现已加入消息区等待卡、15 秒等待时长提示（`57c2cf9`）；还须在新部署中浏览器验证该提示贯穿真实长等待，且首段公开内容到达时能原位切换为流式正文。
+
+## 3. 当前代码与实测边界
+
+### 已有能力
+
+- `templates/_assistant.html` / `static/student_assistant_home.css`：学生页已改成单一紧凑 composer；题图缩略图行内显示；移除底部“解题/练习/分析”快捷分类和旧式大块图片预览面板。
+- `static/assistant.js`：普通对话、单图分析均有 SSE 读取、停止和公开正文增量；拖图不自动选择 `@图片解题`。
+- `utilities/llm.py`：请求设置 `stream=true`；仅向前端输出公开 `content`，忽略 provider `reasoning_content`。
+- `utilities/student_image_solver.py`：单图 JSON 字段解析器可增量输出 `answer` / `solution`，并记录传输、首个 reasoning / answer / solution 时间。
+- `app.py`：单图 `/student/assistant/image-solve` SSE 路由；草稿签名与错题保存保持独立确认。
+
+### 尚未实现
+
+- 上传控件和前端状态仍只有一个文件（如 `imageFile` / `imageObjectUrl`）；路由和 solver 以单个 `file` / `image_bytes` 为输入。
+- 没有 batch id / image id，也没有每图独立排队、完成、失败、重试、取消及答案归属。
+- 不能把多页标为“同一道题”，也不能在同一批里把多张图分别当成多道题。
+- 已有浏览器合成 SSE 验证证明前端可以在 `complete` 前显示测试 delta；此前一次真实请求总耗时约 78.8 秒，用户确认首个可读答案约一分钟后才出现、随后逐段显示。未获授权不再发起真实模型调用。
+
+## 4. 推荐产品决策
+
+### 默认语义
+
+1. **默认一张图 = 一道独立题**，一次点击“发送”后创建 N 个独立 image job，并按原上传顺序显示结果。
+2. 多张图若是**同一道题的连续页面**，允许用户选中若干缩略图并执行“合并为一道题”；这些图作为一个有序输入组，不分开判题。
+3. 选图、拖放、粘贴和本机压缩只准备附件，不调用模型。发送一次时清楚显示将处理几题、预计有几次 AI 分析；不自动重试收费请求。
+
+### 批量请求策略
+
+- **独立题默认每图一个模型调用、并发上限 2**：便于逐题流式、独立停止/重试和错误隔离；UI 应清楚显示 N 道题可能产生 N 次调用/计费。
+- **同题多页使用一个模型调用**：按上传顺序附带多图，并明确页码/题干关系。
+- DeepSeek 技术上限不是产品目标。建议首版最多 10 张；每图类型/像素受当前本机优化和服务器限制；增加一个**批次合计大小**上限，使图片 base64 编码、文本和 JSON 后仍低于 gateway 请求体限制。文件/API 上限由运行时配置取最小值；上线前通过测试网关验证，不把官方上限直接视为本项目上限。
+- 首版避免用 Files API 长期保存题图，除非明确验证 provider 留存/删除机制并重新评审隐私要求。历史仍只保存文字和答案，不存原图、base64、blob URL 或上传凭证。
+
+## 5. 分阶段实施
+
+### P0：provider 契约与基线指标（先做，不发生产请求）
+
+- [x] 查阅并记录 Gemini / DeepSeek 官方接口的公开文件数、大小、图片 parts 与 streaming 能力限制；不把 API 硬上限当作产品上限。
+- [ ] 记录当前实际 endpoint、模型 ID、gateway 是否转发 `stream=true`、多图 content parts、thinking / reasoning effort 参数及 SSE flush 行为；模型页面标签不能替代协议验证。
+- [x] 用 fake provider 契约测试两张有序图片经 `messages[].content[]` 发出并收到 SSE deltas；其余 status/delta/error/complete、JSON fallback、reasoning-only 与断开场景沿用现有测试。
+- [ ] 把 fake provider 契约扩充至 1/10 张图、图像顺序/混合分组及 request body aggregate 限制。
+- [ ] 建立安全指标：`preprocess_ms`、上传字节/图数、请求开始、SSE 首字节、首 reasoning、首公开 delta、每题完成、取消/错误。只记录模型/状态/时间/字节数/令牌数，不记题图、prompt、答案正文或 CoT。
+- [ ] 在非生产环境用 mock 和 synthetic images 验证；真实 gateway A/B 需用户明确授权并说明费用。
+
+**Gate：**兼容 endpoint 能准确确认是否接收多图和流式；此时尚不更换模型、不更改默认思考参数。
+
+### P1：多附件 composer
+
+- [ ] 将 `input[type=file]` 改为多文件，并统一选择、拖放、粘贴的验证/去重/排序路径。
+- [ ] 维持一个 Gemini 风格 composer：缩略图/序号/移除在框内；支持排序；图片选择时页面不出现大面板、必选技能胶囊或底部分类按钮。
+- [ ] 显示 `N/10` 和批次压缩进度；对类型、单张尺寸、总字节数、像素/解码失败给出就地错误。
+- [ ] 图片数据只存于页面内存；对象 URL 在移除、取消、完成页面离开时 revoke；不要把文件塞入 `sessionStorage` 或会话历史。
+- [ ] 对同一题多页提供轻量分组/“合并为一道题”；默认仍是一图一道题。
+
+**测试：**多选/拖放/粘贴顺序一致；预览全部可读；删除/重排正确；选择时 0 次模型调用；键盘可操作；窄屏附件条可横向滚动而不遮挡输入区。
+
+### P2：后端 batch API 与隐私边界
+
+- [ ] 新增版本化 batch endpoint（或在单图 route 上兼容扩展），输入 `batch_id`、有序 `items[{image_id, file, group_id?}]` 和短文本指令；保留现有单图 route 适配器。
+- [ ] 用 `getlist` 读取文件并逐项验证 MIME 魔数、文件数、单图/总字节数、尺寸和学生权限；请求中止时关闭所有上游生成器并释放临时缓冲。
+- [ ] 每张独立题有独立签名草稿，绑定 student/session/batch/image hash/item id/expiry；错题保存按题逐项确认，不能把一批题默认写入错题本。
+- [ ] 图像 binary、base64 和 provider Files API ID 不进入会话消息、日志、错误响应或操作审计正文。历史保留“图片未保留”和题目文字/答案。
+
+**测试：**跨学生访问、CSRF、超限、重复 image id、坏 MIME、重排、部分缺文件、批次取消、history storage 无图。
+
+### P3：每题流式调度与前端任务状态
+
+- [ ] 事件带 `version, batch_id, item_id, sequence`；事件至少包括 `batch_started`, `item_status`, `answer_delta`, `solution_delta`, `item_complete`, `item_error`, `batch_complete`。
+- [ ] 单图 job 使用独立 AbortController；“停止本题”只中断该项，“停止全部”中断所有在途/排队项。失败只影响该题，可单独重试，不自动发起收费重试。
+- [ ] 独立题最多并发 2，其余显式排队；每个 image id 只能更新自己的 card，不按完成顺序错配题目。
+- [ ] 每题消息区即刻显示收到/排队/连接/等待首个公开解答；15 秒后显示已等待时间，每 15 秒更新；第一段公开正文到达后同一位置切成答案/步骤流；完成后保持展开。
+- [ ] 同题多页作为一个 job，按上传次序提供图片引用；首版不承诺模型一定能推断页面顺序，提供页面排序控件。
+
+**测试：**SSE chunks 跨 UTF-8/JSON 边界；mock 在 20 秒后才发首个公开 delta，确认 15 秒进度卡仍可见；两题乱序完成不会串题；一题 error 不阻塞另一题；停止时不写完整答案 token。
+
+### P4：首 token 延迟与推理模式评估
+
+- [ ] 展示并记录“上游 SSE 建立”与“首个公开答案/步骤”两个不同指标，不能把首 status/首 reasoning 说成首字。
+- [ ] 对当前 `deepseek-flash` compatible endpoint 核对 thinking 默认值。可在测试网关比较 default/high、low 和 disabled；用独立数学题集盲测正确率、步骤完整性和 TTFT，再决定是否提供快速/准确档。
+- [ ] 不显示 reasoning_content；用可公开的等待语句和阶段提示替代。不能将 reasoning 文本改名为“公开思路”后泄漏。
+- [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
+
+### P5：视觉与交互验收、灰度发布
+
+- [ ] 固定同一浏览器 viewport / zoom，比对空态、拖入 3 图、编辑顺序、发送后 3 个独立流、同题多页合并、部分错误、停止、刷新历史、手机窄屏。
+- [ ] 用 synthetic/mock SSE 先完成 UI/DOM 验收；真实 gateway 验收仅在用户授权后使用合成且非敏感题图。
+- [ ] 多图功能先 feature flag 灰度；记录匿名安全性能指标，比较单图与多图首公开 delta、成功率、总模型用量和取消率。
+- [ ] 全量 pytest、定向测试、静态语法检查、SSE 中断测试、截图和权限审计通过后再推广。
+
+## 6. 关键测试矩阵
+
+| 场景 | 验收要求 |
+|---|---|
+| 添加 1/2/10 张图 | 选择/拖放/粘贴一致；没有模型请求；缩略图在 composer 内 |
+| 点击批量发送 | 每题有确定的 image id、顺序和请求/费用说明；显示队列状态 |
+| 首 token 延迟 | 即刻消息区状态；15 秒和 30 秒仍有可读进度及停止入口；不伪装答案流 |
+| 逐题流 | 第一题答案在 batch complete 前出现；题目输出不交叉；答案/解析标签保持展开 |
+| 一项失败/一项停止 | 其他题继续；可以只重试失败项；停止后不自动重复请求 |
+| 同题多页 | 上传顺序可调整；按一组题发送且不误当多题 |
+| 隐私 | 会话/日志/浏览器存储无图像 bytes、data URL、blob URL 或 provider 文件 ID |
+| 个人错题保存 | 每个 image result 分开、二次确认；沿用原来的权限和有效草稿校验 |
+| 响应式 | 10 个缩略图不挡输入、发送/停止/删除按钮；键盘/读屏能识别每题状态 |
+
+## 7. 首版推荐默认值
+
+1. 用户一次最多选 **10 张**；超出时就地提示，而不是静默丢弃。总压缩后请求体按当前 provider/服务器限制设上限并留 base64/JSON 余量。
+2. 默认 **一张图一道题**，一次点击启动整批；每题独立请求、并发 2、独立结果与停止。按钮旁明确“最多 N 次 AI 分析”。
+3. 用户把多张图标成同一道题时，合并为一个多图 request，不额外创建多份答案。
+4. 选图不触发 AI；只有发送按钮触发；不自动重试收费请求；不保存题图。
+5. first-public-token 未到时，显示可读耗时/状态；只有真实 answer/solution delta 到达后才显示流式正文。
+
+## 8. 本轮参考链接
+
+- [Gemini Apps：Attach & analyze files](https://support.google.com/gemini/answer/14903178?hl=en)
+- [Gemini Apps limits & feature availability](https://support.google.com/gemini/answer/16275805?hl=en)
+- [DeepSeek API：Vision / multi-image inputs and limits](https://api-docs.deepseek.com/guides/vision)
+- [DeepSeek API：Chat Completions streaming](https://api-docs.deepseek.com/api/create-chat-completion)
+- [DeepSeek API：Thinking mode defaults and controls](https://api-docs.deepseek.com/guides/thinking_mode)
+- [Nielsen Norman Group：Visibility of System Status](https://www.nngroup.com/articles/visibility-system-status/)
+
+> 以上资料核对日期为 2026-12-15。Gemini consumer limits、DeepSeek API limits、实际学校 gateway 配置是三层不同限制；实施前必须以测试环境的实际 endpoint/套餐/反向代理配置为准。

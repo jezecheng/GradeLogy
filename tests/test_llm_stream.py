@@ -84,6 +84,45 @@ def test_chat_completion_stream_forwards_content_but_never_reasoning_or_payloads
     assert all(event.get("_debug_secrets") == ("secret",) for event in usage_events)
 
 
+def test_chat_completion_stream_preserves_ordered_multi_image_content_parts(monkeypatch):
+    image_urls = [
+        "data:image/png;base64,first-image-bytes",
+        "data:image/jpeg;base64,second-image-bytes",
+    ]
+    content = [
+        {"type": "text", "text": "分别讲解两道题，按图片顺序输出。"},
+        *[{"type": "image_url", "image_url": {"url": url}} for url in image_urls],
+    ]
+    captured = {}
+    body = b"".join([
+        _sse({"choices": [{"delta": {"content": "第 1 题"}, "finish_reason": None}]}),
+        _sse({"choices": [{"delta": {"content": "；第 2 题"}, "finish_reason": None}]}),
+        _sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        b"data: [DONE]\n\n",
+    ])
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return _FakeResponse(body)
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    events = list(llm.chat_completion_stream("https://offline.example/v1", "secret", {
+        "model": "deepseek-flash",
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 4096,
+    }))
+
+    sent = json.loads(captured["request"].data)
+    sent_content = sent["messages"][0]["content"]
+    assert sent["stream"] is True
+    assert [part["type"] for part in sent_content] == ["text", "image_url", "image_url"]
+    assert [part["image_url"]["url"] for part in sent_content[1:]] == image_urls
+    assert "".join(event["content"] for event in events if event["type"] == "delta") == \
+        "第 1 题；第 2 题"
+    assert events[-1]["type"] == "done"
+
+
 def test_chat_completion_stream_accepts_gateways_that_ignore_stream_flag(monkeypatch):
     completion = {"model": "compat-model", "choices": [{
         "message": {"content": "full response"}, "finish_reason": "stop"}], "usage": {}}
