@@ -2302,9 +2302,16 @@
       appendPracticeActionButton(box, '下一题', function () {
         advanceChatPractice(Number(message.practice_session_id));
       }, 'is-primary');
+      appendPracticeActionButton(box, 'AI 讲解（点击后调用）', function () {
+        requestChatPracticeAiFeedback(message);
+      });
       appendPracticeActionButton(box, '结束练习', function () {
         endChatPractice(Number(message.practice_session_id));
       }, 'is-secondary');
+    } else if (state === 'complete') {
+      appendPracticeActionButton(box, 'AI 讲解（点击后调用）', function () {
+        requestChatPracticeAiFeedback(message);
+      });
     }
     if (box.childNodes.length) messageNode.appendChild(box);
   }
@@ -2507,6 +2514,22 @@
       isAssistantBusy = false;
       if (pageMode) updateSkillComposerUI(false);
     }
+  }
+
+  async function requestChatPracticeAiFeedback(message) {
+    if (!message || isAssistantBusy) return;
+    const answerState = message.practice_state === 'awaiting_next' || message.practice_state === 'complete';
+    if (!answerState) return;
+    const practiceAnswer = messages.slice().reverse().find(function (item) {
+      return item.role === 'user' && item.practice_session_id === message.practice_session_id
+        && item.practice_item_index === message.practice_item_index
+        && item.practice_state === 'answered';
+    });
+    const feedbackContext = ('我的作答：' + String(practiceAnswer && practiceAnswer.content || '').slice(0, 1800)
+      + '\n\n参考反馈：' + String(message.content || '').trim().slice(0, 5400)).slice(0, 7600);
+    await sendTextMessage(
+      '我已完成这道练习并选择了自评。请基于以下已揭示的题目反馈，进一步解释关键一步或我可能卡住的概念；'
+      + '这是练习讨论，不是教师批改。\n\n' + feedbackContext);
   }
 
   async function endChatPractice(sessionId) {

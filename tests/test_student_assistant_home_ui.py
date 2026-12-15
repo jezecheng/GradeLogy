@@ -123,6 +123,9 @@ def test_direct_workflow_skills_stay_out_of_assistant_chat():
     assert "function beginChatPracticeOptions" in source
     assert "function submitChatPracticeSelfJudge" in source
     assert "function advanceChatPractice" in source
+    assert "AI 讲解（点击后调用）" in source
+    assert "async function requestChatPracticeAiFeedback" in source
+    assert "const practiceAnswer = messages.slice().reverse().find" in source
 
 
 def test_chat_practice_uses_server_owned_one_question_turns():
