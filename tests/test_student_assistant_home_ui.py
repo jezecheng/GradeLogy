@@ -8,6 +8,32 @@ import app as a
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_app_factory_propagates_environment_multi_image_controls_and_preserves_overrides(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(a.cfg, "STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED", True)
+    monkeypatch.setattr(a.cfg, "STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 4)
+    monkeypatch.setattr(a.cfg, "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED", True)
+    monkeypatch.setattr(a.cfg, "STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS", 1024)
+
+    from_settings = a.create_app({
+        "DATA_DIR": str(tmp_path / "settings-defaults"),
+        "SECRET_KEY": "isolated-config-test",
+    })
+    override = a.create_app({
+        "DATA_DIR": str(tmp_path / "explicit-overrides"),
+        "SECRET_KEY": "isolated-config-test",
+        "STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED": False,
+        "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED": False,
+    })
+
+    assert from_settings.config["STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED"] is True
+    assert from_settings.config["STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE"] == 4
+    assert from_settings.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] is True
+    assert from_settings.config["STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS"] == 1024
+    assert override.config["STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED"] is False
+    assert override.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] is False
+
+
 def test_dialog_home_page_mode_and_legacy_overview_contract(client_for):
     response = client_for(3).get("/student")
 

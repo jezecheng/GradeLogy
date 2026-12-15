@@ -56,6 +56,12 @@ STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED = _env(
         "0", "false", "no", "off")
 STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE = max(1, min(10, int(
     _env("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", "3"))))
+# Explicit thinking-mode A/B controls are test-only; production keeps this disabled.
+STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED = _env(
+    "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED", "0").lower() not in (
+        "0", "false", "no", "off")
+STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS = max(256, min(2048, int(
+    _env("STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS", "2048"))))
 # 系统题库 ZIP 单独限额；解压总量另限，不能只检查压缩包大小。
 SYSTEM_BANK_MAX_UPLOAD_MB = int(_env("SYSTEM_BANK_MAX_UPLOAD_MB", "100"))
 SYSTEM_BANK_MAX_EXTRACT_MB = int(_env("SYSTEM_BANK_MAX_EXTRACT_MB", "500"))

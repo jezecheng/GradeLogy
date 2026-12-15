@@ -390,7 +390,8 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
 
 
 def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_prompt="",
-                         api_url, api_key, model, usage_hook=None):
+                         api_url, api_key, model, usage_hook=None,
+                         thinking_mode="default", max_tokens=32768):
     """Stream answer/solution string fields while keeping JSON and image transient."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         yield {"type": "error", "error": "请选择一道题目的图片后再继续", "retryable": False}
@@ -405,6 +406,19 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
         yield {"type": "error", "error": "学科提示无效，请重新选择或留空让助手自动识别",
                "retryable": False}
         return
+    if thinking_mode == "default":
+        request_options = None
+    elif thinking_mode == "low":
+        request_options = {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}
+    elif thinking_mode == "disabled":
+        request_options = {"thinking": {"type": "disabled"}}
+    else:
+        yield {"type": "error", "error": "图片解题测试思考模式无效", "retryable": False}
+        return
+    try:
+        max_tokens = max(256, min(32768, int(max_tokens)))
+    except (TypeError, ValueError):
+        max_tokens = 32768
     student_prompt = _text(student_prompt, 1000)
     prompt = render_prompt_text(
         "student.image_problem_analysis.v1",
@@ -444,7 +458,8 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
     try:
         provider_stream = llm.chat_stream(
             api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
-            max_tokens=32768, timeout=120, usage_hook=usage_hook,
+            max_tokens=max_tokens, timeout=120, usage_hook=usage_hook,
+            request_options=request_options,
             stage="assistant.image_problem_analysis")
         for event in provider_stream:
             if event.get("type") == "delta":

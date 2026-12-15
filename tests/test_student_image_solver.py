@@ -187,6 +187,29 @@ def test_stream_analyzer_never_streams_a_solution_for_unreadable_image(monkeypat
     assert events[-1]["analysis"]["solution"] == ""
 
 
+def test_stream_analyzer_applies_only_supported_qa_thinking_modes(monkeypatch):
+    captured = {}
+    raw = json.dumps({"image_status": "ready", "question": "求 x。", "subject": "数学",
+                      "answer": "2", "solution": "代入。"}, ensure_ascii=False)
+
+    def fake_stream(*args, **kwargs):
+        captured.update(kwargs)
+        yield {"type": "transport", "transport": "sse"}
+        for char in raw:
+            yield {"type": "delta", "content": char}
+        yield {"type": "done", "finish_reason": "stop"}
+
+    monkeypatch.setattr(solver.llm, "chat_stream", fake_stream)
+    events = list(solver.analyze_image_stream(
+        b"synthetic-image", "image/png", api_url="https://offline.example/v1",
+        api_key="key", model="deepseek-flash", thinking_mode="low", max_tokens=2048))
+
+    assert captured["max_tokens"] == 2048
+    assert captured["request_options"] == {
+        "thinking": {"type": "enabled"}, "reasoning_effort": "low"}
+    assert events[-1]["type"] == "complete"
+
+
 def test_invalid_subject_or_image_is_rejected_without_model_call(monkeypatch):
     calls = []
     monkeypatch.setattr(solver.llm, "chat", lambda *args, **kwargs: calls.append(args))

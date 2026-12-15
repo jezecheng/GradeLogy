@@ -123,6 +123,37 @@ def test_chat_completion_stream_preserves_ordered_multi_image_content_parts(monk
     assert events[-1]["type"] == "done"
 
 
+def test_chat_stream_allows_only_explicit_thinking_mode_options(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        return _FakeResponse(b"data: [DONE]\n\n")
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    list(llm.chat_stream(
+        "https://offline.example/v1", "secret", "deepseek-flash", "synthetic math prompt",
+        max_tokens=2048,
+        request_options={"thinking": {"type": "enabled"}, "reasoning_effort": "low"}))
+
+    sent = json.loads(captured["request"].data)
+    assert sent["thinking"] == {"type": "enabled"}
+    assert sent["reasoning_effort"] == "low"
+    assert sent["max_tokens"] == 2048
+
+    called = []
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda *_args, **_kwargs: called.append(1))
+    try:
+        list(llm.chat_stream(
+            "https://offline.example/v1", "secret", "deepseek-flash", "prompt",
+            request_options={"api_key": "must-not-be-overridden"}))
+    except ValueError as exc:
+        assert "Unsupported" in str(exc)
+    else:
+        raise AssertionError("unsupported provider options must be rejected")
+    assert called == []
+
+
 def test_chat_completion_stream_accepts_gateways_that_ignore_stream_flag(monkeypatch):
     completion = {"model": "compat-model", "choices": [{
         "message": {"content": "full response"}, "finish_reason": "stop"}], "usage": {}}

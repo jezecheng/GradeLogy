@@ -35,6 +35,17 @@ def create_app(*, import_name, config_overrides=None, settings, request_class,
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     app.config["SESSION_COOKIE_SECURE"] = settings.COOKIE_SECURE
     app.config.update(overrides)
+    # These student-image controls are read through current_app.config in routes
+    # and templates; copy their environment-backed config-module defaults while
+    # preserving explicit app/test overrides.
+    for key in (
+        "STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED",
+        "STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE",
+        "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED",
+        "STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS",
+    ):
+        if key not in overrides and hasattr(settings, key):
+            app.config[key] = getattr(settings, key)
     app.config.setdefault("SESSION_IDLE_TIMEOUT_SECONDS", settings.SESSION_IDLE_TIMEOUT_SECONDS)
     app.config.setdefault("SESSION_IDLE_WARNING_SECONDS", settings.SESSION_IDLE_WARNING_SECONDS)
     idle_timeout = int(app.config["SESSION_IDLE_TIMEOUT_SECONDS"])

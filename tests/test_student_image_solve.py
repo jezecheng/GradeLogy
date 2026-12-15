@@ -202,6 +202,98 @@ def test_image_batch_identifiers_are_validated_before_model_call(client_for, mon
     assert called == []
 
 
+def test_thinking_mode_override_is_rejected_when_qa_gate_is_off(client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    called = []
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream",
+                        lambda *args, **kwargs: called.append(kwargs))
+
+    response = _image_request(client_for(3), stream=True,
+                              data={"thinking_mode": "low"})
+
+    assert response.status_code == 403
+    assert "测试思考模式当前不可用" in response.json["error"]
+    assert called == []
+
+
+def test_qa_thinking_mode_is_whitelisted_capped_and_reports_usage_without_cot(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
+    teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS"] = 8192
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    captured = {}
+
+    def fake_stream(*args, **kwargs):
+        captured.update(kwargs)
+        kwargs["usage_hook"]({
+            "attempt": 1, "request_kind": "chat_completion_stream",
+            "stage": "assistant.image_problem_analysis", "status": "success",
+            "model": "deepseek-flash", "prompt_tokens": 120,
+            "completion_tokens": 50, "reasoning_tokens": 25, "total_tokens": 170,
+            "latency_ms": 300,
+        })
+        yield {"type": "answer_delta", "text": "参考答案"}
+        yield {"type": "stream_metrics", "transport": "sse",
+               "upstream_sse_open_ms": 80, "first_answer_delta_ms": 100}
+        yield {"type": "complete", "analysis": _analysis()}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
+    response = _image_request(client_for(3), stream=True,
+                              data={"thinking_mode": "low"})
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+    complete = events[-1]
+
+    assert response.status_code == 200
+    assert captured["thinking_mode"] == "low"
+    assert captured["max_tokens"] == 2048
+    assert complete["test_thinking_mode"] == "low"
+    assert complete["test_usage"]["total_tokens"] == 170
+    assert complete["analysis"]["answer"] == _analysis()["answer"]
+    assert "reasoning_content" not in json.dumps(complete, ensure_ascii=False)
+    with teaching_app.app_context():
+        result_json = a.get_db().execute(
+            "SELECT result_json FROM ai_operations WHERE operation_type="
+            "'student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+    assert json.loads(result_json)["stream_metrics"]["test_thinking_mode"] == "low"
+
+
+def test_qa_thinking_mode_refuses_non_sse_without_second_request(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    calls = []
+
+    def unsupported_stream(*args, **kwargs):
+        calls.append("stream")
+        yield {"type": "error", "error": "stream unsupported",
+               "error_code": "stream_unsupported", "retryable": False}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", unsupported_stream)
+    monkeypatch.setattr(student_image_solver, "analyze_image",
+                        lambda *args, **kwargs: calls.append("fallback"))
+
+    response = _image_request(client_for(3), stream=True,
+                              data={"thinking_mode": "disabled"})
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert response.status_code == 200
+    assert events[-1]["type"] == "error"
+    assert "不切换为第二次非流式请求" in events[-1]["error"]
+    assert calls == ["stream"]
+
+
 def test_student_context_exposes_remaining_image_analysis_quota(teaching_app, client_for):
     client = client_for(3)
     initial = client.get("/student/assistant/context",

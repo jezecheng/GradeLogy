@@ -459,12 +459,18 @@ def chat_completion_stream(api_url, api_key, payload, timeout=180,
 
 
 def chat_stream(api_url, api_key, model, content, max_tokens=32768, timeout=180,
-                usage_hook=None, stage=""):
+                usage_hook=None, stage="", request_options=None):
     """Stream OpenAI-compatible user-facing text deltas and final status events."""
+    payload = {"model": model, "messages": [{"role": "user", "content": content}],
+               "max_tokens": max_tokens}
+    if request_options:
+        allowed = {"thinking", "reasoning_effort"}
+        unknown = set(request_options) - allowed
+        if unknown:
+            raise ValueError("Unsupported stream request option")
+        payload.update(request_options)
     yield from chat_completion_stream(
-        api_url, api_key,
-        {"model": model, "messages": [{"role": "user", "content": content}],
-         "max_tokens": max_tokens},
+        api_url, api_key, payload,
         timeout=timeout, usage_hook=usage_hook, stage=stage)
 
 

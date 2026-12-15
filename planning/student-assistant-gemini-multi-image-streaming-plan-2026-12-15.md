@@ -118,12 +118,14 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 - [x] 不显示 `reasoning_content`；用可公开的等待语句和阶段提示替代。既有 fake-provider 测试覆盖 CoT 不泄漏。
 - [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
 
+已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 测试输出上限 2048 tokens，且 A/B 请求不对非 SSE 自动发起第二次收费 fallback。真实 QA A/B 尚待部署后按用户授权最多 3 次/模式执行；费用估算用 usage token 数及 DeepSeek 公开峰时费率，累计上限 $5。
+
 ### P5：视觉与交互验收、灰度发布
 
 - [ ] 固定同一浏览器 viewport / zoom 做完整矩阵（同题多页合并、乱序视觉完成、刷新历史等仍需验收）；本轮在桌面与 390px iframe 视口检查空态/4 图附件条，无整页横向溢出。烟测发现本机压缩结束后移除按钮仍 disabled，已补充完成态重绘与回归断言。
 - [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
 - [ ] 多图功能先 feature flag 灰度：分支 Compose 首次仅设默认值，登录后实测仍为 `0`；已准备在 QA-only Compose 中强制 `1` 并重新部署。`config.py` / 生产配置默认仍关闭；生产环境不受此覆盖。
-- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；全量结果 **2005 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。未触发真实模型请求。
+- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2011 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。未触发真实模型请求。
 - [ ] 完整乱序/长等待矩阵、线上权限审计和经授权的灰度验收完成后再推广；测试站学生页需登录、gateway A/B 需要明确的费用授权。
 
 **P4/P5 阻塞：**测试站 `/healthz` 正常且 `/static/assistant.js` 已包含 P3 调度器标记（资源修改时间晚于 commit `e72e373`）；健康接口只报应用版本 `1.0.0`，不报 Git SHA。无学生会话时无法核对运行时 feature flag。真实 endpoint/model/thinking 参数、代理 buffering 与 default/low/disabled 正确率/费用 A/B 未验证；禁止在无明确费用授权时试调真实模型。
@@ -157,6 +159,7 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 - [DeepSeek API：Vision / multi-image inputs and limits](https://api-docs.deepseek.com/guides/vision)
 - [DeepSeek API：Chat Completions streaming](https://api-docs.deepseek.com/api/create-chat-completion)
 - [DeepSeek API：Thinking mode defaults and controls](https://api-docs.deepseek.com/guides/thinking_mode)
+- [DeepSeek API：模型与定价](https://api-docs.deepseek.com/quick_start/pricing)（2026-12-16 核对，用于 QA 预算估算；实际 gateway 费率仍须核实）
 - [Nielsen Norman Group：Visibility of System Status](https://www.nngroup.com/articles/visibility-system-status/)
 
 > 以上资料核对日期为 2026-12-15。Gemini consumer limits、DeepSeek API limits、实际学校 gateway 配置是三层不同限制；实施前必须以测试环境的实际 endpoint/套餐/反向代理配置为准。

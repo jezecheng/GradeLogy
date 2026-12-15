@@ -6537,6 +6537,17 @@ def student_assistant_image_solve():
     if (not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", batch_id)
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", image_id)):
         return jsonify(ok=False, error="图片批次或题图标识无效"), 400
+    test_modes_enabled = current_app.config.get(
+        "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED", False) is True
+    test_mode_request = "thinking_mode" in request.form
+    thinking_mode = request.form.get("thinking_mode", "default")
+    if test_mode_request:
+        if not test_modes_enabled or request.form.get("stream") != "1":
+            return jsonify(ok=False, error="测试思考模式当前不可用"), 403
+        if thinking_mode not in ("default", "low", "disabled"):
+            return jsonify(ok=False, error="测试思考模式无效"), 400
+    test_max_tokens = max(256, min(2048, int(current_app.config.get(
+        "STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS", 2048))))
     upload = request.files.get("file")
     if not upload or not upload.filename:
         return jsonify(ok=False, error="请选择一道题目的图片"), 400
@@ -6631,6 +6642,8 @@ def student_assistant_image_solve():
                 finalized = False
                 stream_content_sent = False
                 stream_metrics = {}
+                if test_mode_request:
+                    stream_metrics["test_thinking_mode"] = thinking_mode
                 sequence = 0
 
                 def send(payload):
@@ -6682,7 +6695,9 @@ def student_assistant_image_solve():
                     stream = image_solver.analyze_image_stream(
                         image_bytes, mime_type, subject_hint=subject_hint,
                         student_prompt=student_prompt, api_url=api_url, api_key=api_key,
-                        model=model, usage_hook=record_usage_without_payload)
+                        model=model, usage_hook=record_usage_without_payload,
+                        thinking_mode=thinking_mode,
+                        max_tokens=test_max_tokens if test_mode_request else 32768)
                     for item in stream:
                         event_type = item.get("type")
                         if event_type in ("answer_delta", "solution_delta"):
@@ -6737,11 +6752,21 @@ def student_assistant_image_solve():
                                 "analysis": analysis,
                             }
                             draft_token = _student_image_solve_serializer().dumps(claims)
-                            yield send({
+                            complete_event = {
                                 "type": "complete", "ok": True, "analysis": analysis,
                                 "draft_token": draft_token, "draft_expires_in": 30 * 60,
                                 "model": model,
-                            })
+                            }
+                            if test_mode_request:
+                                usage = next((event for event in reversed(usage_events)
+                                              if event.get("status") != "running"), {})
+                                complete_event["test_thinking_mode"] = thinking_mode
+                                complete_event["test_usage"] = {
+                                    key: usage.get(key) for key in (
+                                        "model", "prompt_tokens", "completion_tokens",
+                                        "reasoning_tokens", "total_tokens", "latency_ms")
+                                }
+                            yield send(complete_event)
                             return
                         elif event_type == "error":
                             error = str(item.get("error") or "图片分析暂时失败，请稍后重试")
@@ -6749,6 +6774,13 @@ def student_assistant_image_solve():
                             unsupported_stream = failure_code == "stream_unsupported"
                             if (unsupported_stream
                                     and not stream_content_sent):
+                                if test_mode_request:
+                                    error = "测试思考模式 A/B 需要上游 SSE；本次不切换为第二次非流式请求。"
+                                    finish_operation("failed", error)
+                                    yield send({"type": "error", "error": error,
+                                                "error_code": "stream_unsupported",
+                                                "retryable": False})
+                                    return
                                 yield send({
                                     "type": "status",
                                     "message": "当前网关未接受流式连接，正在切换兼容方式…",
