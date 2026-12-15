@@ -3,7 +3,7 @@
 日期：2026-12-15
 分支：`feat/multi-subject-phase1`
 规划基线：`57c2cf9`
-状态：执行中；P0 离线契约测试完成；P1 前端多附件准备已实现但默认 feature flag 关闭；后端批量解题与 gateway 验证未完成。
+状态：执行中；P0 provider 契约测试、P1 多附件本地准备和 P2 逐图身份/配额契约已实现并分阶段推送；多图调度/可用发送及 gateway 验证仍未完成。
 
 ## 1. 目标
 
@@ -94,15 +94,16 @@ P1 当前实现提交后应检查 `STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED` 未配
 - [x] 兼容扩展现有单图 route：允许客户端附带校验过的 `batch_id` / `image_id`；SSE 事件带 `version,image_id,sequence`，旧客户端省略 ID 时仍正常工作。
 - [x] 向学生上下文提供每分钟剩余图片分析额度；每个 item 仍计一次现有 AI 尝试，不绕过速率限制、不自动增加额度。
 - [x] 每张独立题的签名草稿绑定 student/session/batch/image hash/item id/expiry；每次错题保存仍需原有二次确认。
-- [ ] 图像 binary、base64 和 provider Files API ID 不进入会话消息、日志、错误响应或操作审计正文。历史保留“图片未保留”和题目文字/答案。
+- [x] 图像 binary、base64 和 provider Files API ID 不进入会话消息、日志、错误响应或操作审计正文。历史保留“图片未保留”和题目文字/答案。
 
-**测试：**旧单图请求向后兼容；跨学生访问、CSRF、超限、无效/重复 item id、坏 MIME、剩余额度、每张草稿绑定正确 image hash、history storage 无图。
+**测试：**旧单图请求向后兼容；跨学生访问、CSRF、超限、无效 item id、坏 MIME、剩余额度、签名草稿 item id、history storage 无图。
 
 P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容策略，不新增接收多文件的 route；前端 P3 批次调度器负责同一 `batch_id` 下为每张图分配不同 `image_id`。实际 gateway 对高并发的限速仍须后续 staging 验证。
 
 ### P3：每题流式调度与前端任务状态
 
 - [ ] 前端按图片创建 job，并以 `batch_id,image_id` 调用现有单图 SSE route；事件至少包括 item status、answer/solution delta、item complete/error。保留单题路由，不必在首版把图片 binary 放进会话/历史。
+- [ ] 批次发送数量不超过上下文返回的每分钟剩余额度；首版默认额度仍是每分钟 3 次，不因选了多图而绕过。
 - [ ] 单图 job 使用独立 AbortController；“停止本题”只中断该项，“停止全部”中断所有在途/排队项。失败只影响该题，可单独重试，不自动发起收费重试。
 - [ ] 独立题最多并发 2，其余显式排队；每个 image id 只能更新自己的 card，不按完成顺序错配题目。
 - [ ] 每题消息区即刻显示收到/排队/连接/等待首个公开解答；15 秒后显示已等待时间，每 15 秒更新；第一段公开正文到达后同一位置切成答案/步骤流；完成后保持展开。
