@@ -32,6 +32,8 @@ def test_compile_integration_runs_offline_fake_engine_and_serves_private_pdf(tmp
     monkeypatch.setattr(worker_runtime, "_install_filesystem_sandbox", lambda *_args: None)
     monkeypatch.setattr(worker_runtime, "_limit_child", lambda *_args: None)
     monkeypatch.setattr(os, "chown", lambda *_args, **_kwargs: None)
+    if hasattr(os, "setegid"):
+        monkeypatch.setattr(os, "setegid", lambda *_args: None)
     supervisor_uid = os.geteuid() if hasattr(os, "geteuid") else None
     supervisor_gid = os.getegid() if hasattr(os, "getegid") else None
     compile_uid = 1001
