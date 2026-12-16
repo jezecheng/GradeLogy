@@ -3,7 +3,7 @@
 日期：2026-12-15
 分支：`feat/multi-subject-phase1`
 规划基线：`57c2cf9`
-状态：P0–P3 已实现并推送；P4 安全指标与 P5 合成浏览器验收、全量回归已完成，最近部署资源已匿名核验。真实 gateway A/B、线上学生会话验收和灰度启用仍因费用/权限门槛阻塞，默认开关保持关闭。
+状态：P0–P3 已实现并推送；P4 QA A/B、P5 合成浏览器验收与全量回归已完成。按用户授权已将 production Compose 多图开关设为开启并推送至 main，等待生产部署后的登录态核验；thinking-mode QA override 已关闭。
 
 ## 1. 目标
 
@@ -124,7 +124,7 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 
 - [ ] 固定同一浏览器 viewport / zoom 做剩余完整矩阵（同题多页合并、30 秒持续等待等仍待验收）；桌面和 390px 移动视口模拟下检查了空态、4 图及 10 图附件条，10 图可横向滚动且整页无溢出/发送栏遮挡；mock 流验证乱序题目编号和 15 秒等待文案。该 UI smoke 未发 image-solve 请求，无题图进入会话存储。本机压缩后移除按钮禁用问题已修复。
 - [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
-- [x] 多图功能在隔离分支 QA 环境直接开启；登录核验 `data-multi-image-enabled=1`、文件输入为多选。已关闭 QA thinking-mode override（无文件 POST 返回 403）；生产 `config.py` 默认仍关闭。
+- [x] 多图功能在隔离 QA 分支已登录核验 `data-multi-image-enabled=1`；按用户授权 production Compose 也显式设为 `1`，而 `config.py` 的通用默认仍为关闭。QA thinking-mode override 已关闭（无文件 POST 返回 403）。
 - [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2012 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。全量测试本身无真实模型请求；另有上述经授权的 9 次 QA A/B。
 - [ ] 完整乱序/长等待矩阵、同题多页合并、线上权限审计仍待完成；QA 分支不是生产发布，暂不变更生产默认开关。
 

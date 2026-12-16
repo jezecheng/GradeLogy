@@ -219,6 +219,16 @@ def test_multi_image_composer_is_opt_in_and_starts_with_provider_safe_ui(teachin
     assert '最多 10 张' in enabled_html
 
 
+def test_multi_image_production_flag_is_explicit_in_compose_but_code_default_stays_off():
+    config = (ROOT / "config.py").read_text(encoding="utf-8")
+    production = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    branch = (ROOT / "docker-compose.branch.yml").read_text(encoding="utf-8")
+
+    assert '"STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED", "0"' in config
+    assert 'STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: "1"' in production
+    assert 'STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: "1"' in branch
+
+
 def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_send():
     source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
     start = source.index("async function setAssistantImageFiles")
