@@ -81,9 +81,10 @@ class StudentDeadlineTest(unittest.TestCase):
     def test_deadline_panel_scopes_sorts_formats_and_uses_latest_submission(self):
         response = self.student_client().get("/student")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("优先处理 · 已逾期未交", response.text)
+        self.assertIn('class="student-coursework-priority is-overdue"', response.text)
         self.assertIn("OVERDUE_UNSUBMITTED", response.text)
-        self.assertIn("student-next-primary", response.text)
+        self.assertIn("逾期未交", response.text)
+        self.assertIn("打开作业 →", response.text)
         match = re.search(r'<section class="student-deadlines".*?</section>',
                           response.text, flags=re.DOTALL)
         self.assertIsNotNone(match)
@@ -120,7 +121,7 @@ class StudentDeadlineTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("未来 7 天没有截止任务", response.text)
         self.assertIn("你还没有加入任何课程", response.text)
-        self.assertIn("目前没有未交的近期作业", response.text)
+        self.assertIn("0 门课程 · 0 份待交作业", response.text)
 
     def test_home_priority_action_orders_deadlines_before_optional_review(self):
         overdue = {"id": 1, "my_subs": 0}
