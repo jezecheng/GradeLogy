@@ -27,8 +27,16 @@ def fake_compile_isolation_for_fake_processes(monkeypatch):
     """Keep these fake-process tests portable; production isolation is Linux-only."""
     monkeypatch.setattr(worker_runtime, "_drop_compile_identity", lambda uid, gid: None)
     monkeypatch.setattr(worker_runtime, "_install_filesystem_sandbox", lambda work, layer: None)
-    monkeypatch.setenv("LATEX_COMPILE_UID", "1001")
-    monkeypatch.setenv("LATEX_COMPILE_GID", "1001")
+    supervisor_uid = os.geteuid() if hasattr(os, "geteuid") else None
+    supervisor_gid = os.getegid() if hasattr(os, "getegid") else None
+    compile_uid = 1001
+    compile_gid = 1001
+    while compile_uid == supervisor_uid:
+        compile_uid += 1
+    while compile_gid == supervisor_gid:
+        compile_gid += 1
+    monkeypatch.setenv("LATEX_COMPILE_UID", str(compile_uid))
+    monkeypatch.setenv("LATEX_COMPILE_GID", str(compile_gid))
     if sys.platform.startswith("linux"):
         monkeypatch.setattr(os, "setegid", lambda gid: None)
         monkeypatch.setattr(os, "chown", lambda *args, **kwargs: None)
