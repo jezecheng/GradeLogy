@@ -3,7 +3,7 @@
 日期：2026-12-15
 分支：`feat/multi-subject-phase1`
 规划基线：`57c2cf9`
-状态：P0–P3 已实现并推送；P4 QA A/B、P5 合成浏览器验收与全量回归已完成。按用户授权已将 production Compose 多图开关设为开启并推送至 main，等待生产部署后的登录态核验；thinking-mode QA override 已关闭。
+状态：P0–P3 已实现并推送；P4 QA A/B、P5 合成浏览器验收与全量回归已完成。按用户授权已将 production Compose 多图开关设为开启并推送至 main；835da70 的 GitHub test job 失败，但相同离线 runner 本地通过 2013 项，生产尚未部署，正在安全重触发 CI；thinking-mode QA override 已关闭。
 
 ## 1. 目标
 
@@ -128,7 +128,7 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 - [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2012 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。全量测试本身无真实模型请求；另有上述经授权的 9 次 QA A/B。
 - [ ] 完整乱序/长等待矩阵、同题多页合并、线上权限审计仍待完成；QA 分支不是生产发布，暂不变更生产默认开关。
 
-**P4/P5 剩余：**QA 学生会话已验证分支开关为 `1`；匿名 `/healthz` 正常，但只返回应用版本 `1.0.0`，不暴露 Git SHA。A/B 的实际模型标识为 `deepseek/deepseek-flash`；费用是按 provider 公开峰时价格估算，未读取实际 gateway 账单。反向代理/SSE buffering 与完整 30 秒响应式矩阵仍未审计。同题多页合并依初始产品决策保留为后续能力，本阶段仍是一图一道题。生产仍默认关闭。
+**P4/P5 剩余：**QA 学生会话已验证分支开关为 `1`；匿名 `/healthz` 正常，但只返回应用版本 `1.0.0`，不暴露 Git SHA。A/B 的实际模型标识为 `deepseek/deepseek-flash`；费用是按 provider 公开峰时价格估算，未读取实际 gateway 账单。production main 的 835da70 workflow test 失败；本地 `scripts/run_tests.py --runxfail -q --tb=short` 通过 2013 项，需 CI 再验证后才能说已上线。反向代理/SSE buffering 与完整 30 秒响应式矩阵仍未审计。同题多页合并依初始产品决策保留为后续能力，本阶段仍是一图一道题。
 
 ## 6. 关键测试矩阵
 
