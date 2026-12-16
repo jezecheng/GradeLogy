@@ -246,6 +246,12 @@ def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_se
     assert "Alt+ArrowUp Alt+ArrowDown" in source
     assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source
     assert "? (multiBatchPending ? !isImagePreparing : (!imageSolveDraft || hasDraft))" in source
+    assert "if (selectedFiles.length > 10)" in batch
+    assert "const perImageTarget = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82))" in batch
+    assert "const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3)" in batch
+    assert "if (prepared.size > maxBytes)" in batch
+    assert "if (totalPreparedBytes > batchTarget)" in batch
+    assert "批次图片总量超过当前上限" in batch
 
 
 def test_multi_image_batch_uses_quota_and_two_workers_without_persisting_image_bytes():

@@ -4,6 +4,8 @@ import io
 import json
 import urllib.error
 
+import pytest
+
 from utilities import llm
 
 
@@ -121,6 +123,46 @@ def test_chat_completion_stream_preserves_ordered_multi_image_content_parts(monk
     assert "".join(event["content"] for event in events if event["type"] == "delta") == \
         "第 1 题；第 2 题"
     assert events[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("image_count", [1, 2, 10])
+def test_chat_completion_stream_serializes_one_two_and_ten_synthetic_images_in_order(
+        monkeypatch, image_count):
+    image_urls = [f"data:image/png;base64,synthetic-image-{index:02d}"
+                  for index in range(image_count)]
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        return _FakeResponse(b"".join([
+            _sse({"choices": [{"delta": {"content": "ok"}, "finish_reason": None}]}),
+            _sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            b"data: [DONE]\n\n",
+        ]))
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    payload = {
+        "model": "deepseek-flash",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": f"Analyze {image_count} synthetic images in order."},
+            *[{"type": "image_url", "image_url": {"url": url}}
+              for url in image_urls],
+        ]}],
+        "max_tokens": 2048,
+    }
+
+    events = list(llm.chat_completion_stream(
+        "https://offline.example/v1", "synthetic-key", payload))
+
+    sent = json.loads(captured["request"].data)
+    parts = sent["messages"][0]["content"]
+    assert sent["stream"] is True
+    assert len(parts) == image_count + 1
+    assert [part["type"] for part in parts] == ["text"] + ["image_url"] * image_count
+    assert [part["image_url"]["url"] for part in parts[1:]] == image_urls
+    assert sent["max_tokens"] == 2048
+    assert "".join(event.get("content", "") for event in events
+                    if event["type"] == "delta") == "ok"
 
 
 def test_chat_stream_allows_only_explicit_thinking_mode_options(monkeypatch):
