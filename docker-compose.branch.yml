@@ -1,6 +1,5 @@
-# 分支构建 compose —— 独立于生产环境
-# 端口 7000（生产用 5000），数据目录 ./data-branch（避免和主库共享 SQLite）
-# 使用：docker compose -f docker-compose.branch.yml up -d
+# 第二套生产实例 Compose：端口 7000，数据目录 ./data-branch，与 5000 生产实例隔离。
+# 产品功能开关与 docker-compose.yml 保持一致；差异限于实例标识、端口和数据路径。
 services:
   gradelogy:
     build:
@@ -22,9 +21,9 @@ services:
       AI_API_URL: ${AI_API_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-}
-      # Force-enable only in this isolated branch QA deployment; production config.py stays off.
+      # Keep the user-facing multi-image feature enabled in both production instances.
       STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: "1"
-      # QA test-thinking overrides stay closed outside explicitly authorized windows.
+      # Experimental thinking-mode overrides are not a user-facing production feature.
       STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED: "0"
       STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS: "2048"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -32,8 +31,6 @@ services:
       SYSTEM_BANK_MAX_UPLOAD_MB: ${SYSTEM_BANK_MAX_UPLOAD_MB:-100}
       SYSTEM_BANK_MAX_EXTRACT_MB: ${SYSTEM_BANK_MAX_EXTRACT_MB:-500}
       SYSTEM_BANK_MAX_BATCH_PAPERS: ${SYSTEM_BANK_MAX_BATCH_PAPERS:-20}
-      # 临时：本次 push 用于 tag 分布分析，deploy-branch.yml 会 export DEBUG_DB_API=1
-      DEBUG_DB_API: ${DEBUG_DB_API:-0}
     volumes:
       - ./data-branch:/data
     healthcheck:

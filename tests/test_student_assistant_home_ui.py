@@ -227,6 +227,14 @@ def test_multi_image_production_flag_is_explicit_in_compose_but_code_default_sta
     assert '"STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED", "0"' in config
     assert 'STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: "1"' in production
     assert 'STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED: "1"' in branch
+    assert 'STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED: "0"' in production
+    assert 'STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED: "0"' in branch
+    assert 'STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS: "2048"' in production
+    assert 'STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS: "2048"' in branch
+    assert "DEBUG_DB_API: 1" not in branch
+    branch_workflow = (ROOT / ".github" / "workflows" / "deploy-branch.yml").read_text(
+        encoding="utf-8")
+    assert "export DEBUG_DB_API=1" not in branch_workflow
 
 
 def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_send():

@@ -1,9 +1,9 @@
 # 学生 Workspace：Gemini 风格多图解题与顺滑流式改造计划
 
-日期：2026-12-15
+日期：2026-12-16（进度更新）
 分支：`feat/multi-subject-phase1`
 规划基线：`57c2cf9`
-状态：P0–P3 已实现并推送；P4 QA A/B、P5 合成浏览器验收与全量回归已完成。按用户授权已将 production Compose 多图开关设为开启并推送至 main；835da70 的 GitHub test job 失败，但相同离线 runner 本地通过 2013 项，生产尚未部署，正在安全重触发 CI；thinking-mode QA override 已关闭。
+状态：P0–P3 的一图一道题主流程已实现；P4 完成了 9 次经授权 A/B 和 1 次在 `:7000` 第二套生产实例上的真实默认模式请求，但盲测与反向代理/SSE buffering 审计未完成；P5 的主要 mock/synthetic UI 验收及 `:5000` 生产部署已完成。`main` 目前为 `1481564`，feature 分支为 `156332e`；最新干净 worktree 全量测试为 2018 passed、172 subtests passed。`:5000` 健康检查为 200，静态资源已包含多图调度器；`:7000` 登录态已确认多图 DOM flag 为 `1`。产品多图开关在两套 Compose 中均设为开启，测试思考模式门控保持关闭；两套生产配置对齐修改正在部署。
 
 ## 1. 目标
 
@@ -83,11 +83,11 @@
 - [x] 同一 composer 内以有序小缩略图、序号、移除、拖动/Alt+方向键排序显示；显示 `N/10` 和本机压缩进度。
 - [x] 校验 MIME、单图限制和 30 MiB（或更严 workspace 限制）的批次压缩后总量；文件与对象 URL 仅驻留页面内存，不写入 sessionStorage/历史。
 - [ ] 对同一题多页提供轻量分组/“合并为一道题”；默认仍是一图一道题。
-- [x] 后端逐图 SSE 与 P3 调度完成后，flag 开启时支持批量发送；生产默认 flag 仍关闭，部署验收后再灰度开启。
+- [x] 后端逐图 SSE 与 P3 调度完成后，flag 开启时支持批量发送；经用户授权，production Compose 显式开启并已部署；`config.py` 通用默认仍关闭。
 
 **测试：**多选/拖放/粘贴顺序一致；预览全部可读；删除/重排正确；选择时 0 次模型调用；键盘可操作；窄屏附件条可横向滚动而不遮挡输入区。
 
-P1 当前实现提交后应检查 `STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED` 未配置时仍走原有单图流程；测试中可将 app config 设为 true 查看多图准备视图。该 flag 暂不在正式部署打开。
+P1 回归测试确认 `STUDENT_ASSISTANT_MULTI_IMAGE_ENABLED` 未配置时仍走原有单图流程；测试中可将 app config 设为 true 查看多图准备视图。生产 Compose 显式设为 1，配置默认值仍为 0；匿名生产访问无法核验登录态 DOM flag。
 
 ### P2：后端逐题身份、配额与隐私边界
 
@@ -118,17 +118,17 @@ P2 当前采用“每个图片 item 复用现有单图 SSE endpoint”的兼容�
 - [x] 不显示 `reasoning_content`；用可公开的等待语句和阶段提示替代。既有 fake-provider 测试覆盖 CoT 不泄漏。
 - [ ] 检查应用服务器、反向代理、压缩和 SSE buffering；周期性心跳只说明连接还活着，不等同于模型在产出答案。
 
-已补充 QA-only 的 `default` / `low` / `disabled` 请求选项：生产默认关闭、QA 输出上限 2048 tokens，A/B 请求不对非 SSE 自动发起第二次收费 fallback。按用户授权每模式最多 3 次、总预算 $5 已完成 9 次合成题请求；按 DeepSeek 公开峰时费率估算约 **$0.0122**（low 首题发生在错误用量摘要补丁部署前，按 2048-token 上限保守估算；实际 gateway 账单未读取）。完成授权集合后，已关闭分支 QA thinking-mode override；登录会话中的无图片 `low` 模式探测返回 403，未触发模型调用；多图 QA 功能开关保持开启。
+已补充受配置门控的 `default` / `low` / `disabled` 测试思考模式：两套生产默认关闭，最大输出限制 2048 tokens，测试模式请求遇到非 SSE 不会自动发起第二次收费 fallback。按用户授权每模式最多 3 次、总预算 $5 已完成 9 次 exploratory A/B；按公开峰时费率估算约 **$0.0122**（实际 gateway 账单未读取）。另经新增授权，在 `:7000` 第二套生产实例完成一次默认模式合成图片请求；测试思考模式门控已提交关闭。产品多图开关两套生产均开启。
 
-### P5：视觉与交互验收、灰度发布
+### P5：视觉与交互验收、生产发布
 
-- [ ] 固定同一浏览器 viewport / zoom 做剩余完整矩阵（同题多页合并、30 秒持续等待等仍待验收）；桌面和 390px 移动视口模拟下检查了空态、4 图及 10 图附件条，10 图可横向滚动且整页无溢出/发送栏遮挡；mock 流验证乱序题目编号和 15 秒等待文案。该 UI smoke 未发 image-solve 请求，无题图进入会话存储。本机压缩后移除按钮禁用问题已修复。
+- [ ] 固定同一浏览器 viewport / zoom 完成剩余矩阵（同题多页合并、30 秒持续等待、认证后的生产学生页仍待验收）；桌面和 390px 移动视口模拟已检查空态、4 图及 10 图附件条，10 图可横向滚动且整页无溢出/发送栏遮挡；mock 流验证乱序题目编号和 15 秒等待文案。上述 UI smoke 未发 image-solve 请求，无题图进入会话存储。本机压缩后移除按钮禁用问题已修复。
 - [x] 用本机隔离 synthetic SSE 完成主要 UI/DOM 烟测：4 张输入按额度仅发 3 张；题目隔离成功/失败、逐题停止与整批停止；刷新历史不恢复题图；无 console error。未连接真实 gateway。
-- [x] 多图功能在隔离 QA 分支已登录核验 `data-multi-image-enabled=1`；按用户授权 production Compose 也显式设为 `1`，而 `config.py` 的通用默认仍为关闭。QA thinking-mode override 已关闭（无文件 POST 返回 403）。
-- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最终全量结果 **2012 passed, 172 subtests passed**，另有 1 条既有 ZIP 重名 warning。全量测试本身无真实模型请求；另有上述经授权的 9 次 QA A/B。
-- [ ] 完整乱序/长等待矩阵、同题多页合并、线上权限审计仍待完成；QA 分支不是生产发布，暂不变更生产默认开关。
+- [x] 多图功能在 `:7000` 第二套生产实例登录核验 `data-multi-image-enabled=1`；两套生产 Compose 均显式设为 `1`，`config.py` 通用默认仍为关闭。`:5000` 已部署 `1481564`，静态资源包含多图调度器。一次性测试思考模式门控已提交恢复为关闭。
+- [x] 全量 pytest、定向测试、JS/Python 静态语法检查通过；最新干净 worktree 全量结果 **2018 passed, 172 subtests passed**，另有 1 条 ZIP 重名 warning。main CI run `49746792610` 和生产部署成功；测试提交 `ed48147` 的 branch CI 成功。离线全量测试不发真实模型请求。
+- [ ] 完整乱序/长等待矩阵、同题多页合并及 `:5000` 生产认证态权限/开关核验仍待完成。`:7000` 生产登录态已确认开关；`:5000` 匿名 `/student` 转到登录页，DOM flag 未核验。
 
-**P4/P5 剩余：**QA 学生会话已验证分支开关为 `1`；匿名 `/healthz` 正常，但只返回应用版本 `1.0.0`，不暴露 Git SHA。A/B 的实际模型标识为 `deepseek/deepseek-flash`；费用是按 provider 公开峰时价格估算，未读取实际 gateway 账单。production main 的 835da70 workflow test 失败；本地 `scripts/run_tests.py --runxfail -q --tb=short` 通过 2013 项，需 CI 再验证后才能说已上线。反向代理/SSE buffering 与完整 30 秒响应式矩阵仍未审计。同题多页合并依初始产品决策保留为后续能力，本阶段仍是一图一道题。
+**P4/P5 剩余与实测记录（2026-12-16）：**main `1481564` 的 full CI 和 `:5000` 部署成功；feature `ed48147` 的新增测试 CI 成功，全量干净测试为 2018 passed、172 subtests passed。`:5000` `/healthz` 返回 200，`assistant.js` 有多图调度器；匿名 `/student` 转到登录页，故未核验其登录 DOM flag。用户确认 `:7000` 是第二套生产实例；该实例登录态 DOM flag 为 `1`。在 `:7000` 使用 720×240、9,113 字节合成图完成恰好 1 次真实默认模式 SSE 请求：HTTP 200，模型 `deepseek/deepseek-flash`，服务端输出上限 2048 tokens，prompt/completion/reasoning tokens 为 1466/378/175，服务端 latency 2246ms，浏览器首个公开 delta 1914ms，总时长 2386ms。只收集状态、耗时、token 数和事件类型；未读取答案正文、未保存错题/会话，无题图、prompt、答案或 CoT 入日志。实际账单不可读取；调用受用户批准的单次额度和 token 上限约束。测试完成后提交将测试思考模式恢复关闭，并正在更新 `:7000` 生产配置；生产产品开关仍为开启。当前配置修正还会移除 branch workflow 曾临时设置的 `DEBUG_DB_API=1`，使其回到与 main 一样的默认关闭状态。反向代理/SSE buffering、30 秒持续等待矩阵仍未审计；同题多页合并按产品决策留作后续，本阶段仍是一图一道题。
 
 ## 6. 关键测试矩阵
 
