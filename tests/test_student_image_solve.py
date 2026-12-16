@@ -4,6 +4,8 @@ import io
 import json
 import time
 
+import pytest
+
 import app as a
 from utilities import assistant
 
@@ -219,8 +221,9 @@ def test_thinking_mode_override_is_rejected_when_qa_gate_is_off(client_for, monk
     assert called == []
 
 
-def test_qa_thinking_mode_is_whitelisted_capped_and_reports_usage_without_cot(
-        teaching_app, client_for, monkeypatch):
+@pytest.mark.parametrize("thinking_mode", ["default", "low", "disabled"])
+def test_qa_thinking_mode_is_whitelisted_capped_and_reports_safe_usage_without_cot(
+        teaching_app, client_for, monkeypatch, thinking_mode):
     from utilities import student_image_solver
 
     teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
@@ -245,16 +248,20 @@ def test_qa_thinking_mode_is_whitelisted_capped_and_reports_usage_without_cot(
 
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
     response = _image_request(client_for(3), stream=True,
-                              data={"thinking_mode": "low"})
+                              data={"thinking_mode": thinking_mode})
     events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
               if line.startswith("data: ")]
     complete = events[-1]
 
     assert response.status_code == 200
-    assert captured["thinking_mode"] == "low"
+    assert captured["thinking_mode"] == thinking_mode
     assert captured["max_tokens"] == 2048
-    assert complete["test_thinking_mode"] == "low"
+    assert complete["test_thinking_mode"] == thinking_mode
     assert complete["test_usage"]["total_tokens"] == 170
+    assert set(complete["test_usage"]) == {
+        "model", "prompt_tokens", "completion_tokens", "reasoning_tokens",
+        "total_tokens", "latency_ms",
+    }
     assert complete["analysis"]["answer"] == _analysis()["answer"]
     assert "reasoning_content" not in json.dumps(complete, ensure_ascii=False)
     with teaching_app.app_context():
@@ -262,7 +269,11 @@ def test_qa_thinking_mode_is_whitelisted_capped_and_reports_usage_without_cot(
             "SELECT result_json FROM ai_operations WHERE operation_type="
             "'student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
         ).fetchone()[0]
-    assert json.loads(result_json)["stream_metrics"]["test_thinking_mode"] == "low"
+    result = json.loads(result_json)
+    assert result["stream_metrics"]["test_thinking_mode"] == thinking_mode
+    assert result["stream_metrics"]["first_answer_delta_ms"] == 100
+    assert "参考答案" not in result_json
+    assert "reasoning_content" not in result_json
 
 
 def test_qa_thinking_mode_refuses_non_sse_without_second_request(
