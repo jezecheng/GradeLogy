@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tarfile
 import textwrap
@@ -29,6 +30,16 @@ def test_compile_integration_runs_offline_fake_engine_and_serves_private_pdf(tmp
     # features; this end-to-end test uses a fake engine on the local host.
     monkeypatch.setattr(worker_runtime, "_drop_compile_identity", lambda *_args: None)
     monkeypatch.setattr(worker_runtime, "_install_filesystem_sandbox", lambda *_args: None)
+    supervisor_uid = os.geteuid() if hasattr(os, "geteuid") else None
+    supervisor_gid = os.getegid() if hasattr(os, "getegid") else None
+    compile_uid = 1001
+    compile_gid = 1001
+    while compile_uid == supervisor_uid:
+        compile_uid += 1
+    while compile_gid == supervisor_gid:
+        compile_gid += 1
+    monkeypatch.setenv("LATEX_COMPILE_UID", str(compile_uid))
+    monkeypatch.setenv("LATEX_COMPILE_GID", str(compile_gid))
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     create_student_tex_workbench_v28(db)
