@@ -23,7 +23,7 @@ def create_blueprint(*, assistant, get_db):
             ).fetchone()
         if not row:
             raise LookupError("没有可用的 MCP 身份（请配置 MCP_USER 或先创建启用的管理员）")
-        if row["role"] not in ("teacher", "admin"):
+        if row["role"] not in ("teacher", "admin", "student"):
             raise PermissionError(f"MCP 身份 {username or row['id']} 的角色 {row['role']} 无权限")
         identity_cache[cache_key] = (row["id"], row["role"])
         return identity_cache[cache_key]

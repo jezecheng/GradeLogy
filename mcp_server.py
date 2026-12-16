@@ -13,7 +13,8 @@
       }
     }
 
-对老师和管理员账号开放：启动时校验 users.role，允许 teacher / admin，否则直接退出。
+对老师、管理员和学生账号开放：启动时校验 users.role，允许 teacher / admin / student，
+否则直接退出。学生身份只暴露 my_* 系列本人数据工具，不包含教师工具与题库核对写操作。
 一个进程固定使用 GRADELOGY_USER（兼容旧变量 GRADELOGY_TEACHER），不提供 MCP 用户级
 登录或身份映射。老师工具课程范围由 TEMPORARY_GLOBAL_TEACHER_ACCESS 控制（默认开启
 全局课程访问；设为 0 后按课程成员关系过滤）。系统题库工具（bank_*）为只读查询，
@@ -39,7 +40,7 @@ def _identity():
     username = (os.environ.get("GRADELOGY_USER")
                 or os.environ.get("GRADELOGY_TEACHER") or "").strip()
     if not username:
-        sys.stderr.write("缺少环境变量 GRADELOGY_USER（老师或管理员登录名），"
+        sys.stderr.write("缺少环境变量 GRADELOGY_USER（老师、管理员或学生登录名），"
                          "例如 GRADELOGY_USER=teacher1\n")
         sys.exit(1)
     if not os.path.exists(config.DB_PATH):
@@ -53,8 +54,8 @@ def _identity():
     if not row:
         sys.stderr.write(f"账号不存在：{username}\n")
         sys.exit(1)
-    if row[1] not in ("teacher", "admin"):
-        sys.stderr.write(f"该 MCP 服务器只对老师和管理员开放，{username} 的角色是 {row[1]}\n")
+    if row[1] not in ("teacher", "admin", "student"):
+        sys.stderr.write(f"该 MCP 服务器只对老师、管理员和学生开放，{username} 的角色是 {row[1]}\n")
         sys.exit(1)
     return row[0], row[1]
 

@@ -584,11 +584,12 @@ AI 批阅完成后，讲次列表会显示各题 AI 信心指数的均值，每�
 - 每次核对都会按 `model` 给该母题和整份试卷追加 AI 校验标记（厂商 + 模型，来源为「答案核对」）；同一厂商与模型重复核对只保留一个标记。题库试卷页和课程考试页另提供「+ AI 校验标记」下拉，可整卷手动附加主流厂商/模型，或点击标记上的 ✕ 移除
 - 其中 `ask_help` 是教师手册检索入口：问操作或前置条件时应先调用它。结果明确要求按「必须条件 → 可选/推荐项 → 操作顺序 → 完成后状态」回答，并区分手动/自动批阅、复核/报告/发布；资料未说明的条件不得推测。检索源为教师流程表、老师手册和知识图谱说明，不包含历史审阅记录
 - 更新并拉取代码后，需让 MCP 进程指向新版仓库，并在 WorkBuddy/其他 MCP 客户端中重载或重启该服务器，使新版工具描述重新初始化；`ask_help` 随调用读取本地正式手册
-- 只对老师和管理员账号开放：`GRADELOGY_USER` 填的不是 teacher / admin 时，进程直接退出。旧的 `GRADELOGY_TEACHER` 仍可作为变量名使用
+- 只对老师、管理员和学生账号开放：`GRADELOGY_USER` 填的不是 teacher / admin / student 时，进程直接退出。旧的 `GRADELOGY_TEACHER` 仍可作为变量名使用
+- 学生账号（student）挂载时只暴露本人数据工具：`ask_help`、`my_courses`、`my_lectures`、`my_pending`、`my_report`、`my_course_papers`、`my_wrong_questions`、`my_weak_points`、`my_similar_questions`、`search_my_library_questions`、`my_library_question`；不暴露教师工具、题库答案核对写操作和考试包草稿读写
 - 一个 MCP 进程固定使用一个 `GRADELOGY_USER` 身份；不是每个 WorkBuddy 用户单独授权，勿把共享 MCP 服务误当成用户级鉴权
 - 数据库路径默认取 `DATA_DIR/data.sqlite`，可用 `DB_PATH` 覆盖
 - 必须指向已经初始化的实际数据目录；`run-local.sh` 默认用 `data/local/`，而不是仓库根目录。MCP 不会代替应用建库/迁移
-- 启动只检查账号存在及 teacher / admin 角色，当前不核验密码/active，也不持续检查账号启停。停用或回收账号时，应同时停止/撤销相应 MCP 进程与客户端访问，不能只依赖网页停用
+- 启动只检查账号存在及 teacher / admin / student 角色，当前不核验密码/active，也不持续检查账号启停。停用或回收账号时，应同时停止/撤销相应 MCP 进程与客户端访问，不能只依赖网页停用
 - MCP 教师工具的数据范围受 `TEMPORARY_GLOBAL_TEACHER_ACCESS` 控制，默认开启全局访问；设置为 `0` 后按课程成员关系过滤。系统题库工具读取全局题库，不受该开关影响。连接含学生成绩和作业信息的数据前应先确认客户端、账户及部署环境的访问边界
 
 ### HTTP `/mcp` 端点
@@ -611,7 +612,7 @@ curl -s -X POST http://127.0.0.1:7000/mcp \
 
 - 支持 `initialize`、`ping`、`tools/list`、`tools/call`（以及批量请求）
 - 默认**不校验** Bearer Token，可被外部直接调用；设置环境变量 `MCP_BEARER_TOKEN` 后才要求 `Authorization: Bearer <token>`，不匹配返回 401
-- 身份取 `MCP_USER`（兼容 `GRADELOGY_USER`）；未配置时回退到首个启用的管理员。身份不可用或角色不是 teacher/admin 返回 503
+- 身份取 `MCP_USER`（兼容 `GRADELOGY_USER`）；未配置时回退到首个启用的管理员。身份不可用或角色不是 teacher/admin/student 返回 503
 - 与 stdio 一样，同一端点的所有调用共用该身份；不需要 token 时，任何能访问该端口的人都能读取相应的教学数据，部署时应通过安全组/防火墙限制来源 IP，或设置 `MCP_BEARER_TOKEN` 收紧
 - 不打算对外使用时保持默认关闭即可；stdio 的 `mcp_server.py` 不受此开关影响
 
