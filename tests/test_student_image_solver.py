@@ -370,3 +370,13 @@ def test_unreadable_image_bytes_fall_back_to_the_original_upload():
     assert optimized["optimized"] is False
     assert optimized["bytes"] == b"not-a-real-image"
     assert optimized["error"]
+
+
+def test_prompts_require_inline_latex_and_logical_steps():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "prompts" / "student"
+    for name in ("image_problem_analysis_v1.md", "image_problem_text_analysis_v1.md"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "$...$" in text
+        assert "$\\sqrt{}$" in text
+        assert "∴" in text and "⇒" in text

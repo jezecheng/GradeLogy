@@ -148,3 +148,12 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "function safeUrl(url)" in ASSISTANT_JS
     assert ".assistant-skill-option {" in HOME_CSS
     assert "min-height: 52px" in HOME_CSS
+
+
+def test_model_bare_latex_is_wrapped_before_markdown_rendering():
+    assert "function normalizeBareMath(source)" in ASSISTANT_JS
+    assert "let text = normalizeBareMath(source);" in ASSISTANT_JS
+    # 根号、上下标与代码块、已有公式的保护逻辑都要保留
+    assert "BARE_ROOT" in ASSISTANT_JS
+    assert "BARE_SCRIPT" in ASSISTANT_JS
+    assert "代码块与已有公式不参与补全" in ASSISTANT_JS

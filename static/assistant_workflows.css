@@ -57,6 +57,10 @@
 .assistant-image-solve-explanation>summary{color:#315b9f;font-size:12px;font-weight:650;cursor:pointer;user-select:none}
 .assistant-image-solve-explanation[open]>summary{margin-bottom:8px}
 .assistant-image-solve-solution{overflow-wrap:anywhere}
+.assistant-image-solve-solution ol,.assistant-image-solve-solution ul{padding-left:1.5em}
+.assistant-image-solve-solution li{margin:0 0 6px;padding-left:2px}
+.assistant-image-solve-solution li:last-child{margin-bottom:0}
+.assistant-image-solve-solution li::marker{color:#315b9f;font-weight:650}
 .assistant-image-solve-stream-label{margin:0 0 4px;color:#64748b;font-size:11px;font-weight:700}
 .assistant-image-solve-stream-answer{min-height:1.4em}
 .assistant-image-solve-stream-status{margin:5px 0 0;color:#64748b;font-size:11px}

@@ -2411,10 +2411,38 @@
       .split('|').map(function (cell) { return cell.trim(); });
   }
 
+  // 模型偶尔会直接输出 a_1、x^2、√2 这类不带 $ 的轻量 LaTeX；补齐定界符后
+  // KaTeX 才能画出根号、上下标，历史会话里的旧消息也能一并修正。
+  const BARE_ROOT = /√\s*(?:\{([^{}]*)\}|\(([^()\n]*)\)|([0-9]+|[A-Za-z]))/g;
+  const BARE_SCRIPT = /(^|[^A-Za-z0-9_\\])([A-Za-z])((?:_\{[^{}\n]*\}|\^\{[^{}\n]*\}|_[A-Za-z0-9]|\^[A-Za-z0-9])+(?:\([^()\n]*\))?)/g;
+
+  function wrapBareScripts(chunk) {
+    return chunk.split(/(\$[^$\n]*\$)/).map(function (part, index) {
+      if (index % 2 === 1) return part;  // 已有公式保持原样，避免二次包裹
+      return part.replace(BARE_SCRIPT, function (match, prefix, base, script) {
+        return prefix + '$' + base + script + '$';
+      });
+    }).join('');
+  }
+
+  function normalizeBareMath(source) {
+    return String(source == null ? '' : source)
+      .split(/(```[\s\S]*?```|\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/)
+      .map(function (chunk, index) {
+        if (index % 2 === 1) return chunk;  // 代码块与已有公式不参与补全
+        return wrapBareScripts(chunk.replace(BARE_ROOT,
+          function (match, braced, parenthesized, plain) {
+            return '$\\sqrt{' + (braced != null ? braced
+              : (parenthesized != null ? parenthesized : plain)) + '}$';
+          }));
+      })
+      .join('');
+  }
+
   function renderMarkdown(source) {
     const math = [];
     // 先把数学片段抽成占位符，避免被 Markdown 规则误伤（与原报告渲染逻辑一致）
-    let text = String(source == null ? '' : source);
+    let text = normalizeBareMath(source);
     text = text.replace(/\$\$[\s\S]+?\$\$/g, function (m) {
       math.push(m);
       return '\u0000M' + (math.length - 1) + '\u0000';
