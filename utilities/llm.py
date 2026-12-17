@@ -464,7 +464,7 @@ def chat_stream(api_url, api_key, model, content, max_tokens=32768, timeout=180,
     payload = {"model": model, "messages": [{"role": "user", "content": content}],
                "max_tokens": max_tokens}
     if request_options:
-        allowed = {"thinking", "reasoning_effort"}
+        allowed = {"thinking", "reasoning_effort", "enable_thinking"}
         unknown = set(request_options) - allowed
         if unknown:
             raise ValueError("Unsupported stream request option")
@@ -562,15 +562,16 @@ def extract_json(text):
     return None
 
 
-def resolve_config(teacher_id=None):
+def resolve_config(teacher_id=None, db=None):
     """解析 AI 配置。不传 teacher_id 时，取第一个配了 api_key 的老师，
     方便 POC 命令行不登录也能直接跑。返回 {api_url, api_key, model, extra}。
 
     优先级规则统一在 ai_config 中实现，页面、批改、命令行共用一份。
+    请求线程可传入 Flask 的数据库连接，避免为读配置再新建一次连接。
     """
     from ai_config import resolve
 
-    return resolve(teacher_id)
+    return resolve(teacher_id, db=db)
 
 
 def resolve_cli_config(args):

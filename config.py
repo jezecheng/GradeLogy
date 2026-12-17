@@ -62,6 +62,11 @@ STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED = _env(
         "0", "false", "no", "off")
 STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS = max(256, min(2048, int(
     _env("STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS", "2048"))))
+# 图片解题默认请求上游关闭"思考"，优先把题干和答案尽早流给学生。
+# 网关不支持该参数时可通过环境变量关闭，回退为不发送任何思考相关选项。
+STUDENT_IMAGE_SOLVE_DISABLE_THINKING = _env(
+    "STUDENT_IMAGE_SOLVE_DISABLE_THINKING", "1").lower() not in (
+        "0", "false", "no", "off")
 # 系统题库 ZIP 单独限额；解压总量另限，不能只检查压缩包大小。
 SYSTEM_BANK_MAX_UPLOAD_MB = int(_env("SYSTEM_BANK_MAX_UPLOAD_MB", "100"))
 SYSTEM_BANK_MAX_EXTRACT_MB = int(_env("SYSTEM_BANK_MAX_EXTRACT_MB", "500"))

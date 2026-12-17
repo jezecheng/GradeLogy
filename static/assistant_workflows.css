@@ -23,6 +23,9 @@
 .assistant-image-solve-disclaimer{color:#64748b;font-size:11px}
 .assistant-image-solve-answer-box{display:grid;gap:7px;margin:10px 0;padding:12px 14px;border:1px solid #bfdbfe;border-radius:12px;background:#f4f8ff;color:#1e293b;font-size:calc(1em + 1px);line-height:1.7}
 .assistant-image-solve-answer-box>h3{margin:0;color:#1d4ed8;font-size:1.03em}
+.assistant-image-solve-question-box{display:grid;gap:7px;margin:10px 0;padding:11px 14px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;color:#334155;font-size:.98em;line-height:1.65}
+.assistant-image-solve-question-box>h3{margin:0;color:#475569;font-size:.92em}
+.assistant-image-solve-question-box[hidden]{display:none}
 .assistant-image-solve-answer-part{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:baseline;padding-top:5px}
 .assistant-image-solve-answer-label{color:#334155;white-space:nowrap}
 .assistant-image-solve-answer-text{font-size:1.03em;font-weight:600;overflow-wrap:anywhere}

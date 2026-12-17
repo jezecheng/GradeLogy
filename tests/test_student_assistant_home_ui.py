@@ -255,7 +255,7 @@ def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_se
     assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source
     assert "? (multiBatchPending ? !isImagePreparing : (!imageSolveDraft || hasDraft))" in source
     assert "if (selectedFiles.length > 10)" in batch
-    assert "const perImageTarget = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82))" in batch
+    assert "const perImageTarget = Math.min(600 * 1024, Math.floor(maxBytes * 0.82))" in batch
     assert "const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3)" in batch
     assert "if (prepared.size > maxBytes)" in batch
     assert "if (totalPreparedBytes > batchTarget)" in batch

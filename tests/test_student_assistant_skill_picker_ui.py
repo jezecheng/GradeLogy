@@ -75,7 +75,7 @@ def test_image_capture_uses_existing_confirmed_upload_and_results_are_safe():
     assert "图片已更换，旧的分析结果不能再保存" in ASSISTANT_JS
     assert "imageSolveRetry" in ASSISTANT_JS and "重试分析" in ASSISTANT_JS
     assert "async function compressImageLocally" in ASSISTANT_JS
-    assert "Math.max(sourceWidth, sourceHeight) > 3200" in ASSISTANT_JS
+    assert "Math.max(sourceWidth, sourceHeight) > IMAGE_MAX_EDGE" in ASSISTANT_JS
     assert "bodyData.append('client_' + key" in ASSISTANT_JS
     assert "'source_width', 'source_height', 'prepared_width', 'prepared_height'" in ASSISTANT_JS
     assert "正在本机压缩" in ASSISTANT_JS

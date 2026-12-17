@@ -122,6 +122,101 @@ def test_multi_part_assessments_keep_per_part_difficulty_and_tags(monkeypatch):
     assert result["knowledge_tags"] == ["二次函数"]
 
 
+def test_two_stage_vision_then_text_analysis(monkeypatch):
+    calls = []
+    ocr_payload = {"image_status": "ready", "image_note": "题干完整。",
+                   "question": "已知 $x+1=3$，求 $x$。", "source_no": "第 1 题",
+                   "student_work": ""}
+    answer_payload = {"answer": "$x=2$", "solution": "移项得 $x=2$。",
+                      "subject": "数学", "subject_confidence": "high",
+                      "work_assessment": "not_shown", "difficulty": 1}
+
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        calls.append({"api_url": api_url, "api_key": api_key, "model": model,
+                      "content": content, "stage": kwargs.get("stage")})
+        if kwargs.get("stage") == "assistant.image_question_ocr":
+            return json.dumps(ocr_payload, ensure_ascii=False), "stop", ""
+        return json.dumps(answer_payload, ensure_ascii=False), "stop", ""
+
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
+    result, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="text-model", ocr_config={"api_url": "https://vision.example/v1",
+                                        "api_key": "vision-key", "model": "vision-model"})
+
+    assert not error
+    assert result["image_status"] == "ready" and result["save_allowed"] is True
+    assert result["question"] == ocr_payload["question"]
+    assert result["answer"] == "$x=2$" and result["subject"] == "数学"
+    assert [call["stage"] for call in calls] == [
+        "assistant.image_question_ocr", "assistant.image_problem_text_analysis"]
+    assert calls[0]["model"] == "vision-model"
+    assert calls[1]["model"] == "text-model"
+    assert calls[1]["content"].count("image_url") == 0
+    assert ocr_payload["question"] in calls[1]["content"]
+
+
+def test_two_stage_streams_question_before_answer(monkeypatch):
+    ocr_payload = json.dumps({"image_status": "ready", "image_note": "完整",
+                              "question": "求 $x$。", "source_no": "",
+                              "student_work": ""}, ensure_ascii=False)
+    answer_payload = json.dumps({"answer": "$x=1$", "solution": "因为……",
+                                 "subject": "数学", "work_assessment": "not_shown"},
+                                ensure_ascii=False)
+    calls = []
+
+    def fake_chat_stream(api_url, api_key, model, content, **kwargs):
+        calls.append({"model": model, "content": content, "stage": kwargs.get("stage")})
+        payload = (ocr_payload if kwargs.get("stage") == "assistant.image_question_ocr"
+                   else answer_payload)
+        events = [{"type": "transport", "transport": "sse"}]
+        events += [{"type": "delta", "content": char} for char in payload]
+        events.append({"type": "done", "finish_reason": "stop", "first_content_ms": 10,
+                       "reasoning_char_count": 0})
+        return iter(events)
+
+    monkeypatch.setattr(solver.llm, "chat_stream", fake_chat_stream)
+    events = list(solver.analyze_image_stream(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="text-model", ocr_config={"api_url": "https://vision.example/v1",
+                                        "api_key": "vision-key", "model": "vision-model"}))
+
+    question = "".join(event["text"] for event in events
+                       if event["type"] == "question_delta")
+    answer = "".join(event["text"] for event in events
+                     if event["type"] == "answer_delta")
+    solution = "".join(event["text"] for event in events
+                       if event["type"] == "solution_delta")
+    assert question == "求 $x$。"
+    assert answer == "$x=1$" and solution == "因为……"
+    types = [event["type"] for event in events]
+    assert types.index("question_delta") < types.index("answer_delta")
+    assert types[-1] == "complete"
+    assert events[-1]["analysis"]["image_status"] == "ready"
+    assert [call["stage"] for call in calls] == [
+        "assistant.image_question_ocr", "assistant.image_problem_text_analysis"]
+    assert calls[1]["model"] == "text-model"
+
+
+def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):
+    calls = []
+
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        calls.append(kwargs.get("stage"))
+        return json.dumps({"image_status": "needs_crop",
+                           "image_note": "题干被裁切。"}), "stop", ""
+
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
+    result, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="text-model", ocr_config={"api_url": "https://vision.example/v1",
+                                        "api_key": "vision-key", "model": "vision-model"})
+
+    assert not error
+    assert result["image_status"] == "needs_crop" and result["save_allowed"] is False
+    assert calls == ["assistant.image_question_ocr"]
+
+
 def test_difficulty_is_normalized_to_system_half_star_scale():
     assert solver._difficulty_stars(2.25) == 2.5
     assert solver._difficulty_stars("3.5 星") == 3.5
@@ -158,9 +253,15 @@ def test_stream_analyzer_decodes_json_fields_incrementally_after_image_validatio
     assert "image_url" in str(captured["content"])
     assert answer not in json.dumps(captured["content"], ensure_ascii=False)
     assert "reasoning_content" not in json.dumps(captured["content"])
+    assert captured["kwargs"]["request_options"] == {"thinking": {"type": "disabled"}}
+    assert "".join(event["text"] for event in events if event["type"] == "question_delta") == "求 $x$。"
     assert "".join(event["text"] for event in events if event["type"] == "answer_delta") == answer
     assert "".join(event["text"] for event in events if event["type"] == "solution_delta") == solution
     assert any(event["type"] == "thinking" for event in events)
+    question_events = [event for event in events if event["type"] == "question_delta"]
+    assert len(question_events) > 1
+    assert events.index(question_events[0]) < next(
+        index for index, event in enumerate(events) if event["type"] == "answer_delta")
     metrics = next(event for event in events if event["type"] == "stream_metrics")
     assert metrics["transport"] == "sse" and metrics["reasoning_char_count"] == 24
     assert isinstance(metrics["upstream_sse_open_ms"], int)
@@ -181,7 +282,8 @@ def test_stream_analyzer_never_streams_a_solution_for_unreadable_image(monkeypat
         b"image", "image/png", api_url="https://offline.example/v1",
         api_key="key", model="vision-model"))
 
-    assert not any(event["type"] in ("answer_delta", "solution_delta") for event in events)
+    assert not any(event["type"] in ("question_delta", "answer_delta", "solution_delta")
+                   for event in events)
     assert events[-1]["type"] == "complete"
     assert events[-1]["analysis"]["image_status"] == "needs_crop"
     assert events[-1]["analysis"]["solution"] == ""

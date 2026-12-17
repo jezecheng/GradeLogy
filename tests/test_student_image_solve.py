@@ -55,7 +55,7 @@ def test_image_analysis_requires_explicit_ai_confirmation(client_for, monkeypatc
     client = client_for(3)
     with monkeypatch.context() as patch:
         called = []
-        patch.setattr(a.llm, "resolve_config", lambda *_: {"api_url": "url", "api_key": "key", "model": "model"})
+        patch.setattr(a.llm, "resolve_config", lambda *_, **__: {"api_url": "url", "api_key": "key", "model": "model"})
         from utilities import student_image_solver
         patch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: called.append(args))
         response = _image_request(client, confirm="0")
@@ -72,7 +72,7 @@ def test_image_analysis_rate_limit_runs_before_the_model(teaching_app, client_fo
             "INSERT INTO student_manual_question_attempts(student_id,created_at) "
             "VALUES(3,CURRENT_TIMESTAMP)", [()] * 3)
         db.commit()
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     from utilities import student_image_solver
     called = []
@@ -89,7 +89,7 @@ def test_image_analysis_rate_limit_runs_before_the_model(teaching_app, client_fo
 def test_output_length_error_returns_actionable_non_retryable_422(client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
         None, "解答内容超出本次输出长度；无需重新上传图片。请指定小问后再试。"))
@@ -106,11 +106,12 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
         teaching_app, client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "deepseek-4.1-flash"})
     def fake_stream(*args, **kwargs):
         yield {"type": "transport", "transport": "sse"}
         yield {"type": "thinking"}
+        yield {"type": "question_delta", "text": "小车以 6 m/s 匀速行驶。"}
         yield {"type": "answer_delta", "text": "$6\\,\\mathrm{m/s}$"}
         yield {"type": "solution_delta", "text": "先列公式，再代入。"}
         yield {"type": "stream_metrics", "transport": "sse", "upstream_sse_open_ms": 15,
@@ -128,11 +129,13 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
               if line.startswith("data: ")]
 
     assert [event["type"] for event in events] == [
-        "status", "status", "status", "answer_delta", "solution_delta", "complete"]
+        "status", "status", "status", "question_delta", "answer_delta",
+        "solution_delta", "complete"]
     assert "连接已建立" in events[1]["message"]
     assert "组织可核验" in events[2]["message"]
-    assert events[3]["text"] == "$6\\,\\mathrm{m/s}$"
-    assert events[4]["text"] == "先列公式，再代入。"
+    assert events[3]["text"] == "小车以 6 m/s 匀速行驶。"
+    assert events[4]["text"] == "$6\\,\\mathrm{m/s}$"
+    assert events[5]["text"] == "先列公式，再代入。"
     assert events[-1]["draft_token"]
     assert all(event["batch_id"] == "batch-7" and event["image_id"] == "q2"
                for event in events)
@@ -158,7 +161,7 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
 def test_synthetic_delayed_sse_keeps_connection_open_until_public_answer(client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "synthetic-model"})
 
     def delayed_stream(*args, **kwargs):
@@ -191,7 +194,7 @@ def test_image_batch_identifiers_are_validated_before_model_call(client_for, mon
     from utilities import student_image_solver
 
     called = []
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image_stream",
                         lambda *args, **kwargs: called.append(args))
@@ -207,7 +210,7 @@ def test_image_batch_identifiers_are_validated_before_model_call(client_for, mon
 def test_thinking_mode_override_is_rejected_when_qa_gate_is_off(client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     called = []
     monkeypatch.setattr(student_image_solver, "analyze_image_stream",
@@ -228,7 +231,7 @@ def test_qa_thinking_mode_is_whitelisted_capped_and_reports_safe_usage_without_c
 
     teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
     teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS"] = 8192
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     captured = {}
 
@@ -281,7 +284,7 @@ def test_qa_thinking_mode_refuses_non_sse_without_second_request(
     from utilities import student_image_solver
 
     teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     calls = []
 
@@ -310,7 +313,7 @@ def test_qa_thinking_mode_error_includes_only_safe_usage_summary(
     from utilities import student_image_solver
 
     teaching_app.config["STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED"] = True
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
 
     def failing_stream(*_args, **kwargs):
@@ -360,7 +363,7 @@ def test_student_context_exposes_remaining_image_analysis_quota(teaching_app, cl
 def test_stream_failure_is_sent_as_non_retryable_event_for_output_limit(client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
         {"type": "answer_delta", "text": "临时答案"},
@@ -381,7 +384,7 @@ def test_stream_failure_is_sent_as_non_retryable_event_for_output_limit(client_f
 def test_image_analysis_falls_back_to_nonstream_when_gateway_rejects_sse(client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
         {"type": "error", "error": "HTTP 400 stream not supported",
@@ -405,7 +408,7 @@ def test_json_compatibility_response_explains_why_live_tokens_are_unavailable(
         client_for, monkeypatch):
     from utilities import student_image_solver
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image_stream", lambda *args, **kwargs: iter([
         {"type": "transport", "transport": "json_fallback"},
@@ -425,7 +428,7 @@ def test_json_compatibility_response_explains_why_live_tokens_are_unavailable(
 
 def test_stream_disconnect_marks_operation_failed_instead_of_leaving_it_running(
         teaching_app, client_for, monkeypatch):
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     response = _image_request(client_for(3), stream=True)
     iterator = iter(response.response)
@@ -453,7 +456,7 @@ def test_long_solution_survives_signed_draft_and_personal_notebook_save(
         "difficulty": "基础", "knowledge_tags": ["匀变速运动"],
         "method_tags": ["速度公式"], "core_method": "代入速度公式。",
     }]
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (
         analysis, ""))
@@ -502,7 +505,7 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
             })
         return response_body, "stop", ""
 
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "test-secret", "model": "vision-model"})
     monkeypatch.setattr(a.llm, "chat", fake_chat)
     result = _image_request(client, data={
@@ -616,7 +619,7 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
 def test_signed_analysis_cannot_be_changed_replayed_by_another_student_or_saved_with_new_image(
         teaching_app, client_for, monkeypatch):
     client = client_for(3)
-    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
         "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
     from utilities import student_image_solver
     monkeypatch.setattr(student_image_solver, "analyze_image", lambda *args, **kwargs: (_analysis(), ""))

@@ -103,7 +103,7 @@ import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
 from ai_config import (AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, SYSTEM_AI_SETTING_KEYS,
-                       get_ai_setting, get_system_setting, save_system_setting)
+                       get_ai_setting, get_system_setting, resolve_ocr, save_system_setting)
 from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _ai_operation_history, _ai_usage_text, _compact_number,
                       _finish_ai_operation, _log_ai_progress, _record_eta_history,
@@ -6597,14 +6597,15 @@ def student_assistant_image_solve():
                        field_errors=dict(validation.field_errors)), 400
     subject_hint = str(validation.normalized_args.get("subject") or "")
 
-    config = llm.resolve_config(None) or {}
+    student_id = g.user["id"]
+    db = get_db()
+    config = llm.resolve_config(None, db=db) or {}
     api_url, api_key, model = (config.get("api_url"), config.get("api_key"),
                                config.get("model"))
     if not (api_url and api_key and model):
         return jsonify(ok=False, error="图片解题服务暂不可用，请稍后再试"), 503
+    ocr_config = resolve_ocr(db)
 
-    student_id = g.user["id"]
-    db = get_db()
     rate_limit = int(current_app.config.get("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
     if not _reserve_student_image_solve_attempt(db, student_id, rate_limit):
         return jsonify(ok=False, error="图片分析次数较频繁，请稍等一分钟后重试"), 429
@@ -6618,9 +6619,6 @@ def student_assistant_image_solve():
         operation = _start_ai_operation(
             student_id, "student_image_problem_analysis", model,
             resource_key=f"student:{student_id}")
-        _log_ai_progress(
-            operation, "图片预处理完成，开始视觉分析",
-            {"image_metrics": client_metrics})
 
         def record_usage_without_payload(event):
             # The shared AI debugger normally archives request/response bodies.
@@ -6700,16 +6698,24 @@ def student_assistant_image_solve():
 
                 stream = None
                 try:
+                    # 首字节前不再写库：进度日志进入生成器，让浏览器先拿到 SSE 响应。
+                    _log_ai_progress(
+                        operation, "图片预处理完成，开始视觉分析",
+                        {"image_metrics": client_metrics})
                     yield send({"type": "status", "message": "正在识别题目并生成参考解答…"})
                     stream = image_solver.analyze_image_stream(
                         image_bytes, mime_type, subject_hint=subject_hint,
                         student_prompt=student_prompt, api_url=api_url, api_key=api_key,
                         model=model, usage_hook=record_usage_without_payload,
                         thinking_mode=thinking_mode,
+                        disable_thinking=current_app.config.get(
+                            "STUDENT_IMAGE_SOLVE_DISABLE_THINKING", True),
+                        ocr_config=ocr_config,
                         max_tokens=test_max_tokens if test_mode_request else 32768)
                     for item in stream:
                         event_type = item.get("type")
-                        if event_type in ("answer_delta", "solution_delta"):
+                        if event_type in ("question_delta", "answer_delta",
+                                          "solution_delta"):
                             stream_content_sent = True
                             yield send(item)
                         elif event_type == "thinking":
@@ -6734,7 +6740,8 @@ def student_assistant_image_solve():
                                 key: item[key] for key in (
                                     "transport", "first_content_ms", "first_reasoning_ms",
                                     "upstream_sse_open_ms",
-                                    "reasoning_char_count", "first_answer_delta_ms",
+                                    "reasoning_char_count", "first_question_delta_ms",
+                                    "first_answer_delta_ms",
                                     "first_solution_delta_ms", "public_delta_count",
                                 ) if key in item
                             })
@@ -6873,10 +6880,14 @@ def student_assistant_image_solve():
             response.headers["X-Accel-Buffering"] = "no"
             return response
 
+        _log_ai_progress(
+            operation, "图片预处理完成，开始视觉分析",
+            {"image_metrics": client_metrics})
         analysis, error = image_solver.analyze_image(
             image_bytes, mime_type, subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
-            model=model, usage_hook=record_usage_without_payload)
+            model=model, usage_hook=record_usage_without_payload,
+            ocr_config=ocr_config)
         if error:
             _finish_ai_operation(operation, "failed", error, result={
                 "metrics": client_metrics,

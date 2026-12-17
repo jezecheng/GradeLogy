@@ -90,6 +90,19 @@ def register(registry, deps):
                 values.update(ai_auto_grade_attempts=str(attempts),
                               ai_demo="1" if request.form.get("ai_demo") else "",
                               ai_offpeak_only="1" if request.form.get("ai_offpeak_only") else "")
+                ocr_url = (request.form.get("ai_ocr_api_url") or "").strip().rstrip("/")
+                ocr_model = (request.form.get("ai_ocr_model") or "").strip()
+                ocr_key = ((request.form.get("ai_ocr_api_key") or "").strip()
+                           or get_system_setting(db, "ai_ocr_api_key"))
+                if not (ocr_url or ocr_model):
+                    values.update(ai_ocr_api_url="", ai_ocr_api_key="", ai_ocr_model="")
+                elif not (_valid_api_base_url(ocr_url)
+                          and _valid_model_name(ocr_model) and ocr_key):
+                    flash("图片题干识别模型需同时填写接口地址、API Key 和模型；留空表示不启用两阶段识别。")
+                    return redirect(url_for("admin_ai_settings"))
+                else:
+                    values.update(ai_ocr_api_url=ocr_url, ai_ocr_api_key=ocr_key,
+                                  ai_ocr_model=ocr_model)
             for key, value in values.items():
                 save_system_setting(db, key, value, updated_by=g.user["id"])
             db.commit()
@@ -100,6 +113,9 @@ def register(registry, deps):
         return render_template(
             "admin_ai_settings.html", api_url=connection["ai_api_url"], model=connection["ai_model"],
             key_configured=bool(connection["ai_api_key"]), env_managed=env_managed,
+            ocr_url=get_system_setting(db, "ai_ocr_api_url"),
+            ocr_model=get_system_setting(db, "ai_ocr_model"),
+            ocr_key_configured=bool(get_system_setting(db, "ai_ocr_api_key")),
             ai_demo=get_system_setting(db, "ai_demo") == "1",
             ai_offpeak_only=get_system_setting(db, "ai_offpeak_only") == "1",
             auto_grade_attempts=get_system_setting(db, "ai_auto_grade_attempts", "3"),

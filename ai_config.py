@@ -51,7 +51,15 @@ MAX_TOKENS_SETTINGS = {
                                    "hint": "把生成的试卷整理成草稿包可编辑的结构化题目；按段请求，留足输出余量"},
 }
 MAX_TOKENS_KEYS = tuple(MAX_TOKENS_SETTINGS.keys())
-SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
+# 可选的图片题干识别（视觉）模型：配置后图片解题走「视觉识别 → 文本解题」两阶段，
+# 未配置时完全回退到单一模型链路，不影响现有部署。
+OCR_AI_SETTING_KEYS = ("ai_ocr_api_url", "ai_ocr_api_key", "ai_ocr_model")
+OCR_ENV_SETTINGS = {
+    "ai_ocr_api_url": "OCR_AI_API_URL",
+    "ai_ocr_api_key": "OCR_AI_API_KEY",
+    "ai_ocr_model": "OCR_AI_MODEL",
+}
+SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *OCR_AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
                                    "ai_demo", "ai_offpeak_only", "ai_auto_grade_attempts", "ai_prompt"))
 
 
@@ -118,4 +126,24 @@ def resolve(teacher_id=None, db=None):
         "api_key": get_ai_setting(teacher_id, "ai_api_key", db=db),
         "model": get_ai_setting(teacher_id, "ai_model", db=db),
         "extra": (get_system_setting(db, "ai_prompt") or "").strip(),
+    }
+
+
+def resolve_ocr(db=None):
+    """解析可选的图片题干识别模型；三项未配齐时返回 None。
+
+    环境变量优先于数据库，便于容器部署时不把视觉模型密钥写进库。
+    """
+    values = {key: (os.environ.get(env) or "").strip()
+              for key, env in OCR_ENV_SETTINGS.items()}
+    if not values["ai_ocr_api_key"]:
+        if db is None:
+            return None
+        values = {key: get_system_setting(db, key) for key in OCR_AI_SETTING_KEYS}
+    if not all(values.get(key) for key in OCR_AI_SETTING_KEYS):
+        return None
+    return {
+        "api_url": values["ai_ocr_api_url"].rstrip("/"),
+        "api_key": values["ai_ocr_api_key"],
+        "model": values["ai_ocr_model"],
     }

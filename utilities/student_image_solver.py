@@ -358,7 +358,7 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
 
 
 def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
-                  api_url, api_key, model, usage_hook=None):
+                  api_url, api_key, model, usage_hook=None, ocr_config=None):
     """Analyze one image and return a validated, transient result; this never writes data."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         return None, "请选择一道题目的图片后再继续"
@@ -380,6 +380,11 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
         "image_url": {"url": "data:%s;base64,%s" % (
             mime_type, base64.b64encode(bytes(image_bytes)).decode("ascii"))},
     }
+    if ocr_config:
+        return _analyze_two_stage(
+            image_part, ocr_config=ocr_config, subject_hint=subject_hint,
+            student_prompt=student_prompt, api_url=api_url, api_key=api_key,
+            model=model, usage_hook=usage_hook, allowed_subjects=allowed_subjects)
     response, finish, error = llm.chat(
         api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
         max_tokens=32768, timeout=120, retries=1, usage_hook=usage_hook,
@@ -389,9 +394,276 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
     return _normalize_response(response, finish, allowed_subjects, subject_hint)
 
 
+def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
+                       api_url, api_key, model, usage_hook, allowed_subjects):
+    """非流式版本的两阶段分析：视觉识别题干，文本模型解题。"""
+    ocr_response, finish, error = llm.chat(
+        ocr_config["api_url"], ocr_config["api_key"], ocr_config["model"],
+        [{"type": "text", "text": render_prompt_text("student.image_question_ocr.v1")},
+         image_part],
+        max_tokens=8192, timeout=120, retries=1, usage_hook=usage_hook,
+        stage="assistant.image_question_ocr")
+    if error:
+        return None, f"题目识别失败：{error}"
+    normalized, error = _normalize_response(
+        ocr_response, finish, allowed_subjects, subject_hint)
+    if error:
+        return None, error
+    if normalized["image_status"] != "ready":
+        return normalized, ""
+    data1 = llm.extract_json(ocr_response)
+    prompt = render_prompt_text(
+        "student.image_problem_text_analysis.v1",
+        subject_hint=subject_hint or "未指定，请从题干判断",
+        student_prompt=student_prompt or "无额外要求",
+        question_text=normalized["question"],
+    )
+    answer_response, finish, error = llm.chat(
+        api_url, api_key, model, prompt, max_tokens=32768, timeout=120, retries=1,
+        usage_hook=usage_hook, stage="assistant.image_problem_text_analysis")
+    if error:
+        return None, f"解答生成失败：{error}"
+    combined = dict(data1) if isinstance(data1, dict) else {}
+    data2 = llm.extract_json(answer_response)
+    if isinstance(data2, dict):
+        combined.update(data2)
+    combined.update(image_status="ready", question=normalized["question"])
+    return _normalize_response(
+        json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
+
+
+def _default_thinking_options(model):
+    """默认关闭模型思考，让题干和答案尽早出现在学生端。
+
+    只在已知支持该开关的模型上发送参数，未知模型保持原样，避免网关因
+    不认识的字段直接报错。调用方仍可整体关闭这一行为。
+    """
+    name = str(model or "").lower()
+    if any(key in name for key in ("qwen", "qwq")):
+        return {"enable_thinking": False}
+    if any(key in name for key in ("doubao", "volc", "deepseek", "glm", "zhipu", "hunyuan")):
+        return {"thinking": {"type": "disabled"}}
+    return None
+
+
+def _request_options_for(model, thinking_mode, disable_thinking):
+    """把 QA 思考模式映射为请求参数；返回 (options, error)。"""
+    if thinking_mode == "default":
+        return (_default_thinking_options(model) if disable_thinking else None), ""
+    if thinking_mode == "low":
+        return {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}, ""
+    if thinking_mode == "disabled":
+        return {"thinking": {"type": "disabled"}}, ""
+    return None, "图片解题测试思考模式无效"
+
+
+def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
+                      student_prompt, api_url, api_key, model, usage_hook,
+                      thinking_mode, max_tokens, disable_thinking, allowed_subjects):
+    """先由视觉模型流式识别题干，再由文本模型流式给出答案与解析。
+
+    题干 JSON 只包含 image_status/image_note/question/source_no/student_work，
+    解析仍是增量 JSON，学生能在第一段时间就看到题干逐字出现。
+    """
+    image_part = {
+        "type": "image_url",
+        "image_url": {"url": "data:%s;base64,%s" % (
+            mime_type, base64.b64encode(bytes(image_bytes)).decode("ascii"))},
+    }
+    started = time.perf_counter()
+    metrics = {"transport": "unknown", "first_content_ms": None,
+               "upstream_sse_open_ms": None, "first_reasoning_ms": None,
+               "reasoning_char_count": 0, "first_question_delta_ms": None,
+               "first_answer_delta_ms": None, "first_solution_delta_ms": None,
+               "public_delta_count": 0}
+
+    def elapsed_ms():
+        return max(0, round((time.perf_counter() - started) * 1000))
+
+    def public_delta(event_type, text):
+        if not text:
+            return None
+        metric_key = {"question_delta": "first_question_delta_ms",
+                      "answer_delta": "first_answer_delta_ms",
+                      "solution_delta": "first_solution_delta_ms"}.get(event_type)
+        if metric_key and metrics[metric_key] is None:
+            metrics[metric_key] = elapsed_ms()
+        metrics["public_delta_count"] += 1
+        return {"type": event_type, "text": text}
+
+    def record_transport(transport):
+        metrics["transport"] = transport or "unknown"
+        if metrics["transport"] == "sse" and metrics["upstream_sse_open_ms"] is None:
+            metrics["upstream_sse_open_ms"] = elapsed_ms()
+        return {"type": "transport", "transport": metrics["transport"]}
+
+    def record_done(event):
+        if metrics["first_content_ms"] is None and "first_content_ms" in event:
+            metrics["first_content_ms"] = event["first_content_ms"]
+        if metrics["first_reasoning_ms"] is None and "first_reasoning_ms" in event:
+            metrics["first_reasoning_ms"] = event["first_reasoning_ms"]
+        metrics["reasoning_char_count"] += int(event.get("reasoning_char_count") or 0)
+
+    ocr_options, mode_error = _request_options_for(
+        ocr_config.get("model"), thinking_mode, disable_thinking)
+    if mode_error:
+        yield {"type": "error", "error": mode_error, "retryable": False}
+        return
+
+    raw_parts = []
+    parse_prefix = ""
+    status_known = False
+    question_stream = _JSONTextFieldStream("question")
+    finish = ""
+    provider = None
+    try:
+        provider = llm.chat_stream(
+            ocr_config["api_url"], ocr_config["api_key"], ocr_config["model"],
+            [{"type": "text", "text": render_prompt_text("student.image_question_ocr.v1")},
+             image_part],
+            max_tokens=min(max_tokens, 8192), timeout=120, usage_hook=usage_hook,
+            request_options=ocr_options, stage="assistant.image_question_ocr")
+        for event in provider:
+            event_type = event.get("type")
+            if event_type == "delta":
+                text = event.get("content")
+                if not isinstance(text, str) or not text:
+                    continue
+                raw_parts.append(text)
+                if not status_known:
+                    parse_prefix += text
+                    status = _json_top_level_string_field(parse_prefix, "image_status")
+                    if status is None:
+                        continue
+                    status_known = True
+                    pending, parse_prefix = parse_prefix, ""
+                    if status != "ready":
+                        continue
+                    delta = question_stream.feed_prefix(pending)
+                    if delta:
+                        yield public_delta("question_delta", delta)
+                elif status == "ready":
+                    delta = question_stream.feed(text)
+                    if delta:
+                        yield public_delta("question_delta", delta)
+            elif event_type == "thinking":
+                yield {"type": "thinking"}
+            elif event_type == "transport":
+                yield record_transport(event.get("transport"))
+            elif event_type == "done":
+                finish = str(event.get("finish_reason") or "").lower()
+                record_done(event)
+            elif event_type == "error":
+                yield {"type": "stream_metrics", **metrics}
+                yield {"type": "error", "error": "题目识别失败：" + str(
+                    event.get("error") or "模型流式请求失败"),
+                    "error_code": event.get("error_code") or "provider_error",
+                    "http_status": event.get("http_status"),
+                    "retryable": event.get("retryable") is not False}
+                return
+    except Exception as exc:
+        yield {"type": "error", "error": "题目识别失败：" + str(exc)[:300],
+               "retryable": True}
+        return
+    finally:
+        if provider is not None:
+            close = getattr(provider, "close", None)
+            if close:
+                close()
+
+    raw_question = "".join(raw_parts)
+    data1 = llm.extract_json(raw_question)
+    normalized1, error = _normalize_response(
+        raw_question, finish, allowed_subjects, subject_hint)
+    if error:
+        yield {"type": "stream_metrics", **metrics}
+        too_long = error.startswith("解答内容超出本次输出长度")
+        yield {"type": "error", "error": error,
+               "error_code": "output_too_long" if too_long else "analysis_invalid",
+               "retryable": not too_long}
+        return
+    if normalized1["image_status"] != "ready":
+        yield {"type": "stream_metrics", **metrics}
+        yield {"type": "complete", "analysis": normalized1}
+        return
+
+    question_text = normalized1["question"]
+    prompt = render_prompt_text(
+        "student.image_problem_text_analysis.v1",
+        subject_hint=subject_hint or "未指定，请从题干判断",
+        student_prompt=student_prompt or "无额外要求",
+        question_text=question_text,
+    )
+    answer_stream = _JSONTextFieldStream("answer")
+    solution_stream = _JSONTextFieldStream("solution")
+    raw_answer_parts = []
+    finish = ""
+    provider = None
+    try:
+        provider = llm.chat_stream(
+            api_url, api_key, model, [{"type": "text", "text": prompt}],
+            max_tokens=max_tokens, timeout=120, usage_hook=usage_hook,
+            request_options=_request_options_for(model, thinking_mode, disable_thinking)[0],
+            stage="assistant.image_problem_text_analysis")
+        for event in provider:
+            event_type = event.get("type")
+            if event_type == "delta":
+                text = event.get("content")
+                if not isinstance(text, str) or not text:
+                    continue
+                raw_answer_parts.append(text)
+                answer_delta = answer_stream.feed(text)
+                solution_delta = solution_stream.feed(text)
+                if answer_delta:
+                    yield public_delta("answer_delta", answer_delta)
+                if solution_delta:
+                    yield public_delta("solution_delta", solution_delta)
+            elif event_type == "thinking":
+                yield {"type": "thinking"}
+            elif event_type == "transport":
+                yield record_transport(event.get("transport"))
+            elif event_type == "done":
+                finish = str(event.get("finish_reason") or "").lower()
+                record_done(event)
+            elif event_type == "error":
+                yield {"type": "stream_metrics", **metrics}
+                yield {"type": "error", "error": "解答生成失败：" + str(
+                    event.get("error") or "模型流式请求失败"),
+                    "error_code": event.get("error_code") or "provider_error",
+                    "http_status": event.get("http_status"),
+                    "retryable": event.get("retryable") is not False}
+                return
+    except Exception as exc:
+        yield {"type": "error", "error": "解答生成失败：" + str(exc)[:300],
+               "retryable": True}
+        return
+    finally:
+        if provider is not None:
+            close = getattr(provider, "close", None)
+            if close:
+                close()
+
+    combined = dict(data1) if isinstance(data1, dict) else {}
+    data2 = llm.extract_json("".join(raw_answer_parts))
+    if isinstance(data2, dict):
+        combined.update(data2)
+    combined.update(image_status="ready", question=question_text)
+    result, error = _normalize_response(
+        json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
+    yield {"type": "stream_metrics", **metrics}
+    if error:
+        too_long = error.startswith("解答内容超出本次输出长度")
+        yield {"type": "error", "error": error,
+               "error_code": "output_too_long" if too_long else "analysis_invalid",
+               "retryable": not too_long}
+        return
+    yield {"type": "complete", "analysis": result}
+
+
 def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_prompt="",
                          api_url, api_key, model, usage_hook=None,
-                         thinking_mode="default", max_tokens=32768):
+                         thinking_mode="default", max_tokens=32768,
+                         disable_thinking=True, ocr_config=None):
     """Stream answer/solution string fields while keeping JSON and image transient."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         yield {"type": "error", "error": "请选择一道题目的图片后再继续", "retryable": False}
@@ -406,14 +678,20 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
         yield {"type": "error", "error": "学科提示无效，请重新选择或留空让助手自动识别",
                "retryable": False}
         return
-    if thinking_mode == "default":
-        request_options = None
-    elif thinking_mode == "low":
-        request_options = {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}
-    elif thinking_mode == "disabled":
-        request_options = {"thinking": {"type": "disabled"}}
-    else:
-        yield {"type": "error", "error": "图片解题测试思考模式无效", "retryable": False}
+    request_options, mode_error = _request_options_for(
+        model, thinking_mode, disable_thinking)
+    if mode_error:
+        yield {"type": "error", "error": mode_error, "retryable": False}
+        return
+    if ocr_config:
+        # 配置了视觉识别模型时，题干先由视觉模型出，解题交给文本模型。
+        yield from _stream_two_stage(
+            image_bytes, mime_type, ocr_config=ocr_config,
+            subject_hint=subject_hint, student_prompt=student_prompt,
+            api_url=api_url, api_key=api_key, model=model,
+            usage_hook=usage_hook, thinking_mode=thinking_mode,
+            max_tokens=max_tokens, disable_thinking=disable_thinking,
+            allowed_subjects=allowed_subjects)
         return
     try:
         max_tokens = max(256, min(32768, int(max_tokens)))
@@ -432,15 +710,18 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
     }
     response_parts = []
     parse_prefix = ""
-    readiness_checked = False
+    status_known = False
+    question_stream = _JSONTextFieldStream("question")
     answer_stream = _JSONTextFieldStream("answer")
     solution_stream = _JSONTextFieldStream("solution")
+    public_fields_enabled = False
     finish = ""
     provider_stream = None
     stream_started = time.perf_counter()
     stream_metrics = {"transport": "unknown", "first_content_ms": None,
                       "upstream_sse_open_ms": None,
                       "first_reasoning_ms": None, "reasoning_char_count": 0,
+                      "first_question_delta_ms": None,
                       "first_answer_delta_ms": None, "first_solution_delta_ms": None,
                       "public_delta_count": 0}
 
@@ -448,9 +729,10 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
         if not text:
             return None
         elapsed_ms = max(0, round((time.perf_counter() - stream_started) * 1000))
-        metric_key = "first_answer_delta_ms" if event_type == "answer_delta" \
-            else "first_solution_delta_ms"
-        if stream_metrics[metric_key] is None:
+        metric_key = {"question_delta": "first_question_delta_ms",
+                      "answer_delta": "first_answer_delta_ms",
+                      "solution_delta": "first_solution_delta_ms"}.get(event_type)
+        if metric_key and stream_metrics[metric_key] is None:
             stream_metrics[metric_key] = elapsed_ms
         stream_metrics["public_delta_count"] += 1
         return {"type": event_type, "text": text}
@@ -467,22 +749,29 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
                 if not isinstance(text, str) or not text:
                     continue
                 response_parts.append(text)
-                if not readiness_checked:
+                if not status_known:
+                    # 只等 image_status 这个排在题目前的字段，而不是等整段题干结束。
                     parse_prefix += text
                     status = _json_top_level_string_field(parse_prefix, "image_status")
-                    question = _json_top_level_string_field(parse_prefix, "question")
-                    if status == "ready" and question and question.strip():
-                        readiness_checked = True
-                        answer_delta = answer_stream.feed_prefix(parse_prefix)
-                        solution_delta = solution_stream.feed_prefix(parse_prefix)
-                        if answer_delta:
-                            yield public_delta("answer_delta", answer_delta)
-                        if solution_delta:
-                            yield public_delta("solution_delta", solution_delta)
-                        parse_prefix = ""
-                else:
+                    if status is None:
+                        continue
+                    status_known = True
+                    public_fields_enabled = status == "ready"
+                    pending, parse_prefix = parse_prefix, ""
+                    if not public_fields_enabled:
+                        continue
+                    for stream, event_type in ((question_stream, "question_delta"),
+                                               (answer_stream, "answer_delta"),
+                                               (solution_stream, "solution_delta")):
+                        delta = stream.feed_prefix(pending)
+                        if delta:
+                            yield public_delta(event_type, delta)
+                elif public_fields_enabled:
+                    question_delta = question_stream.feed(text)
                     answer_delta = answer_stream.feed(text)
                     solution_delta = solution_stream.feed(text)
+                    if question_delta:
+                        yield public_delta("question_delta", question_delta)
                     if answer_delta:
                         yield public_delta("answer_delta", answer_delta)
                     if solution_delta:

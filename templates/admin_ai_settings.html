@@ -16,6 +16,13 @@
     <label class="checkbox"><input name="ai_demo" type="checkbox" {% if ai_demo %}checked{% endif %}>作业演示模式（不调用外部模型）</label>
     <label class="checkbox"><input name="ai_offpeak_only" type="checkbox" {% if ai_offpeak_only %}checked{% endif %}>作业仅闲时批阅</label>
     <label>每生每讲自动批阅次数<input name="ai_auto_grade_attempts" type="number" min="1" max="100" value="{{ auto_grade_attempts }}"></label>
+    <details><summary>图片题干识别模型（可选）</summary>
+      <p class="muted small">配置后，学生图片先由该视觉模型逐字识别题干，再由上面的文本模型流式解题；三项都留空则沿用单一模型链路。部署环境提供 OCR_AI_API_KEY 时以环境变量为准。</p>
+      <label>接口基地址<input name="ai_ocr_api_url" value="{{ ocr_url }}" placeholder="https://example.com/v1"></label>
+      <label>模型 ID<input name="ai_ocr_model" value="{{ ocr_model }}" placeholder="如 qwen-vl-ocr"></label>
+      <label>API Key<input name="ai_ocr_api_key" type="password" autocomplete="new-password" placeholder="{{ '留空保留已保存的密钥' if ocr_key_configured else '留空则不启用两阶段识别' }}"></label>
+      <p class="muted small">清空接口地址和模型即可停用两阶段识别；密钥从不回显。</p>
+    </details>
     <details><summary>各场景输出上限</summary>
       {% for key, item in max_tokens_settings.items() %}
       <label>{{ item.label }}<input name="{{ key }}" type="number" min="1" max="262144" value="{{ max_tokens[key] }}"></label>

@@ -1375,13 +1375,16 @@
     });
   }
 
+  const IMAGE_MAX_EDGE = 1600;
+  const IMAGE_JPEG_QUALITY = 0.8;
+
   async function compressImageLocally(file, targetBytes) {
     let decoded;
     try {
       decoded = await decodeImageForCompression(file);
       const sourceWidth = decoded.width;
       const sourceHeight = decoded.height;
-      const needsResize = Math.max(sourceWidth, sourceHeight) > 3200;
+      const needsResize = Math.max(sourceWidth, sourceHeight) > IMAGE_MAX_EDGE;
       if (file.size <= targetBytes && !needsResize) {
         return {file: file, compressed: false, resized: false, targetReached: true,
           sourceWidth: sourceWidth, sourceHeight: sourceHeight};
@@ -1390,10 +1393,10 @@
       const context = canvas.getContext('2d', {alpha: true});
       if (!context || !decoded.width || !decoded.height) throw new Error('图片尺寸无效');
 
-      const initialScale = Math.min(1, 3200 / Math.max(decoded.width, decoded.height));
+      const initialScale = Math.min(1, IMAGE_MAX_EDGE / Math.max(decoded.width, decoded.height));
       const requestedTypes = file.type === 'image/jpeg'
         ? ['image/jpeg'] : ['image/webp', 'image/jpeg'];
-      const qualities = [0.92, 0.86, 0.78, 0.70];
+      const qualities = [IMAGE_JPEG_QUALITY, 0.72, 0.62];
       let bestBlob = null;
       let bestWidth = sourceWidth;
       let bestHeight = sourceHeight;
@@ -1614,7 +1617,7 @@
     if (selectionId !== imageSelectionGeneration) return;
     const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20)
       * 1024 * 1024;
-    const perImageTarget = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82));
+    const perImageTarget = Math.min(600 * 1024, Math.floor(maxBytes * 0.82));
     const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3);
     let totalPreparedBytes = 0;
     let overLimit = false;
@@ -1723,7 +1726,7 @@
       return;
     }
     const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20) * 1024 * 1024;
-    const targetBytes = Math.min(8 * 1024 * 1024, Math.floor(maxBytes * 0.82));
+    const targetBytes = Math.min(600 * 1024, Math.floor(maxBytes * 0.82));
     let selectedFile = file;
     let compressionNotice = '';
     showImageStatus(file.size > targetBytes
@@ -4612,6 +4615,15 @@
     const initialCredit = node.querySelector('.assistant-model-credit');
     if (initialCredit) initialCredit.remove();
 
+    const questionBox = document.createElement('section');
+    questionBox.className = 'assistant-image-solve-question-box';
+    questionBox.hidden = true;
+    const questionLabel = document.createElement('h3');
+    questionLabel.textContent = '题干';
+    const question = document.createElement('div');
+    question.className = 'assistant-md assistant-image-solve-stream-question';
+    questionBox.append(questionLabel, question);
+
     const answerBox = document.createElement('section');
     answerBox.className = 'assistant-image-solve-answer-box assistant-image-solve-stream-box';
     const answerLabel = document.createElement('h3');
@@ -4640,14 +4652,15 @@
       batchLabel.className = 'assistant-image-batch-result-label';
       batchLabel.textContent = '第 ' + batchItem.index + ' / ' + batchItem.total + ' 张题图';
     }
-    [batchLabel, answerBox, details, status].filter(Boolean).forEach(function (element) {
+    [batchLabel, questionBox, answerBox, details, status].filter(Boolean).forEach(function (element) {
       node.appendChild(element);
     });
     return {
-      node: node, answerNode: answer, solutionNode: solution, details: details,
+      node: node, questionBox: questionBox, questionNode: question,
+      answerNode: answer, solutionNode: solution, details: details,
       answerModel: answerModel, batchLabelNode: batchLabel,
-      statusNode: status, answerText: '', solutionText: '', timer: null,
-      renderedAnswer: null, renderedSolution: null,
+      statusNode: status, questionText: '', answerText: '', solutionText: '',
+      timer: null, renderedQuestion: null, renderedAnswer: null, renderedSolution: null,
     };
   }
 
@@ -4657,6 +4670,13 @@
     if (card.timer) {
       window.clearTimeout(card.timer);
       card.timer = null;
+    }
+    if (card.questionBox && card.questionText
+        && card.renderedQuestion !== card.questionText) {
+      card.questionNode.innerHTML = renderMarkdown(card.questionText);
+      card.renderedQuestion = card.questionText;
+      card.questionBox.hidden = false;
+      renderMath(card.questionNode);
     }
     if (card.renderedAnswer !== card.answerText) {
       card.answerNode.innerHTML = renderMarkdown(formatImageAnswer(card.answerText));
@@ -4673,7 +4693,8 @@
 
   function queueImageSolveStreamText(card, field, text) {
     if (!card || !text) return;
-    const key = field === 'answer' ? 'answerText' : 'solutionText';
+    const key = field === 'answer' ? 'answerText'
+      : (field === 'question' ? 'questionText' : 'solutionText');
     card[key] += text;
     if (!card.timer) {
       card.timer = window.setTimeout(function () {
@@ -4685,6 +4706,8 @@
   function finishImageSolveStreamCard(card, analysis) {
     if (!card) return null;
     flushImageSolveStreamCard(card);
+    // 完成后的完整分析摘要已包含题干，移除流式草稿避免重复。
+    if (card.questionBox) card.questionBox.remove();
     const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
     const streamedAnswer = card.node.querySelector('.assistant-image-solve-stream-box');
     if (streamedAnswer) {
@@ -4993,7 +5016,8 @@
             showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
               + (event.message || '正在分析图片…'), false, true);
           }
-        } else if (event.type === 'answer_delta' || event.type === 'solution_delta') {
+        } else if (event.type === 'question_delta' || event.type === 'answer_delta'
+            || event.type === 'solution_delta') {
           window.clearTimeout(slowNoticeTimer);
           slowNoticeTimer = null;
           if (!streamCard) {
@@ -5014,7 +5038,8 @@
             dot.remove();
           }
           queueImageSolveStreamText(streamCard,
-            event.type === 'answer_delta' ? 'answer' : 'solution', event.text);
+            event.type === 'question_delta' ? 'question'
+              : (event.type === 'answer_delta' ? 'answer' : 'solution'), event.text);
           if (!batchItem) {
             showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
               + '正在逐步生成解答；本次不会自动保存。', false);

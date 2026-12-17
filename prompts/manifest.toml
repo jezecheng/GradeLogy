@@ -516,5 +516,17 @@ active = true
 variables = ["subject_hint", "student_prompt"]
 schema = "student_image_analysis_v1"
 
+[prompts."student.image_question_ocr.v1"]
+file = "student/image_question_ocr_v1.md"
+active = true
+variables = []
+schema = "student_image_question_ocr_v1"
+
+[prompts."student.image_problem_text_analysis.v1"]
+file = "student/image_problem_text_analysis_v1.md"
+active = true
+variables = ["subject_hint", "student_prompt", "question_text"]
+schema = "student_image_text_analysis_v1"
+
 [data_files]
 subject_variants = "subjects/variants.json"
