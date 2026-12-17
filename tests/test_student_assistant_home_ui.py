@@ -341,3 +341,17 @@ def test_teacher_and_admin_assistants_do_not_render_student_picker(client_for):
         assert 'id="assistant-skill-menu"' not in html
         assert 'id="assistant-home-attach"' not in html
         assert 'data-student-assistant-home' not in html
+
+
+def test_student_chat_revises_and_saves_active_image_draft_contract():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+
+    # 学生每条消息都带上当前题图草稿 token，并在回答结束后应用修订/保存动作
+    assert "payload.draft_token = imageSolveDraft.token" in source
+    assert "applyImageSolveChatResult(data.image_solve)" in source
+    assert "function applyImageSolveChatResult" in source
+    assert "imageSolveDraft.message.image_solve_analysis = result.analysis" in source
+    assert "pendingImageSolveSave = true" in source
+    assert "saveImageSolveDraft(imageSolveDraft.token, null, null)" in source
+    # 保存按钮改用最新签名，避免对话修订后仍用旧 token
+    assert "saveImageSolveDraft(currentDraft.token, button, batchItem)" in source

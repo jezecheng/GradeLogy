@@ -479,3 +479,150 @@ def test_similar_questions_skill_overrides_model_question_url_with_selected_cont
     assert trace[0]["args"]["question_url"] == "/student/wrong-question/manual/88"
     assert reply == "已基于你选中的题目查找相似题。"
     assert error == ""
+
+
+def _image_draft_token(teaching_app, client, student_id=3):
+    # 先跑一次页面请求，让测试客户端拿到服务端会话 sid，再生成与之一致的草稿。
+    client.get("/student")
+    with client.session_transaction() as session:
+        sid = session.get("sid")
+    analysis = {
+        "image_status": "ready", "image_note": "题干清晰。",
+        "question": "一个物体以 2 m/s² 加速，求 3 秒后的速度。",
+        "source_no": "第 1 题", "subject": "物理", "subject_confidence": "high",
+        "student_work_present": False, "student_work": "",
+        "work_assessment": "not_shown", "assessment_note": "",
+        "answer": "$6\\,\\mathrm{m/s}$", "solution": "使用 $v=v_0+at$，初速度为 0 时 $v=6\\,\\mathrm{m/s}$。",
+        "difficulty": "基础", "knowledge_tags": ["匀变速直线运动"],
+        "method_tags": ["公式代入"], "core_method": "先确认初速度，再代入速度公式。",
+        "save_allowed": True,
+    }
+    with teaching_app.app_context():
+        return a._student_image_solve_serializer().dumps({
+            "version": 1, "student_id": student_id, "session_id": sid,
+            "analysis_id": "a" * 32, "image_sha256": "b" * 64,
+            "mime_type": "image/png", "analysis": analysis,
+        })
+
+
+def test_student_chat_revises_and_saves_active_image_draft(
+        teaching_app, client_for, monkeypatch):
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+    client = client_for(3)
+    token = _image_draft_token(teaching_app, client)
+    captured = {}
+
+    def reply_stream(*_args, **kwargs):
+        captured.update(kwargs)
+        revise = json.loads(kwargs["image_action"](
+            "revise_current_image_question",
+            {"answer": "$7\\,\\mathrm{m/s}$", "difficulty": "中等",
+             "knowledge_tags": ["匀变速直线运动", "速度"]}))
+        assert revise["ok"] is True
+        saved = json.loads(kwargs["image_action"]("save_current_image_question", {}))
+        assert saved["ok"] is True
+        yield {"type": "delta", "text": "已按你的意见修订。"}
+        yield {"type": "result", "reply": "已按你的意见修订。", "error": "",
+               "trace": [
+                   {"tool": "revise_current_image_question",
+                    "result": json.dumps(revise, ensure_ascii=False)},
+                   {"tool": "save_current_image_question",
+                    "result": json.dumps(saved, ensure_ascii=False)},
+               ]}
+
+    monkeypatch.setattr(a.assistant, "reply_stream", reply_stream)
+    response = client.post(
+        "/assistant/chat",
+        json={"stream": True, "draft_token": token,
+              "messages": [{"role": "user",
+                            "content": "答案应该是 7 m/s，难度也高估了，帮我加入错题本"}]},
+        headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    events = [json.loads(block.removeprefix("data: "))
+              for block in response.get_data(as_text=True).strip().split("\n\n")]
+    complete = events[-1]
+    # 服务端把题图草稿作为讨论上下文交给模型
+    assert captured["image_context"]["answer"] == "$6\\,\\mathrm{m/s}$"
+    assert captured["image_context"]["save_allowed"] is True
+    payload = complete["image_solve"]
+    assert payload["action"] == "save"
+    assert payload["draft_token"] != token
+    assert payload["analysis"]["answer"] == "$7\\,\\mathrm{m/s}$"
+    assert payload["analysis"]["difficulty"] == "中等"
+    assert payload["analysis"]["knowledge_tags"] == ["匀变速直线运动", "速度"]
+    with teaching_app.app_context():
+        claims = a._student_image_solve_serializer().loads(payload["draft_token"])
+    assert claims["analysis"]["answer"] == "$7\\,\\mathrm{m/s}$"
+
+
+def test_student_chat_records_own_wrong_work_and_clears_difficulty(
+        teaching_app, client_for, monkeypatch):
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+    client = client_for(3)
+    token = _image_draft_token(teaching_app, client)
+    captured = {}
+
+    def reply_stream(*_args, **kwargs):
+        captured.update(kwargs)
+        revise = json.loads(kwargs["image_action"](
+            "revise_current_image_question",
+            {"student_work": "我算成 4 m/s，忘了初速度是 0。",
+             "work_assessment": "incorrect",
+             "assessment_note": "把 $v=v_0+at$ 的初速度项漏掉了。",
+             "difficulty": "无法判断"}))
+        assert revise["ok"] is True
+        yield {"type": "result", "reply": "我看到你的错误出在初速度。", "error": "",
+               "trace": [{"tool": "revise_current_image_question",
+                          "result": json.dumps(revise, ensure_ascii=False)}]}
+
+    monkeypatch.setattr(a.assistant, "reply_stream", reply_stream)
+    response = client.post(
+        "/assistant/chat",
+        json={"stream": True, "draft_token": token,
+              "messages": [{"role": "user", "content": "我原来算成 4 m/s，你看看错在哪"}]},
+        headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    events = [json.loads(block.removeprefix("data: "))
+              for block in response.get_data(as_text=True).strip().split("\n\n")]
+    analysis = events[-1]["image_solve"]["analysis"]
+    # 学生自述作答被记录，难度可以按学生意见改回「无法判断」
+    assert analysis["student_work"] == "我算成 4 m/s，忘了初速度是 0。"
+    assert analysis["student_work_present"] is True
+    assert analysis["work_assessment"] == "incorrect"
+    assert analysis["difficulty"] == "无法判断"
+    assert captured["image_context"]["question"].startswith("一个物体")
+
+
+def test_student_chat_ignores_unusable_image_draft_token(client_for, monkeypatch):
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_: {
+        "api_url": "https://offline.example/v1", "api_key": "test-key", "model": "test-model"})
+    captured = {}
+
+    def reply_stream(*_args, **kwargs):
+        captured.update(kwargs)
+        yield {"type": "result", "reply": "可以继续讨论这道题。", "trace": [], "error": ""}
+
+    monkeypatch.setattr(a.assistant, "reply_stream", reply_stream)
+    response = client_for(3).post(
+        "/assistant/chat",
+        json={"stream": True, "draft_token": "broken-token",
+              "messages": [{"role": "user", "content": "这道题还能怎么想"}]},
+        headers={"X-CSRF-Token": "regression-token"})
+
+    assert response.status_code == 200
+    assert captured.get("image_action") is None
+    assert captured.get("image_context") is None
+
+
+def test_image_draft_tools_are_chat_only_and_need_an_active_draft():
+    names = {tool["name"] for tool in a.assistant.STUDENT_TOOLS}
+    assert {"revise_current_image_question", "save_current_image_question"} <= names
+    mcp_names = {tool["name"] for tool in a.assistant.tools_for_role("student", "mcp")}
+    assert not ({"revise_current_image_question",
+                 "save_current_image_question"} & mcp_names)
+    result = json.loads(a.assistant.call_tool("save_current_image_question", {}, 3, role="student"))
+    assert "题图" in result["error"]

@@ -146,6 +146,7 @@
   let imageObjectUrl = '';
   let imageSolveDraft = null;
   let imageSolveNeedsClarification = false;
+  let pendingImageSolveSave = false;
   let imageCompressionNotice = '';
   let imagePreparationMetrics = null;
   let isImagePreparing = false;
@@ -1805,6 +1806,7 @@
 
   function invalidateImageSolveDraft(message) {
     imageSolveDraft = null;
+    pendingImageSolveSave = false;
     if (body) body.querySelectorAll('[data-image-solve-save]').forEach(function (button) {
       if (button._imageSolveBatchItem && button._imageSolveBatchItem.file
           && button._imageSolveBatchItem.draft) return;
@@ -4165,6 +4167,10 @@
           return {source_type: item.source_type, record_id: item.record_id};
         });
       }
+      if (root.dataset.role === 'student' && imageSolveDraft && imageSolveDraft.token) {
+        // 带上题图草稿 token，服务端才能校验并支持在对话里修订答案、标签、难度或直接保存。
+        payload.draft_token = imageSolveDraft.token;
+      }
       const resp = await fetch('/assistant/chat', {
         method: 'POST',
         headers: {
@@ -4213,6 +4219,7 @@
       else bubble('assistant', answer, data.answer_model, data.generated_by);
       renderWorkflowActions(data.actions);
       renderWrongQuestionSelections(data.selections);
+      applyImageSolveChatResult(data.image_solve);
       save();
       return true;
     } catch (e) {
@@ -4349,6 +4356,11 @@
         sendBtn.textContent = imageFile ? '识别并录入' : '发送';
       }
       input.focus();
+      // 学生在对话里说「加入错题本」时，等本轮回答结束、忙状态释放后再提交保存。
+      if (pendingImageSolveSave) {
+        pendingImageSolveSave = false;
+        if (imageSolveDraft) saveImageSolveDraft(imageSolveDraft.token, null, null);
+      }
     }
     return replyOk;
   }
@@ -4787,6 +4799,34 @@
       : '本次分析失败；没有保存。';
   }
 
+  function applyImageSolveChatResult(result) {
+    if (!result || !imageSolveDraft) return;
+    if (result.draft_token) imageSolveDraft.token = result.draft_token;
+    if (result.analysis) {
+      imageSolveDraft.analysis = result.analysis;
+      if (imageSolveDraft.message) {
+        imageSolveDraft.message.image_solve_analysis = result.analysis;
+        imageSolveDraft.message.content = imageAnalysisMessage(result.analysis, false);
+      }
+      rerenderImageSolveCard();
+    }
+    if (result.action === 'save') pendingImageSolveSave = true;
+  }
+
+  function rerenderImageSolveCard() {
+    const draft = imageSolveDraft;
+    if (!draft || !draft.analysis || !draft.messageNode) return;
+    const node = draft.messageNode;
+    // 重绘时保留解答模型标识，其余内容按最新分析结果生成。
+    const credits = Array.prototype.slice.call(node.querySelectorAll('.assistant-model-credit'));
+    node.textContent = '';
+    renderImageSolveAnalysisContent(node, draft.analysis);
+    credits.forEach(function (credit) { node.appendChild(credit); });
+    renderMath(node);
+    addImageSolveSaveAction(node, draft.analysis, draft.token, null);
+    if (body) body.scrollTop = body.scrollHeight;
+  }
+
   function addImageSolveSaveAction(messageNode, analysis, draftToken, batchItem) {
     if (!messageNode || !analysis || analysis.save_allowed !== true || !draftToken) return;
     const actions = document.createElement('div');
@@ -4799,13 +4839,14 @@
     button.textContent = '单独确认后，保存到个人错题本';
     button.addEventListener('click', function () {
       const currentDraft = batchItem ? batchItem.draft : imageSolveDraft;
-      if (!currentDraft || currentDraft.token !== draftToken
+      // 草稿可能在对话里被修订并重新签名，这里用最新 token，避免按钮绑定旧签名。
+      if (!currentDraft || !currentDraft.token
           || (batchItem ? !batchItem.file : !imageFile)) {
         button.disabled = true;
         button.textContent = '原图片已更换，不能再保存';
         return;
       }
-      saveImageSolveDraft(draftToken, button, batchItem);
+      saveImageSolveDraft(currentDraft.token, button, batchItem);
     });
     const note = document.createElement('span');
     note.className = 'assistant-image-solve-disclaimer';
@@ -5116,6 +5157,12 @@
         batchItem.pendingRow.remove();
         batchItem.pendingRow = null;
       }
+      if (!batchItem) {
+        // 对话里修订答案/标签/难度后要重绘同一张题卡，这里保留节点和消息引用。
+        imageSolveDraft.messageNode = messageNode;
+        imageSolveDraft.message = assistantMessage;
+        pendingImageSolveSave = false;
+      }
       addImageSolveSaveAction(messageNode, result.analysis, result.draft_token, batchItem);
       save();
       if (submission && submission.historySkill && selectedSkill === submission.historySkill) {
@@ -5254,8 +5301,10 @@
     isAssistantBusy = true;
     updateSkillComposerUI(false);
     showImageStatus('正在保存到个人错题本…', false);
-    button.disabled = true;
-    button.textContent = '正在保存…';
+    if (button) {
+      button.disabled = true;
+      button.textContent = '正在保存…';
+    }
     const bodyData = new FormData();
     bodyData.append('_csrf', csrf ? csrf.content : '');
     bodyData.append('confirm_save', '1');
@@ -5271,22 +5320,26 @@
         throw new Error(result.error || '保存失败，请稍后重试。');
       }
       targetDraft.saved = true;
-      button.textContent = result.already_saved ? '已在个人错题本中' : '已保存到个人错题本';
       const detailUrl = sameOriginPath(result.detail_url, QUESTION_PATH);
-      if (detailUrl) {
-        const link = document.createElement('a');
-        link.href = detailUrl;
-        link.textContent = '打开这道题';
-        link.className = 'assistant-image-solve-link';
-        button.parentNode.appendChild(link);
+      if (button) {
+        button.textContent = result.already_saved ? '已在个人错题本中' : '已保存到个人错题本';
+        if (detailUrl) {
+          const link = document.createElement('a');
+          link.href = detailUrl;
+          link.textContent = '打开这道题';
+          link.className = 'assistant-image-solve-link';
+          button.parentNode.appendChild(link);
+        }
       }
       const receipt = (result.message || '已保存到个人错题本。')
         + (detailUrl ? '\n[打开这道题](' + detailUrl + ')' : '');
       addSystemMessage(receipt);
       showImageStatus('已保存到个人错题本；你可以继续讨论这道题。', false);
     } catch (error) {
-      button.disabled = false;
-      button.textContent = '单独确认后，保存到个人错题本';
+      if (button) {
+        button.disabled = false;
+        button.textContent = '单独确认后，保存到个人错题本';
+      }
       showImageStatus(error.message || '保存失败，请稍后重试。', true);
       bubble('error', error.message || '保存失败，请稍后重试。');
     } finally {

@@ -6472,6 +6472,134 @@ def _student_image_merged_tags(analysis, field):
     return result
 
 
+_STUDENT_IMAGE_WORK_ASSESSMENTS = ("not_shown", "correct", "partial", "incorrect", "uncertain")
+
+
+def _student_image_clean_tags(value, label):
+    """把对话中提交的标签规范成去重后的短列表，格式不对直接拒绝。"""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(label + "必须是字符串数组")
+    result, seen = [], set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        tag = item.strip()[:80]
+        key = tag.casefold()
+        if tag and key not in seen:
+            seen.add(key)
+            result.append(tag)
+        if len(result) == 8:
+            break
+    if not result:
+        raise ValueError(label + "不能为空")
+    return result
+
+
+def _student_image_draft_context(claims):
+    """整理给助手讨论用的题图摘要，避免把超长解析整段塞进上下文。"""
+    analysis = claims.get("analysis") or {}
+    parts = []
+    for part in _student_image_subquestions(analysis):
+        parts.append({key: part.get(key) for key in (
+            "label", "question", "answer", "difficulty", "knowledge_tags",
+            "method_tags", "core_method") if part.get(key)})
+    return {
+        "analysis_id": str(claims.get("analysis_id") or ""),
+        "image_status": analysis.get("image_status") or "",
+        "subject": str(analysis.get("subject") or "")[:80],
+        "question": str(analysis.get("question") or "")[:6000],
+        "answer": _student_image_answer_for_storage(analysis),
+        "solution": str(analysis.get("solution") or "")[:6000],
+        "subquestions": parts,
+        "difficulty": analysis.get("difficulty"),
+        "knowledge_tags": _student_image_merged_tags(analysis, "knowledge_tags"),
+        "method_tags": _student_image_merged_tags(analysis, "method_tags"),
+        "core_method": str(analysis.get("core_method") or "")[:600],
+        "student_work": str(analysis.get("student_work") or "")[:2000],
+        "work_assessment": analysis.get("work_assessment") or "",
+        "save_allowed": analysis.get("save_allowed") is True and analysis.get("image_status") == "ready",
+    }
+
+
+def _student_image_draft_revise(claims, patch):
+    """把学生在对话里提出的修订写回题图草稿，返回 (新 token, 新 analysis, 改动字段)。"""
+    if not isinstance(patch, dict):
+        raise ValueError("修订内容格式无效")
+    analysis = dict(claims.get("analysis") or {})
+    updated = []
+
+    def apply_text(field, limit, label):
+        if field not in patch or patch[field] is None:
+            return
+        value = patch[field]
+        if not isinstance(value, str):
+            raise ValueError(label + "必须是文本")
+        text = value.strip()
+        if not text:
+            return
+        analysis[field] = text[:limit]
+        updated.append(field)
+
+    apply_text("question", 8000, "题干")
+    apply_text("answer", 4000, "参考答案")
+    apply_text("solution", 80000, "解析")
+    apply_text("core_method", 600, "核心方法")
+    apply_text("student_work", 4000, "学生作答")
+    apply_text("assessment_note", 1200, "作答点评")
+    if "student_work" in patch:
+        # 学生自述作答后，保存错题本时也应带上作答痕迹。
+        analysis["student_work_present"] = bool(str(analysis.get("student_work") or "").strip())
+    if "work_assessment" in patch:
+        value = str(patch.get("work_assessment") or "").strip()
+        if value:
+            if value not in _STUDENT_IMAGE_WORK_ASSESSMENTS:
+                raise ValueError("作答判定取值无效")
+            analysis["work_assessment"] = value
+            updated.append("work_assessment")
+    if "difficulty" in patch:
+        value = patch.get("difficulty")
+        if value not in (None, ""):
+            # 学生可以否认难度，把这项改回「无法判断」，其余取值必须能换算成 1-5 星。
+            unknown = isinstance(value, str) and value.strip() == "无法判断"
+            if not unknown and _student_image_difficulty_rating(value) is None:
+                raise ValueError("难度需为 1-5 星或基础/简单/中等/较难/困难/无法判断")
+            analysis["difficulty"] = (value if isinstance(value, (int, float))
+                                      else str(value).strip()[:20])
+            updated.append("difficulty")
+    for field, label in (("knowledge_tags", "知识点标签"), ("method_tags", "方法标签")):
+        if field in patch:
+            tags = _student_image_clean_tags(patch.get(field), label)
+            if tags is not None:
+                analysis[field] = tags
+                updated.append(field)
+    answers = patch.get("answers")
+    if answers is not None:
+        if not isinstance(answers, list):
+            raise ValueError("小问答案必须是数组")
+        parts = analysis.get("subquestions")
+        if not isinstance(parts, list) or not parts:
+            raise ValueError("这道题没有小问，请改用 answer 修订整体答案")
+        for item in answers[:12]:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()
+            answer = str(item.get("answer") or "").strip()
+            if not label or not answer:
+                continue
+            for part in parts:
+                if isinstance(part, dict) and str(part.get("label") or "").strip() == label:
+                    part["answer"] = answer[:4000]
+                    updated.append("answers:" + label)
+                    break
+    if not updated:
+        raise ValueError("没有可应用的修订字段")
+    claims = dict(claims)
+    claims["analysis"] = analysis
+    return _student_image_solve_serializer().dumps(claims), analysis, updated
+
+
 def _student_image_answer_for_storage(analysis):
     lines = ["%s %s" % (part.get("label") or "小问", str(part.get("answer") or "").strip())
              for part in _student_image_subquestions(analysis) if str(part.get("answer") or "").strip()]
@@ -7414,6 +7542,49 @@ def assistant_chat():
     elif "selected_questions" in data:
         return jsonify({"error": "只有学生账号可以传入错题本选择。"}), 403
 
+    image_claims = None
+    image_token = ""
+    if role == "student" and data.get("draft_token"):
+        if not isinstance(data["draft_token"], str):
+            return jsonify({"error": "题图草稿参数无效。"}), 400
+        # 草稿过期或签名不符时静默忽略：对话仍可继续，只是不能修订或保存题卡。
+        claims, _, _ = _student_image_solve_token_error(data["draft_token"], g.user["id"])
+        if claims:
+            image_claims = claims
+            image_token = data["draft_token"]
+
+    def student_image_action(name, args):
+        """执行题图草稿的修订/保存意图；签名与校验都留在服务端。"""
+        nonlocal image_claims, image_token
+        if not image_claims:
+            return json.dumps({"error": "当前对话没有正在讨论的题图"}, ensure_ascii=False)
+        if name == "revise_current_image_question":
+            try:
+                token, analysis, updated = _student_image_draft_revise(image_claims, args)
+            except ValueError as exc:
+                return json.dumps({"error": str(exc)}, ensure_ascii=False)
+            image_claims = dict(image_claims, analysis=analysis)
+            image_token = token
+            return json.dumps({
+                "ok": True,
+                "updated": updated,
+                "answer": _student_image_answer_for_storage(analysis),
+                "difficulty": _student_image_difficulty_text(analysis.get("difficulty")),
+                "knowledge_tags": _student_image_merged_tags(analysis, "knowledge_tags"),
+                "method_tags": _student_image_merged_tags(analysis, "method_tags"),
+                "student_work": str(analysis.get("student_work") or "")[:1200],
+                "work_assessment": analysis.get("work_assessment") or "",
+                "message": "题卡已按学生意见同步修订；保存错题本时会使用最新内容。",
+            }, ensure_ascii=False)
+        return json.dumps({
+            "ok": True, "status": "awaiting_confirmation",
+            "message": "界面会在回答结束后弹出保存确认；不要声称已经保存，也不要编造错题本链接。",
+        }, ensure_ascii=False)
+
+    if image_claims:
+        extra["image_context"] = _student_image_draft_context(image_claims)
+        extra["image_action"] = student_image_action
+
     selected_skill = None
     if role != "student" and ("skill_id" in data or "skill_args" in data):
         return jsonify({"error": "学习技能只对学生账号开放。"}), 403
@@ -7537,6 +7708,28 @@ def assistant_chat():
                 trace, context_builder=question_selection_context),
         }
 
+    def student_image_solve_result(trace):
+        """从工具轨迹里取出题图草稿的新 token 与保存意图，交给前端更新题卡。"""
+        if not image_claims:
+            return {}
+        payload = {}
+        for step in trace:
+            tool = step.get("tool")
+            if tool not in ("revise_current_image_question", "save_current_image_question"):
+                continue
+            try:
+                result = json.loads(step.get("result") or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(result, dict) or result.get("error"):
+                continue
+            if tool == "revise_current_image_question" and result.get("ok"):
+                payload.update({"draft_token": image_token,
+                                "analysis": image_claims.get("analysis")})
+            elif tool == "save_current_image_question" and result.get("ok"):
+                payload.update({"action": "save", "draft_token": image_token})
+        return payload
+
     if stream_requested:
         from flask import stream_with_context
 
@@ -7644,6 +7837,9 @@ def assistant_chat():
                             "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。",
                         }
                         response.update(student_response_actions(trace))
+                        image_result = student_image_solve_result(trace)
+                        if image_result:
+                            response["image_solve"] = image_result
                         if selected_skill:
                             response["selected_skill"] = {
                                 "id": selected_skill.id, "label": selected_skill.label}
@@ -7716,6 +7912,9 @@ def assistant_chat():
                 "model_note": "接口返回的模型标识；接口未提供时使用本次配置标识，不保证第三方网关内部路由。"}
     if role == "student":
         response.update(student_response_actions(trace))
+        image_result = student_image_solve_result(trace)
+        if image_result:
+            response["image_solve"] = image_result
         if selected_skill:
             response["selected_skill"] = {
                 "id": selected_skill.id, "label": selected_skill.label}
