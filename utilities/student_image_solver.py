@@ -67,8 +67,9 @@ def image_mime_type(filename):
 
 # 服务端二次压缩：学生手机直出的原图通常几千像素、十几 MB，模型只需要
 # 能看清题干的分辨率，因此超大图先在这里缩小，避免上传被拒或请求过慢。
+# 默认收敛到 1MB 以内，题目文字仍保持可读。
 SERVER_IMAGE_MAX_EDGE = 1600
-SERVER_IMAGE_TARGET_BYTES = 900 * 1024
+SERVER_IMAGE_TARGET_BYTES = 1024 * 1024 - 1
 
 
 def optimize_image(image_bytes, mime_type, *, max_edge=SERVER_IMAGE_MAX_EDGE,
