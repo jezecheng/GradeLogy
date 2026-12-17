@@ -1,5 +1,6 @@
 """Validation and prompt contracts for transient multimodal image solving."""
 
+import io
 import json
 
 from utilities import student_image_solver as solver
@@ -323,3 +324,49 @@ def test_invalid_subject_or_image_is_rejected_without_model_call(monkeypatch):
         api_url="url", api_key="key", model="model")
     assert result is None and "学科提示" in error
     assert calls == []
+
+
+def _noisy_png(width, height):
+    """生成一张接近手机照片的真实 PNG，避免纯色图压缩后反而更小。"""
+    import os
+
+    from PIL import Image
+    image = Image.frombytes("RGB", (width, height), os.urandom(width * height * 3))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_oversized_photo_is_downscaled_before_the_model_sees_it():
+    data = _noisy_png(2400, 1800)
+    optimized = solver.optimize_image(data, "image/png")
+
+    assert optimized["error"] == ""
+    assert optimized["optimized"] is True
+    assert optimized["mime_type"] == "image/jpeg"
+    assert max(optimized["width"], optimized["height"]) <= solver.SERVER_IMAGE_MAX_EDGE
+    assert optimized["stored_bytes"] == len(optimized["bytes"])
+    assert optimized["stored_bytes"] < optimized["original_bytes"] == len(data)
+
+
+def test_small_readable_image_is_sent_unchanged():
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (800, 600), "#ffffff").save(buffer, format="PNG")
+    data = buffer.getvalue()
+
+    optimized = solver.optimize_image(data, "image/png")
+
+    assert optimized["optimized"] is False
+    assert optimized["bytes"] == data
+    assert optimized["mime_type"] == "image/png"
+    assert optimized["width"] == 800 and optimized["height"] == 600
+
+
+def test_unreadable_image_bytes_fall_back_to_the_original_upload():
+    optimized = solver.optimize_image(b"not-a-real-image", "image/png")
+
+    assert optimized["optimized"] is False
+    assert optimized["bytes"] == b"not-a-real-image"
+    assert optimized["error"]

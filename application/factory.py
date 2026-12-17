@@ -44,6 +44,7 @@ def create_app(*, import_name, config_overrides=None, settings, request_class,
         "STUDENT_IMAGE_SOLVE_TEST_THINKING_MODES_ENABLED",
         "STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS",
         "STUDENT_IMAGE_SOLVE_DISABLE_THINKING",
+        "STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB",
     ):
         if key not in overrides and hasattr(settings, key):
             app.config[key] = getattr(settings, key)

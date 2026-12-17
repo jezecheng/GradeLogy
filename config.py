@@ -67,6 +67,10 @@ STUDENT_IMAGE_SOLVE_TEST_MAX_TOKENS = max(256, min(2048, int(
 STUDENT_IMAGE_SOLVE_DISABLE_THINKING = _env(
     "STUDENT_IMAGE_SOLVE_DISABLE_THINKING", "1").lower() not in (
         "0", "false", "no", "off")
+# 题图解题允许上传的原图上限，独立于通用附件上限；超过模型需要的尺寸时
+# 由服务端再压缩一次，避免学生手机直出的照片被直接拒绝。
+STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB = max(1, min(100, int(
+    _env("STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB", "40"))))
 # 系统题库 ZIP 单独限额；解压总量另限，不能只检查压缩包大小。
 SYSTEM_BANK_MAX_UPLOAD_MB = int(_env("SYSTEM_BANK_MAX_UPLOAD_MB", "100"))
 SYSTEM_BANK_MAX_EXTRACT_MB = int(_env("SYSTEM_BANK_MAX_EXTRACT_MB", "500"))

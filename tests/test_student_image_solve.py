@@ -1,5 +1,6 @@
 """Confirmed image-solving flow, signed save draft, and personal notebook access."""
 
+import hashlib
 import io
 import json
 import time
@@ -100,6 +101,54 @@ def test_output_length_error_returns_actionable_non_retryable_422(client_for, mo
     assert response.json["error_code"] == "output_too_long"
     assert response.json["retryable"] is False
     assert "无需重新上传图片" in response.json["error"]
+
+
+def test_oversized_upload_is_compressed_on_the_server_before_the_model(
+        teaching_app, client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model"})
+    monkeypatch.setattr(student_image_solver, "optimize_image", lambda image_bytes, mime_type, **kw: {
+        "bytes": b"server-compressed-image", "mime_type": "image/jpeg",
+        "original_bytes": len(image_bytes), "stored_bytes": 23,
+        "width": 1600, "height": 1200, "optimized": True,
+        "elapsed_ms": 12, "error": ""})
+    captured = {}
+
+    def fake_analyze(image_bytes, mime_type, **kwargs):
+        captured.update(image=image_bytes, mime_type=mime_type)
+        return _analysis(), ""
+
+    monkeypatch.setattr(student_image_solver, "analyze_image", fake_analyze)
+
+    response = _image_request(client_for(3))
+
+    assert response.status_code == 200, response.get_data(as_text=True)[:500]
+    assert captured == {"image": b"server-compressed-image", "mime_type": "image/jpeg"}
+    with teaching_app.app_context():
+        claims = a._student_image_solve_serializer().loads(response.json["draft_token"])
+    # 保存时仍按学生上传的原图核对，避免压缩后的字节影响错题保存。
+    assert claims["image_sha256"] == hashlib.sha256(PNG).hexdigest()
+    assert claims["mime_type"] == "image/png"
+    with teaching_app.app_context():
+        metadata = json.loads(a.get_db().execute(
+            "SELECT result_json FROM ai_operations WHERE teacher_id=3 "
+            "AND operation_type='student_image_problem_analysis' ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0])
+    assert metadata["metrics"]["server_optimized"] == 1
+    assert metadata["metrics"]["server_optimize_ms"] == 12
+    assert metadata["metrics"]["server_stored_bytes"] == 23
+    assert metadata["metrics"]["server_original_bytes"] == len(PNG)
+
+
+def test_image_route_allows_the_dedicated_larger_upload_ceiling(teaching_app):
+    with teaching_app.test_request_context(
+            "/student/assistant/image-solve", method="POST"):
+        a.limit_body_size()
+        cap = max(teaching_app.config.get("MAX_UPLOAD_MB", 20),
+                  teaching_app.config["STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB"])
+        assert a.request.max_content_length == cap * 1024 * 1024
 
 
 def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
@@ -538,6 +587,8 @@ def test_transient_analysis_saves_no_image_or_answer_until_separate_confirmation
             "ready_ms": 760, "source_width": 4032,
             "source_height": 3024, "prepared_width": 3200,
             "prepared_height": 2400,
+            "server_original_bytes": len(PNG), "server_stored_bytes": len(PNG),
+            "server_optimize_ms": 0, "server_optimized": 0,
         }
         assert json.loads(operation[2])["image_metrics"] == metrics
         assert "private generated solution" not in operation[1]

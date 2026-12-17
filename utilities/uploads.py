@@ -88,7 +88,7 @@ def _validate_docx(file_storage):
         file_storage.stream.seek(0)
 
 
-def _validate_upload(file_storage, allow_docx=False):
+def _validate_upload(file_storage, allow_docx=False, max_mb=None):
     """校验扩展名与文件头，返回安全的落盘文件名（此时尚未写入磁盘）。"""
     orig, ext = _safe_upload_name(file_storage.filename)
     if ext == "docx" and allow_docx:
@@ -101,8 +101,9 @@ def _validate_upload(file_storage, allow_docx=False):
         if not any(head.startswith(sig) for sig in MAGIC_HEADS[ext]) or \
                 (ext == "webp" and head[8:12] != b"WEBP"):
             raise ValueError("文件内容与扩展名不符，请重新导出后再上传")
-    if _upload_size(file_storage) > cfg.get("MAX_UPLOAD_MB") * 1024 * 1024:
-        raise ValueError(f"单个文件不能超过 {cfg.get("MAX_UPLOAD_MB")}MB")
+    limit_mb = max_mb or cfg.get("MAX_UPLOAD_MB")
+    if _upload_size(file_storage) > limit_mb * 1024 * 1024:
+        raise ValueError(f"单个文件不能超过 {limit_mb}MB")
     return f"{now_beijing():%Y%m%d%H%M%S}_{secrets.token_hex(3)}_{orig}"
 
 

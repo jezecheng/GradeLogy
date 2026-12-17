@@ -1,6 +1,7 @@
 """Multimodal, one-shot analysis of a student's uploaded exercise image."""
 
 import base64
+import io
 import json
 import math
 import re
@@ -62,6 +63,76 @@ def image_mime_type(filename):
     suffix = str(filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
     dot = suffix.rfind(".")
     return _IMAGE_MIME_TYPES.get(suffix[dot:].lower()) if dot >= 0 else None
+
+
+# 服务端二次压缩：学生手机直出的原图通常几千像素、十几 MB，模型只需要
+# 能看清题干的分辨率，因此超大图先在这里缩小，避免上传被拒或请求过慢。
+SERVER_IMAGE_MAX_EDGE = 1600
+SERVER_IMAGE_TARGET_BYTES = 900 * 1024
+
+
+def optimize_image(image_bytes, mime_type, *, max_edge=SERVER_IMAGE_MAX_EDGE,
+                   target_bytes=SERVER_IMAGE_TARGET_BYTES):
+    """把过大的原图压到模型需要的大小；失败时原样返回，不阻断解题。
+
+    返回字典中的 ``bytes`` / ``mime_type`` 是真正发给模型的图片，
+    ``original_bytes`` / ``stored_bytes`` / ``elapsed_ms`` 用于记录耗时与大小。
+    """
+    original_bytes = bytes(image_bytes)
+    result = {
+        "bytes": original_bytes, "mime_type": mime_type,
+        "original_bytes": len(original_bytes), "stored_bytes": len(original_bytes),
+        "width": 0, "height": 0, "optimized": False, "elapsed_ms": 0, "error": "",
+    }
+    if mime_type not in set(_IMAGE_MIME_TYPES.values()) or not original_bytes:
+        return result
+    started = time.perf_counter()
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(original_bytes)) as source:
+            image = ImageOps.exif_transpose(source)
+            width, height = image.size
+            result.update(width=width, height=height)
+            needs_resize = max(width, height) > max_edge
+            if len(original_bytes) <= target_bytes and not needs_resize:
+                return result
+            has_alpha = image.mode in ("RGBA", "LA", "PA") or (
+                image.mode == "P" and "transparency" in image.info)
+            if has_alpha:
+                image = image.convert("RGBA")
+                canvas = Image.new("RGB", image.size, "#ffffff")
+                canvas.paste(image, mask=image.split()[-1])
+                image = canvas
+            else:
+                image = image.convert("RGB")
+            scale = min(1.0, max_edge / float(max(width, height)))
+            best = None
+            for _ in range(6):
+                size = (max(1, round(width * scale)), max(1, round(height * scale)))
+                frame = image if size == image.size else image.resize(size, Image.LANCZOS)
+                reached = False
+                for quality in (85, 78, 70):
+                    buffer = io.BytesIO()
+                    frame.save(buffer, format="JPEG", quality=quality, optimize=True)
+                    data = buffer.getvalue()
+                    if best is None or len(data) < len(best[0]):
+                        best = (data, size[0], size[1])
+                    if len(data) <= target_bytes:
+                        reached = True
+                        break
+                if reached:
+                    break
+                scale *= 0.8
+        if best is not None and len(best[0]) < len(original_bytes):
+            data, out_width, out_height = best
+            result.update(bytes=data, mime_type="image/jpeg",
+                          stored_bytes=len(data), optimized=True,
+                          width=out_width, height=out_height)
+    except Exception as exc:  # Pillow 缺失或图片异常时退回原始字节
+        result["error"] = str(exc)[:200]
+    result["elapsed_ms"] = max(0, round((time.perf_counter() - started) * 1000))
+    return result
 
 
 def _text(value, limit):

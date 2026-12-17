@@ -6264,7 +6264,9 @@ def student_assistant_context():
         (student_id,)).fetchone()[0]
     response = jsonify(
         courses=courses, subjects=sorted(subjects),
-        max_upload_mb=int(current_app.config.get("MAX_UPLOAD_MB", 20)),
+        max_upload_mb=int(current_app.config.get(
+            "STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB",
+            current_app.config.get("MAX_UPLOAD_MB", 20))),
         image_solve_limit_per_minute=image_solve_limit,
         image_solve_remaining=max(0, image_solve_limit - recent_image_attempts))
     response.headers["Cache-Control"] = "private, no-store"
@@ -6556,13 +6558,16 @@ def student_assistant_image_solve():
     if not mime_type:
         return jsonify(ok=False, error="图片解题仅支持 PNG、JPG 或 WEBP 图片"), 400
     try:
-        _validate_upload(upload)
+        _validate_upload(upload, max_mb=current_app.config.get(
+            "STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB", None))
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     image_bytes = upload.stream.read()
     upload.stream.seek(0)
     if not image_bytes:
         return jsonify(ok=False, error="图片文件为空，请重新选择"), 400
+    # 原图指纹用于核对保存时的图片；发给模型的图片可能已在服务端压缩过。
+    image_digest = hashlib.sha256(image_bytes).hexdigest()
 
     metric_limits = {
         "original_bytes": 100 * 1024 * 1024,
@@ -6609,6 +6614,15 @@ def student_assistant_image_solve():
     rate_limit = int(current_app.config.get("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
     if not _reserve_student_image_solve_attempt(db, student_id, rate_limit):
         return jsonify(ok=False, error="图片分析次数较频繁，请稍等一分钟后重试"), 429
+
+    # 通过配额校验后再压缩原图，避免无效请求占用 CPU；压缩耗时不计入模型计时。
+    model_image = image_solver.optimize_image(image_bytes, mime_type)
+    client_metrics.update({
+        "server_original_bytes": model_image["original_bytes"],
+        "server_stored_bytes": model_image["stored_bytes"],
+        "server_optimize_ms": model_image["elapsed_ms"],
+        "server_optimized": 1 if model_image["optimized"] else 0,
+    })
 
     usage_events = []
     operation = None
@@ -6704,7 +6718,7 @@ def student_assistant_image_solve():
                         {"image_metrics": client_metrics})
                     yield send({"type": "status", "message": "正在识别题目并生成参考解答…"})
                     stream = image_solver.analyze_image_stream(
-                        image_bytes, mime_type, subject_hint=subject_hint,
+                        model_image["bytes"], model_image["mime_type"], subject_hint=subject_hint,
                         student_prompt=student_prompt, api_url=api_url, api_key=api_key,
                         model=model, usage_hook=record_usage_without_payload,
                         thinking_mode=thinking_mode,
@@ -6767,7 +6781,7 @@ def student_assistant_image_solve():
                                 "analysis_id": analysis_id,
                                 "batch_id": batch_id,
                                 "image_id": image_id,
-                                "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                                "image_sha256": image_digest,
                                 "mime_type": mime_type,
                                 "analysis": analysis,
                             }
@@ -6803,7 +6817,7 @@ def student_assistant_image_solve():
                                     "message": "当前网关未接受流式连接，正在切换兼容方式…",
                                 })
                                 analysis, error = image_solver.analyze_image(
-                                    image_bytes, mime_type, subject_hint=subject_hint,
+                                    model_image["bytes"], model_image["mime_type"], subject_hint=subject_hint,
                                     student_prompt=student_prompt, api_url=api_url,
                                     api_key=api_key, model=model,
                                     usage_hook=record_usage_without_payload)
@@ -6816,7 +6830,7 @@ def student_assistant_image_solve():
                                         "student_id": student_id,
                                         "session_id": session.get("sid"),
                                         "analysis_id": analysis_id,
-                                        "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                                        "image_sha256": image_digest,
                                         "mime_type": mime_type,
                                         "analysis": analysis,
                                     }
@@ -6884,7 +6898,7 @@ def student_assistant_image_solve():
             operation, "图片预处理完成，开始视觉分析",
             {"image_metrics": client_metrics})
         analysis, error = image_solver.analyze_image(
-            image_bytes, mime_type, subject_hint=subject_hint,
+            model_image["bytes"], model_image["mime_type"], subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
             model=model, usage_hook=record_usage_without_payload,
             ocr_config=ocr_config)
@@ -6932,7 +6946,7 @@ def student_assistant_image_solve():
         "analysis_id": analysis_id,
         "batch_id": batch_id,
         "image_id": image_id,
-        "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "image_sha256": image_digest,
         "mime_type": mime_type,
         "analysis": analysis,
     }
@@ -6963,7 +6977,8 @@ def student_assistant_image_solve_save():
     if mime_type != claims["mime_type"]:
         return jsonify(ok=False, error="图片格式与分析时不同，请重新分析后再保存"), 409
     try:
-        _validate_upload(upload)
+        _validate_upload(upload, max_mb=current_app.config.get(
+            "STUDENT_IMAGE_SOLVE_MAX_UPLOAD_MB", None))
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
     image_bytes = upload.stream.read()
