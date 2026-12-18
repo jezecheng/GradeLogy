@@ -182,6 +182,7 @@ def test_nonstream_analysis_keeps_thinking_on_by_default(monkeypatch):
     assert analysis["answer"] == "$x=1$"
     # 非流式是兜底路径，默认不关思考：连 basic 题也不发 thinking=disabled。
     assert calls == [None, None]
+    assert analysis["reasoning_mode"] == "deep"
 
 
 def test_nonstream_analysis_still_honors_an_explicit_thinking_mode(monkeypatch):
@@ -200,6 +201,7 @@ def test_nonstream_analysis_still_honors_an_explicit_thinking_mode(monkeypatch):
 
     assert error == ""
     assert calls == [{"thinking": {"type": "disabled"}}]
+    assert analysis["reasoning_mode"] == "fast"
 
 
 def test_two_stage_streams_question_before_answer(monkeypatch):
@@ -269,22 +271,25 @@ def _stream_with_hint(monkeypatch, hint):
         model="deepseek-v4-pro", ocr_config={"api_url": "https://vision.example/v1",
                                             "api_key": "vision-key", "model": "vision-model"}))
     metrics = [event for event in events if event["type"] == "stream_metrics"][-1]
-    return calls, metrics
+    analysis = [event for event in events if event["type"] == "complete"][-1]["analysis"]
+    return calls, metrics, analysis
 
 
 def test_advanced_question_keeps_thinking_on_for_the_solving_stage(monkeypatch):
-    calls, metrics = _stream_with_hint(monkeypatch, "advanced")
+    calls, metrics, analysis = _stream_with_hint(monkeypatch, "advanced")
 
     # 综合题不关思考：解题段不发 thinking=disabled，交给模型默认（推理档）。
     assert calls[1] is None
     assert metrics["solve_thinking"] == "enabled"
+    assert analysis["reasoning_mode"] == "deep"
 
 
 def test_basic_question_still_takes_the_fast_path(monkeypatch):
-    calls, metrics = _stream_with_hint(monkeypatch, "basic")
+    calls, metrics, analysis = _stream_with_hint(monkeypatch, "basic")
 
     assert calls[1] == {"thinking": {"type": "disabled"}}
     assert metrics["solve_thinking"] == "default"
+    assert analysis["reasoning_mode"] == "fast"
 
 
 def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):

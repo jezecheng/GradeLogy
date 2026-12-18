@@ -6896,9 +6896,11 @@ def student_assistant_image_solve():
                             stream_content_sent = True
                             yield send(item)
                         elif event_type == "thinking":
+                            # 推理阶段没有正文可展示，单独发事件让前端显示计时提示，
+                            # 否则学生只会看到一段静默等待。
                             yield send({
-                                "type": "status",
-                                "message": "模型正在分析题意并组织可核验的解题步骤…",
+                                "type": "thinking",
+                                "message": "这道题需要多推一步，模型正在推理…",
                             })
                         elif event_type == "transport":
                             stream_metrics["transport"] = item.get("transport") or "unknown"

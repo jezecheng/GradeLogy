@@ -1376,7 +1376,7 @@
     });
   }
 
-  const IMAGE_MAX_EDGE = 1600;
+  const IMAGE_MAX_EDGE = 2048;
   const IMAGE_JPEG_QUALITY = 0.8;
 
   async function compressImageLocally(file, targetBytes) {
@@ -1397,7 +1397,7 @@
       const initialScale = Math.min(1, IMAGE_MAX_EDGE / Math.max(decoded.width, decoded.height));
       const requestedTypes = file.type === 'image/jpeg'
         ? ['image/jpeg'] : ['image/webp', 'image/jpeg'];
-      const qualities = [IMAGE_JPEG_QUALITY, 0.72, 0.62];
+      const qualities = [IMAGE_JPEG_QUALITY, 0.76, 0.72];
       let bestBlob = null;
       let bestWidth = sourceWidth;
       let bestHeight = sourceHeight;
@@ -1618,7 +1618,7 @@
     if (selectionId !== imageSelectionGeneration) return;
     const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20)
       * 1024 * 1024;
-    const perImageTarget = Math.min(600 * 1024, Math.floor(maxBytes * 0.82));
+    const perImageTarget = Math.min(900 * 1024, Math.floor(maxBytes * 0.82));
     const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3);
     let totalPreparedBytes = 0;
     let overLimit = false;
@@ -1727,7 +1727,7 @@
       return;
     }
     const maxBytes = (workspace && workspace.maxUploadMb ? workspace.maxUploadMb : 20) * 1024 * 1024;
-    const targetBytes = Math.min(600 * 1024, Math.floor(maxBytes * 0.82));
+    const targetBytes = Math.min(900 * 1024, Math.floor(maxBytes * 0.82));
     let selectedFile = file;
     let compressionNotice = '';
     showImageStatus(file.size > targetBytes
@@ -4398,6 +4398,9 @@
     lines.push('**作答参考判断（AI 生成，不是教师判定）**\n\n'
       + (assessmentLabels[analysis.work_assessment] || '暂时无法确定')
       + (analysis.assessment_note ? '：' + analysis.assessment_note : ''));
+    if (analysis.reasoning_mode === 'deep') {
+      lines.push('**推理解答：** 综合题 · 深度推理（已让模型先推理再作答，耗时更长）');
+    }
     const check = analysis.self_check && typeof analysis.self_check === 'object' ? analysis.self_check : {};
     const checkStatus = analysis.verification || check.status || 'unverified';
     const checkLabels = {
@@ -5056,16 +5059,20 @@
     });
     const waitStarted = performance.now();
     let slowNoticeTimer = null;
-    function scheduleVisibleWaitNotice() {
+    // 推理阶段没有正文可流式展示，用计时提示让学生知道模型还在推导。
+    let reasoningStage = false;
+    function scheduleVisibleWaitNotice(delay) {
       slowNoticeTimer = window.setTimeout(function () {
         if (!isAssistantBusy || streamCard) return;
         const elapsedSeconds = Math.max(1, Math.floor((performance.now() - waitStarted) / 1000));
-        const message = '模型仍在分析题目，已等待 ' + elapsedSeconds
-          + ' 秒；公开解答到达后会显示在这里。你可以随时点击“停止”。';
+        const message = reasoningStage
+          ? '模型正在推理，已思考 ' + elapsedSeconds + ' 秒（综合题会更久）；可以随时点击“停止”。'
+          : '模型仍在分析题目，已等待 ' + elapsedSeconds
+            + ' 秒；公开解答到达后会显示在这里。你可以随时点击“停止”。';
         updatePendingStatus(dot, message);
-        if (!batchItem) showImageStatus('仍在等待公开解答；可以随时停止。', false);
-        scheduleVisibleWaitNotice();
-      }, 15000);
+        if (!batchItem) showImageStatus(message, false);
+        scheduleVisibleWaitNotice(delay);
+      }, delay || 2500);
     }
     scheduleVisibleWaitNotice();
     const abortController = batchManaged ? retryContext.batchController : new AbortController();
@@ -5107,8 +5114,18 @@
             showImageStatus((compressionNotice ? compressionNotice + ' ' : '')
               + (event.message || '正在分析图片…'), false, true);
           }
+        } else if (event.type === 'thinking') {
+          reasoningStage = true;
+          window.clearTimeout(slowNoticeTimer);
+          slowNoticeTimer = null;
+          const thinkingMessage = event.message || '模型正在推理…';
+          updatePendingStatus(dot, thinkingMessage);
+          if (!batchItem) showImageStatus(thinkingMessage, false, true);
+          // 推理可能要几十秒，重排一条更快的计时提示，避免看起来像卡住。
+          scheduleVisibleWaitNotice(1200);
         } else if (event.type === 'question_delta' || event.type === 'answer_delta'
             || event.type === 'solution_delta') {
+          reasoningStage = false;
           window.clearTimeout(slowNoticeTimer);
           slowNoticeTimer = null;
           if (!streamCard) {

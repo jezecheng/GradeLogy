@@ -490,6 +490,9 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
         "core_method": _text(data.get("core_method"), 1000),
         "subquestions": subquestions,
     }
+    if data.get("reasoning_mode") in ("fast", "deep"):
+        # 记录这次解答用的是快档还是深度推理，学生端据此显示「深度推理」标记。
+        result["reasoning_mode"] = data["reasoning_mode"]
     result["save_allowed"] = bool(image_status == "ready" and question and subject)
     if image_status != "ready":
         result.update(answer="", solution="", knowledge_tags=[], method_tags=[],
@@ -545,7 +548,10 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
         stage="assistant.image_problem_analysis")
     if error:
         return None, f"图片分析失败：{error}"
-    return _normalize_response(response, finish, allowed_subjects, subject_hint)
+    analysis, error = _normalize_response(response, finish, allowed_subjects, subject_hint)
+    if analysis is not None:
+        analysis["reasoning_mode"] = "fast" if request_options else "deep"
+    return analysis, error
 
 
 def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
@@ -595,7 +601,8 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
     data2 = llm.extract_json(answer_response)
     if isinstance(data2, dict):
         combined.update(data2)
-    combined.update(image_status="ready", question=normalized["question"])
+    combined.update(image_status="ready", question=normalized["question"],
+                    reasoning_mode="fast" if answer_options else "deep")
     return _normalize_response(
         json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
 
@@ -820,7 +827,8 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
     data2 = llm.extract_json("".join(raw_answer_parts))
     if isinstance(data2, dict):
         combined.update(data2)
-    combined.update(image_status="ready", question=question_text)
+    combined.update(image_status="ready", question=question_text,
+                    reasoning_mode="fast" if solve_disable_thinking else "deep")
     result, error = _normalize_response(
         json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
     yield {"type": "stream_metrics", **metrics}

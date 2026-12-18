@@ -178,10 +178,10 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
               if line.startswith("data: ")]
 
     assert [event["type"] for event in events] == [
-        "status", "status", "status", "question_delta", "answer_delta",
+        "status", "status", "thinking", "question_delta", "answer_delta",
         "solution_delta", "complete"]
     assert "连接已建立" in events[1]["message"]
-    assert "组织可核验" in events[2]["message"]
+    assert "正在推理" in events[2]["message"]
     assert events[3]["text"] == "小车以 6 m/s 匀速行驶。"
     assert events[4]["text"] == "$6\\,\\mathrm{m/s}$"
     assert events[5]["text"] == "先列公式，再代入。"

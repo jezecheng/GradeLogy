@@ -255,7 +255,7 @@ def test_multi_image_preparation_stays_local_and_does_not_enable_single_image_se
     assert "const multiBatchPending = multiImageEnabled && imageBatchFiles.length > 1" in source
     assert "? (multiBatchPending ? !isImagePreparing : (!imageSolveDraft || hasDraft))" in source
     assert "if (selectedFiles.length > 10)" in batch
-    assert "const perImageTarget = Math.min(600 * 1024, Math.floor(maxBytes * 0.82))" in batch
+    assert "const perImageTarget = Math.min(900 * 1024, Math.floor(maxBytes * 0.82))" in batch
     assert "const batchTarget = Math.min(30 * 1024 * 1024, maxBytes * 3)" in batch
     assert "if (prepared.size > maxBytes)" in batch
     assert "if (totalPreparedBytes > batchTarget)" in batch
@@ -374,3 +374,16 @@ def test_copy_converts_rendered_katex_back_to_tex_source():
     assert 'annotation[encoding="application/x-tex"]' in base
     assert "event.clipboardData.setData('text/plain', text)" in base
     assert "if (!holder.querySelector('.katex')) return;" in base
+
+
+def test_image_solve_stream_shows_reasoning_progress_and_deep_mode_badge():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+
+    # 题干放大到 2048 长边，质地下限抬高，给上下标和分数线留出余量
+    assert "const IMAGE_MAX_EDGE = 2048;" in source
+    assert "const qualities = [IMAGE_JPEG_QUALITY, 0.76, 0.72];" in source
+    # 推理阶段没有正文，必须单独提示，否则学生看到的是长时间静默
+    assert "} else if (event.type === 'thinking') {" in source
+    assert "模型正在推理，已思考 " in source
+    assert "scheduleVisibleWaitNotice(1200);" in source
+    assert "综合题 · 深度推理（已让模型先推理再作答，耗时更长）" in source
