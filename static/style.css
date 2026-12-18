@@ -1193,6 +1193,18 @@ body.assistant-resizing .assistant-panel { user-select: none; -webkit-user-selec
 .assistant-question-context span { min-width: 0; overflow-wrap: anywhere; }
 .assistant-question-context button { flex: none; }
 .assistant-model-credit { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid #e3e8f1; color: #66758a; font-size: 11px; overflow-wrap: anywhere; }
+.assistant-model-text { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.assistant-model-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 15px; height: 15px; border-radius: 5px; color: #fff; background: linear-gradient(135deg, #7b8794, #5b6774); font-size: 9px; font-weight: 700; line-height: 1; letter-spacing: 0; text-align: center; }
+.assistant-model-icon.is-deepseek { background: linear-gradient(135deg, #4d6bfe, #8a9dff); }
+.assistant-model-icon.is-claude { background: linear-gradient(135deg, #d97757, #b0532f); }
+.assistant-model-icon.is-gemini { background: linear-gradient(135deg, #4285f4, #9b72cb); }
+.assistant-model-icon.is-openai { background: linear-gradient(135deg, #10a37f, #0b7a5f); }
+.assistant-model-icon.is-qwen { background: linear-gradient(135deg, #6f4bf2, #a06bff); }
+.assistant-model-icon.is-kimi { background: linear-gradient(135deg, #1f2937, #5b6b82); }
+.assistant-model-icon.is-doubao { background: linear-gradient(135deg, #00b4a0, #1f8fff); }
+.assistant-model-icon.is-glm { background: linear-gradient(135deg, #2f6bff, #38bdf8); }
+.assistant-model-icon.is-llama { background: linear-gradient(135deg, #0866ff, #5b8dff); }
+.assistant-model-icon.is-mistral { background: linear-gradient(135deg, #ff7000, #ffb020); }
 .assistant-ai-label, .assistant-system-label { display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; }
 .assistant-ai-label { color: #8a5b0a; background: #fff3d7; }
 .assistant-system-label { color: #45546b; background: #edf1f7; }

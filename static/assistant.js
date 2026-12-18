@@ -2581,6 +2581,40 @@
     })();
   }
 
+  // 解答模型署名前的小图标：按模型标识识别厂商并用品牌色区分，仅作来源提示，不是官方商标。
+  const MODEL_ICON_RULES = [
+    {test: /deepseek/i, key: 'deepseek', text: 'D'},
+    {test: /claude|anthropic/i, key: 'claude', text: 'C'},
+    {test: /gemini|bard|google/i, key: 'gemini', text: 'G'},
+    {test: /openai|gpt|chatgpt|\bo[1-9]\b/i, key: 'openai', text: 'O'},
+    {test: /qwen|tongyi|通义/i, key: 'qwen', text: 'Q'},
+    {test: /kimi|moonshot/i, key: 'kimi', text: 'K'},
+    {test: /doubao|豆包|seed/i, key: 'doubao', text: '豆'},
+    {test: /glm|zhipu|智谱/i, key: 'glm', text: 'Z'},
+    {test: /llama|meta/i, key: 'llama', text: 'L'},
+    {test: /mistral|mixtral/i, key: 'mistral', text: 'M'},
+  ];
+
+  function modelIcon(modelId) {
+    const text = String(modelId || '');
+    const rule = MODEL_ICON_RULES.find(function (item) { return item.test.test(text); });
+    const icon = document.createElement('span');
+    icon.className = 'assistant-model-icon is-' + (rule ? rule.key : 'generic');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = rule ? rule.text : 'AI';
+    return icon;
+  }
+
+  // 统一生成「解答模型：xxx」，图标与文字并排，历史记录未记录模型时不猜测品牌。
+  function appendModelCredit(credit, answerModel, fallbackText) {
+    const model = document.createElement('span');
+    model.className = 'assistant-model-text';
+    const name = String(answerModel || '').trim();
+    model.appendChild(modelIcon(name));
+    model.appendChild(document.createTextNode('解答模型：' + (name || fallbackText)));
+    credit.appendChild(model);
+  }
+
   function bubble(role, text, answerModel, generatedBy, skillMeta) {
     const div = document.createElement('div');
     div.className = 'assistant-msg assistant-' + role;
@@ -2603,9 +2637,7 @@
       label.textContent = generatedBy === 'system' ? '系统提示' : 'AI 生成 · 请核对';
       credit.appendChild(label);
       if (generatedBy !== 'system') {
-        const model = document.createElement('span');
-        model.textContent = '解答模型：' + (answerModel || '历史记录未记录模型');
-        credit.appendChild(model);
+        appendModelCredit(credit, answerModel, '历史记录未记录模型');
         credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
         appendImageSolveReviewCredit(credit, skillMeta && skillMeta.image_solve_analysis);
       }
@@ -4061,9 +4093,7 @@
     label.textContent = generatedBy === 'system' ? '系统提示' : 'AI 生成 · 请核对';
     credit.appendChild(label);
     if (generatedBy !== 'system') {
-      const model = document.createElement('span');
-      model.textContent = '解答模型：' + (answerModel || '当前配置模型');
-      credit.appendChild(model);
+      appendModelCredit(credit, answerModel, '当前配置模型');
       credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
     }
     card.node.appendChild(credit);
@@ -5045,9 +5075,8 @@
     const aiLabel = document.createElement('span');
     aiLabel.className = 'assistant-ai-label';
     aiLabel.textContent = 'AI 生成 · 请核对';
-    const model = document.createElement('span');
-    model.textContent = '解答模型：' + (card.answerModel || '当前配置模型');
-    credit.append(aiLabel, model);
+    credit.appendChild(aiLabel);
+    appendModelCredit(credit, card.answerModel, '当前配置模型');
     credit.title = '接口返回的模型标识；第三方网关内部路由无法核验。';
     appendImageSolveReviewCredit(credit, analysis);
     renderImageSolveLabelBox(card.node, analysis,
