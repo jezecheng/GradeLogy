@@ -189,7 +189,7 @@
          <p class="assistant-image-status" id="assistant-image-status" role="status" aria-live="polite" hidden></p>
        </div>
        {% endif %}
-       <textarea id="assistant-input" rows="{{ 1 if _role == 'student' and _page_mode else 2 }}"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接输入学习问题；需要时用 @ 添加可选提示{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
+       <textarea id="assistant-input" enterkeyhint="send" rows="{{ 1 if _role == 'student' and _page_mode else 2 }}"{% if _role == 'student' %} maxlength="8000"{% endif %}{% if _role == 'student' and _page_mode %} role="combobox" aria-label="输入学习问题或 @ 搜索技能" aria-controls="assistant-skill-listbox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded="false"{% endif %} placeholder="{% if _role == 'student' %}直接输入学习问题；需要时用 @ 添加可选提示{% elif _role == 'admin' %}例如：这个月 AI 用了多少 token？{% else %}例如：这次的作业错得最多的是哪道题？{% endif %}"></textarea>
       <button type="submit" id="assistant-send">发送</button>
        {% if _role == 'student' and _page_mode %}</div>{% endif %}
     </form>

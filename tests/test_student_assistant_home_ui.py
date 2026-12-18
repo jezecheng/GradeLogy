@@ -102,12 +102,38 @@ def test_overdue_task_sentinel_is_visible_and_announced(monkeypatch, client_for,
 
 def test_mobile_keyboard_layout_keeps_required_skill_controls_and_composer_visible():
     css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+    script = (ROOT / "static" / "student_assistant_home.js").read_text(encoding="utf-8")
 
     assert "student-assistant-home-page.student-assistant-focus .portal-bottom-nav" in css
     assert "student-assistant-focus .student-dialog-overview-row { display: none" in css
     assert "student-assistant-focus .assistant-skill-parameter:not(.is-required)" in css
     assert 'student-assistant-focus .assistant[data-mode="page"] .assistant-page-empty-state { display: none' in css
     assert "padding-bottom: 0 !important" in css
+    # 顶部通栏高度实测后写回 CSS 变量，软键盘弹出与安全区不会把输入区顶出可视范围。
+    assert "--student-assistant-chrome-top" in css
+    assert "'--student-assistant-chrome-top'" in script
+    assert "scroll-padding-block-end: 14px" in css
+    # 移动端输入控件至少 16px，避免 iOS 聚焦时整页放大。
+    assert '.assistant[data-mode="page"] .assistant-card-output textarea' in css
+    assert '.assistant[data-mode="page"] .assistant-skill-parameter input' in css
+    # 历史抽屉里的图标按钮放大到可触控尺寸。
+    assert ".assistant-history-rename, .assistant-history-delete { width: 40px" in css
+
+
+def test_wide_screen_layout_uses_available_width():
+    css = (ROOT / "static" / "student_assistant_home.css").read_text(encoding="utf-8")
+
+    assert "@media (min-width: 1320px)" in css
+    assert "--assistant-page-content: 1040px" in css
+    assert "@media (min-width: 1600px)" in css
+    assert "--assistant-page-content: 1160px" in css
+    # 头部、正文、输入区都按同一列宽变量对齐。
+    assert "min(var(--assistant-page-content, 920px), 100%)" in css
+    assert "padding: 0 max(4px, calc((100% - var(--assistant-page-content, 920px)) / 2)) 10px;" in css
+    # 宽屏空态改为左文案 + 右示例两列。
+    assert 'grid-template-areas: "mark examples"' in css
+    # 平板宽度隐藏历史侧栏改用抽屉，避免对话列被挤窄。
+    assert "@media (min-width: 768px) and (max-width: 1023px)" in css
 
 
 def test_dialog_fills_full_height_when_task_sentinel_is_absent_or_dismissed():

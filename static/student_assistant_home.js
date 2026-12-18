@@ -5,6 +5,7 @@
 
   const assistant = document.getElementById('assistant');
   const body = document.body;
+  const main = home.closest('main.container') || home;
   const overview = document.getElementById('student-homework');
   const dismiss = home.querySelector('[data-task-sentinel-dismiss]');
   const mobile = window.matchMedia ? window.matchMedia('(max-width: 767px)') : null;
@@ -23,7 +24,15 @@
     return !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(element.type || 'text');
   }
 
+  // 顶部通栏高度实测后再算可用高度：通栏换行或含刘海安全区时仍能保证输入区可见。
+  function updateChromeTop() {
+    const rect = main.getBoundingClientRect();
+    const top = Math.round(rect.top + (window.pageYOffset || 0));
+    if (top > 0) body.style.setProperty('--student-assistant-chrome-top', top + 'px');
+  }
+
   function updateViewport() {
+    updateChromeTop();
     if (!isMobile()) {
       body.classList.remove('student-assistant-focus');
       body.style.removeProperty('--student-assistant-viewport-height');
