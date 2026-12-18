@@ -14,6 +14,33 @@
       </header>
       {% if question.image_url %}<button type="button" class="wq-card-img-wrap wrong-detail-image" data-lightbox-src="{{ question.image_url }}"><img src="{{ question.image_url }}" alt="错题原始图片" loading="lazy"><span class="wq-img-zoom-hint">点击放大原题</span></button>{% endif %}
        <section class="wq-block"><span class="wq-label">题干</span><div class="question-stem wq-text wrong-detail-stem">{{ question.stem or '未识别到文字题干，请参考原始题图。' }}</div></section>
+       {% if question.subquestions %}
+       <section class="wq-block wq-parts" id="wq-parts">
+         <div class="wq-parts-head">
+           <span class="wq-label">母题与小问</span>
+           <span class="wq-parts-meta">共 {{ question.parts_summary.total }} 问{% if question.parts_summary.wrong %} · {{ question.parts_summary.wrong }} 问有问题{% endif %}{% if question.parts_summary.mastered %} · {{ question.parts_summary.mastered }} 问已掌握{% endif %}</span>
+         </div>
+         <p class="muted small">这份记录按「母题 + 小问」保存。逐问点选状态，标了「有问题」的小问会排在复习前面。</p>
+         <ol class="wq-parts-list">
+           {% for part in question.subquestions %}
+           <li class="wq-part{% if part.flag %} is-{{ part.flag }}{% endif %}">
+             <div class="wq-part-head">
+               <span class="wq-part-label">{{ part.label }}</span>
+               <form class="wq-part-flags" method="post" action="{{ url_for('student_wrong_question_part_flag', record_id=question.record_id) }}">
+                 <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                 <input type="hidden" name="part_key" value="{{ part.key }}">
+                 <button type="submit" name="flag" value="wrong" class="wq-part-flag is-wrong{% if part.flag == 'wrong' %} is-active{% endif %}" aria-pressed="{{ 'true' if part.flag == 'wrong' else 'false' }}">有问题</button>
+                 <button type="submit" name="flag" value="ok" class="wq-part-flag is-ok{% if part.flag == 'ok' %} is-active{% endif %}" aria-pressed="{{ 'true' if part.flag == 'ok' else 'false' }}">没问题</button>
+                 <button type="submit" name="flag" value="mastered" class="wq-part-flag is-mastered{% if part.flag == 'mastered' %} is-active{% endif %}" aria-pressed="{{ 'true' if part.flag == 'mastered' else 'false' }}">已掌握</button>
+               </form>
+             </div>
+             {% if part.question %}<p class="wq-part-question">{{ part.question }}</p>{% endif %}
+             {% if part.answer %}<p class="wq-part-answer"><span class="wq-part-answer-label">参考答案</span>{{ part.answer }}</p>{% endif %}
+           </li>
+           {% endfor %}
+         </ol>
+       </section>
+       {% endif %}
        {% if question.tags %}<div class="wq-card-tags">{% for tag in question.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions',source=question.source_type,tags=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
        {% if question.difficulty %}<p class="muted small"><strong>AI 难度参考：</strong>{% set image_difficulty = question.difficulty|float %}{% if question.source_type == 'manual' and image_difficulty >= 1 and image_difficulty <= 5 %}<span class="difficulty-stars" role="img" aria-label="AI 难度参考 {{ image_difficulty }} / 5 星">{% for star in range(1, 6) %}<span class="difficulty-star{% if star <= image_difficulty %} is-full{% elif star - 0.5 <= image_difficulty %} is-half{% endif %}" aria-hidden="true">★</span>{% endfor %}</span> {{ '%g'|format(image_difficulty) }} / 5 星（非教师评级）{% else %}{{ question.difficulty }}（非教师评级）{% endif %}</p>{% endif %}
        {% if question.method_tags %}<section class="wq-block"><span class="wq-label">解题方法标签</span><div class="wq-card-tags">{% for tag in question.method_tags %}<span class="wq-tag-chip">{{ tag }}</span>{% endfor %}</div></section>{% endif %}

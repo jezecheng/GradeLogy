@@ -7200,12 +7200,13 @@ def student_assistant_image_solve_save():
         db = get_db()
         db.commit()
         db.execute("BEGIN IMMEDIATE")
+        from utilities import student_question_parts as question_parts
         cursor = db.execute(
             "INSERT INTO student_manual_wrong_questions("
             "student_id,course_id,subject,source_no,stem,answer,solution,image_path,"
             "difficulty,knowledge_tags_json,method_tags_json,core_method,student_work,"
-            "work_assessment,assessment_note,image_analysis_id) "
-            "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "work_assessment,assessment_note,subquestions_json,image_analysis_id) "
+            "VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (student_id, subject, str(analysis.get("source_no") or "")[:80], stem,
              _student_image_answer_for_storage(analysis),
              _student_image_solution_for_storage(analysis), image_path,
@@ -7214,7 +7215,8 @@ def student_assistant_image_solve_save():
              json.dumps(method_tags[:8], ensure_ascii=False),
              str(analysis.get("core_method") or "")[:1000],
              str(analysis.get("student_work") or "")[:5000], assessment,
-             str(analysis.get("assessment_note") or "")[:1200], analysis_id))
+             str(analysis.get("assessment_note") or "")[:1200],
+             question_parts.dump_parts(analysis.get("subquestions")), analysis_id))
         record_id = cursor.lastrowid
         db.commit()
         saved = True
@@ -11105,11 +11107,12 @@ def student_manual_wrong_question_upload():
             db, student_id, course_id, course["subject"], parsed["stem"], limit=3)
 
         db.execute("BEGIN IMMEDIATE")
+        from utilities import student_question_parts as question_parts
         cursor = db.execute(
-            "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,source_no,stem,answer,solution,image_path) "
-            "VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,source_no,stem,answer,solution,image_path,subquestions_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
             (student_id, course_id, course["subject"], parsed["source_no"], parsed["stem"], solution["answer"],
-             solution["solution"], image_path))
+             solution["solution"], image_path, question_parts.dump_parts(parsed.get("subquestions"))))
         question_id = cursor.lastrowid
         if description:
             # Keep the student's own explanation separate from OCR/reference-answer data.

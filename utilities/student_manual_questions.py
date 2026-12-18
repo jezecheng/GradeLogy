@@ -35,16 +35,21 @@ def extract_single_question(path, api_url, api_key, model, *, usage_hook=None):
         return None, "检测到多道题目，请一次裁剪并上传一道题"
     raw = raw_questions[0]
     stems = [str(raw.get("stem") or "").strip()]
+    subquestions = []
     for part in raw.get("subquestions") or []:
         if isinstance(part, dict) and str(part.get("stem") or "").strip():
             no = str(part.get("no") or "").strip()
-            stems.append((f"{no} " if no else "") + str(part["stem"]).strip())
+            part_stem = str(part["stem"]).strip()
+            stems.append((f"{no} " if no else "") + part_stem)
+            subquestions.append({"label": no, "question": part_stem})
     stem = "\n".join(value for value in stems if value)
     if not stem:
         return None, "未能识别出有效题干，请上传更清晰的单题图片"
     if len(stem) > 8000:
         return None, "识别出的题干过长，请裁剪到一道题后重新上传"
-    return {"stem": stem, "source_no": str(raw.get("no") or "").strip()}, ""
+    # 小问结构单独返回，保存时按母题 + 小问入库，供错题详情页逐问标记。
+    return {"stem": stem, "source_no": str(raw.get("no") or "").strip(),
+            "subquestions": subquestions}, ""
 
 
 def generate_solution(stem, subject, api_url, api_key, model, *, usage_hook=None):

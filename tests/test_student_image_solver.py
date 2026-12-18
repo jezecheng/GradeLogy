@@ -708,3 +708,34 @@ def test_self_check_issues_are_trimmed_and_capped(monkeypatch):
 
     assert not error
     assert result["self_check"]["issues"] == ["问题 %d" % index for index in range(5)]
+
+
+def test_same_mother_question_with_numbered_parts_is_not_rejected(monkeypatch):
+    """1.1/1.2 这类小问属于同一道母题，不能让学生反复裁图。"""
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "multiple_questions", "image_note": "图片中有多道题。",
+        "question": "已知函数 $f(x)=x^2-2x$。\n1.1 求 $f(x)$ 的最小值；\n1.2 求 $f(x)$ 的单调递增区间。",
+        "subject": "数学", "answer": "最小值 -1；单调递增区间 $[1,+\\infty)$",
+        "solution": "配方后逐问作答。",
+        "subquestions": [
+            {"label": "1.1", "question": "求最小值", "answer": "-1"},
+            {"label": "1.2", "question": "求单调递增区间", "answer": "$[1,+\\infty)$"},
+        ],
+    })
+
+    assert not error
+    assert result["image_status"] == "ready" and result["save_allowed"] is True
+    assert "多个小问" in result["image_note"]
+    assert [part["label"] for part in result["subquestions"]] == ["1.1", "1.2"]
+
+
+def test_independent_questions_stay_rejected_and_decimals_do_not_merge(monkeypatch):
+    """彼此独立的多道题仍然要求裁剪；题干里的小数不会被当成小问编号。"""
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "multiple_questions",
+        "question": "甲重 3.5 千克，乙重 4.2 千克。\n5. 求甲受的重力。\n9. 求乙受的重力。",
+        "subject": "物理", "answer": "", "solution": "",
+    })
+
+    assert not error
+    assert result["image_status"] == "multiple_questions" and result["save_allowed"] is False

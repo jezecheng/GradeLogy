@@ -4,6 +4,7 @@ import json
 
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 
+from utilities import student_question_parts as question_parts
 from utilities import student_wrong_question_state
 from utilities import student_wrong_question_similarity
 from utilities import variant_service
@@ -296,6 +297,29 @@ def register(registry, role_required, *, get_db, get_student_id, payload,
             variants_enabled=variants_enabled, corrections=corrections,
             correction_endpoint=(url_for("student_question_correction_add", qid=record_id)
                                 if source_type == "homework" else ""))
+
+    @registry.route("/student/wrong-question/manual/<int:record_id>/parts/flag", methods=["POST"])
+    @role_required("student")
+    def student_wrong_question_part_flag(record_id):
+        """标记母题下某个小问「有问题/没问题/已掌握」，只用于自主录题的母题结构。"""
+        db, student_id = get_db(), get_student_id()
+        row = db.execute(
+            "SELECT subquestions_json FROM student_manual_wrong_questions "
+            "WHERE id=? AND student_id=? AND dismissed=0", (record_id, student_id)).fetchone()
+        if not row:
+            abort(404)
+        parts, changed = question_parts.set_part_flag(
+            question_parts.parse_parts(row["subquestions_json"]),
+            (request.form.get("part_key") or "").strip(),
+            (request.form.get("flag") or "").strip())
+        if changed:
+            db.execute(
+                "UPDATE student_manual_wrong_questions SET subquestions_json=?,"
+                "updated_at=CURRENT_TIMESTAMP WHERE id=? AND student_id=?",
+                (question_parts.dump_parts(parts), record_id, student_id))
+            db.commit()
+        return redirect(url_for("student_wrong_question_detail", source_type="manual",
+                                record_id=record_id) + "#wq-parts")
 
     @registry.route("/student/wrong-question/<source_type>/<int:record_id>/similar")
     @role_required("student")

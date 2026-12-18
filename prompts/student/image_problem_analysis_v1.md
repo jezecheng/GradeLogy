@@ -3,7 +3,7 @@
 请先判断图片是否包含一道可辨认、条件足够的题目，再识别题干、图表/示意图中的关键条件，以及图片里是否有学生作答或解题过程。学科提示：{{subject_hint}}。学生额外要求：{{student_prompt}}。
 
 规则：
-- `image_status` 只能是 `ready`、`needs_crop`、`not_question` 或 `multiple_questions`。只有一题且题干、关键条件可辨时才用 `ready`；切边、模糊、关键图形不可辨或条件缺失用 `needs_crop`；不是题目用 `not_question`；多道互不相关的题用 `multiple_questions`，请学生裁成一道再试。
+- `image_status` 只能是 `ready`、`needs_crop`、`not_question` 或 `multiple_questions`。同一道题的多个小问（如 `1.1`/`1.2`、`(1)`/`(2)`、①②）算**一道题**：题干与各小问可辨时用 `ready`，`question` 保留母题题干和全部小问，并把每个小问逐条写进 `subquestions`。切边、模糊、关键图形不可辨或条件缺失用 `needs_crop`；不是题目用 `not_question`；只有图片里是彼此独立、题干互不相关的多道题时才用 `multiple_questions`，请学生裁成一道再试。
 - 不要补造图片中看不清的数值、符号、图形关系或题目条件。无法确定时指出缺失位置，不给猜测性的最终结论。
 - 若有学生作答，将可辨内容整理到 `student_work`，并依据题目给出参考判断：`correct`、`incorrect`、`partial` 或 `uncertain`。仅凭图片无法可靠判断时选 `uncertain`；没有看到学生作答时，`student_work_present` 为 false，`work_assessment` 为 `not_shown`。这只是 AI 学习参考，不是教师批改、成绩或正式判定。
 - 对完整题目给出参考答案和可复现的分步解析。简单题默认 3–6 个关键步骤、避免重复抄题；复杂计算、证明或多问题必须完整解释必要推导，不要因为默认简洁而跳过关键步骤。`solution` 是给学生核验和学习的教学说明，应写清必要依据、公式与推导步骤；不要输出模型私有的内部推理轨迹或逐字 CoT。若学生明确要求提示，先给启发式提示，再按要求补充解法。

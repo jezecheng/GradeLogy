@@ -780,6 +780,7 @@ CREATE TABLE IF NOT EXISTS student_manual_wrong_questions(
   student_work TEXT NOT NULL DEFAULT '',
   work_assessment TEXT NOT NULL DEFAULT '',
   assessment_note TEXT NOT NULL DEFAULT '',
+  subquestions_json TEXT NOT NULL DEFAULT '[]',
   image_analysis_id TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),
   dismissed INTEGER NOT NULL DEFAULT 0,

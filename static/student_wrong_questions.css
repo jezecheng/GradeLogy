@@ -304,3 +304,32 @@
 .suggest-deck-link{color:#1d4ed8;font-size:13px;font-weight:650;text-decoration:none}
 .suggest-deck-link:hover{text-decoration:underline}
 @media(max-width:680px){.suggest-deck-select{max-width:none}}
+/* 母题 + 小问：详情页逐问三态标记，列表内只读展示 */
+.wq-parts-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.wq-parts-meta{color:#475569;font-size:12px;font-weight:650}
+.wq-parts-list{display:grid;gap:10px;margin:10px 0 0;padding:0;list-style:none}
+.wq-part{display:grid;gap:6px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:12px;background:#fbfdff}
+.wq-part.is-wrong{border-color:#fecaca;background:#fef2f2}
+.wq-part.is-ok{border-color:#bbf7d0;background:#f0fdf4}
+.wq-part.is-mastered{border-color:#bfdbfe;background:#eff6ff}
+.wq-part-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.wq-part-label{color:#1e293b;font-size:13px;font-weight:750}
+.wq-part-flags{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wq-part-flag{min-height:32px;padding:4px 11px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#475569;font-size:12px;font-weight:650;cursor:pointer}
+.wq-part-flag:hover{border-color:#94a3b8;background:#f8fafc}
+.wq-part-flag.is-active{color:#fff}
+.wq-part-flag.is-wrong.is-active{border-color:#dc2626;background:#dc2626}
+.wq-part-flag.is-ok.is-active{border-color:#16a34a;background:#16a34a}
+.wq-part-flag.is-mastered.is-active{border-color:#2563eb;background:#2563eb}
+.wq-part-question{margin:0;color:#334155;font-size:13px;line-height:1.6;white-space:pre-wrap}
+.wq-part-answer{margin:0;color:#475569;font-size:12px;line-height:1.6;white-space:pre-wrap}
+.wq-part-answer-label{margin-right:6px;padding:1px 7px;border-radius:999px;background:#e2e8f0;color:#334155;font-size:11px;font-weight:700}
+.wq-parts-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0 2px;font-size:12px}
+.wq-parts-badge{padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#475569;font-weight:650}
+.wq-parts-badge.is-wrong{background:#fee2e2;color:#b91c1c}
+.wq-parts-badge.is-mastered{background:#dbeafe;color:#1d4ed8}
+.wq-parts-summary a{color:#1d4ed8;font-weight:650;text-decoration:none}
+.wq-parts-summary a:hover{text-decoration:underline}
+.wq-parts-list.is-compact{gap:6px}
+.wq-parts-list.is-compact .wq-part{padding:7px 10px;gap:4px}
+@media(max-width:640px){.wq-part-flags{width:100%}.wq-part-flag{flex:1;min-height:40px}}

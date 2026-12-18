@@ -570,3 +570,33 @@ def test_student_variant_metadata_migration_preserves_existing_generated_rows():
     ).fetchone() == ("", "[]", "[]", "题干", "答案", "解析")
     assert apply_pending(db, (migration,)) == []
     db.close()
+
+
+def test_manual_question_subquestions_migration_adds_column_and_keeps_rows():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        CREATE TABLE student_manual_wrong_questions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL,
+            course_id INTEGER, subject TEXT NOT NULL DEFAULT '',
+            source_no TEXT NOT NULL DEFAULT '', stem TEXT NOT NULL,
+            answer TEXT NOT NULL DEFAULT '', solution TEXT NOT NULL DEFAULT '',
+            image_path TEXT NOT NULL DEFAULT '', difficulty TEXT NOT NULL DEFAULT '',
+            knowledge_tags_json TEXT NOT NULL DEFAULT '[]',
+            method_tags_json TEXT NOT NULL DEFAULT '[]',
+            core_method TEXT NOT NULL DEFAULT '', student_work TEXT NOT NULL DEFAULT '',
+            work_assessment TEXT NOT NULL DEFAULT '', assessment_note TEXT NOT NULL DEFAULT '',
+            image_analysis_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open', dismissed INTEGER NOT NULL DEFAULT 0,
+            mastered_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO student_manual_wrong_questions(student_id,course_id,subject,stem,answer)
+        VALUES(3,10,'数学','旧题干','旧答案');
+    """)
+    migration = next(item for item in MIGRATIONS if item.version == 32)
+
+    assert apply_pending(db, (migration,)) == [32]
+    assert db.execute(
+        "SELECT stem,answer,subquestions_json FROM student_manual_wrong_questions WHERE id=1"
+    ).fetchone() == ("旧题干", "旧答案", "[]")
+    assert apply_pending(db, (migration,)) == []
+    db.close()

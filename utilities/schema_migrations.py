@@ -117,6 +117,8 @@ MIGRATIONS = (
                make_manual_questions_standalone, repair=True),
     Migration(31, "student-assistant-conversation-optimistic-version",
               add_student_assistant_conversation_version, repair=True),
+    Migration(32, "student-manual-question-subquestions",
+              make_manual_questions_standalone, repair=True),
 )
 
 

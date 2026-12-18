@@ -4,6 +4,7 @@ import json
 
 from flask import url_for
 
+from utilities import student_question_parts as question_parts
 from utilities import tags as tag_utils
 
 
@@ -163,6 +164,9 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
         method_tags = list(dict.fromkeys(
             str(tag).strip() for tag in method_tags
             if isinstance(tag, str) and str(tag).strip()))
+        # 母题下的小问结构与逐问标记，错题列表与沉浸式详情共用。
+        subquestions = question_parts.parse_parts(
+            question["subquestions_json"] if "subquestions_json" in question.keys() else "[]")
         cards.append({
             "record_id": question["id"], "qid": question["id"], "source_type": "manual",
             "source_label": "自主录题", "subject": question["subject"],
@@ -170,6 +174,8 @@ def build_cards(student_id, by_course, *, get_db, get_note, note_payload,
             "verdict": "自主录入", "status": question["status"], "date": question["created_at"],
             "stem": question["stem"], "tags": tags, "target_tags": tags,
             "target_stem": question["stem"],
+            "subquestions": subquestions,
+            "parts_summary": question_parts.summarize(subquestions),
             "target_parts": [{"part_key": str(question["source_no"] or question["id"]),
                               "stem": question["stem"], "tags": tags}],
             "selected_part_keys": [str(question["source_no"] or question["id"])],

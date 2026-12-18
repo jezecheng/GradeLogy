@@ -9,6 +9,7 @@ _MANUAL_QUESTION_COLUMNS = (
     ("student_work", "TEXT NOT NULL DEFAULT ''", "''"),
     ("work_assessment", "TEXT NOT NULL DEFAULT ''", "''"),
     ("assessment_note", "TEXT NOT NULL DEFAULT ''", "''"),
+    ("subquestions_json", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
     ("image_analysis_id", "TEXT NOT NULL DEFAULT ''", "''"),
 )
 
@@ -36,6 +37,9 @@ def _table_exists(db, table):
 
 def make_manual_questions_standalone(db):
     """Allow personal entries without a course and add image-analysis metadata.
+
+    Also carries the mother-question/sub-question structure (``subquestions_json``)
+    so one entry can hold a multi-part question with per-part review marks.
 
     SQLite cannot drop NOT NULL in place. Rebuild the manual-entry table while
     preserving question IDs, existing rows, and any graph-node associations.
@@ -81,6 +85,7 @@ def make_manual_questions_standalone(db):
             "student_work TEXT NOT NULL DEFAULT '',"
             "work_assessment TEXT NOT NULL DEFAULT '',"
             "assessment_note TEXT NOT NULL DEFAULT '',"
+            "subquestions_json TEXT NOT NULL DEFAULT '[]',"
             "image_analysis_id TEXT NOT NULL DEFAULT '',"
             "status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','mastered')),"
             "dismissed INTEGER NOT NULL DEFAULT 0,"

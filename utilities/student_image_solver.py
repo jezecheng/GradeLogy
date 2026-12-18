@@ -390,6 +390,36 @@ class _JSONTextFieldStream:
         return "".join(output)
 
 
+_PART_PAREN_RE = re.compile(r"[（(]\s*(\d{1,2})\s*[）)]")
+_PART_DOTTED_RE = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?![\d.])")
+_PART_CIRCLE_RE = re.compile(r"[①-⑳]")
+
+
+def _count_part_markers(text):
+    """数题干里成组出现的小问编号（（1）（2） / 1.1 1.2 / ①②），用于识别一题多小问。
+
+    识别模型偶尔把带 1.1、1.2 之类小问的母题判成多道题；同一套编号里出现两个以上
+    连续小问时按一题多小问继续，避免学生被迫反复裁图。小数（如 3.5、4.2）分属不同
+    整数部分，不会误判。
+    """
+    if not text:
+        return 0
+    counts = []
+    paren = set(match.group(1) for match in _PART_PAREN_RE.finditer(text))
+    if len(paren) >= 2:
+        counts.append(len(paren))
+    dotted = set((major, minor) for major, minor in
+                 (match.groups() for match in _PART_DOTTED_RE.finditer(text)))
+    for major in {item[0] for item in dotted}:
+        minors = {minor for parent, minor in dotted if parent == major}
+        if len(minors) >= 2:
+            counts.append(len(minors))
+    circled = set(match.group(0) for match in _PART_CIRCLE_RE.finditer(text))
+    if len(circled) >= 2:
+        counts.append(len(circled))
+    return max(counts) if counts else 0
+
+
 def _normalize_response(response, finish, allowed_subjects, subject_hint):
     if finish == "length":
         return None, ("解答内容超出本次输出长度，未保存任何结果。图片仍保留在当前对话中；"
@@ -406,6 +436,10 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
     if image_status == "ready" and not question:
         image_status = "needs_crop"
         image_note = image_note or "没有识别到完整题干，请补拍题目文字和图中条件。"
+    elif image_status == "multiple_questions" and _count_part_markers(question) >= 2:
+        # 同一母题下带多个小问编号时按一题多小问处理，不让学生反复裁图。
+        image_status = "ready"
+        image_note = "已按同一道题的多个小问处理。"
 
     subject = _canonical_subject(data.get("subject") or subject_hint)
     subject_confidence = data.get("subject_confidence")

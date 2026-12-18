@@ -227,3 +227,82 @@ def test_student_upload_rejects_non_enrolled_course_before_ai_call(client_for):
         content_type="multipart/form-data")
     assert response.status_code == 403
     assert "课程" in response.json["error"]
+
+
+def test_manual_question_keeps_mother_and_parts_and_marks_are_toggleable(
+        teaching_app, client_for, route_url):
+    """一题多小问按母题保存，详情页逐问标记有问题/没问题/已掌握。"""
+    with teaching_app.app_context():
+        db = a.get_db()
+        _graph(db)
+        db.commit()
+    client = client_for(3)
+    image = (io.BytesIO(b"\x89PNG\r\n\x1a\nmulti-part-question"), "question.png")
+    parsed = {
+        "stem": "如图，家庭电路电压 220V。\n（1）求通过灯泡的电流；\n（2）求保险丝的额定电流。",
+        "source_no": "2",
+        "subquestions": [
+            {"label": "（1）", "question": "求通过灯泡的电流"},
+            {"label": "（2）", "question": "求保险丝的额定电流"},
+        ],
+    }
+    with mock.patch.object(a, "_student_manual_ai_teacher",
+                           return_value=(2, ("https://offline.example/v1", "secret", "vision-model"), "")), \
+            mock.patch.object(manual, "extract_single_question", return_value=(parsed, "")), \
+            mock.patch.object(manual, "generate_solution", return_value=(
+                {"answer": "（1）0.5A；（2）5A", "solution": "逐问代入 I=U/R。"}, "")):
+        response = client.post(
+            "/student/manual-wrong-question/upload",
+            data={"_csrf": "regression-token", "course_id": "10", "file": image},
+            headers={"X-CSRF-Token": "regression-token", "Accept": "application/json"},
+            content_type="multipart/form-data")
+    assert response.status_code == 200, response.get_data(as_text=True)
+    question_id = response.json["question"]["id"]
+    with teaching_app.app_context():
+        stored = a.get_db().execute(
+            "SELECT subquestions_json FROM student_manual_wrong_questions WHERE id=?",
+            (question_id,)).fetchone()[0]
+    parts = json.loads(stored)
+    assert [part["key"] for part in parts] == ["p1", "p2"]
+    assert [part["label"] for part in parts] == ["（1）", "（2）"]
+    assert all(part["flag"] == "" for part in parts)
+
+    detail_url = route_url("student_wrong_question_detail", source_type="manual",
+                           record_id=question_id)
+    detail_html = client.get(detail_url).get_data(as_text=True)
+    assert 'id="wq-parts"' in detail_html and "母题与小问" in detail_html
+    assert "求保险丝的额定电流" in detail_html and "共 2 问" in detail_html
+
+    def flag(part_key, value):
+        return client.post(f"/student/wrong-question/manual/{question_id}/parts/flag",
+                           data={"_csrf": "regression-token", "part_key": part_key,
+                                 "flag": value},
+                           headers={"X-CSRF-Token": "regression-token"})
+
+    def stored_flags():
+        with teaching_app.app_context():
+            raw = a.get_db().execute(
+                "SELECT subquestions_json FROM student_manual_wrong_questions WHERE id=?",
+                (question_id,)).fetchone()[0]
+        return [part["flag"] for part in json.loads(raw)]
+
+    marked = flag("p2", "wrong")
+    assert marked.status_code == 302 and marked.headers["Location"].endswith("#wq-parts")
+    assert stored_flags() == ["", "wrong"]
+    after = client.get(detail_url).get_data(as_text=True)
+    assert 'class="wq-part is-wrong"' in after and 'aria-pressed="true"' in after
+    listing = client.get("/student/wrong-questions").get_data(as_text=True)
+    assert "1 问有问题" in listing
+
+    assert flag("p2", "wrong").status_code == 302
+    assert stored_flags() == ["", ""]
+
+    assert flag("p1", "mastered").status_code == 302
+    assert stored_flags() == ["mastered", ""]
+
+    # 其他学生不能改别人的母题小问标记。
+    assert client_for(4).post(
+        f"/student/wrong-question/manual/{question_id}/parts/flag",
+        data={"_csrf": "regression-token", "part_key": "p1", "flag": "ok"},
+        headers={"X-CSRF-Token": "regression-token"}).status_code == 404
+    assert stored_flags() == ["mastered", ""]

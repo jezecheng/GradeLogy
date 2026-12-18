@@ -110,6 +110,14 @@
             {% else %}
             <div class="wq-card-stem question-stem">{{ q.stem or '暂未提取到题干，可打开题目详情查看。' }}</div>
             {% endif %}
+            {% if q.subquestions %}
+            <div class="wq-parts-summary">
+              <span class="wq-parts-badge">共 {{ q.parts_summary.total }} 个小问</span>
+              {% if q.parts_summary.wrong %}<span class="wq-parts-badge is-wrong">{{ q.parts_summary.wrong }} 问有问题</span>{% endif %}
+              {% if q.parts_summary.mastered %}<span class="wq-parts-badge is-mastered">{{ q.parts_summary.mastered }} 问已掌握</span>{% endif %}
+              <a href="{{ q.detail_page_url }}#wq-parts">逐问标记 →</a>
+            </div>
+            {% endif %}
             {% if q.tags %}<div class="wq-card-tags" aria-label="相关知识点">
               {% for t in q.tags %}<a class="wq-tag-chip" href="{{ url_for('student_wrong_questions', source=source_filter, course=filters.get('course') or None, subject=subject_filter or None, q=search or None, tags=((tag_filter + [t]) | unique | join(',')), verdict=verdict_filter or None, review=review_filter or None) }}">{{ t }}</a>{% endfor %}
             </div>{% endif %}
@@ -165,10 +173,27 @@
         </div>
       </div>
       <details class="wq-detail">
-        <summary>查看完整题干与原始页 · 学习记录 <span>展开</span></summary>
+        <summary>查看完整题干与原始页 · 学习记录{% if q.subquestions %} · {{ q.parts_summary.total }} 个小问{% endif %} <span>展开</span></summary>
         <div class="wq-detail-content">
           <p><a class="wq-source-link" href="{{ q.detail_page_url }}">打开沉浸式详情与 AI 伴学 →</a></p>
            {% if q.stem %}<section class="wq-block"><span class="wq-label">完整题干</span><div class="question-stem wq-text">{{ q.stem }}</div></section>{% endif %}
+           {% if q.subquestions %}
+           <section class="wq-block">
+             <span class="wq-label">母题与小问（共 {{ q.parts_summary.total }} 问）</span>
+             <ol class="wq-parts-list is-compact">
+               {% for part in q.subquestions %}
+               <li class="wq-part{% if part.flag %} is-{{ part.flag }}{% endif %}">
+                 <div class="wq-part-head">
+                   <span class="wq-part-label">{{ part.label }}</span>
+                   {% if part.flag %}<span class="wq-parts-badge{% if part.flag == 'wrong' %} is-wrong{% elif part.flag == 'mastered' %} is-mastered{% endif %}">{{ {'wrong':'有问题','ok':'没问题','mastered':'已掌握'}[part.flag] }}</span>{% endif %}
+                 </div>
+                 {% if part.question %}<p class="wq-part-question">{{ part.question }}</p>{% endif %}
+               </li>
+               {% endfor %}
+             </ol>
+             <p><a class="wq-source-link" href="{{ q.detail_page_url }}#wq-parts">逐问标记哪些小问有问题 →</a></p>
+           </section>
+           {% endif %}
            {% if q.student_work or q.work_assessment %}
            <section class="wq-block">
              <span class="wq-label">图片中的学生作答（AI 识别）</span>
