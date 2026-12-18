@@ -157,6 +157,51 @@ def test_two_stage_vision_then_text_analysis(monkeypatch):
     assert ocr_payload["question"] in calls[1]["content"]
 
 
+def test_nonstream_analysis_keeps_thinking_on_by_default(monkeypatch):
+    calls = []
+
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        calls.append(kwargs.get("request_options"))
+        if kwargs.get("stage") == "assistant.image_question_ocr":
+            return json.dumps({"image_status": "ready", "image_note": "完整",
+                               "question": "求 $x$。", "source_no": "",
+                               "difficulty_hint": "basic", "student_work": ""},
+                              ensure_ascii=False), "stop", ""
+        return json.dumps({"answer": "$x=1$", "solution": "因为……", "subject": "数学",
+                           "work_assessment": "not_shown"},
+                          ensure_ascii=False), "stop", ""
+
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
+    analysis, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="deepseek-v4-pro", ocr_config={"api_url": "https://vision.example/v1",
+                                            "api_key": "vision-key",
+                                            "model": "vision-model"})
+
+    assert error == ""
+    assert analysis["answer"] == "$x=1$"
+    # 非流式是兜底路径，默认不关思考：连 basic 题也不发 thinking=disabled。
+    assert calls == [None, None]
+
+
+def test_nonstream_analysis_still_honors_an_explicit_thinking_mode(monkeypatch):
+    calls = []
+
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        calls.append(kwargs.get("request_options"))
+        return json.dumps({"answer": "$x=1$", "solution": "因为……", "subject": "数学",
+                           "work_assessment": "not_shown"},
+                          ensure_ascii=False), "stop", ""
+
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
+    analysis, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="deepseek-v4-pro", thinking_mode="disabled")
+
+    assert error == ""
+    assert calls == [{"thinking": {"type": "disabled"}}]
+
+
 def test_two_stage_streams_question_before_answer(monkeypatch):
     ocr_payload = json.dumps({"image_status": "ready", "image_note": "完整",
                               "question": "求 $x$。", "source_no": "",

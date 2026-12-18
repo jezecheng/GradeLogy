@@ -216,12 +216,19 @@ def chat_completion(api_url, api_key, payload, timeout=180, retries=3,
 
 
 def chat(api_url, api_key, model, content, max_tokens=32768, timeout=180, retries=3,
-         usage_hook=None, report_running=False, stage=""):
+         usage_hook=None, report_running=False, stage="", request_options=None):
     """通用 OpenAI 兼容调用，返回 (reply, finish_reason, error)。失败自动重试（含 429 退避）。"""
+    payload = {"model": model, "messages": [{"role": "user", "content": content}],
+               "max_tokens": max_tokens}
+    if request_options:
+        # 与流式入口保持同一套白名单，避免把未知字段透传给网关。
+        allowed = {"thinking", "reasoning_effort", "enable_thinking"}
+        unknown = set(request_options) - allowed
+        if unknown:
+            raise ValueError("Unsupported chat request option")
+        payload.update(request_options)
     message, finish, error = chat_completion(
-        api_url, api_key,
-        {"model": model, "messages": [{"role": "user", "content": content}],
-         "max_tokens": max_tokens},
+        api_url, api_key, payload,
         timeout=timeout, retries=retries, usage_hook=usage_hook,
         report_running=report_running, stage=stage)
     return (message.get("content") or ""), finish, error

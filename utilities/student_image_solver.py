@@ -505,7 +505,8 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
 
 
 def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
-                  api_url, api_key, model, usage_hook=None, ocr_config=None):
+                  api_url, api_key, model, usage_hook=None, ocr_config=None,
+                  thinking_mode="default", disable_thinking=False):
     """Analyze one image and return a validated, transient result; this never writes data."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         return None, "请选择一道题目的图片后再继续"
@@ -531,10 +532,16 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
         return _analyze_two_stage(
             image_part, ocr_config=ocr_config, subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
-            model=model, usage_hook=usage_hook, allowed_subjects=allowed_subjects)
+            model=model, usage_hook=usage_hook, allowed_subjects=allowed_subjects,
+            thinking_mode=thinking_mode, disable_thinking=disable_thinking)
+    request_options, mode_error = _request_options_for(
+        model, thinking_mode, disable_thinking)
+    if mode_error:
+        return None, mode_error
     response, finish, error = llm.chat(
         api_url, api_key, model, [{"type": "text", "text": prompt}, image_part],
         max_tokens=32768, timeout=120, retries=1, usage_hook=usage_hook,
+        request_options=request_options,
         stage="assistant.image_problem_analysis")
     if error:
         return None, f"图片分析失败：{error}"
@@ -542,14 +549,23 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
 
 
 def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
-                       api_url, api_key, model, usage_hook, allowed_subjects):
-    """非流式版本的两阶段分析：视觉识别题干，文本模型解题。"""
+                       api_url, api_key, model, usage_hook, allowed_subjects,
+                       thinking_mode="default", disable_thinking=False):
+    """非流式版本的两阶段分析：视觉识别题干，文本模型解题。
+
+    非流式多用于网关不支持 SSE 时的兜底，学生本来就在等整段结果，
+    因此默认保留思考，不为了抢先出字牺牲正确率。
+    """
+    ocr_options, mode_error = _request_options_for(
+        ocr_config.get("model"), thinking_mode, disable_thinking)
+    if mode_error:
+        return None, mode_error
     ocr_response, finish, error = llm.chat(
         ocr_config["api_url"], ocr_config["api_key"], ocr_config["model"],
         [{"type": "text", "text": render_prompt_text("student.image_question_ocr.v1")},
          image_part],
         max_tokens=8192, timeout=120, retries=1, usage_hook=usage_hook,
-        stage="assistant.image_question_ocr")
+        request_options=ocr_options, stage="assistant.image_question_ocr")
     if error:
         return None, f"题目识别失败：{error}"
     normalized, error = _normalize_response(
@@ -565,9 +581,14 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
         student_prompt=student_prompt or "无额外要求",
         question_text=normalized["question"],
     )
+    answer_options, mode_error = _request_options_for(
+        model, thinking_mode, disable_thinking)
+    if mode_error:
+        return None, mode_error
     answer_response, finish, error = llm.chat(
         api_url, api_key, model, prompt, max_tokens=32768, timeout=120, retries=1,
-        usage_hook=usage_hook, stage="assistant.image_problem_text_analysis")
+        usage_hook=usage_hook, request_options=answer_options,
+        stage="assistant.image_problem_text_analysis")
     if error:
         return None, f"解答生成失败：{error}"
     combined = dict(data1) if isinstance(data1, dict) else {}
