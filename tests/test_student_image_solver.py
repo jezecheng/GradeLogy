@@ -247,15 +247,31 @@ def test_two_stage_streams_question_before_answer(monkeypatch):
 
 
 def _stream_with_hint(monkeypatch, hint, *, second_answer="$x=1$", second_solution="因为……",
-                      review_payload=None, review_config=None):
+                      review_payload=None, review_config=None, with_usage=False):
     """跑一次流式两阶段分析；第二路与终审都换成假 chat，测试不发真实请求。"""
     calls = []
     second_calls = []
     review_answer = review_payload if isinstance(review_payload, dict) else {
         "verdict": "adopt_b", "final_answer": "$x=3$", "final_solution": "另一路的解析。",
         "reason": "代入检验成立。", "confidence": "high"}
+    # 每份回文给不同的 token 数，方便断言题卡显示的是「这一路」而不是同一个数。
+    usage_by_stage = {
+        "assistant.image_problem_text_analysis": (120, 50),
+        "assistant.image_problem_text_analysis_second": (110, 40),
+        "assistant.image_problem_cross_review": (90, 30),
+    }
+
+    def emit_usage(kwargs):
+        hook = kwargs.get("usage_hook")
+        stage = kwargs.get("stage")
+        if with_usage and hook and stage in usage_by_stage:
+            prompt, completion = usage_by_stage[stage]
+            hook({"stage": stage, "status": "success", "model": "deepseek-v4-pro",
+                  "prompt_tokens": prompt, "completion_tokens": completion,
+                  "total_tokens": prompt + completion})
 
     def fake_chat_stream(api_url, api_key, model, content, **kwargs):
+        emit_usage(kwargs)
         calls.append(kwargs.get("request_options"))
         if kwargs.get("stage") == "assistant.image_question_ocr":
             payload = json.dumps({"image_status": "ready", "image_note": "完整",
@@ -273,6 +289,7 @@ def _stream_with_hint(monkeypatch, hint, *, second_answer="$x=1$", second_soluti
 
     def fake_chat(api_url, api_key, model, content, **kwargs):
         stage = kwargs.get("stage")
+        emit_usage(kwargs)
         second_calls.append({"stage": stage, "model": model, "api_url": api_url})
         if stage == "assistant.image_problem_cross_review":
             return json.dumps(review_answer, ensure_ascii=False), "stop", ""
@@ -336,6 +353,35 @@ def test_advanced_disagreement_calls_the_review_model(monkeypatch):
     assert analysis["answer"] == "$x=3$" and analysis["solution"] == "另一路的解析。"
     stages = [event["stage"] for event in events if event["type"] == "cross_check"]
     assert stages == ["started", "comparing", "reviewing", "compared"]
+
+
+def test_cross_check_attaches_token_usage_to_each_model_reply(monkeypatch):
+    _, _, _, analysis, _ = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="$x=3$", with_usage=True,
+        review_config={"api_url": "https://dashscope.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    cross = analysis["cross_check"]
+    # 两路解答与终审各自显示自己的用量，不能把一次调用的用量算到另一份回文上。
+    assert cross["variants"][0]["usage"] == {
+        "total_tokens": 170, "prompt_tokens": 120, "completion_tokens": 50}
+    assert cross["variants"][1]["usage"] == {
+        "total_tokens": 150, "prompt_tokens": 110, "completion_tokens": 40}
+    assert cross["review"]["usage"] == {
+        "total_tokens": 120, "prompt_tokens": 90, "completion_tokens": 30}
+
+
+def test_cross_check_without_provider_usage_keeps_no_usage_fields(monkeypatch):
+    _, _, _, analysis, _ = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="$x=3$",
+        review_config={"api_url": "https://dashscope.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    cross = analysis["cross_check"]
+    # 网关没回 usage 时不写 0 充数，前端据此隐藏小字。
+    assert "usage" not in cross["variants"][0]
+    assert "usage" not in cross["variants"][1]
+    assert "usage" not in cross["review"]
 
 
 def test_advanced_disagreement_without_review_model_only_shows_both_variants(monkeypatch):

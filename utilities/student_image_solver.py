@@ -617,9 +617,9 @@ def _answers_agree(first, second):
     return all(a == b for a, b in pairs)
 
 
-def _variant_payload(index, analysis, label):
+def _variant_payload(index, analysis, label, usage=None):
     """给学生对照用的单路快照；解析只留节选，答案保留完整。"""
-    return {
+    payload = {
         "index": index,
         "label": label,
         "answer": analysis.get("answer") or "",
@@ -629,6 +629,53 @@ def _variant_payload(index, analysis, label):
                          for part in analysis.get("subquestions") or []],
         "verification": analysis.get("verification") or "unverified",
     }
+    if usage:
+        payload["usage"] = usage
+    return payload
+
+
+# 题卡里要标出每份回文的 token 消耗，这三个阶段分别对应解答 A、解答 B 与终审。
+_USAGE_STAGE_FIRST = "assistant.image_problem_text_analysis"
+_USAGE_STAGE_SECOND = "assistant.image_problem_text_analysis_second"
+_USAGE_STAGE_REVIEW = "assistant.image_problem_cross_review"
+_USAGE_STAGES = (_USAGE_STAGE_FIRST, _USAGE_STAGE_SECOND, _USAGE_STAGE_REVIEW)
+
+
+def _usage_meter(usage_hook):
+    """包一层用量回调：照旧转发给落库回调，同时按阶段累计 token 供题卡小字显示。
+
+    第二路的用量事件由主线程补记，因此这里不需要加锁。
+    """
+    totals = {}
+
+    def record(event):
+        result = usage_hook(event) if usage_hook else None
+        if isinstance(event, dict) and event.get("stage") in _USAGE_STAGES \
+                and event.get("status") == "success":
+            entry = totals.setdefault(event["stage"], {
+                "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "model": ""})
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = event.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    entry[key] += value
+            model = event.get("model")
+            if isinstance(model, str) and model:
+                entry["model"] = model
+        return result
+
+    return record, totals
+
+
+def _usage_payload(totals, stage):
+    """取出某一份回文的 token 消耗；没有数字时返回 None，前端就不显示小字。"""
+    entry = totals.get(stage) if isinstance(totals, dict) else None
+    if not entry or not entry.get("total_tokens"):
+        return None
+    payload = {"total_tokens": entry["total_tokens"]}
+    for key in ("prompt_tokens", "completion_tokens"):
+        if entry.get(key):
+            payload[key] = entry[key]
+    return payload
 
 
 def _second_pass(*, prompt, question_text, base_data, subject_hint, allowed_subjects,
@@ -734,29 +781,33 @@ def _adopt_review(first, second, review):
     return adopted
 
 
-def _settle_second_pass(executor, future, buffered, usage_hook, timeout=180):
+def _settle_second_pass(executor, future, usage_hook, timeout=180):
     """等第二路收工并回收线程池，返回 (结果, 错误)。
 
-    第二路的用量事件必须回到主线程补记：请求上下文里的数据库连接不能跨线程写。
+    第二路把用量事件随结果一起带回来，必须回到主线程补记：
+    请求上下文里的数据库连接不能跨线程写。超时就只能放弃这一次补记。
     """
     if future is None:
         return None, ""
     second, error = None, ""
+    events = []
     try:
-        second, _, error = future.result(timeout=timeout)
+        second, received, error = future.result(timeout=timeout)
+        if isinstance(received, list):
+            events = received
     except Exception as exc:  # 第二路只是增强，异常不能让第一路白算
         error = f"第二路解答超时或异常：{exc}"[:200]
     finally:
         if executor is not None:
             executor.shutdown(wait=False)
-        for event in list(buffered):  # 拷贝一份：超时后后台线程可能仍在追加
+        for event in events:
             if usage_hook:
                 usage_hook(event)
     return second, error
 
 
 def _run_cross_check(*, first, second, second_error, question_text, subject,
-                     review_config, usage_hook, max_tokens):
+                     review_config, usage_hook, max_tokens, usage_totals=None):
     """比对两路解答，必要时请终审模型；边比对边 yield 进度事件，最终结果用 return 交回。
 
     生成器形式是为了让「正在请终审复核」的提示能在阻塞调用之前就发给学生；
@@ -779,6 +830,9 @@ def _run_cross_check(*, first, second, second_error, question_text, subject,
             question_text=question_text, subject=subject, first=first, second=second,
             review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
         if review is not None:
+            review_usage = _usage_payload(usage_totals, _USAGE_STAGE_REVIEW)
+            if review_usage:
+                review["usage"] = review_usage
             result = _adopt_review(first, second, review)
             message = "两份答案不一致，终审模型已裁决：%s。" % _VERDICT_LABELS[review["verdict"]]
         else:
@@ -789,8 +843,11 @@ def _run_cross_check(*, first, second, second_error, question_text, subject,
         "enabled": True,
         "agreement": agreement,
         "variants": [payload for payload in (
-            _variant_payload(1, first, "解答 A"),
-            _variant_payload(2, second, "解答 B") if second is not None else None,
+            _variant_payload(1, first, "解答 A",
+                             _usage_payload(usage_totals, _USAGE_STAGE_FIRST)),
+            _variant_payload(2, second, "解答 B",
+                             _usage_payload(usage_totals, _USAGE_STAGE_SECOND))
+            if second is not None else None,
         ) if payload],
         "review": review,
         "review_error": review_error,
@@ -869,6 +926,7 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
     非流式多用于网关不支持 SSE 时的兜底，学生本来就在等整段结果，
     因此默认保留思考，不为了抢先出字牺牲正确率。
     """
+    usage_hook, usage_totals = _usage_meter(usage_hook)
     ocr_options, mode_error = _request_options_for(
         ocr_config.get("model"), thinking_mode, disable_thinking)
     if mode_error:
@@ -901,7 +959,6 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
     # 综合题先并行起第二路独立解答，与第一路同时算，答案不一致再请终审。
     executor = None
     future = None
-    second_usage = []
     reasoning_mode = "fast" if answer_options else "deep"
     if cross_check and _is_advanced(data1):
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -917,9 +974,9 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
         stage="assistant.image_problem_text_analysis")
     if error:
         # 第一路已经失败，没必要继续等第二路；只给它 10 秒把已产生的用量补记掉。
-        _settle_second_pass(executor, future, second_usage, usage_hook, timeout=10)
+        _settle_second_pass(executor, future, usage_hook, timeout=10)
         return None, f"解答生成失败：{error}"
-    second, second_error = _settle_second_pass(executor, future, second_usage, usage_hook)
+    second, second_error = _settle_second_pass(executor, future, usage_hook)
     combined = dict(data1) if isinstance(data1, dict) else {}
     data2 = llm.extract_json(answer_response)
     if isinstance(data2, dict):
@@ -934,7 +991,8 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
         result = _drain_cross_check(_run_cross_check(
             first=result, second=second, second_error=second_error,
             question_text=normalized["question"], subject=result.get("subject") or subject_hint,
-            review_config=review_config, usage_hook=usage_hook, max_tokens=32768))
+            review_config=review_config, usage_hook=usage_hook, max_tokens=32768,
+            usage_totals=usage_totals))
     return result, ""
 
 
@@ -972,6 +1030,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
     题干 JSON 只包含 image_status/image_note/question/source_no/student_work，
     解析仍是增量 JSON，学生能在第一段时间就看到题干逐字出现。
     """
+    usage_hook, usage_totals = _usage_meter(usage_hook)
     image_part = {
         "type": "image_url",
         "image_url": {"url": "data:%s;base64,%s" % (
@@ -1110,7 +1169,6 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
     # 综合题并行起第二路独立解答：与第一路同时算、互不可见，题卡里给出两份对照。
     executor = None
     cross_future = None
-    second_usage = []
     if cross_check and hint == "advanced":
         yield {"type": "cross_check", "stage": "started",
                "message": "综合题：已并行发起第二份独立解答，稍后交叉核对答案…"}
@@ -1154,8 +1212,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                 record_done(event)
             elif event_type == "error":
                 # 第一路已经失败，第二路不必等满；只补记它已经产生的用量。
-                _settle_second_pass(executor, cross_future, second_usage, usage_hook,
-                                    timeout=10)
+                _settle_second_pass(executor, cross_future, usage_hook, timeout=10)
                 yield {"type": "stream_metrics", **metrics}
                 yield {"type": "error", "error": "解答生成失败：" + str(
                     event.get("error") or "模型流式请求失败"),
@@ -1164,7 +1221,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                     "retryable": event.get("retryable") is not False}
                 return
     except Exception as exc:
-        _settle_second_pass(executor, cross_future, second_usage, usage_hook, timeout=10)
+        _settle_second_pass(executor, cross_future, usage_hook, timeout=10)
         yield {"type": "error", "error": "解答生成失败：" + str(exc)[:300],
                "retryable": True}
         return
@@ -1179,8 +1236,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
     if cross_future is not None:
         yield {"type": "cross_check", "stage": "comparing",
                "message": "两份解答已生成，正在比对答案…"}
-        second, second_error = _settle_second_pass(
-            executor, cross_future, second_usage, usage_hook)
+        second, second_error = _settle_second_pass(executor, cross_future, usage_hook)
     combined = dict(data1) if isinstance(data1, dict) else {}
     data2 = llm.extract_json("".join(raw_answer_parts))
     if isinstance(data2, dict):
@@ -1199,7 +1255,8 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
         result = yield from _run_cross_check(
             first=result, second=second, second_error=second_error,
             question_text=question_text, subject=result.get("subject") or subject_hint,
-            review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
+            review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens,
+            usage_totals=usage_totals)
     yield {"type": "complete", "analysis": result}
 
 

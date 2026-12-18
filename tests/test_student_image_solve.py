@@ -720,3 +720,26 @@ def test_signed_analysis_cannot_be_changed_replayed_by_another_student_or_saved_
         assert a.get_db().execute(
             "SELECT COUNT(*) FROM student_manual_wrong_questions WHERE image_analysis_id<>''"
         ).fetchone()[0] == 0
+
+
+def test_history_cross_check_keeps_token_usage_for_each_model_reply():
+    """重新打开历史会话时，两路解答与终审的 token 小字不能丢。"""
+    block = a._student_assistant_history_cross_check({
+        "enabled": True, "agreement": False, "message": "两份答案不一致……",
+        "variants": [
+            {"label": "解答 A", "answer": "$x=1$", "solution": "解析", "verification": "verified",
+             "usage": {"prompt_tokens": 120, "completion_tokens": 50, "total_tokens": 170}},
+            {"label": "解答 B", "answer": "$x=3$", "solution": "解析", "verification": "unverified",
+             "usage": {"total_tokens": "150"}},
+        ],
+        "review": {"model": "qwen4-max", "verdict": "adopt_b", "confidence": "high",
+                   "final_answer": "$x=3$", "reason": "代入成立。",
+                   "usage": {"prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120}},
+    })
+
+    assert block["variants"][0]["usage"] == {
+        "prompt_tokens": 120, "completion_tokens": 50, "total_tokens": 170}
+    # 字符串或 0 都不算有效数字，整条 usage 丢掉，前端就不显示小字
+    assert "usage" not in block["variants"][1]
+    assert block["review"]["usage"] == {
+        "prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120}

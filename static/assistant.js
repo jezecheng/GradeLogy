@@ -4425,6 +4425,41 @@
     return cross && typeof cross === 'object' ? cross : null;
   }
 
+  // 每份回文的 token 消耗统一成一行小字；数字缺失时整段不显示，避免出现 0。
+  function imageSolveUsageText(usage) {
+    if (!usage || typeof usage !== 'object') return '';
+    function tokenText(value) {
+      const number = Number(value);
+      return Number.isSafeInteger(number) && number > 0
+        ? number.toLocaleString('en-US') : '';
+    }
+    const total = tokenText(usage.total_tokens);
+    if (!total) return '';
+    const parts = [];
+    if (tokenText(usage.prompt_tokens)) parts.push('输入 ' + tokenText(usage.prompt_tokens));
+    if (tokenText(usage.completion_tokens)) {
+      parts.push('输出 ' + tokenText(usage.completion_tokens));
+    }
+    parts.push('合计 ' + total);
+    return parts.join(' · ') + ' tokens';
+  }
+
+  function imageSolveUsageLine(usage) {
+    const text = imageSolveUsageText(usage);
+    if (!text) return null;
+    const line = document.createElement('p');
+    line.className = 'assistant-image-solve-cross-usage';
+    line.textContent = text;
+    return line;
+  }
+
+  // 少数模型会输出 \(...\)、\[...\] 定界符，先换成 $ 才能交给 KaTeX 渲染。
+  function normalizeDelimitedLatex(text) {
+    return String(text || '')
+      .replace(/\\\[([\s\S]+?)\\\]/g, function (m, body) { return '$$' + body + '$$'; })
+      .replace(/\\\(([\s\S]+?)\\\)/g, function (m, body) { return '$' + body + '$'; });
+  }
+
   // 交叉验证真的走到终审时，模型署名里补上终审模型，避免只留解答模型。
   function appendImageSolveReviewCredit(credit, analysis) {
     const cross = imageSolveCrossCheck(analysis);
@@ -4562,16 +4597,21 @@
     title.textContent = '终审模型（' + (review.model || '终审模型') + '）：'
       + (verdictLabels[review.verdict] || '已独立复核');
     box.appendChild(title);
+    const usage = imageSolveUsageLine(review.usage);
+    if (usage) box.appendChild(usage);
     if (review.reason) {
-      const reason = document.createElement('p');
-      reason.className = 'assistant-image-solve-cross-review-reason';
-      reason.textContent = String(review.reason);
+      // 终审回文里常直接写 $...$ 或 LaTeX 符号，必须按 Markdown + KaTeX 渲染，
+      // 否则学生会看到原始美元符号和反斜杠。
+      const reason = document.createElement('div');
+      reason.className = 'assistant-md assistant-image-solve-cross-review-reason';
+      reason.innerHTML = renderMarkdown(normalizeDelimitedLatex(String(review.reason)));
       box.appendChild(reason);
     }
     if (review.final_answer) {
       const answer = document.createElement('div');
       answer.className = 'assistant-md assistant-image-solve-cross-review-answer';
-      answer.innerHTML = renderMarkdown('**终审给出的答案：**' + formatImageAnswer(review.final_answer));
+      answer.innerHTML = renderMarkdown('**终审给出的答案：**'
+        + formatImageAnswer(normalizeDelimitedLatex(String(review.final_answer))));
       box.appendChild(answer);
     }
     return box;
@@ -4616,6 +4656,13 @@
       details.className = 'assistant-image-solve-explanation assistant-image-solve-cross-solution';
       const summary = document.createElement('summary');
       summary.textContent = (variant.label || '这一路') + '的解题思路（AI 教学说明）';
+      const usageText = imageSolveUsageText(variant.usage);
+      if (usageText) {
+        const usage = document.createElement('span');
+        usage.className = 'assistant-image-solve-cross-usage';
+        usage.textContent = ' · ' + usageText;
+        summary.appendChild(usage);
+      }
       const solution = document.createElement('div');
       solution.className = 'assistant-md assistant-image-solve-solution';
       solution.innerHTML = renderMarkdown(formatImageSolution(text, []));

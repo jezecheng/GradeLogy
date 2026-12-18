@@ -417,3 +417,17 @@ def test_image_solve_stream_shows_reasoning_progress_and_deep_mode_badge():
     assert "function scheduleChatWaitNotice(delay) {" in source
     assert "if (abortController) scheduleChatWaitNotice();" in source
     assert "scheduleChatWaitNotice(1200);" in source
+
+
+def test_image_solve_cross_check_renders_latex_and_token_usage():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+    styles = (ROOT / "static" / "assistant_workflows.css").read_text(encoding="utf-8")
+
+    # 终审回文按 Markdown + KaTeX 渲染，并兼容 \(...\)、\[...\] 定界符
+    assert "reason.innerHTML = renderMarkdown(normalizeDelimitedLatex(String(review.reason)))" in source
+    assert "function normalizeDelimitedLatex(text) {" in source
+    # 两路解答与终审各带一行 token 消耗小字，没有数字时不显示
+    assert "function imageSolveUsageText(usage) {" in source
+    assert "summary.appendChild(usage);" in source
+    assert "imageSolveUsageLine(review.usage)" in source
+    assert ".assistant-image-solve-cross-usage{" in styles

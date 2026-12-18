@@ -7283,6 +7283,18 @@ def _student_assistant_history_tags(value):
     return result
 
 
+def _student_assistant_history_usage(raw):
+    """题卡里只显示 token 数量：非整数或明显异常的数值一律丢弃。"""
+    if not isinstance(raw, dict):
+        return None
+    result = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 100000000:
+            result[key] = value
+    return result or None
+
+
 def _student_assistant_history_cross_check(raw):
     """会话重绘要能显示双路对照，这里保留两路答案、解析节选与终审结论。"""
     if not isinstance(raw, dict):
@@ -7304,7 +7316,7 @@ def _student_assistant_history_cross_check(raw):
                         "answer": _student_assistant_history_text(part.get("answer"), 2400),
                     })
             verification = item.get("verification")
-            variants.append({
+            variant = {
                 "index": position + 1,
                 "label": (_student_assistant_history_text(item.get("label"), 20)
                           or ("解答 A" if position == 0 else "解答 B")),
@@ -7313,7 +7325,11 @@ def _student_assistant_history_cross_check(raw):
                 "subquestions": parts,
                 "verification": verification
                 if verification in ("verified", "failed", "unverified") else "unverified",
-            })
+            }
+            usage = _student_assistant_history_usage(item.get("usage"))
+            if usage:
+                variant["usage"] = usage
+            variants.append(variant)
     if not variants:
         return None
     block = {
@@ -7337,6 +7353,9 @@ def _student_assistant_history_cross_check(raw):
             "final_solution": _student_assistant_history_text(review.get("final_solution"), 12000),
             "reason": _student_assistant_history_text(review.get("reason"), 1200),
         }
+        review_usage = _student_assistant_history_usage(review.get("usage"))
+        if review_usage:
+            block["review"]["usage"] = review_usage
     return block
 
 
