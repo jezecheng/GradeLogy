@@ -199,6 +199,49 @@ def test_two_stage_streams_question_before_answer(monkeypatch):
     assert calls[1]["model"] == "text-model"
 
 
+def _stream_with_hint(monkeypatch, hint):
+    calls = []
+
+    def fake_chat_stream(api_url, api_key, model, content, **kwargs):
+        calls.append(kwargs.get("request_options"))
+        if kwargs.get("stage") == "assistant.image_question_ocr":
+            payload = json.dumps({"image_status": "ready", "image_note": "完整",
+                                  "question": "求 $x$。", "source_no": "",
+                                  "difficulty_hint": hint, "student_work": ""},
+                                 ensure_ascii=False)
+        else:
+            payload = json.dumps({"answer": "$x=1$", "solution": "因为……",
+                                  "subject": "数学", "work_assessment": "not_shown"},
+                                 ensure_ascii=False)
+        events = [{"type": "delta", "content": char} for char in payload]
+        events.append({"type": "done", "finish_reason": "stop", "first_content_ms": 10,
+                       "reasoning_char_count": 0})
+        return iter(events)
+
+    monkeypatch.setattr(solver.llm, "chat_stream", fake_chat_stream)
+    events = list(solver.analyze_image_stream(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="deepseek-v4-pro", ocr_config={"api_url": "https://vision.example/v1",
+                                            "api_key": "vision-key", "model": "vision-model"}))
+    metrics = [event for event in events if event["type"] == "stream_metrics"][-1]
+    return calls, metrics
+
+
+def test_advanced_question_keeps_thinking_on_for_the_solving_stage(monkeypatch):
+    calls, metrics = _stream_with_hint(monkeypatch, "advanced")
+
+    # 综合题不关思考：解题段不发 thinking=disabled，交给模型默认（推理档）。
+    assert calls[1] is None
+    assert metrics["solve_thinking"] == "enabled"
+
+
+def test_basic_question_still_takes_the_fast_path(monkeypatch):
+    calls, metrics = _stream_with_hint(monkeypatch, "basic")
+
+    assert calls[1] == {"thinking": {"type": "disabled"}}
+    assert metrics["solve_thinking"] == "default"
+
+
 def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):
     calls = []
 
@@ -349,6 +392,17 @@ def test_oversized_photo_is_downscaled_before_the_model_sees_it():
     assert optimized["stored_bytes"] < optimized["original_bytes"] == len(data)
 
 
+def test_huge_photo_never_shrinks_below_the_readable_floor():
+    data = _noisy_png(4000, 3000)
+    optimized = solver.optimize_image(data, "image/png")
+
+    assert optimized["optimized"] is True
+    long_edge = max(optimized["width"], optimized["height"])
+    # 宁可超出 1MB 的体积目标，也不把长边压到底限以下：上下标和分数线会先糊。
+    assert solver.SERVER_IMAGE_MIN_EDGE <= long_edge <= solver.SERVER_IMAGE_MAX_EDGE
+    assert optimized["quality"] >= min(solver.SERVER_IMAGE_QUALITIES)
+
+
 def test_small_readable_image_is_sent_unchanged():
     from PIL import Image
 
@@ -381,6 +435,15 @@ def test_prompts_require_inline_latex_and_logical_steps():
         assert "$\\sqrt{}$" in text
         assert "∴" in text and "⇒" in text
         assert "self_check" in text
+
+
+def test_ocr_prompt_asks_for_a_difficulty_hint():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "prompts" / "student"
+    text = (root / "image_question_ocr_v1.md").read_text(encoding="utf-8")
+
+    assert "difficulty_hint" in text
+    assert "不要解答题目" in text
 
 
 def _solve_with(monkeypatch, payload):

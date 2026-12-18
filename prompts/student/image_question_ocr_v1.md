@@ -8,7 +8,8 @@
 - `question` 保留解题必需的完整题干与条件；题干中的图表、示意图用简洁文字描述其关键信息。不要输出答案。
 - `student_work` 只记录图片里可辨认的学生作答或过程，没有则输出空字符串。不要评价对错。
 - `source_no` 是可辨认的题号，没有则输出空字符串。
+- `difficulty_hint` 只按题干结构判断，与配图清晰度和学生作答无关：单一小问、可直接套公式或一两步运算得解用 `basic`；多个小问、含参数、函数与几何综合、需要分类讨论或作辅助线/构造用 `advanced`；拿不准时用 `advanced`。
 - 所有内容用简体中文；数学和理化公式可用轻量 LaTeX；不要输出 HTML。
 
 严格只输出一个精简 JSON 对象，不要 Markdown 代码围栏或额外文本，字段顺序固定如下：
-{\"image_status\":\"ready|needs_crop|not_question|multiple_questions\",\"image_note\":\"图片完整性说明\",\"question\":\"识别出的完整题干与必要图示文字说明\",\"source_no\":\"可辨题号或空字符串\",\"student_work\":\"识别出的作答过程或空字符串\"}
+{\"image_status\":\"ready|needs_crop|not_question|multiple_questions\",\"image_note\":\"图片完整性说明\",\"question\":\"识别出的完整题干与必要图示文字说明\",\"source_no\":\"可辨题号或空字符串\",\"difficulty_hint\":\"basic|advanced\",\"student_work\":\"识别出的作答过程或空字符串\"}

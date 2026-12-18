@@ -127,13 +127,18 @@ def image_mime_type(filename):
 
 # 服务端二次压缩：学生手机直出的原图通常几千像素、十几 MB，模型只需要
 # 能看清题干的分辨率，因此超大图先在这里缩小，避免上传被拒或请求过慢。
-# 默认收敛到 1MB 以内，题目文字仍保持可读。
-SERVER_IMAGE_MAX_EDGE = 1600
+# 题干里的上下标、分数线和几何标注比正文更早糊掉，所以长边放到 2048，
+# 并且无论体积是否达标都不再缩到 1200 以下：宁可略超 1MB，也不牺牲可读性。
+SERVER_IMAGE_MAX_EDGE = 2048
+SERVER_IMAGE_MIN_EDGE = 1200
 SERVER_IMAGE_TARGET_BYTES = 1024 * 1024 - 1
+# 质量阶梯下限保 78：70 对细笔画、小数点伤害明显，容易把 x₁ 读成 x。
+SERVER_IMAGE_QUALITIES = (85, 82, 78)
 
 
 def optimize_image(image_bytes, mime_type, *, max_edge=SERVER_IMAGE_MAX_EDGE,
-                   target_bytes=SERVER_IMAGE_TARGET_BYTES):
+                   target_bytes=SERVER_IMAGE_TARGET_BYTES,
+                   min_edge=SERVER_IMAGE_MIN_EDGE):
     """把过大的原图压到模型需要的大小；失败时原样返回，不阻断解题。
 
     返回字典中的 ``bytes`` / ``mime_type`` 是真正发给模型的图片，
@@ -143,7 +148,8 @@ def optimize_image(image_bytes, mime_type, *, max_edge=SERVER_IMAGE_MAX_EDGE,
     result = {
         "bytes": original_bytes, "mime_type": mime_type,
         "original_bytes": len(original_bytes), "stored_bytes": len(original_bytes),
-        "width": 0, "height": 0, "optimized": False, "elapsed_ms": 0, "error": "",
+        "width": 0, "height": 0, "quality": 0, "optimized": False,
+        "elapsed_ms": 0, "error": "",
     }
     if mime_type not in set(_IMAGE_MIME_TYPES.values()) or not original_bytes:
         return result
@@ -173,23 +179,26 @@ def optimize_image(image_bytes, mime_type, *, max_edge=SERVER_IMAGE_MAX_EDGE,
                 size = (max(1, round(width * scale)), max(1, round(height * scale)))
                 frame = image if size == image.size else image.resize(size, Image.LANCZOS)
                 reached = False
-                for quality in (85, 78, 70):
+                for quality in SERVER_IMAGE_QUALITIES:
                     buffer = io.BytesIO()
                     frame.save(buffer, format="JPEG", quality=quality, optimize=True)
                     data = buffer.getvalue()
                     if best is None or len(data) < len(best[0]):
-                        best = (data, size[0], size[1])
+                        best = (data, size[0], size[1], quality)
                     if len(data) <= target_bytes:
                         reached = True
                         break
                 if reached:
                     break
+                # 长边已经到底限就不再缩：再压只会把上下标和分数线糊掉。
+                if max(size) * 0.8 < min_edge:
+                    break
                 scale *= 0.8
         if best is not None and len(best[0]) < len(original_bytes):
-            data, out_width, out_height = best
+            data, out_width, out_height, out_quality = best
             result.update(bytes=data, mime_type="image/jpeg",
                           stored_bytes=len(data), optimized=True,
-                          width=out_width, height=out_height)
+                          width=out_width, height=out_height, quality=out_quality)
     except Exception as exc:  # Pillow 缺失或图片异常时退回原始字节
         result["error"] = str(exc)[:200]
     result["elapsed_ms"] = max(0, round((time.perf_counter() - started) * 1000))
@@ -726,6 +735,11 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
         return
 
     question_text = normalized1["question"]
+    # 题干读出来之后再决定解答段要不要开思考：综合题值得多等一会儿，
+    # 单一小问仍走快档，避免学生为等推理白耗时间。
+    hint = str(data1.get("difficulty_hint") or "").strip().lower()
+    solve_disable_thinking = disable_thinking and hint != "advanced"
+    metrics["solve_thinking"] = "default" if solve_disable_thinking else "enabled"
     prompt = render_prompt_text(
         "student.image_problem_text_analysis.v1",
         subject_hint=subject_hint or "未指定，请从题干判断",
@@ -741,7 +755,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
         provider = llm.chat_stream(
             api_url, api_key, model, [{"type": "text", "text": prompt}],
             max_tokens=max_tokens, timeout=120, usage_hook=usage_hook,
-            request_options=_request_options_for(model, thinking_mode, disable_thinking)[0],
+            request_options=_request_options_for(model, thinking_mode, solve_disable_thinking)[0],
             stage="assistant.image_problem_text_analysis")
         for event in provider:
             event_type = event.get("type")

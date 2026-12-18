@@ -6781,6 +6781,11 @@ def student_assistant_image_solve():
         "server_optimize_ms": model_image["elapsed_ms"],
         "server_optimized": 1 if model_image["optimized"] else 0,
     })
+    if model_image["optimized"]:
+        # 记下实际送给模型的长边与 JPEG 质量：学生反馈“看不清”时，
+        # 一眼就能判断是不是分辨率压得太小，而不用让他重拍复现。
+        client_metrics["server_long_edge"] = max(model_image["width"], model_image["height"])
+        client_metrics["server_quality"] = model_image.get("quality") or 0
 
     usage_events = []
     operation = None
