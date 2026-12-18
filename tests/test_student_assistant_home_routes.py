@@ -536,6 +536,7 @@ def test_student_chat_revises_and_saves_active_image_draft(
             {"answer": "$7\\,\\mathrm{m/s}$", "difficulty": "中等",
              "knowledge_tags": ["匀变速直线运动", "速度"]}))
         assert revise["ok"] is True
+        assert "未重新核验" in revise["message"]
         saved = json.loads(kwargs["image_action"]("save_current_image_question", {}))
         assert saved["ok"] is True
         yield {"type": "delta", "text": "已按你的意见修订。"}
@@ -562,12 +563,18 @@ def test_student_chat_revises_and_saves_active_image_draft(
     # 服务端把题图草稿作为讨论上下文交给模型
     assert captured["image_context"]["answer"] == "$6\\,\\mathrm{m/s}$"
     assert captured["image_context"]["save_allowed"] is True
+    assert captured["image_context"]["revision_count"] == 0
     payload = complete["image_solve"]
     assert payload["action"] == "save"
     assert payload["draft_token"] != token
     assert payload["analysis"]["answer"] == "$7\\,\\mathrm{m/s}$"
     assert payload["analysis"]["difficulty"] == "中等"
     assert payload["analysis"]["knowledge_tags"] == ["匀变速直线运动", "速度"]
+    # 答案被对话修订后，题卡保留「AI 修订·未核验」标记，保存前由学生确认
+    assert payload["analysis"]["revision"] == {
+        "count": 1, "fields": ["answer", "difficulty", "knowledge_tags"]}
+    assert payload["analysis"]["verification"] == "unverified"
+    assert "未重新自检" in payload["analysis"]["self_check"]["issues"][0]
     with teaching_app.app_context():
         claims = a._student_image_solve_serializer().loads(payload["draft_token"])
     assert claims["analysis"]["answer"] == "$7\\,\\mathrm{m/s}$"
@@ -610,6 +617,11 @@ def test_student_chat_records_own_wrong_work_and_clears_difficulty(
     assert analysis["student_work_present"] is True
     assert analysis["work_assessment"] == "incorrect"
     assert analysis["difficulty"] == "无法判断"
+    # 只改学生作答与难度、不动答案时，不额外给题卡加未核验标记
+    assert analysis["revision"] == {
+        "count": 1, "fields": ["student_work", "assessment_note",
+                               "work_assessment", "difficulty"]}
+    assert "self_check" not in analysis
     assert captured["image_context"]["question"].startswith("一个物体")
 
 

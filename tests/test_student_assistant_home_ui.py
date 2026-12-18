@@ -355,3 +355,22 @@ def test_student_chat_revises_and_saves_active_image_draft_contract():
     assert "saveImageSolveDraft(imageSolveDraft.token, null, null)" in source
     # 保存按钮改用最新签名，避免对话修订后仍用旧 token
     assert "saveImageSolveDraft(currentDraft.token, button, batchItem)" in source
+
+
+def test_image_solve_card_shows_self_check_and_revision_marks():
+    source = (ROOT / "static" / "assistant.js").read_text(encoding="utf-8")
+
+    # 自检结论与「AI 修订·未核验」都要出现在题卡摘要里，保存前学生能看到
+    assert "'**AI 自检：** '" in source
+    assert "'**AI 修订 · 未核验：**" in source
+    assert "修订内容没有重新核验" in source
+    assert "analysis.self_check" in source
+
+
+def test_copy_converts_rendered_katex_back_to_tex_source():
+    base = (ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+
+    # 直接复制 KaTeX 的 DOM 会带出 MathML 和排版节点，复制时换回 $...$ 源码
+    assert 'annotation[encoding="application/x-tex"]' in base
+    assert "event.clipboardData.setData('text/plain', text)" in base
+    assert "if (!holder.querySelector('.katex')) return;" in base

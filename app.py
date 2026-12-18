@@ -6394,6 +6394,21 @@ def _image_analysis_reply_text(analysis):
     lines.append("**作答参考判断（AI 生成，不是教师判定）**\n\n"
                  + work_labels.get(analysis.get("work_assessment"), "暂时无法确定")
                  + (("：" + analysis["assessment_note"]) if analysis.get("assessment_note") else ""))
+    check = analysis.get("self_check") if isinstance(analysis.get("self_check"), dict) else {}
+    revision = analysis.get("revision") if isinstance(analysis.get("revision"), dict) else None
+    if revision:
+        lines.append("**AI 修订 · 未核验：** 本卡已在对话中修订 %s 次，"
+                     "修订后的答案与解析没有重新自检，请先确认再保存。"
+                     % (revision.get("count") or 1))
+    check_labels = {
+        "verified": "已代回原条件逐项复核，未发现不一致",
+        "failed": "复核发现数值或区间可能不一致，请以解题步骤为准重新核对",
+        "unverified": "本次没有附自检结果，关键数值与区间请再核对一遍",
+    }
+    lines.append("**AI 自检：** " + check_labels.get(
+        analysis.get("verification") or check.get("status"), check_labels["unverified"]))
+    for issue in [str(item).strip() for item in (check.get("issues") or []) if str(item or "").strip()][:4]:
+        lines.append("> - " + issue)
     parts = _student_image_subquestions(analysis)
     has_part_answer = False
     if parts:
@@ -6520,6 +6535,12 @@ def _student_image_draft_context(claims):
         "student_work": str(analysis.get("student_work") or "")[:2000],
         "work_assessment": analysis.get("work_assessment") or "",
         "save_allowed": analysis.get("save_allowed") is True and analysis.get("image_status") == "ready",
+        # 让模型知道这张题卡是否经过修订、有没有通过自检，避免把未核验内容当成定论。
+        "verification": analysis.get("verification") or "unverified",
+        "self_check_issues": [str(item)[:200] for item in (
+            (analysis.get("self_check") or {}).get("issues") or []) if str(item or "").strip()][:4],
+        "revision_count": ((analysis.get("revision") or {}).get("count")
+                           if isinstance(analysis.get("revision"), dict) else 0),
     }
 
 
@@ -6595,6 +6616,15 @@ def _student_image_draft_revise(claims, patch):
                     break
     if not updated:
         raise ValueError("没有可应用的修订字段")
+    # 对话修订只改题卡内容，没有重新跑自检：留下「AI 修订·未核验」痕迹，
+    # 让学生保存前自己确认，也避免把修订结果当成已核验答案。
+    previous = analysis.get("revision") if isinstance(analysis.get("revision"), dict) else {}
+    count = previous.get("count") if isinstance(previous.get("count"), int) else 0
+    analysis["revision"] = {"count": count + 1, "fields": updated[:20]}
+    if any(field in ("answer", "solution") or field.startswith("answers:") for field in updated):
+        analysis["self_check"] = {"status": "unverified",
+                                  "issues": ["答案/解析在对话中被 AI 修订，尚未重新自检"]}
+        analysis["verification"] = "unverified"
     claims = dict(claims)
     claims["analysis"] = analysis
     return _student_image_solve_serializer().dumps(claims), analysis, updated
@@ -7574,7 +7604,9 @@ def assistant_chat():
                 "method_tags": _student_image_merged_tags(analysis, "method_tags"),
                 "student_work": str(analysis.get("student_work") or "")[:1200],
                 "work_assessment": analysis.get("work_assessment") or "",
-                "message": "题卡已按学生意见同步修订；保存错题本时会使用最新内容。",
+                "verification": analysis.get("verification") or "unverified",
+                "message": "题卡已按学生意见同步修订（AI 修订，未重新核验）；"
+                           "保存错题本时会使用最新内容，请提醒学生保存前自己核对。",
             }, ensure_ascii=False)
         return json.dumps({
             "ok": True, "status": "awaiting_confirmation",

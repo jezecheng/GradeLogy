@@ -4398,6 +4398,28 @@
     lines.push('**作答参考判断（AI 生成，不是教师判定）**\n\n'
       + (assessmentLabels[analysis.work_assessment] || '暂时无法确定')
       + (analysis.assessment_note ? '：' + analysis.assessment_note : ''));
+    const check = analysis.self_check && typeof analysis.self_check === 'object' ? analysis.self_check : {};
+    const checkStatus = analysis.verification || check.status || 'unverified';
+    const checkLabels = {
+      verified: '已代回原条件逐项复核，未发现不一致',
+      failed: '复核发现数值或区间可能不一致，请以解题步骤为准重新核对',
+      unverified: '本次没有附自检结果，关键数值与区间请自己再核对一遍'
+    };
+    const revision = analysis.revision && typeof analysis.revision === 'object' ? analysis.revision : null;
+    if (revision) {
+      const times = Number(revision.count) > 0 ? Number(revision.count) : 1;
+      lines.push('**AI 修订 · 未核验：** 本卡已在对话中修订 ' + times
+        + ' 次，修订后的答案与解析没有重新自检，请先确认再保存。');
+    }
+    lines.push('**AI 自检：** ' + (checkLabels[checkStatus] || checkLabels.unverified));
+    const checkIssues = (Array.isArray(check.issues) ? check.issues : []).filter(function (item) {
+      return String(item || '').trim();
+    }).slice(0, 4);
+    if (checkIssues.length) {
+      lines.push(checkIssues.map(function (item) {
+        return '> - ' + String(item).trim();
+      }).join('\n'));
+    }
     if (includeSolution !== false && analysis.solution) {
       lines.push('**解题思路：** ' + analysis.solution);
     }
@@ -5295,8 +5317,11 @@
       showImageStatus('个人错题本保存入口暂不可用，请刷新页面重试。', true);
       return;
     }
+    const revision = targetDraft.analysis && targetDraft.analysis.revision;
+    const revisedNote = revision && typeof revision === 'object'
+      ? '\n\n注意：这道题的答案/解析在对话中被 AI 修订过，修订内容没有重新核验，保存前请自己核对一遍。' : '';
     if (!window.confirm('确定把这道题和 AI 生成的参考解答保存到你的个人错题本吗？'
-        + '保存不关联课程，作答判断仍不是教师判定。')) return;
+        + '保存不关联课程，作答判断仍不是教师判定。' + revisedNote)) return;
 
     isAssistantBusy = true;
     updateSkillComposerUI(false);
