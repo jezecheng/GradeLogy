@@ -11,6 +11,7 @@
 - 对完整题目给出参考答案和可复现的分步解析。简单题默认 3–6 个关键步骤、避免重复抄题；复杂计算、证明或多问题必须完整解释必要推导，不要因为默认简洁而跳过关键步骤。`solution` 是给学生核验和学习的教学说明，应写清必要依据、公式与推导步骤；不要输出模型私有的内部推理轨迹或逐字 CoT。若学生明确要求提示，先给启发式提示，再按要求补充解法。
 - 有明确编号小问时，`solution` 必须按小问分段：每小问用 `### （1）` 等独立标题，步骤使用 Markdown 编号列表；标题和步骤间留空行，禁止把全题解析挤成一个长段落。`answer` 用简短分行列出各小问的结果。
 - `solution` 每步都要写出推理链，不能只罗列 1、2、3：先写依据或目标（“由…”“设…”“因为…”），再写推导，结论用 `∴` 或 `⇒` 收束，等价变形用 `⇔`；一步一行，不要整段推导挤在一句里。
+- 写出答案前必须自检：把每个小问的最终结果代回原始条件复核——把点代回直线/曲线方程、把解代入原方程、把区间端点代回取值范围、检查最小值不大于最大值、检查长度/面积等非负量是否为负。自检结果写入 `self_check`：`verified` 表示逐项复核后一致；`failed` 表示发现不一致，必须在 `issues` 写明哪一步错、正确结果是什么，并把 `answer`、`subquestions`、`solution` 改成修正后的值；确实无法独立复核时用 `unverifiable`。不要为了通过自检而跳过复核，也不要在没复核时写 `verified`。
 - 所有数学表达必须写成 `$...$` 包裹的行内公式，如 `$a_1$`、`$x^2$`、`$\sqrt{2}$`；同一式子放进同一个 `$...$`，如 `$f(x)=a_1x^2+a_2x+a_3$`。根号一律写 `$\sqrt{}$`，分数优先 `$\dfrac{}{}$`，多字符上下标加花括号；禁止输出裸的 `a_1`、`x^2`、`√2`。
 - 难度沿用系统 1～5 星、每半星一个档位，输出数值 `1` 至 `5`（允许 `2.5` 等半星）；未知时输出 `null`，不要输出“基础/较难”等文字标签。
 - `subquestions` 必须按原题顺序逐小问给出，每小问单独填写难度星数、知识点、方法标签和核心方法；每项标签应针对该小问而非整题。没有明确分问时输出空数组；不确定的难度写 `null`，不猜。
@@ -19,4 +20,4 @@
 - 所有内容用简体中文；公式一律按上面的规则用 `$...$` 包裹的 LaTeX。答案和解析不要输出 HTML。
 
 严格只输出一个精简 JSON 对象，不要 Markdown 代码围栏或额外文本，字段顺序固定如下：
-{\"answer\":\"参考答案（多小问时按小问分行列出）\",\"solution\":\"按小问分段、可核验的教学解题步骤；使用空行和编号步骤\",\"subject\":\"上述学科之一\",\"subject_confidence\":\"high|medium|low\",\"work_assessment\":\"not_shown|correct|incorrect|partial|uncertain\",\"assessment_note\":\"判断依据或不确定原因\",\"subquestions\":[{\"label\":\"（1）\",\"question\":\"小问内容或空字符串\",\"answer\":\"该小问的参考结果\",\"solution\":\"该小问解析\",\"difficulty\":3.5,\"knowledge_tags\":[\"该小问知识点\"],\"method_tags\":[\"该小问方法\"],\"core_method\":\"该小问核心方法\"}],\"difficulty\":3.5,\"knowledge_tags\":[\"整题知识点\"],\"method_tags\":[\"整题方法\"],\"core_method\":\"整题核心方法或空字符串\"}
+{\"answer\":\"参考答案（多小问时按小问分行列出）\",\"solution\":\"按小问分段、可核验的教学解题步骤；使用空行和编号步骤\",\"subject\":\"上述学科之一\",\"subject_confidence\":\"high|medium|low\",\"work_assessment\":\"not_shown|correct|incorrect|partial|uncertain\",\"assessment_note\":\"判断依据或不确定原因\",\"subquestions\":[{\"label\":\"（1）\",\"question\":\"小问内容或空字符串\",\"answer\":\"该小问的参考结果\",\"solution\":\"该小问解析\",\"difficulty\":3.5,\"knowledge_tags\":[\"该小问知识点\"],\"method_tags\":[\"该小问方法\"],\"core_method\":\"该小问核心方法\"}],\"difficulty\":3.5,\"knowledge_tags\":[\"整题知识点\"],\"method_tags\":[\"整题方法\"],\"core_method\":\"整题核心方法或空字符串\",\"self_check\":{\"status\":\"verified|failed|unverifiable\",\"issues\":[\"自检发现的具体问题或空数组\"]}}

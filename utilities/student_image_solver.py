@@ -25,6 +25,66 @@ _DIFFICULTY_ALIASES = {"基础": 1.0, "简单": 2.0, "中等": 3.0,
                        "较难": 4.0, "困难": 5.0, "无法判断": None}
 _CONTROL_RE = re.compile(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]")
 _SUBJECT_ALIASES = {"政治": "道法", "道德与法治": "道法"}
+# 自检结论只保留三种状态：通过、发现不一致、无法独立复核。
+_SELF_CHECK_STATUSES = frozenset({"verified", "failed", "unverifiable"})
+# 服务端只复核能客观判断的部分：闭区间端点顺序、链式不等式端点顺序。
+_INTERVAL_NUM = r"-?\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?"
+# 端点常写成 \frac{98}{3}，先还原成 98/3 再判定顺序。
+_FRACTION_RE = re.compile(
+    r"\\[dt]?frac\{(-?\d+(?:\.\d+)?)\}\{(-?\d+(?:\.\d+)?)\}")
+_INTERVAL_RE = re.compile(rf"\[\s*({_INTERVAL_NUM})\s*,\s*({_INTERVAL_NUM})\s*\]")
+_INTERVAL_CHAIN_RE = re.compile(
+    rf"(?<![\d.])({_INTERVAL_NUM})\s*(?:≤|<|\\le|\\leq|\\leqslant)\s*"
+    rf"[^,，。;；\n]{{0,30}}?(?:≤|<|\\le|\\leq|\\leqslant)\s*({_INTERVAL_NUM})")
+
+
+def _interval_value(token):
+    """把端点写成的小数或分数换算成浮点数，无法换算时返回 None。"""
+    try:
+        if "/" in token:
+            low, high = token.split("/", 1)
+            return float(low) / float(high) if float(high) else None
+        return float(token)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _self_check_issues(answers):
+    """服务端可独立复核的数值问题：答案区间写反了端点。"""
+    issues = []
+    for text in answers:
+        text = _FRACTION_RE.sub(r"\1/\2", str(text or ""))
+        for low, high in _INTERVAL_RE.findall(text):
+            left, right = _interval_value(low), _interval_value(high)
+            if left is not None and right is not None and left > right:
+                issues.append("答案区间 $[%s, %s]$ 的下限大于上限，请核对端点。" % (low, high))
+        for low, high in _INTERVAL_CHAIN_RE.findall(text):
+            left, right = _interval_value(low), _interval_value(high)
+            if left is not None and right is not None and left > right:
+                issues.append("答案不等式 $%s \\le \\cdots \\le %s$ 的端点顺序反了，请核对。"
+                              % (low, high))
+    return issues
+
+
+def _self_check_block(data, answers):
+    """合并模型自报的自检结果与服务端复核，返回 (self_check, verification)。"""
+    raw = data.get("self_check") if isinstance(data, dict) else None
+    status, issues = "unverified", []
+    if isinstance(raw, dict):
+        value = str(raw.get("status") or "").strip().lower()
+        if value in _SELF_CHECK_STATUSES:
+            status = value
+        for item in (raw.get("issues") or [])[:5] if isinstance(raw.get("issues"), list) else []:
+            text = _text(item, 300)
+            if text:
+                issues.append(text)
+    server_issues = [text for text in _self_check_issues(answers) if text not in issues]
+    issues.extend(server_issues)
+    # 服务端能独立发现的问题一定是错；模型自报的问题在它自称通过时也算不通过。
+    if server_issues or (issues and status == "verified"):
+        status = "failed"
+    return ({"status": status, "issues": issues[:5]},
+            "failed" if status == "failed" else ("verified" if status == "verified" else "unverified"))
 
 
 def _canonical_subject(value):
@@ -426,6 +486,12 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
         result.update(answer="", solution="", knowledge_tags=[], method_tags=[],
                       core_method="", subquestions=[])
         result["save_allowed"] = False
+    # 自检只对已给出答案的完整题目有意义；不完整的图片不标「待核实」。
+    if image_status == "ready":
+        answers = [result["answer"]] + [part["answer"] for part in subquestions]
+        result["self_check"], result["verification"] = _self_check_block(data, answers)
+    else:
+        result["self_check"], result["verification"] = {"status": "unverified", "issues": []}, "unverified"
     return result, ""
 
 

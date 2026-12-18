@@ -380,3 +380,73 @@ def test_prompts_require_inline_latex_and_logical_steps():
         assert "$...$" in text
         assert "$\\sqrt{}$" in text
         assert "∴" in text and "⇒" in text
+        assert "self_check" in text
+
+
+def _solve_with(monkeypatch, payload):
+    monkeypatch.setattr(solver.llm, "chat", lambda *args, **kwargs: (
+        json.dumps(payload, ensure_ascii=False), "stop", ""))
+    return solver.analyze_image(
+        b"image bytes", "image/png", api_url="https://offline.example/v1",
+        api_key="test-secret", model="vision-model")
+
+
+def test_self_check_verified_keeps_answer_trusted(monkeypatch):
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "ready", "question": "求 $x$。", "subject": "数学",
+        "answer": "$x=2$", "solution": "解得 $x=2$。",
+        "self_check": {"status": "verified", "issues": []},
+    })
+
+    assert not error
+    assert result["verification"] == "verified"
+    assert result["self_check"] == {"status": "verified", "issues": []}
+
+
+def test_self_check_failure_marks_card_for_review(monkeypatch):
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "ready", "question": "求 $x$。", "subject": "数学",
+        "answer": "$x=\\frac{14}{3}$", "solution": "代入得 $x=\\frac{14}{3}$。",
+        "self_check": {"status": "failed",
+                       "issues": ["代入后等式不成立，应为 $x=\\frac{148}{7}$"]},
+    })
+
+    assert not error
+    assert result["verification"] == "failed"
+    assert result["self_check"]["issues"] == ["代入后等式不成立，应为 $x=\\frac{148}{7}$"]
+
+
+def test_missing_self_check_is_reported_as_unverified(monkeypatch):
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "ready", "question": "求 $x$。", "subject": "数学",
+        "answer": "$x=2$", "solution": "解得 $x=2$。",
+    })
+
+    assert not error
+    assert result["verification"] == "unverified"
+    assert result["self_check"]["status"] == "unverified"
+
+
+def test_reversed_interval_endpoints_are_caught_even_if_model_claims_verified(monkeypatch):
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "ready", "question": "求 $MN$ 的取值范围。", "subject": "数学",
+        "answer": "$MN\\in[\\frac{98}{3}, 0]$",
+        "solution": "由范围得 $MN\\in[\\frac{98}{3}, 0]$。",
+        "self_check": {"status": "verified", "issues": []},
+    })
+
+    assert not error
+    assert result["verification"] == "failed"
+    assert any("下限大于上限" in item for item in result["self_check"]["issues"])
+
+
+def test_self_check_issues_are_trimmed_and_capped(monkeypatch):
+    result, error = _solve_with(monkeypatch, {
+        "image_status": "ready", "question": "求 $x$。", "subject": "数学",
+        "answer": "$x=2$", "solution": "解得 $x=2$。",
+        "self_check": {"status": "failed",
+                       "issues": ["问题 %d" % index for index in range(9)]},
+    })
+
+    assert not error
+    assert result["self_check"]["issues"] == ["问题 %d" % index for index in range(5)]
