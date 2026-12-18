@@ -391,6 +391,52 @@
   window.renderKatex = renderKatex;
   window.renderKatexIn = renderElement;
 
+  // 复制时把 KaTeX 渲染结果换回 $...$ TeX 源。
+  // 直接复制 DOM 会把 MathML 与排版节点一起带出去，粘到别处既不是公式也不是 LaTeX。
+  var COPY_HOSTS = SELECTORS + ',.katex';
+  var BLOCK_TAGS = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
+
+  function katexSource(node) {
+    var annotation = node.querySelector('annotation[encoding="application/x-tex"]');
+    var tex = annotation ? annotation.textContent : '';
+    if (!tex) return node.textContent || '';
+    tex = tex.replace(/\s+/g, ' ').trim();
+    var display = node.parentNode && node.parentNode.classList
+      && node.parentNode.classList.contains('katex-display');
+    return display ? '$$' + tex + '$$' : '$' + tex + '$';
+  }
+
+  function selectionText(node) {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1) return '';
+    if (node.classList && node.classList.contains('katex')) return katexSource(node);
+    if (node.classList && node.classList.contains('katex-display')) {
+      return '\n' + katexSource(node.querySelector('.katex') || node) + '\n';
+    }
+    if (node.tagName === 'BR') return '\n';
+    var text = Array.prototype.map.call(node.childNodes, selectionText).join('');
+    return BLOCK_TAGS.test(node.tagName) ? '\n' + text + '\n' : text;
+  }
+
+  document.addEventListener('copy', function (event) {
+    var selection = window.getSelection();
+    if (!event.clipboardData || !selection || selection.isCollapsed || !selection.rangeCount) return;
+    var range = selection.getRangeAt(0);
+    var container = range.commonAncestorContainer;
+    var host = container.nodeType === 1 ? container : container.parentElement;
+    if (!host || typeof host.closest !== 'function' || !host.closest(COPY_HOSTS)) return;
+    var holder = document.createElement('div');
+    holder.appendChild(range.cloneContents());
+    if (!holder.querySelector('.katex')) return;  // 选区里没有公式时保持浏览器默认复制
+    var text = selectionText(holder)
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!text) return;
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+  });
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', waitAndRender);
   } else {
