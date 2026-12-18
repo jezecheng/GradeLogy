@@ -726,11 +726,13 @@ def build_package_layer(lock, index, cache_root):
         with (temp / "layer.json").open("x", encoding="utf-8") as output:
             json.dump(manifest, output, sort_keys=True, separators=(",", ":"))
             output.write("\n")
-        _make_read_only(temp)
         try:
             os.rename(temp, target)
         except FileExistsError:
             shutil.rmtree(temp)
+        else:
+            # 先原子重命名再收紧权限：macOS 下不允许重命名自身不可写的目录
+            _make_read_only(target)
         return _verify_existing_layer(target, lock)
     except Exception:
         if temp.exists():
