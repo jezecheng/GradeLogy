@@ -609,7 +609,7 @@ class AssistantReplyTest(unittest.TestCase):
                 self.assertEqual(payload["messages"][0]["content"],
                                  assistant.SYSTEM_PROMPTS[role])
                 self.assertEqual(payload["tools"], assistant._openai_tools(role))
-                self.assertEqual(payload["max_tokens"], 1200)
+                self.assertEqual(payload["max_tokens"], assistant._ASSISTANT_MAX_TOKENS)
                 self.assertEqual(payload["tool_choice"], "auto")
                 self.assertNotIn("reasoning_effort", payload)
                 self.assertEqual(chat.call_args.kwargs["stage"], "assistant.round.1")

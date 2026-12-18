@@ -264,6 +264,22 @@ def test_assistant_reply_stream_propagates_close_and_marks_truncated_output(monk
 
     events = list(a.assistant.reply_stream(*arguments, role="student"))
     assert events[-1]["type"] == "result"
+    # 触顶但已有正文时不再丢弃整段回答，改为保留并标注可继续。
+    assert events[-1]["error"] == ""
+    assert events[-1]["reply"].startswith("部分正文")
+    assert "继续" in events[-1]["reply"]
+
+
+def test_assistant_reply_stream_reports_truncation_without_any_content(monkeypatch):
+    def chat_completion_stream(*_args, **_kwargs):
+        yield {"type": "done", "finish_reason": "length", "message": {
+            "content": "", "tool_calls": []}}
+
+    monkeypatch.setattr(a.assistant.llm, "chat_completion_stream", chat_completion_stream)
+    events = list(a.assistant.reply_stream(
+        [{"role": "user", "content": "请解释二次函数配方法的步骤"}],
+        {"api_url": "https://offline.example/v1", "api_key": "key", "model": "test-model"},
+        3, role="student"))
     assert events[-1]["error_code"] == "output_too_long"
     assert events[-1]["retryable"] is False
 

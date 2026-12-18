@@ -81,6 +81,10 @@ _ASSISTANT_FOLLOWUP_RE = re.compile(
 )
 _PAPER_DISCUSSION_RE = re.compile(r"试卷|卷子|这套卷|这张卷|这份卷|本卷|一模|二模|月考|期中|期末|小问|这道题|这个题")
 _ENGLISH_CONCEPT_QUERY_RE = re.compile(r"(?<![a-z])(?:by|with|in|on|at|for|to|from)(?![a-z]).*(?:区别|用法|怎么用|表示什么|为什么)", re.IGNORECASE)
+# 单轮输出上限：讲完整解题过程时公式（KaTeX）占比高，1200 容易被截断。
+_ASSISTANT_MAX_TOKENS = 2500
+# 输出触顶但已有正文时的标注；保留已生成内容，学生回复「继续」可以接着写。
+_TRUNCATED_NOTICE = "\n\n> 本次回答达到单轮输出上限，以上是已生成的部分内容。回复「继续」，我接着往下写。"
 
 
 def is_in_scope(messages, *, has_library_context=False):
@@ -3357,7 +3361,7 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90,
             msg, _finish, err = llm.chat_completion(
                 cfg["api_url"], cfg["api_key"],
                 {"model": cfg["model"], "messages": msgs,
-                 "max_tokens": 1200,
+                 "max_tokens": _ASSISTANT_MAX_TOKENS,
                  "tools": _openai_tools(role, skill_tool_allowlist),
                  "tool_choice": "auto", **_assistant_thinking_options(cfg)},
                 timeout=timeout, retries=1, stage=f"assistant.round.{round_no}",
@@ -3396,7 +3400,11 @@ def reply(messages, cfg, user_id, role="teacher", max_rounds=4, timeout=90,
                     text = "请确认要讨论哪一道库内题（可回复试卷名、题号或‘第一个’）：\n" if candidates else "暂未定位到库内题，请补充试卷名、题号或更短的题目特征；不直接解答粘贴的试题。"
                     text += "\n".join(f"- [{q['material']} 第{q['no']}题]({q['url']})：{q['stem']}" for q in candidates)
                     return text, trace, ""
-                return _link_appendix((msg.get("content") or "").strip(), trace), trace, ""
+                text = _link_appendix((msg.get("content") or "").strip(), trace)
+                if _finish == "length" and text.strip():
+                    # 非流式同样保留触顶的正文，避免学生看到回答却拿不到内容。
+                    text += _TRUNCATED_NOTICE
+                return text, trace, ""
             msgs.append({"role": "assistant", "content": msg.get("content") or "",
                          "tool_calls": calls})
             for call in calls:
@@ -3528,7 +3536,8 @@ def reply_stream(messages, cfg, user_id, role="student", max_rounds=4, timeout=9
     withhold_deltas = bool(role == "student" and _PAPER_DISCUSSION_RE.search(latest))
     try:
         for round_no in range(1, max_rounds + 1):
-            payload = {"model": cfg["model"], "messages": msgs, "max_tokens": 1200,
+            payload = {"model": cfg["model"], "messages": msgs,
+                       "max_tokens": _ASSISTANT_MAX_TOKENS,
                        "tools": _openai_tools(role, skill_tool_allowlist),
                        "tool_choice": "auto", **_assistant_thinking_options(cfg)}
             provider_stream = llm.chat_completion_stream(
@@ -3583,9 +3592,19 @@ def reply_stream(messages, cfg, user_id, role="student", max_rounds=4, timeout=9
                 return
 
             if finish == "length":
-                yield result(trace=trace,
-                             error="回答超过本次输出长度，未保存为完整答案。",
-                             error_code="output_too_long", retryable=False)
+                partial = (msg.get("content") or "").strip()
+                if not partial or (msg.get("tool_calls") or []):
+                    # 没有正文或工具调用被截断时无法拼出可用回答，仍按失败返回。
+                    yield result(trace=trace,
+                                 error="回答超过本次输出长度，未保存为完整答案。",
+                                 error_code="output_too_long", retryable=False)
+                    return
+                # 已有正文时保留并标注截断，避免整段回答作废、学生还要重问一遍。
+                final_text = _link_appendix(partial, trace) + _TRUNCATED_NOTICE
+                if withhold_deltas:
+                    for start in range(0, len(final_text), 180):
+                        yield {"type": "delta", "text": final_text[start:start + 180]}
+                yield result(final_text, trace)
                 return
 
             calls = msg.get("tool_calls") or []
