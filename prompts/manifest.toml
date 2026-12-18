@@ -528,5 +528,11 @@ active = true
 variables = ["subject_hint", "student_prompt", "question_text"]
 schema = "student_image_text_analysis_v1"
 
+[prompts."student.image_problem_cross_review.v1"]
+file = "student/image_problem_cross_review_v1.md"
+active = true
+variables = ["subject", "question_text", "answer_a", "solution_a", "answer_b", "solution_b"]
+schema = "student_image_cross_review_v1"
+
 [data_files]
 subject_variants = "subjects/variants.json"

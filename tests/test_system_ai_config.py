@@ -70,6 +70,51 @@ def test_key_never_renders_and_empty_field_preserves_it(teaching_app, client_for
         assert ai_config.resolve(2, db=a.get_db())["model"] == "new-model"
 
 
+def test_review_model_inherits_main_connection_or_uses_its_own_credentials(
+        teaching_app, client_for):
+    admin = client_for(1)
+    save(admin)
+    with teaching_app.app_context():
+        assert ai_config.resolve_review(a.get_db()) is None
+
+    # 只填终审模型：地址与密钥沿用主连接。
+    assert save(admin, ai_review_model="qwen4-max").status_code == 302
+    with teaching_app.app_context():
+        assert ai_config.resolve_review(a.get_db()) == {
+            "api_url": "https://system.example/v1",
+            "api_key": "synthetic-system-key", "model": "qwen4-max"}
+
+    # 独立地址 + 独立密钥：终审可以走另一家供应商。
+    assert save(admin, ai_review_api_url="https://dashscope.example/v1",
+                ai_review_api_key="synthetic-review-key",
+                ai_review_model="qwen4-max").status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert ai_config.resolve_review(db) == {
+            "api_url": "https://dashscope.example/v1",
+            "api_key": "synthetic-review-key", "model": "qwen4-max"}
+    page = admin.get("/admin/ai-settings").text
+    assert "qwen4-max" in page and "synthetic-review-key" not in page
+
+    # 清空接口地址和模型即停用终审，不影响主连接。
+    assert save(admin, ai_review_api_url="", ai_review_api_key="",
+                ai_review_model="").status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        assert ai_config.resolve_review(db) is None
+        assert ai_config.resolve(1, db=db)["model"] == "test-model"
+
+
+def test_review_model_rejects_an_independent_endpoint_without_a_key(
+        teaching_app, client_for):
+    admin = client_for(1)
+    save(admin)
+    assert save(admin, ai_review_api_url="https://dashscope.example/v1",
+                ai_review_model="qwen4-max").status_code == 302
+    with teaching_app.app_context():
+        assert ai_config.resolve_review(a.get_db()) is None
+
+
 def test_invalid_settings_and_missing_csrf_do_not_change_connection(teaching_app, client_for):
     admin = client_for(1)
     save(admin)

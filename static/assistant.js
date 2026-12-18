@@ -4388,6 +4388,41 @@
     return replyOk;
   }
 
+  // 综合题的双路独立解答与终审结论都放在题卡摘要里，历史会话重绘时也能看到。
+  function imageSolveCrossCheck(analysis) {
+    const cross = analysis && analysis.cross_check;
+    return cross && typeof cross === 'object' ? cross : null;
+  }
+
+  function imageSolveVariantAnswer(variant) {
+    const parts = (Array.isArray(variant.subquestions) ? variant.subquestions : [])
+      .filter(function (part) { return part && String(part.answer || '').trim(); });
+    if (parts.length) {
+      return parts.map(function (part, index) {
+        return (part.label || '小问 ' + (index + 1)) + '：' + part.answer;
+      }).join('；');
+    }
+    return String(variant.answer || '').trim();
+  }
+
+  function renderImageSolveCrossCheckSolution(messageNode, analysis) {
+    const cross = imageSolveCrossCheck(analysis);
+    if (!cross || cross.agreement !== false) return;
+    const variants = Array.isArray(cross.variants) ? cross.variants : [];
+    const second = variants[1];
+    if (!second || !second.solution) return;
+    const details = document.createElement('details');
+    details.className = 'assistant-image-solve-explanation';
+    const label = document.createElement('summary');
+    label.textContent = '对照：解答 B 的解题思路（节选，与最终答案不同时供核对）';
+    const solution = document.createElement('div');
+    solution.className = 'assistant-md assistant-image-solve-solution';
+    solution.innerHTML = renderMarkdown(formatImageSolution(second.solution, []));
+    details.append(label, solution);
+    messageNode.appendChild(details);
+    renderMath(details);
+  }
+
   function imageAnalysisMessage(analysis, includeSolution) {
     const statusLabels = {
       ready: '图片中有一道内容可辨的题目',
@@ -4445,6 +4480,28 @@
       lines.push(checkIssues.map(function (item) {
         return '> - ' + String(item).trim();
       }).join('\n'));
+    }
+    const cross = imageSolveCrossCheck(analysis);
+    if (cross) {
+      const variants = (Array.isArray(cross.variants) ? cross.variants : []).filter(function (item) {
+        return item && (String(item.answer || '').trim()
+          || (Array.isArray(item.subquestions) && item.subquestions.length));
+      });
+      if (variants.length > 1) {
+        lines.push('**双路独立解答对照**\n\n' + variants.map(function (item) {
+          return '> - ' + (item.label || '解答') + '：' + (imageSolveVariantAnswer(item) || '（未给出答案）');
+        }).join('\n'));
+      }
+      lines.push('**交叉验证：** ' + (cross.message || (cross.agreement
+        ? '两路答案一致。' : '两路答案不一致，请对照两份解答核对。')));
+      const review = cross.review && typeof cross.review === 'object' ? cross.review : null;
+      if (review) {
+        const verdictLabels = {adopt_a: '采纳解答 A', adopt_b: '采纳解答 B',
+          merged: '综合两路给出新答案', uncertain: '暂时无法定论'};
+        lines.push('**终审模型（' + (review.model || '终审模型') + '）：** '
+          + (verdictLabels[review.verdict] || '已独立复核')
+          + (review.reason ? '——' + review.reason : ''));
+      }
     }
     if (includeSolution !== false && analysis.solution) {
       lines.push('**解题思路：** ' + analysis.solution);
@@ -4512,6 +4569,7 @@
       messageNode.appendChild(details);
     }
     if (analysis.image_status === 'ready') renderImageSolveLabelBox(messageNode, analysis, parts);
+    if (analysis.image_status === 'ready') renderImageSolveCrossCheckSolution(messageNode, analysis);
     const disclaimer = document.createElement('p');
     disclaimer.className = 'assistant-image-solve-disclaimer assistant-image-solve-note';
     disclaimer.textContent = 'AI 学习参考，不替代教师批改。会话文字已自动保存；题图不会保留。加入错题本仍需单独确认。';
@@ -4794,6 +4852,11 @@
   function finishImageSolveStreamCard(card, analysis) {
     if (!card) return null;
     flushImageSolveStreamCard(card);
+    // 终审采纳另一路时解析会被改写，这里按最终结果覆盖已流式显示的文本。
+    if (analysis.solution && analysis.solution !== card.solutionText) {
+      card.solutionText = analysis.solution;
+      flushImageSolveStreamCard(card);
+    }
     // 完成后的完整分析摘要已包含题干，移除流式草稿避免重复。
     if (card.questionBox) card.questionBox.remove();
     const followOutput = body.scrollHeight - body.clientHeight - body.scrollTop <= 100;
@@ -4828,6 +4891,7 @@
     credit.title = '接口返回的模型标识；第三方网关内部路由无法核验。';
     renderImageSolveLabelBox(card.node, analysis,
       Array.isArray(analysis.subquestions) ? analysis.subquestions : []);
+    renderImageSolveCrossCheckSolution(card.node, analysis);
     const disclaimer = document.createElement('p');
     disclaimer.className = 'assistant-image-solve-disclaimer assistant-image-solve-note';
     disclaimer.textContent = 'AI 学习参考，不替代教师批改。会话文字已自动保存；题图不会保留。加入错题本仍需单独确认。';
@@ -5132,6 +5196,10 @@
           lastStreamSequence = event.sequence;
         }
         if (event.type === 'status') {
+          // 交叉验证与终审阶段答案已流完，提示要落在题卡自己的状态行上。
+          if (streamCard && streamCard.statusNode && event.message) {
+            streamCard.statusNode.textContent = event.message;
+          }
           updatePendingStatus(dot, event.message || '正在分析图片并准备公开解答…');
           if (!batchItem) {
             showImageStatus((compressionNotice ? compressionNotice + ' ' : '')

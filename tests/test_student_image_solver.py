@@ -246,8 +246,14 @@ def test_two_stage_streams_question_before_answer(monkeypatch):
     assert calls[1]["model"] == "text-model"
 
 
-def _stream_with_hint(monkeypatch, hint):
+def _stream_with_hint(monkeypatch, hint, *, second_answer="$x=1$", second_solution="因为……",
+                      review_payload=None, review_config=None):
+    """跑一次流式两阶段分析；第二路与终审都换成假 chat，测试不发真实请求。"""
     calls = []
+    second_calls = []
+    review_answer = review_payload if isinstance(review_payload, dict) else {
+        "verdict": "adopt_b", "final_answer": "$x=3$", "final_solution": "另一路的解析。",
+        "reason": "代入检验成立。", "confidence": "high"}
 
     def fake_chat_stream(api_url, api_key, model, content, **kwargs):
         calls.append(kwargs.get("request_options"))
@@ -265,31 +271,85 @@ def _stream_with_hint(monkeypatch, hint):
                        "reasoning_char_count": 0})
         return iter(events)
 
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        stage = kwargs.get("stage")
+        second_calls.append({"stage": stage, "model": model, "api_url": api_url})
+        if stage == "assistant.image_problem_cross_review":
+            return json.dumps(review_answer, ensure_ascii=False), "stop", ""
+        return json.dumps({"answer": second_answer, "solution": second_solution,
+                           "subject": "数学", "work_assessment": "not_shown"},
+                          ensure_ascii=False), "stop", ""
+
     monkeypatch.setattr(solver.llm, "chat_stream", fake_chat_stream)
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
     events = list(solver.analyze_image_stream(
         b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
         model="deepseek-v4-pro", ocr_config={"api_url": "https://vision.example/v1",
-                                            "api_key": "vision-key", "model": "vision-model"}))
+                                            "api_key": "vision-key", "model": "vision-model"},
+        review_config=review_config))
     metrics = [event for event in events if event["type"] == "stream_metrics"][-1]
     analysis = [event for event in events if event["type"] == "complete"][-1]["analysis"]
-    return calls, metrics, analysis
+    return calls, second_calls, metrics, analysis, events
 
 
 def test_advanced_question_keeps_thinking_on_for_the_solving_stage(monkeypatch):
-    calls, metrics, analysis = _stream_with_hint(monkeypatch, "advanced")
+    calls, second_calls, metrics, analysis, _ = _stream_with_hint(monkeypatch, "advanced")
 
     # 综合题不关思考：解题段不发 thinking=disabled，交给模型默认（推理档）。
     assert calls[1] is None
     assert metrics["solve_thinking"] == "enabled"
     assert analysis["reasoning_mode"] == "deep"
+    # 综合题会并行跑第二路独立解答，答案一致时不再请终审模型。
+    assert [call["stage"] for call in second_calls] == [
+        "assistant.image_problem_text_analysis_second"]
+    assert analysis["cross_check"]["agreement"] is True
+    assert analysis["cross_check"]["review"] is None
+    assert len(analysis["cross_check"]["variants"]) == 2
 
 
 def test_basic_question_still_takes_the_fast_path(monkeypatch):
-    calls, metrics, analysis = _stream_with_hint(monkeypatch, "basic")
+    calls, second_calls, metrics, analysis, _ = _stream_with_hint(monkeypatch, "basic")
 
     assert calls[1] == {"thinking": {"type": "disabled"}}
     assert metrics["solve_thinking"] == "default"
     assert analysis["reasoning_mode"] == "fast"
+    # 基础题单跑，不额外发第二轮请求。
+    assert second_calls == []
+    assert "cross_check" not in analysis
+
+
+def test_advanced_disagreement_calls_the_review_model(monkeypatch):
+    calls, second_calls, _, analysis, events = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="$x=3$",
+        review_config={"api_url": "https://dashscope.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    assert [call["stage"] for call in second_calls] == [
+        "assistant.image_problem_text_analysis_second",
+        "assistant.image_problem_cross_review"]
+    assert second_calls[-1]["model"] == "qwen4-max"
+    assert second_calls[-1]["api_url"] == "https://dashscope.example/v1"
+    cross = analysis["cross_check"]
+    assert cross["agreement"] is False
+    assert cross["review"]["verdict"] == "adopt_b"
+    # 终审采纳解答 B 后，最终答案与解析都换成 B 的那一份。
+    assert analysis["answer"] == "$x=3$" and analysis["solution"] == "另一路的解析。"
+    stages = [event["stage"] for event in events if event["type"] == "cross_check"]
+    assert stages == ["started", "comparing", "reviewing", "compared"]
+
+
+def test_advanced_disagreement_without_review_model_only_shows_both_variants(monkeypatch):
+    _, second_calls, _, analysis, events = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="$x=3$")
+
+    assert [call["stage"] for call in second_calls] == [
+        "assistant.image_problem_text_analysis_second"]
+    cross = analysis["cross_check"]
+    assert cross["agreement"] is False and cross["review"] is None
+    assert "未配置终审模型" in cross["message"]
+    assert analysis["answer"] == "$x=1$"
+    assert [event["stage"] for event in events if event["type"] == "cross_check"] == [
+        "started", "comparing", "compared"]
 
 
 def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):
@@ -309,6 +369,48 @@ def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):
     assert not error
     assert result["image_status"] == "needs_crop" and result["save_allowed"] is False
     assert calls == ["assistant.image_question_ocr"]
+
+
+def test_answer_comparison_ignores_spacing_and_latex_noise():
+    assert solver._answers_agree({"answer": "$x = 2$"}, {"answer": "x=2"}) is True
+    assert solver._answers_agree({"answer": "$\\dfrac{1}{2}$"},
+                                 {"answer": "\\frac{1}{2}"}) is True
+    assert solver._answers_agree({"answer": "$x=2$"}, {"answer": "$x=3$"}) is False
+    # 小问数量不同不能算一致，否则会把漏答的小问当成对上。
+    assert solver._answers_agree({"answer": "", "subquestions": [{"answer": "1"}]},
+                                 {"answer": "1", "subquestions": []}) is False
+
+
+def test_nonstream_two_stage_cross_checks_advanced_questions(monkeypatch):
+    """非流式兜底也跑双路；两路一致时不再请终审模型。"""
+    stages = []
+
+    def fake_chat(api_url, api_key, model, content, **kwargs):
+        stages.append(kwargs.get("stage"))
+        if kwargs.get("stage") == "assistant.image_question_ocr":
+            return json.dumps({"image_status": "ready", "image_note": "完整",
+                               "question": "求 $x$。", "source_no": "",
+                               "difficulty_hint": "advanced", "student_work": ""},
+                              ensure_ascii=False), "stop", ""
+        return json.dumps({"answer": "$x=1$", "solution": "因为……", "subject": "数学",
+                           "work_assessment": "not_shown"},
+                          ensure_ascii=False), "stop", ""
+
+    monkeypatch.setattr(solver.llm, "chat", fake_chat)
+    analysis, error = solver.analyze_image(
+        b"image", "image/png", api_url="https://text.example/v1", api_key="text-key",
+        model="deepseek-v4-pro", ocr_config={"api_url": "https://vision.example/v1",
+                                            "api_key": "vision-key", "model": "vision-model"},
+        review_config={"api_url": "https://review.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    assert error == ""
+    # 第二路与第一路并行，两者的先后不固定，只固定第一段是视觉识别。
+    assert stages[0] == "assistant.image_question_ocr"
+    assert sorted(stages[1:]) == ["assistant.image_problem_text_analysis",
+                                  "assistant.image_problem_text_analysis_second"]
+    assert analysis["cross_check"]["agreement"] is True
+    assert analysis["cross_check"]["review"] is None
 
 
 def test_difficulty_is_normalized_to_system_half_star_scale():

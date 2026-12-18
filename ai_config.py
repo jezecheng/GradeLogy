@@ -59,7 +59,17 @@ OCR_ENV_SETTINGS = {
     "ai_ocr_api_key": "OCR_AI_API_KEY",
     "ai_ocr_model": "OCR_AI_MODEL",
 }
-SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *OCR_AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
+# 难题终审模型（可选）：综合题两路独立解答结论不一致时，由它再独立判定一次。
+# 三项与主连接分开保存，便于把终审交给另一家供应商的强推理模型；
+# 只填模型即可沿用主连接的地址与密钥。
+REVIEW_AI_SETTING_KEYS = ("ai_review_api_url", "ai_review_api_key", "ai_review_model")
+REVIEW_ENV_SETTINGS = {
+    "ai_review_api_url": "REVIEW_AI_API_URL",
+    "ai_review_api_key": "REVIEW_AI_API_KEY",
+    "ai_review_model": "REVIEW_AI_MODEL",
+}
+SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *OCR_AI_SETTING_KEYS,
+                                   *REVIEW_AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
                                    "ai_demo", "ai_offpeak_only", "ai_auto_grade_attempts", "ai_prompt"))
 
 
@@ -146,4 +156,33 @@ def resolve_ocr(db=None):
         "api_url": values["ai_ocr_api_url"].rstrip("/"),
         "api_key": values["ai_ocr_api_key"],
         "model": values["ai_ocr_model"],
+    }
+
+
+def resolve_review(db=None):
+    """解析可选的终审模型；未填写模型时返回 None（不启用终审）。
+
+    只填模型时沿用主连接的地址与密钥；填了独立地址或密钥则按项覆盖，
+    这样终审可以是与主连接完全不同的一家供应商。
+    """
+    if db is None:
+        if not os.path.exists(config.get("DB_PATH")):
+            return None
+        con = _connect()
+        try:
+            return resolve_review(db=con)
+        finally:
+            con.close()
+    values = {key: (os.environ.get(env) or "").strip()
+              for key, env in REVIEW_ENV_SETTINGS.items()}
+    if not values["ai_review_model"]:
+        values = {key: get_system_setting(db, key) for key in REVIEW_AI_SETTING_KEYS}
+    model = (values.get("ai_review_model") or "").strip()
+    if not model:
+        return None
+    base = resolve(None, db=db)
+    return {
+        "api_url": (values.get("ai_review_api_url") or base["api_url"]).rstrip("/"),
+        "api_key": values.get("ai_review_api_key") or base["api_key"],
+        "model": model,
     }

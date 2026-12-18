@@ -1,6 +1,7 @@
 """Multimodal, one-shot analysis of a student's uploaded exercise image."""
 
 import base64
+import concurrent.futures
 import io
 import json
 import math
@@ -507,9 +508,227 @@ def _normalize_response(response, finish, allowed_subjects, subject_hint):
     return result, ""
 
 
+# ---------- 综合题交叉验证 ----------
+# 综合题由两路互不可见的解答交叉验证：答案一致就直接采信第一路，
+# 不一致时才请终审模型独立裁决，避免每道题都多花一次调用。
+# 仅供对照展示的第二份解析只保留节选，防止签名草稿令牌无限膨胀。
+_VARIANT_SOLUTION_LIMIT = 8000
+_REVIEW_ANSWER_LIMIT = 4000
+_REVIEW_SOLUTION_LIMIT = 60000
+_REVIEW_TIMEOUT = 180
+_VERDICT_LABELS = {"adopt_a": "采纳解答 A", "adopt_b": "采纳解答 B",
+                   "merged": "综合两路后给出新答案", "uncertain": "暂时无法定论"}
+
+
+def _is_advanced(data):
+    """难度提示为 advanced 的综合题才做双路交叉验证，基础题保持单路。"""
+    hint = data.get("difficulty_hint") if isinstance(data, dict) else None
+    return str(hint or "").strip().lower() == "advanced"
+
+
+def _normalize_answer_text(value):
+    """把答案压成可直接比较的形式：去空白、统一 LaTeX 噪声与常见全角符号。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    text = text.replace("$", "").replace("\\left", "").replace("\\right", "")
+    text = re.sub(r"\\[dt]?frac", "frac", text)
+    text = re.sub(r"\\[,;:! ]", "", text)
+    text = (text.replace("，", ",").replace("。", ".").replace("；", ";")
+            .replace("＝", "=").replace("（", "(").replace("）", ")"))
+    text = re.sub(r"\s+", "", text)
+    return text.strip(".,;")
+
+
+def _answer_signature(analysis):
+    """按「整题答案 + 逐小问答案」的顺序取出可比较的答案序列。"""
+    values = [analysis.get("answer") or ""]
+    values.extend(str(part.get("answer") or "")
+                  for part in analysis.get("subquestions") or [])
+    return [_normalize_answer_text(value) for value in values]
+
+
+def _answers_agree(first, second):
+    """两路答案是否一致；小问数量不同或任一非空答案不同都算不一致。"""
+    left, right = _answer_signature(first), _answer_signature(second)
+    if len(left) != len(right):
+        return False
+    pairs = [(a, b) for a, b in zip(left, right) if a or b]
+    return all(a == b for a, b in pairs)
+
+
+def _variant_payload(index, analysis, label):
+    """给学生对照用的单路快照；解析只留节选，答案保留完整。"""
+    return {
+        "index": index,
+        "label": label,
+        "answer": analysis.get("answer") or "",
+        "solution": _text(analysis.get("solution"), _VARIANT_SOLUTION_LIMIT),
+        "subquestions": [{"label": part.get("label") or "",
+                          "answer": part.get("answer") or ""}
+                         for part in analysis.get("subquestions") or []],
+        "verification": analysis.get("verification") or "unverified",
+    }
+
+
+def _second_pass(*, prompt, question_text, base_data, subject_hint, allowed_subjects,
+                 api_url, api_key, model, usage_hook, request_options,
+                 max_tokens, reasoning_mode):
+    """第二路独立解答：非流式、静默，只用于与第一路比对。
+
+    usage 回调会写请求上下文里的数据库连接，只能由主线程调用，
+    因此这里先把事件缓存下来，等主线程收完流再统一补记。
+    """
+    buffered = []
+
+    def record(event):
+        buffered.append(event)
+
+    response, finish, error = llm.chat(
+        api_url, api_key, model, [{"type": "text", "text": prompt}],
+        max_tokens=max_tokens, timeout=120, retries=1,
+        usage_hook=record if usage_hook else None, request_options=request_options,
+        stage="assistant.image_problem_text_analysis_second")
+    if error:
+        return None, buffered, f"第二路解答失败：{error}"
+    combined = dict(base_data) if isinstance(base_data, dict) else {}
+    extra = llm.extract_json(response)
+    if isinstance(extra, dict):
+        combined.update(extra)
+    combined.update(image_status="ready", question=question_text,
+                    reasoning_mode=reasoning_mode)
+    analysis, error = _normalize_response(
+        json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
+    return analysis, buffered, error
+
+
+def _cross_review(*, question_text, subject, first, second, review_config,
+                  usage_hook, max_tokens):
+    """请终审模型在两份不一致的解答里独立裁决；返回 (review, error)。"""
+    prompt = render_prompt_text(
+        "student.image_problem_cross_review.v1",
+        subject=subject or "未指定",
+        question_text=question_text,
+        answer_a=first.get("answer") or "（未给出答案）",
+        solution_a=_text(first.get("solution"), _VARIANT_SOLUTION_LIMIT) or "（未给出解析）",
+        answer_b=second.get("answer") or "（未给出答案）",
+        solution_b=_text(second.get("solution"), _VARIANT_SOLUTION_LIMIT) or "（未给出解析）",
+    )
+    response, finish, error = llm.chat(
+        review_config["api_url"], review_config["api_key"], review_config["model"],
+        [{"type": "text", "text": prompt}],
+        max_tokens=min(max_tokens or 32768, 32768), timeout=_REVIEW_TIMEOUT, retries=1,
+        usage_hook=usage_hook, stage="assistant.image_problem_cross_review")
+    if error:
+        return None, f"终审模型调用失败：{error}"
+    data = llm.extract_json(response)
+    if not isinstance(data, dict):
+        return None, "终审模型返回格式无法解析"
+    verdict = str(data.get("verdict") or "").strip().lower()
+    if verdict not in _VERDICT_LABELS:
+        verdict = "uncertain"
+    confidence = str(data.get("confidence") or "").strip().lower()
+    return {
+        "model": review_config["model"],
+        "verdict": verdict,
+        "confidence": confidence if confidence in ("high", "medium", "low") else "medium",
+        "final_answer": _text(data.get("final_answer"), _REVIEW_ANSWER_LIMIT),
+        "final_solution": _text(data.get("final_solution"), _REVIEW_SOLUTION_LIMIT),
+        "reason": _text(data.get("reason"), 1200),
+    }, ""
+
+
+def _adopt_review(first, second, review):
+    """按终审结论生成最终结果：裁决采纳哪一路就换成哪一路的答案与解析。"""
+    source = second if review.get("verdict") == "adopt_b" and isinstance(second, dict) else first
+    adopted = dict(first)
+    adopted["answer"] = (review.get("final_answer") or source.get("answer")
+                         or first.get("answer") or "")
+    adopted["solution"] = (review.get("final_solution") or source.get("solution")
+                           or first.get("solution") or "")
+    first_parts = first.get("subquestions") or []
+    source_parts = source.get("subquestions") or []
+    if source is not first and first_parts and len(first_parts) == len(source_parts):
+        # 采纳第二路时把逐小问答案也搬过来；知识点与难度等标签仍沿用第一路。
+        merged = []
+        for part, other in zip(first_parts, source_parts):
+            item = dict(part)
+            item["answer"] = other.get("answer") or part.get("answer") or ""
+            if other.get("solution"):
+                item["solution"] = other["solution"]
+            merged.append(item)
+        adopted["subquestions"] = merged
+    return adopted
+
+
+def _settle_second_pass(executor, future, buffered, usage_hook, timeout=180):
+    """等第二路收工并回收线程池，返回 (结果, 错误)。
+
+    第二路的用量事件必须回到主线程补记：请求上下文里的数据库连接不能跨线程写。
+    """
+    if future is None:
+        return None, ""
+    second, error = None, ""
+    try:
+        second, _, error = future.result(timeout=timeout)
+    except Exception as exc:  # 第二路只是增强，异常不能让第一路白算
+        error = f"第二路解答超时或异常：{exc}"[:200]
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=False)
+        for event in list(buffered):  # 拷贝一份：超时后后台线程可能仍在追加
+            if usage_hook:
+                usage_hook(event)
+    return second, error
+
+
+def _run_cross_check(*, first, second, second_error, question_text, subject,
+                     review_config, usage_hook, max_tokens):
+    """比对两路解答，必要时请终审模型；返回 (最终结果, 对照块, 事件列表)。"""
+    agreement = second is not None and _answers_agree(first, second)
+    review = None
+    review_error = ""
+    events = []
+    result = first
+    if second is None:
+        message = "第二路独立解答未完成（%s），本次只采用第一路解答。" % (
+            second_error or "模型请求失败")
+    elif agreement:
+        message = "两路独立解答的答案一致，已直接采信第一路。"
+    elif review_config:
+        events.append({"type": "cross_check", "stage": "reviewing",
+                       "message": "两份答案不一致，正在请终审模型独立复核…"})
+        review, review_error = _cross_review(
+            question_text=question_text, subject=subject, first=first, second=second,
+            review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
+        if review is not None:
+            result = _adopt_review(first, second, review)
+            message = "两份答案不一致，终审模型已裁决：%s。" % _VERDICT_LABELS[review["verdict"]]
+        else:
+            message = "两份答案不一致，终审模型本次不可用；请对照两份解答自行核对。"
+    else:
+        message = "两份答案不一致，且未配置终审模型；请对照两份解答自行核对。"
+    block = {
+        "enabled": True,
+        "agreement": agreement,
+        "variants": [payload for payload in (
+            _variant_payload(1, first, "解答 A"),
+            _variant_payload(2, second, "解答 B") if second is not None else None,
+        ) if payload],
+        "review": review,
+        "review_error": review_error,
+        "message": message,
+    }
+    events.append({"type": "cross_check", "stage": "compared", "agreement": agreement,
+                   "reviewed": review is not None, "message": message})
+    result["cross_check"] = block
+    return result, block, events
+
+
 def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
                   api_url, api_key, model, usage_hook=None, ocr_config=None,
-                  thinking_mode="default", disable_thinking=False):
+                  thinking_mode="default", disable_thinking=False,
+                  review_config=None, cross_check=True):
     """Analyze one image and return a validated, transient result; this never writes data."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         return None, "请选择一道题目的图片后再继续"
@@ -536,7 +755,8 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
             image_part, ocr_config=ocr_config, subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
             model=model, usage_hook=usage_hook, allowed_subjects=allowed_subjects,
-            thinking_mode=thinking_mode, disable_thinking=disable_thinking)
+            thinking_mode=thinking_mode, disable_thinking=disable_thinking,
+            review_config=review_config, cross_check=cross_check)
     request_options, mode_error = _request_options_for(
         model, thinking_mode, disable_thinking)
     if mode_error:
@@ -556,7 +776,8 @@ def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
 
 def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
                        api_url, api_key, model, usage_hook, allowed_subjects,
-                       thinking_mode="default", disable_thinking=False):
+                       thinking_mode="default", disable_thinking=False,
+                       review_config=None, cross_check=True):
     """非流式版本的两阶段分析：视觉识别题干，文本模型解题。
 
     非流式多用于网关不支持 SSE 时的兜底，学生本来就在等整段结果，
@@ -591,10 +812,24 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
         model, thinking_mode, disable_thinking)
     if mode_error:
         return None, mode_error
+    # 综合题先并行起第二路独立解答，与第一路同时算，答案不一致再请终审。
+    executor = None
+    future = None
+    second_usage = []
+    reasoning_mode = "fast" if answer_options else "deep"
+    if cross_check and _is_advanced(data1):
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(
+            _second_pass, prompt=prompt, question_text=normalized["question"],
+            base_data=data1, subject_hint=subject_hint, allowed_subjects=allowed_subjects,
+            api_url=api_url, api_key=api_key, model=model, usage_hook=usage_hook,
+            request_options=answer_options, max_tokens=32768,
+            reasoning_mode=reasoning_mode)
     answer_response, finish, error = llm.chat(
         api_url, api_key, model, prompt, max_tokens=32768, timeout=120, retries=1,
         usage_hook=usage_hook, request_options=answer_options,
         stage="assistant.image_problem_text_analysis")
+    second, second_error = _settle_second_pass(executor, future, second_usage, usage_hook)
     if error:
         return None, f"解答生成失败：{error}"
     combined = dict(data1) if isinstance(data1, dict) else {}
@@ -602,9 +837,17 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
     if isinstance(data2, dict):
         combined.update(data2)
     combined.update(image_status="ready", question=normalized["question"],
-                    reasoning_mode="fast" if answer_options else "deep")
-    return _normalize_response(
+                    reasoning_mode=reasoning_mode)
+    result, error = _normalize_response(
         json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
+    if error or result is None:
+        return result, error
+    if future is not None:
+        result, _, _ = _run_cross_check(
+            first=result, second=second, second_error=second_error,
+            question_text=normalized["question"], subject=result.get("subject") or subject_hint,
+            review_config=review_config, usage_hook=usage_hook, max_tokens=32768)
+    return result, ""
 
 
 def _default_thinking_options(model):
@@ -634,7 +877,8 @@ def _request_options_for(model, thinking_mode, disable_thinking):
 
 def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                       student_prompt, api_url, api_key, model, usage_hook,
-                      thinking_mode, max_tokens, disable_thinking, allowed_subjects):
+                      thinking_mode, max_tokens, disable_thinking, allowed_subjects,
+                      review_config=None, cross_check=True):
     """先由视觉模型流式识别题干，再由文本模型流式给出答案与解析。
 
     题干 JSON 只包含 image_status/image_note/question/source_no/student_work，
@@ -774,6 +1018,21 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
         student_prompt=student_prompt or "无额外要求",
         question_text=question_text,
     )
+    solve_options = _request_options_for(model, thinking_mode, solve_disable_thinking)[0]
+    # 综合题并行起第二路独立解答：与第一路同时算、互不可见，题卡里给出两份对照。
+    executor = None
+    cross_future = None
+    second_usage = []
+    if cross_check and hint == "advanced":
+        yield {"type": "cross_check", "stage": "started",
+               "message": "综合题：已并行发起第二份独立解答，稍后交叉核对答案…"}
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        cross_future = executor.submit(
+            _second_pass, prompt=prompt, question_text=question_text, base_data=data1,
+            subject_hint=subject_hint, allowed_subjects=allowed_subjects,
+            api_url=api_url, api_key=api_key, model=model, usage_hook=usage_hook,
+            request_options=solve_options, max_tokens=max_tokens,
+            reasoning_mode="fast" if solve_disable_thinking else "deep")
     answer_stream = _JSONTextFieldStream("answer")
     solution_stream = _JSONTextFieldStream("solution")
     raw_answer_parts = []
@@ -783,7 +1042,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
         provider = llm.chat_stream(
             api_url, api_key, model, [{"type": "text", "text": prompt}],
             max_tokens=max_tokens, timeout=120, usage_hook=usage_hook,
-            request_options=_request_options_for(model, thinking_mode, solve_disable_thinking)[0],
+            request_options=solve_options,
             stage="assistant.image_problem_text_analysis")
         for event in provider:
             event_type = event.get("type")
@@ -806,6 +1065,9 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                 finish = str(event.get("finish_reason") or "").lower()
                 record_done(event)
             elif event_type == "error":
+                # 第一路已经失败，第二路不必等满；只补记它已经产生的用量。
+                _settle_second_pass(executor, cross_future, second_usage, usage_hook,
+                                    timeout=10)
                 yield {"type": "stream_metrics", **metrics}
                 yield {"type": "error", "error": "解答生成失败：" + str(
                     event.get("error") or "模型流式请求失败"),
@@ -814,6 +1076,7 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                     "retryable": event.get("retryable") is not False}
                 return
     except Exception as exc:
+        _settle_second_pass(executor, cross_future, second_usage, usage_hook, timeout=10)
         yield {"type": "error", "error": "解答生成失败：" + str(exc)[:300],
                "retryable": True}
         return
@@ -823,6 +1086,13 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
             if close:
                 close()
 
+    yield {"type": "stream_metrics", **metrics}
+    second, second_error = None, ""
+    if cross_future is not None:
+        yield {"type": "cross_check", "stage": "comparing",
+               "message": "两份解答已生成，正在比对答案…"}
+        second, second_error = _settle_second_pass(
+            executor, cross_future, second_usage, usage_hook)
     combined = dict(data1) if isinstance(data1, dict) else {}
     data2 = llm.extract_json("".join(raw_answer_parts))
     if isinstance(data2, dict):
@@ -831,20 +1101,27 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                     reasoning_mode="fast" if solve_disable_thinking else "deep")
     result, error = _normalize_response(
         json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
-    yield {"type": "stream_metrics", **metrics}
     if error:
         too_long = error.startswith("解答内容超出本次输出长度")
         yield {"type": "error", "error": error,
                "error_code": "output_too_long" if too_long else "analysis_invalid",
                "retryable": not too_long}
         return
+    if cross_future is not None:
+        result, _, cross_events = _run_cross_check(
+            first=result, second=second, second_error=second_error,
+            question_text=question_text, subject=result.get("subject") or subject_hint,
+            review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
+        for event in cross_events:
+            yield event
     yield {"type": "complete", "analysis": result}
 
 
 def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_prompt="",
                          api_url, api_key, model, usage_hook=None,
                          thinking_mode="default", max_tokens=32768,
-                         disable_thinking=True, ocr_config=None):
+                         disable_thinking=True, ocr_config=None,
+                         review_config=None, cross_check=True):
     """Stream answer/solution string fields while keeping JSON and image transient."""
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         yield {"type": "error", "error": "请选择一道题目的图片后再继续", "retryable": False}
@@ -872,7 +1149,8 @@ def analyze_image_stream(image_bytes, mime_type, *, subject_hint="", student_pro
             api_url=api_url, api_key=api_key, model=model,
             usage_hook=usage_hook, thinking_mode=thinking_mode,
             max_tokens=max_tokens, disable_thinking=disable_thinking,
-            allowed_subjects=allowed_subjects)
+            allowed_subjects=allowed_subjects,
+            review_config=review_config, cross_check=cross_check)
         return
     try:
         max_tokens = max(256, min(32768, int(max_tokens)))

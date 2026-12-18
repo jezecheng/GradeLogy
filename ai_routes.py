@@ -103,6 +103,23 @@ def register(registry, deps):
                 else:
                     values.update(ai_ocr_api_url=ocr_url, ai_ocr_api_key=ocr_key,
                                   ai_ocr_model=ocr_model)
+                review_url = (request.form.get("ai_review_api_url") or "").strip().rstrip("/")
+                review_model = (request.form.get("ai_review_model") or "").strip()
+                review_key = ((request.form.get("ai_review_api_key") or "").strip()
+                              or get_system_setting(db, "ai_review_api_key"))
+                if not (review_url or review_model):
+                    values.update(ai_review_api_url="", ai_review_api_key="",
+                                  ai_review_model="")
+                elif not (_valid_model_name(review_model)
+                          and (not review_url or _valid_api_base_url(review_url))):
+                    flash("终审模型需填写合法的模型 ID；接口地址可留空以沿用主连接。")
+                    return redirect(url_for("admin_ai_settings"))
+                elif review_url and not review_key:
+                    flash("终审模型使用独立接口地址时必须同时填写 API Key。")
+                    return redirect(url_for("admin_ai_settings"))
+                else:
+                    values.update(ai_review_api_url=review_url, ai_review_api_key=review_key,
+                                  ai_review_model=review_model)
             for key, value in values.items():
                 save_system_setting(db, key, value, updated_by=g.user["id"])
             db.commit()
@@ -116,6 +133,9 @@ def register(registry, deps):
             ocr_url=get_system_setting(db, "ai_ocr_api_url"),
             ocr_model=get_system_setting(db, "ai_ocr_model"),
             ocr_key_configured=bool(get_system_setting(db, "ai_ocr_api_key")),
+            review_url=get_system_setting(db, "ai_review_api_url"),
+            review_model=get_system_setting(db, "ai_review_model"),
+            review_key_configured=bool(get_system_setting(db, "ai_review_api_key")),
             ai_demo=get_system_setting(db, "ai_demo") == "1",
             ai_offpeak_only=get_system_setting(db, "ai_offpeak_only") == "1",
             auto_grade_attempts=get_system_setting(db, "ai_auto_grade_attempts", "3"),

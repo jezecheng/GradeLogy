@@ -23,6 +23,13 @@
       <label>API Key<input name="ai_ocr_api_key" type="password" autocomplete="new-password" placeholder="{{ '留空保留已保存的密钥' if ocr_key_configured else '留空则不启用两阶段识别' }}"></label>
       <p class="muted small">清空接口地址和模型即可停用两阶段识别；密钥从不回显。</p>
     </details>
+    <details><summary>终审模型（可选，综合题争议复核）</summary>
+      <p class="muted small">综合题会由两路独立解答交叉验证；两份答案不一致时，才调用这里的终审模型独立判定。只填模型 ID 即沿用上面的接口地址与密钥；接另一家供应商（如通义千问）时把接口地址、模型和 Key 一起填上。三项都留空表示不启用终审。</p>
+      <label>接口基地址<input name="ai_review_api_url" value="{{ review_url }}" placeholder="留空沿用主连接，如 https://dashscope.aliyuncs.com/compatible-mode/v1"></label>
+      <label>模型 ID<input name="ai_review_model" value="{{ review_model }}" placeholder="如 qwen4-max"></label>
+      <label>API Key<input name="ai_review_api_key" type="password" autocomplete="new-password" placeholder="{{ '留空保留已保存的密钥' if review_key_configured else '留空则沿用主连接密钥' }}"></label>
+      <p class="muted small">清空接口地址和模型即可停用终审；密钥从不回显，用量仍记在实际发起的学生账号下。</p>
+    </details>
     <details><summary>各场景输出上限</summary>
       {% for key, item in max_tokens_settings.items() %}
       <label>{{ item.label }}<input name="{{ key }}" type="number" min="1" max="262144" value="{{ max_tokens[key] }}"></label>

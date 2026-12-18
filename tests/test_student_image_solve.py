@@ -207,6 +207,38 @@ def test_image_analysis_stream_sends_answer_and_solution_then_signed_draft(
     assert "先列公式" not in metadata
 
 
+def test_image_analysis_stream_forwards_cross_check_status_and_review_config(
+        client_for, monkeypatch):
+    from utilities import student_image_solver
+
+    captured = {}
+    monkeypatch.setattr(a.llm, "resolve_config", lambda *_, **__: {
+        "api_url": "https://offline.example/v1", "api_key": "key", "model": "model-a"})
+    monkeypatch.setattr(a, "resolve_review", lambda *_, **__: {
+        "api_url": "https://dashscope.example/v1", "api_key": "review-key",
+        "model": "qwen4-max"})
+
+    def fake_stream(*args, **kwargs):
+        captured.update(kwargs)
+        yield {"type": "answer_delta", "text": "答案"}
+        # 交叉验证进度只转成提示文案，结构化结果仍随 complete 下发。
+        yield {"type": "cross_check", "stage": "reviewing",
+               "message": "两份答案不一致，正在请终审模型独立复核…"}
+        yield {"type": "complete", "analysis": _analysis()}
+
+    monkeypatch.setattr(student_image_solver, "analyze_image_stream", fake_stream)
+    response = _image_request(client_for(3), stream=True)
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.get_data(as_text=True).splitlines()
+              if line.startswith("data: ")]
+
+    assert captured["review_config"]["model"] == "qwen4-max"
+    assert captured["cross_check"] is True
+    assert any(event["type"] == "status" and "终审模型" in event["message"]
+               for event in events)
+    assert events[-1]["type"] == "complete"
+
+
 def test_synthetic_delayed_sse_keeps_connection_open_until_public_answer(client_for, monkeypatch):
     from utilities import student_image_solver
 

@@ -103,7 +103,8 @@ import config as cfg
 import db as database
 from application.route_registry import AppRoutes, GradeLogyRequest
 from ai_config import (AI_SETTING_KEYS, ENV_AI_SETTINGS, MAX_TOKENS_SETTINGS, SYSTEM_AI_SETTING_KEYS,
-                       get_ai_setting, get_system_setting, resolve_ocr, save_system_setting)
+                       get_ai_setting, get_system_setting, resolve_ocr, resolve_review,
+                       save_system_setting)
 from ai_usage import (AI_OPERATION_LABEL, AI_STATUS_LABEL, _ai_dashboard_data,
                       _ai_operation_history, _ai_usage_text, _compact_number,
                       _finish_ai_operation, _log_ai_progress, _record_eta_history,
@@ -6768,6 +6769,9 @@ def student_assistant_image_solve():
     if not (api_url and api_key and model):
         return jsonify(ok=False, error="图片解题服务暂不可用，请稍后再试"), 503
     ocr_config = resolve_ocr(db)
+    # 终审模型可独立配置（如 Qwen 4 Max）；未配置时综合题只做双路比对不裁决。
+    review_config = resolve_review(db)
+    cross_check = not test_mode_request
 
     rate_limit = int(current_app.config.get("STUDENT_IMAGE_SOLVE_RATE_LIMIT_PER_MINUTE", 3))
     if not _reserve_student_image_solve_attempt(db, student_id, rate_limit):
@@ -6888,6 +6892,7 @@ def student_assistant_image_solve():
                         disable_thinking=current_app.config.get(
                             "STUDENT_IMAGE_SOLVE_DISABLE_THINKING", True),
                         ocr_config=ocr_config,
+                        review_config=review_config, cross_check=cross_check,
                         max_tokens=test_max_tokens if test_mode_request else 32768)
                     for item in stream:
                         event_type = item.get("type")
@@ -6924,6 +6929,11 @@ def student_assistant_image_solve():
                                     "first_solution_delta_ms", "public_delta_count",
                                 ) if key in item
                             })
+                        elif event_type == "cross_check":
+                            # 双路交叉验证的进度只影响提示文案；两份解答与终审
+                            # 结论随 complete 的结构化结果一起下发。
+                            if item.get("message"):
+                                yield send({"type": "status", "message": item["message"]})
                         elif event_type == "complete":
                             analysis = item.get("analysis")
                             if not isinstance(analysis, dict):
@@ -6985,6 +6995,7 @@ def student_assistant_image_solve():
                                     model_image["bytes"], model_image["mime_type"], subject_hint=subject_hint,
                                     student_prompt=student_prompt, api_url=api_url,
                                     api_key=api_key, model=model,
+                                    review_config=review_config, cross_check=cross_check,
                                     usage_hook=record_usage_without_payload)
                                 if not error and isinstance(analysis, dict):
                                     stream_metrics["transport"] = "nonstream_fallback"
@@ -7066,6 +7077,7 @@ def student_assistant_image_solve():
             model_image["bytes"], model_image["mime_type"], subject_hint=subject_hint,
             student_prompt=student_prompt, api_url=api_url, api_key=api_key,
             model=model, usage_hook=record_usage_without_payload,
+            review_config=review_config, cross_check=cross_check,
             ocr_config=ocr_config)
         if error:
             _finish_ai_operation(operation, "failed", error, result={
