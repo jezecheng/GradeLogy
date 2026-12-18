@@ -387,3 +387,7 @@ def test_image_solve_stream_shows_reasoning_progress_and_deep_mode_badge():
     assert "模型正在推理，已思考 " in source
     assert "scheduleVisibleWaitNotice(1200);" in source
     assert "综合题 · 深度推理（已让模型先推理再作答，耗时更长）" in source
+    # 普通对话流也要处理推理阶段：先出一个带秒数的提示，避免看起来卡住
+    assert "function scheduleChatWaitNotice(delay) {" in source
+    assert "if (abortController) scheduleChatWaitNotice();" in source
+    assert "scheduleChatWaitNotice(1200);" in source

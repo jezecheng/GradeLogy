@@ -4142,6 +4142,22 @@
       activeGenerationController = abortController;
       updateSkillComposerUI(false);
     }
+    const waitStarted = performance.now();
+    let reasoningStage = false;
+    let slowNoticeTimer = null;
+    // 推理阶段没有正文可流式展示，用计时提示让学生知道模型还在推导。
+    function scheduleChatWaitNotice(delay) {
+      window.clearTimeout(slowNoticeTimer);
+      slowNoticeTimer = window.setTimeout(function () {
+        if (!dot.isConnected || streamCard) return;
+        const elapsedSeconds = Math.max(1, Math.floor((performance.now() - waitStarted) / 1000));
+        updatePendingStatus(dot, reasoningStage
+          ? '模型正在推理，已思考 ' + elapsedSeconds + ' 秒（综合题会更久）；可以随时点击“停止”。'
+          : '模型仍在整理回答，已等待 ' + elapsedSeconds + ' 秒；可以随时点击“停止”。');
+        scheduleChatWaitNotice(2500);
+      }, delay || 2500);
+    }
+    if (abortController) scheduleChatWaitNotice();
     try {
       const selected = selectedQuestionRows();
       const payload = {
@@ -4186,7 +4202,14 @@
         data = await readAssistantReplyStream(resp, function (event) {
           if (event.type === 'status') {
             updatePendingStatus(dot, event.message || '正在整理你的问题…');
+          } else if (event.type === 'thinking') {
+            // 收到推理信号后换成带秒数的提示，并改用更短的刷新间隔。
+            reasoningStage = true;
+            updatePendingStatus(dot, event.message || '模型正在推理…');
+            scheduleChatWaitNotice(1200);
           } else if (event.type === 'delta') {
+            reasoningStage = false;
+            window.clearTimeout(slowNoticeTimer);
             dot.remove();
             if (!streamCard) streamCard = createAssistantStreamCard();
             queueAssistantStreamText(streamCard, event.text);

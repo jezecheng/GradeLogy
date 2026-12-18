@@ -7824,8 +7824,10 @@ def assistant_chat():
                     if event_type == "delta":
                         yield send({"type": "delta", "text": event.get("text", "")})
                     elif event_type == "thinking":
-                        yield send({"type": "status", "phase": "working",
-                                    "message": "正在组织可核验的回答…"})
+                        # 推理阶段没有正文可展示，单独发事件让前端换成计时提示；
+                        # 否则学生只会看到一段没有任何变化的等待。
+                        yield send({"type": "thinking",
+                                    "message": "模型正在推理，通常比直接作答慢一些…"})
                     elif event_type == "transport":
                         if event.get("transport") in ("json_fallback", "nonstream_fallback"):
                             yield send({"type": "status", "phase": "working",
