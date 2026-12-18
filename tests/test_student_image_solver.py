@@ -407,6 +407,18 @@ def test_answer_comparison_ignores_spacing_and_latex_noise():
     assert solver._answers_agree({"answer": "$\\dfrac{1}{2}$"},
                                  {"answer": "\\frac{1}{2}"}) is True
     assert solver._answers_agree({"answer": "$x=2$"}, {"answer": "$x=3$"}) is False
+    # 区间写法和不等式链写法是同一个答案，不能当成两路分歧再请终审。
+    assert solver._answers_agree(
+        {"answer": r"$0 \le MN \le \frac{344}{7}$"},
+        {"answer": r"$MN$ 的取值范围为 $\left[0, \frac{344}{7}\right]$"}) is True
+    assert solver._answers_agree(
+        {"answer": r"$MN \in \left[0, \frac{344}{7}\right]$"},
+        {"answer": r"$0 \le MN \le \frac{344}{7}$"}) is True
+    assert solver._answers_agree(
+        {"answer": r"$0 \le MN \le \frac{344}{7}$"},
+        {"answer": r"$MN$ 的取值范围为 $\left[0, \frac{345}{7}\right]$"}) is False
+    assert solver._answers_agree(
+        {"answer": "x 无解"}, {"answer": "全体实数"}) is False
     # 小问数量不同不能算一致，否则会把漏答的小问当成对上。
     assert solver._answers_agree({"answer": "", "subquestions": [{"answer": "1"}]},
                                  {"answer": "1", "subquestions": []}) is False

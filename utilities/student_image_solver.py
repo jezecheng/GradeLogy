@@ -526,17 +526,43 @@ def _is_advanced(data):
     return str(hint or "").strip().lower() == "advanced"
 
 
+_ANSWER_NUMBER = r"-?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?"
+# 「0 ≤ MN ≤ 344/7」与「MN 的取值范围为 [0, 344/7]」是同一个答案，比较前统一成区间。
+_ANSWER_CHAIN_RE = re.compile(
+    rf"({_ANSWER_NUMBER})\s*(?:≤|<)[^≤<,;\[\]]{{0,20}}?(?:≤|<)\s*({_ANSWER_NUMBER})")
+_ANSWER_FRACTION_RE = re.compile(r"\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}")
+# 区间前后的中文说明（如「MN 的取值范围为」）不参与比较，只比数学内容。
+_ANSWER_FILLER_RE = re.compile(
+    r"的取值范围为|的取值范围是|的取值范围|取值范围为|取值范围|范围是|范围|答案|所以|因此|故|即|为|是")
+# 区间前的变量（MN∈[0,1]）紧跟区间，比较时把变量记在区间后面。
+_ANSWER_INTERVAL_VAR_RE = re.compile(r"([a-z]+)(\[[^\[\]]*\])")
+
+
+def _answer_chain_key(match):
+    """把不等式链折成闭区间，中间变量保留在 key 里，避免 x 与 y 的答案混同。"""
+    variable = "".join(re.findall(r"[a-z]+", match.group(0)))
+    return "[%s,%s]#%s" % (match.group(1), match.group(2), variable)
+
+
 def _normalize_answer_text(value):
-    """把答案压成可直接比较的形式：去空白、统一 LaTeX 噪声与常见全角符号。"""
+    """把答案压成可直接比较的形式：统一 LaTeX 噪声、全角符号与区间写法。"""
     text = str(value or "").strip().lower()
     if not text:
         return ""
     text = text.replace("$", "").replace("\\left", "").replace("\\right", "")
+    text = _ANSWER_FRACTION_RE.sub(r"\1/\2", text)
     text = re.sub(r"\\[dt]?frac", "frac", text)
     text = re.sub(r"\\[,;:! ]", "", text)
+    text = re.sub(r"\\(?:leqslant|leq|le)(?![a-z])", "≤", text)
+    text = re.sub(r"\\(?:geqslant|geq|ge)(?![a-z])", "≥", text)
+    text = re.sub(r"\\in(?![a-z])", "∈", text)
     text = (text.replace("，", ",").replace("。", ".").replace("；", ";")
             .replace("＝", "=").replace("（", "(").replace("）", ")"))
     text = re.sub(r"\s+", "", text)
+    text = _ANSWER_FILLER_RE.sub("", text)
+    text = _ANSWER_CHAIN_RE.sub(_answer_chain_key, text)
+    text = text.replace("∈", "")
+    text = _ANSWER_INTERVAL_VAR_RE.sub(r"\2#\1", text)
     return text.strip(".,;")
 
 

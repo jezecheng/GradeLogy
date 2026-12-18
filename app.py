@@ -7281,6 +7281,63 @@ def _student_assistant_history_tags(value):
     return result
 
 
+def _student_assistant_history_cross_check(raw):
+    """会话重绘要能显示双路对照，这里保留两路答案、解析节选与终审结论。"""
+    if not isinstance(raw, dict):
+        return None
+    raw_variants = raw.get("variants")
+    variants = []
+    if isinstance(raw_variants, list):
+        for position, item in enumerate(raw_variants[:2]):
+            if not isinstance(item, dict):
+                continue
+            parts = []
+            raw_parts = item.get("subquestions")
+            if isinstance(raw_parts, list):
+                for part in raw_parts[:12]:
+                    if not isinstance(part, dict):
+                        continue
+                    parts.append({
+                        "label": _student_assistant_history_text(part.get("label"), 40),
+                        "answer": _student_assistant_history_text(part.get("answer"), 2400),
+                    })
+            verification = item.get("verification")
+            variants.append({
+                "index": position + 1,
+                "label": (_student_assistant_history_text(item.get("label"), 20)
+                          or ("解答 A" if position == 0 else "解答 B")),
+                "answer": _student_assistant_history_text(item.get("answer"), 4000),
+                "solution": _student_assistant_history_text(item.get("solution"), 8000),
+                "subquestions": parts,
+                "verification": verification
+                if verification in ("verified", "failed", "unverified") else "unverified",
+            })
+    if not variants:
+        return None
+    block = {
+        "enabled": raw.get("enabled") is True,
+        "agreement": raw.get("agreement") is True,
+        "variants": variants,
+        "message": _student_assistant_history_text(raw.get("message"), 1200),
+        "review_error": _student_assistant_history_text(raw.get("review_error"), 300),
+        "review": None,
+    }
+    review = raw.get("review")
+    if isinstance(review, dict):
+        verdict = review.get("verdict")
+        confidence = review.get("confidence")
+        block["review"] = {
+            "model": _student_assistant_history_text(review.get("model"), 160),
+            "verdict": verdict if verdict in ("adopt_a", "adopt_b", "merged", "uncertain")
+            else "uncertain",
+            "confidence": confidence if confidence in ("high", "medium", "low") else "medium",
+            "final_answer": _student_assistant_history_text(review.get("final_answer"), 4000),
+            "final_solution": _student_assistant_history_text(review.get("final_solution"), 12000),
+            "reason": _student_assistant_history_text(review.get("reason"), 1200),
+        }
+    return block
+
+
 def _student_assistant_history_analysis(raw):
     if not isinstance(raw, dict):
         return None
@@ -7326,6 +7383,9 @@ def _student_assistant_history_analysis(raw):
                 "core_method": _student_assistant_history_text(part.get("core_method"), 600),
             })
     result["subquestions"] = parts
+    cross_check = _student_assistant_history_cross_check(raw.get("cross_check"))
+    if cross_check:
+        result["cross_check"] = cross_check
     return result
 
 

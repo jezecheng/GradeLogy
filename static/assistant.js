@@ -2607,6 +2607,7 @@
         model.textContent = '解答模型：' + (answerModel || '历史记录未记录模型');
         credit.appendChild(model);
         credit.title = '接口返回的模型标识；未提供时使用本次配置标识。第三方网关内部路由无法核验。';
+        appendImageSolveReviewCredit(credit, skillMeta && skillMeta.image_solve_analysis);
       }
       div.appendChild(credit);
     } else if (role === 'user' && skillMeta && typeof skillMeta.skill_label === 'string'
@@ -4388,39 +4389,220 @@
     return replyOk;
   }
 
-  // 综合题的双路独立解答与终审结论都放在题卡摘要里，历史会话重绘时也能看到。
+  // 综合题的双路独立解答与终审结论都放在题卡里，历史会话重绘时也能看到。
   function imageSolveCrossCheck(analysis) {
     const cross = analysis && analysis.cross_check;
     return cross && typeof cross === 'object' ? cross : null;
   }
 
-  function imageSolveVariantAnswer(variant) {
-    const parts = (Array.isArray(variant.subquestions) ? variant.subquestions : [])
-      .filter(function (part) { return part && String(part.answer || '').trim(); });
-    if (parts.length) {
-      return parts.map(function (part, index) {
-        return (part.label || '小问 ' + (index + 1)) + '：' + part.answer;
-      }).join('；');
+  // 交叉验证真的走到终审时，模型署名里补上终审模型，避免只留解答模型。
+  function appendImageSolveReviewCredit(credit, analysis) {
+    const cross = imageSolveCrossCheck(analysis);
+    const review = cross && cross.review && typeof cross.review === 'object' ? cross.review : null;
+    if (!credit || !review || !review.model) return;
+    const label = document.createElement('span');
+    label.className = 'assistant-review-label';
+    label.textContent = '交叉验证';
+    const model = document.createElement('span');
+    model.className = 'assistant-review-model';
+    model.textContent = '终审模型：' + review.model;
+    credit.append(label, model);
+  }
+
+  // 与后端 _normalize_answer_text 同口径的轻量归一化，只用来决定是否高亮「不同」。
+  // 区间写法与不等式链写法（0≤MN≤344/7 vs MN 的取值范围为 [0,344/7]）视为同一答案。
+  function imageSolveAnswerKey(value) {
+    let text = String(value || '').trim().toLowerCase();
+    if (!text) return '';
+    text = text.replace(/\$/g, '').replace(/\\left/g, '').replace(/\\right/g, '');
+    text = text.replace(/\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2');
+    text = text.replace(/\\[dt]?frac/g, 'frac');
+    text = text.replace(/\\[,;:! ]/g, '');
+    text = text.replace(/\\(?:leqslant|leq|le)(?![a-z])/g, '≤')
+      .replace(/\\(?:geqslant|geq|ge)(?![a-z])/g, '≥')
+      .replace(/\\in(?![a-z])/g, '∈');
+    text = text.replace(/，/g, ',').replace(/。/g, '.').replace(/；/g, ';')
+      .replace(/＝/g, '=').replace(/（/g, '(').replace(/）/g, ')');
+    text = text.replace(/\s+/g, '');
+    text = text.replace(/的取值范围为|的取值范围是|的取值范围|取值范围为|取值范围|范围是|范围|答案|所以|因此|故|即|为|是/g, '');
+    text = text.replace(
+      /(-?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?)\s*(?:≤|<)[^≤<,;\[\]]{0,20}?(?:≤|<)\s*(-?\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?)/g,
+      function (whole, low, high) {
+        const variable = (whole.match(/[a-z]+/g) || []).join('');
+        return '[' + low + ',' + high + ']#' + variable;
+      });
+    text = text.replace(/∈/g, '').replace(/([a-z]+)(\[[^\[\]]*\])/g, '$2#$1');
+    return text.replace(/^[.,;]+/, '').replace(/[.,;]+$/, '');
+  }
+
+  function imageSolveVariantRows(variant) {
+    const rows = [{ label: '整题答案', answer: String(variant.answer || '').trim() }];
+    (Array.isArray(variant.subquestions) ? variant.subquestions : [])
+      .forEach(function (part, index) {
+        const label = String((part && part.label) || '').trim() || '小问 ' + (index + 1);
+        rows.push({ label: label, answer: String((part && part.answer) || '').trim() });
+      });
+    return rows;
+  }
+
+  function imageSolveCrossCheckCell(answer, sideLabel, conflict) {
+    const cell = document.createElement('div');
+    cell.className = 'assistant-image-solve-cross-cell';
+    const side = document.createElement('span');
+    side.className = 'assistant-image-solve-cross-side';
+    side.textContent = sideLabel;
+    cell.appendChild(side);
+    const value = document.createElement('div');
+    if (answer) {
+      value.className = 'assistant-md assistant-image-solve-answer-text';
+      value.innerHTML = renderMarkdown(formatImageAnswer(answer));
+    } else {
+      value.className = 'assistant-image-solve-cross-empty';
+      value.textContent = '（未给出答案）';
     }
-    return String(variant.answer || '').trim();
+    cell.appendChild(value);
+    if (conflict && answer) {
+      const flag = document.createElement('span');
+      flag.className = 'assistant-image-solve-cross-flag';
+      flag.textContent = '与另一路不同';
+      cell.appendChild(flag);
+    }
+    return cell;
+  }
+
+  // 逐项比对两路答案：整题答案 + 每个小问，写法不同但等价的答案不算分歧。
+  function imageSolveCrossCheckRows(variants) {
+    const rowsA = imageSolveVariantRows(variants[0]);
+    const rowsB = imageSolveVariantRows(variants[1]);
+    const total = Math.max(rowsA.length, rowsB.length);
+    // 两路都没写整题答案时不占一行，只留逐小问的对照。
+    const start = (!rowsA[0].answer && !rowsB[0].answer && total > 1) ? 1 : 0;
+    const rows = [];
+    for (let index = start; index < total; index += 1) {
+      const left = rowsA[index] || { label: '', answer: '' };
+      const right = rowsB[index] || { label: '', answer: '' };
+      const keyA = imageSolveAnswerKey(left.answer);
+      const keyB = imageSolveAnswerKey(right.answer);
+      rows.push({
+        label: left.label || right.label || ('小问 ' + index),
+        left: left.answer,
+        right: right.answer,
+        conflict: (keyA || keyB) && keyA !== keyB,
+      });
+    }
+    return rows;
+  }
+
+  // 并排展示两路答案，不一致的项整行高亮。
+  function imageSolveCrossCheckTable(variants, rows) {
+    const first = variants[0];
+    const second = variants[1];
+    const table = document.createElement('div');
+    table.className = 'assistant-image-solve-cross-table';
+    const head = document.createElement('div');
+    head.className = 'assistant-image-solve-cross-row is-head';
+    ['对照项', first.label || '解答 A', second.label || '解答 B'].forEach(function (text, index) {
+      const cell = document.createElement('div');
+      cell.className = index
+        ? 'assistant-image-solve-cross-cell' : 'assistant-image-solve-cross-item';
+      cell.textContent = text;
+      head.appendChild(cell);
+    });
+    table.appendChild(head);
+    rows.forEach(function (item) {
+      const row = document.createElement('div');
+      row.className = 'assistant-image-solve-cross-row' + (item.conflict ? ' is-conflict' : '');
+      const label = document.createElement('div');
+      label.className = 'assistant-image-solve-cross-item';
+      label.textContent = item.label;
+      row.append(label,
+        imageSolveCrossCheckCell(item.left, first.label || '解答 A', item.conflict),
+        imageSolveCrossCheckCell(item.right, second.label || '解答 B', item.conflict));
+      table.appendChild(row);
+    });
+    return table;
+  }
+
+  function imageSolveCrossCheckReview(review) {
+    const verdictLabels = {adopt_a: '采纳解答 A', adopt_b: '采纳解答 B',
+      merged: '综合两路给出新答案', uncertain: '暂时无法定论'};
+    const box = document.createElement('div');
+    box.className = 'assistant-image-solve-cross-review';
+    const title = document.createElement('h4');
+    title.textContent = '终审模型（' + (review.model || '终审模型') + '）：'
+      + (verdictLabels[review.verdict] || '已独立复核');
+    box.appendChild(title);
+    if (review.reason) {
+      const reason = document.createElement('p');
+      reason.className = 'assistant-image-solve-cross-review-reason';
+      reason.textContent = String(review.reason);
+      box.appendChild(reason);
+    }
+    if (review.final_answer) {
+      const answer = document.createElement('div');
+      answer.className = 'assistant-md assistant-image-solve-cross-review-answer';
+      answer.innerHTML = renderMarkdown('**终审给出的答案：**' + formatImageAnswer(review.final_answer));
+      box.appendChild(answer);
+    }
+    return box;
   }
 
   function renderImageSolveCrossCheckSolution(messageNode, analysis) {
     const cross = imageSolveCrossCheck(analysis);
-    if (!cross || cross.agreement !== false) return;
-    const variants = Array.isArray(cross.variants) ? cross.variants : [];
-    const second = variants[1];
-    if (!second || !second.solution) return;
-    const details = document.createElement('details');
-    details.className = 'assistant-image-solve-explanation';
-    const label = document.createElement('summary');
-    label.textContent = '对照：解答 B 的解题思路（节选，与最终答案不同时供核对）';
-    const solution = document.createElement('div');
-    solution.className = 'assistant-md assistant-image-solve-solution';
-    solution.innerHTML = renderMarkdown(formatImageSolution(second.solution, []));
-    details.append(label, solution);
-    messageNode.appendChild(details);
-    renderMath(details);
+    if (!cross) return;
+    const variants = (Array.isArray(cross.variants) ? cross.variants : [])
+      .filter(function (item) { return item && typeof item === 'object'; });
+    if (!variants.length) return;
+    const section = document.createElement('section');
+    section.className = 'assistant-image-solve-cross';
+    // 结论只看逐项比对的真实差异，避免旧会话里存下的 agreement 与答案不一致。
+    const rows = variants.length > 1 ? imageSolveCrossCheckRows(variants) : [];
+    const hasConflict = rows.some(function (row) { return row.conflict; });
+    const head = document.createElement('div');
+    head.className = 'assistant-image-solve-cross-head';
+    const title = document.createElement('h3');
+    title.textContent = variants.length > 1 ? '双路独立解答对照' : '交叉验证';
+    head.appendChild(title);
+    if (variants.length > 1) {
+      const status = document.createElement('span');
+      status.className = 'assistant-image-solve-cross-status '
+        + (hasConflict ? 'is-conflict' : 'is-agree');
+      status.textContent = hasConflict ? '两路答案不一致' : '两路答案一致';
+      head.appendChild(status);
+    }
+    section.appendChild(head);
+    if (rows.length) section.appendChild(imageSolveCrossCheckTable(variants, rows));
+    if (cross.message && (variants.length < 2 || hasConflict)) {
+      const note = document.createElement('p');
+      note.className = 'assistant-image-solve-cross-note';
+      note.textContent = String(cross.message);
+      section.appendChild(note);
+    }
+    // 两路解析各自折叠，默认收起，避免把题卡拉得过长。
+    variants.forEach(function (variant) {
+      const text = String(variant.solution || '').trim();
+      if (!text) return;
+      const details = document.createElement('details');
+      details.className = 'assistant-image-solve-explanation assistant-image-solve-cross-solution';
+      const summary = document.createElement('summary');
+      summary.textContent = (variant.label || '这一路') + '的解题思路（AI 教学说明）';
+      const solution = document.createElement('div');
+      solution.className = 'assistant-md assistant-image-solve-solution';
+      solution.innerHTML = renderMarkdown(formatImageSolution(text, []));
+      details.append(summary, solution);
+      section.appendChild(details);
+    });
+    const review = cross.review && typeof cross.review === 'object' ? cross.review : null;
+    if (review) {
+      section.appendChild(imageSolveCrossCheckReview(review));
+    } else if (cross.review_error) {
+      const error = document.createElement('p');
+      error.className = 'assistant-image-solve-cross-note is-error';
+      error.textContent = '终审模型本次不可用：' + String(cross.review_error);
+      section.appendChild(error);
+    }
+    messageNode.appendChild(section);
+    renderMath(section);
   }
 
   function imageAnalysisMessage(analysis, includeSolution) {
@@ -4480,28 +4662,6 @@
       lines.push(checkIssues.map(function (item) {
         return '> - ' + String(item).trim();
       }).join('\n'));
-    }
-    const cross = imageSolveCrossCheck(analysis);
-    if (cross) {
-      const variants = (Array.isArray(cross.variants) ? cross.variants : []).filter(function (item) {
-        return item && (String(item.answer || '').trim()
-          || (Array.isArray(item.subquestions) && item.subquestions.length));
-      });
-      if (variants.length > 1) {
-        lines.push('**双路独立解答对照**\n\n' + variants.map(function (item) {
-          return '> - ' + (item.label || '解答') + '：' + (imageSolveVariantAnswer(item) || '（未给出答案）');
-        }).join('\n'));
-      }
-      lines.push('**交叉验证：** ' + (cross.message || (cross.agreement
-        ? '两路答案一致。' : '两路答案不一致，请对照两份解答核对。')));
-      const review = cross.review && typeof cross.review === 'object' ? cross.review : null;
-      if (review) {
-        const verdictLabels = {adopt_a: '采纳解答 A', adopt_b: '采纳解答 B',
-          merged: '综合两路给出新答案', uncertain: '暂时无法定论'};
-        lines.push('**终审模型（' + (review.model || '终审模型') + '）：** '
-          + (verdictLabels[review.verdict] || '已独立复核')
-          + (review.reason ? '——' + review.reason : ''));
-      }
     }
     if (includeSolution !== false && analysis.solution) {
       lines.push('**解题思路：** ' + analysis.solution);
@@ -4889,6 +5049,7 @@
     model.textContent = '解答模型：' + (card.answerModel || '当前配置模型');
     credit.append(aiLabel, model);
     credit.title = '接口返回的模型标识；第三方网关内部路由无法核验。';
+    appendImageSolveReviewCredit(credit, analysis);
     renderImageSolveLabelBox(card.node, analysis,
       Array.isArray(analysis.subquestions) ? analysis.subquestions : []);
     renderImageSolveCrossCheckSolution(card.node, analysis);
