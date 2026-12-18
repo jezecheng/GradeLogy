@@ -599,7 +599,13 @@ def _second_pass(*, prompt, question_text, base_data, subject_hint, allowed_subj
                     reasoning_mode=reasoning_mode)
     analysis, error = _normalize_response(
         json.dumps(combined, ensure_ascii=False), finish, allowed_subjects, subject_hint)
-    return analysis, buffered, error
+    if error:
+        return None, buffered, error
+    if not any(_answer_signature(analysis)):
+        # 返回不可解析或压根没写答案时按失败处理：空答案不是「与第一路不一致」，
+        # 否则会白请一次终审模型。
+        return None, buffered, "第二路没有给出可用的答案"
+    return analysis, buffered, ""
 
 
 def _cross_review(*, question_text, subject, first, second, review_config,
@@ -639,8 +645,15 @@ def _cross_review(*, question_text, subject, first, second, review_config,
 
 
 def _adopt_review(first, second, review):
-    """按终审结论生成最终结果：裁决采纳哪一路就换成哪一路的答案与解析。"""
-    source = second if review.get("verdict") == "adopt_b" and isinstance(second, dict) else first
+    """按终审结论生成最终结果：裁决采纳哪一路就换成哪一路的答案与解析。
+
+    裁决为 uncertain 表示终审自己也无法定论，此时不改写第一路结果，
+    只在对照块里说明分歧，避免用低置信猜测替掉原本的解答。
+    """
+    verdict = review.get("verdict")
+    if verdict not in ("adopt_a", "adopt_b", "merged"):
+        return dict(first)
+    source = second if verdict == "adopt_b" and isinstance(second, dict) else first
     adopted = dict(first)
     adopted["answer"] = (review.get("final_answer") or source.get("answer")
                          or first.get("answer") or "")
@@ -684,11 +697,14 @@ def _settle_second_pass(executor, future, buffered, usage_hook, timeout=180):
 
 def _run_cross_check(*, first, second, second_error, question_text, subject,
                      review_config, usage_hook, max_tokens):
-    """比对两路解答，必要时请终审模型；返回 (最终结果, 对照块, 事件列表)。"""
+    """比对两路解答，必要时请终审模型；边比对边 yield 进度事件，最终结果用 return 交回。
+
+    生成器形式是为了让「正在请终审复核」的提示能在阻塞调用之前就发给学生；
+    非流式调用用 _drain_cross_check 取回结果。
+    """
     agreement = second is not None and _answers_agree(first, second)
     review = None
     review_error = ""
-    events = []
     result = first
     if second is None:
         message = "第二路独立解答未完成（%s），本次只采用第一路解答。" % (
@@ -696,8 +712,9 @@ def _run_cross_check(*, first, second, second_error, question_text, subject,
     elif agreement:
         message = "两路独立解答的答案一致，已直接采信第一路。"
     elif review_config:
-        events.append({"type": "cross_check", "stage": "reviewing",
-                       "message": "两份答案不一致，正在请终审模型独立复核…"})
+        # 先发提示再等终审：这段时间可能长达数分钟，学生不能只看到「正在比对」。
+        yield {"type": "cross_check", "stage": "reviewing",
+               "message": "两份答案不一致，正在请终审模型独立复核…"}
         review, review_error = _cross_review(
             question_text=question_text, subject=subject, first=first, second=second,
             review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
@@ -719,10 +736,19 @@ def _run_cross_check(*, first, second, second_error, question_text, subject,
         "review_error": review_error,
         "message": message,
     }
-    events.append({"type": "cross_check", "stage": "compared", "agreement": agreement,
-                   "reviewed": review is not None, "message": message})
+    yield {"type": "cross_check", "stage": "compared", "agreement": agreement,
+           "reviewed": review is not None, "message": message}
     result["cross_check"] = block
-    return result, block, events
+    return result
+
+
+def _drain_cross_check(events):
+    """非流式调用：跑完交叉验证生成器并取回最终结果（进度事件无人接收）。"""
+    try:
+        while True:
+            next(events)
+    except StopIteration as stop:
+        return stop.value
 
 
 def analyze_image(image_bytes, mime_type, *, subject_hint="", student_prompt="",
@@ -829,9 +855,11 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
         api_url, api_key, model, prompt, max_tokens=32768, timeout=120, retries=1,
         usage_hook=usage_hook, request_options=answer_options,
         stage="assistant.image_problem_text_analysis")
-    second, second_error = _settle_second_pass(executor, future, second_usage, usage_hook)
     if error:
+        # 第一路已经失败，没必要继续等第二路；只给它 10 秒把已产生的用量补记掉。
+        _settle_second_pass(executor, future, second_usage, usage_hook, timeout=10)
         return None, f"解答生成失败：{error}"
+    second, second_error = _settle_second_pass(executor, future, second_usage, usage_hook)
     combined = dict(data1) if isinstance(data1, dict) else {}
     data2 = llm.extract_json(answer_response)
     if isinstance(data2, dict):
@@ -843,10 +871,10 @@ def _analyze_two_stage(image_part, *, ocr_config, subject_hint, student_prompt,
     if error or result is None:
         return result, error
     if future is not None:
-        result, _, _ = _run_cross_check(
+        result = _drain_cross_check(_run_cross_check(
             first=result, second=second, second_error=second_error,
             question_text=normalized["question"], subject=result.get("subject") or subject_hint,
-            review_config=review_config, usage_hook=usage_hook, max_tokens=32768)
+            review_config=review_config, usage_hook=usage_hook, max_tokens=32768))
     return result, ""
 
 
@@ -1108,12 +1136,10 @@ def _stream_two_stage(image_bytes, mime_type, *, ocr_config, subject_hint,
                "retryable": not too_long}
         return
     if cross_future is not None:
-        result, _, cross_events = _run_cross_check(
+        result = yield from _run_cross_check(
             first=result, second=second, second_error=second_error,
             question_text=question_text, subject=result.get("subject") or subject_hint,
             review_config=review_config, usage_hook=usage_hook, max_tokens=max_tokens)
-        for event in cross_events:
-            yield event
     yield {"type": "complete", "analysis": result}
 
 

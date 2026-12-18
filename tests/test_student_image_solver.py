@@ -352,6 +352,37 @@ def test_advanced_disagreement_without_review_model_only_shows_both_variants(mon
         "started", "comparing", "compared"]
 
 
+def test_uncertain_verdict_keeps_the_first_variant(monkeypatch):
+    """终审也定不了论时不能改写第一路：只记下分歧，保留原答案。"""
+    _, second_calls, _, analysis, _ = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="$x=3$",
+        review_payload={"verdict": "uncertain", "final_answer": "$x=9$",
+                        "final_solution": "猜测的解析。", "reason": "缺少初始条件。",
+                        "confidence": "low"},
+        review_config={"api_url": "https://dashscope.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    assert [call["stage"] for call in second_calls][-1] == "assistant.image_problem_cross_review"
+    assert analysis["cross_check"]["review"]["verdict"] == "uncertain"
+    assert analysis["answer"] == "$x=1$" and analysis["solution"] == "因为……"
+
+
+def test_second_pass_without_answer_is_not_treated_as_disagreement(monkeypatch):
+    """第二路没给出答案算失败，不能当成「答案不一致」白请一次终审模型。"""
+    _, second_calls, _, analysis, _ = _stream_with_hint(
+        monkeypatch, "advanced", second_answer="",
+        review_config={"api_url": "https://dashscope.example/v1", "api_key": "review-key",
+                       "model": "qwen4-max"})
+
+    assert [call["stage"] for call in second_calls] == [
+        "assistant.image_problem_text_analysis_second"]
+    cross = analysis["cross_check"]
+    assert cross["review"] is None
+    assert cross["agreement"] is False
+    assert "第二路" in cross["message"]
+    assert analysis["answer"] == "$x=1$"
+
+
 def test_two_stage_skips_text_model_when_image_is_unreadable(monkeypatch):
     calls = []
 

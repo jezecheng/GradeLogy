@@ -173,10 +173,9 @@ def resolve_review(db=None):
             return resolve_review(db=con)
         finally:
             con.close()
-    values = {key: (os.environ.get(env) or "").strip()
+    # 三项各自判断：环境变量优先，缺项回落到数据库，避免只配一项时整套被忽略。
+    values = {key: ((os.environ.get(env) or "").strip() or get_system_setting(db, key))
               for key, env in REVIEW_ENV_SETTINGS.items()}
-    if not values["ai_review_model"]:
-        values = {key: get_system_setting(db, key) for key in REVIEW_AI_SETTING_KEYS}
     model = (values.get("ai_review_model") or "").strip()
     if not model:
         return None
