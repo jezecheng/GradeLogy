@@ -24,6 +24,7 @@ os.environ["SECRET_KEY"] = "admin-test-secret"
 import app as app_module  # noqa: E402
 app_module.initialize_app(app_module.app, start_workers=False)
 from utilities import logview  # noqa: E402
+from utilities.time_utils import beijing_wall_now  # noqa: E402
 
 # 多个测试类共用同一套隔离数据目录，进程退出时再统一清理
 atexit.register(shutil.rmtree, _TEST_ROOT, ignore_errors=True)
@@ -107,7 +108,9 @@ class AdminInsightsTest(unittest.TestCase):
         con.close()
 
     def seed_operations(self):
-        now = datetime.now().replace(microsecond=0)
+        # 用量看板按北京墙钟时间划统计窗口，种子数据必须用同一时钟，
+        # 否则 CI（UTC/非北京时区）会出现「今天」窗口查不到刚写入的操作。
+        now = beijing_wall_now().replace(microsecond=0)
         today = now.isoformat(sep=" ")
         self.operation(1, 2, "grade", "model-a", "success", today)
         self.event(1, 1, 100, 20, 120, 0.001, 1000, model="model-a", cached=40,
@@ -146,7 +149,7 @@ class AdminInsightsTest(unittest.TestCase):
         self.assertEqual(all_data["summary"]["operation_count"], 4)
         self.assertEqual(all_data["summary"]["total_tokens"], 400)
         self.assertAlmostEqual(all_data["summary"]["estimated_cost"], 0.008)
-        today = datetime.now().date().isoformat()
+        today = beijing_wall_now().date().isoformat()
         daily = next(row for row in all_data["daily"] if row["label"] == today)
         self.assertEqual((daily["operation_count"], daily["request_count"]), (3, 3))
         grade = next(row for row in all_data["groups"]["operations"] if row["label"] == "grade")
@@ -171,7 +174,7 @@ class AdminInsightsTest(unittest.TestCase):
 
         trend = data["token_trend"]
         self.assertEqual(len(trend["days"]), 30)
-        today = datetime.now().date().isoformat()
+        today = beijing_wall_now().date().isoformat()
         day = next(row for row in trend["days"] if row["label"] == today)
         self.assertEqual((day["total_tokens"], day["request_count"]), (350, 3))
         segments = {row["label"]: row for row in day["segments"]}
