@@ -55,6 +55,10 @@ def test_admin_config_is_shared_but_usage_keeps_initiating_actor(teaching_app, c
             assert (connection["api_url"], connection["api_key"], connection["model"]) == (
                 "https://system.example/v1", "synthetic-system-key", "test-model")
         assert a._get_max_tokens(2, "max_tokens_report") == 1234
+        assert a._get_max_tokens(2, "max_tokens_exam_analysis") == 32768
+        assert "试卷·单题资料生成" in client_for(1).get("/admin/ai-settings").text
+        assert save(client_for(1), max_tokens_exam_analysis="40960").status_code == 302
+        assert a._get_max_tokens(2, "max_tokens_exam_analysis") == 40960
         assert db.execute("SELECT updated_by FROM system_ai_settings WHERE key='ai_api_key'").fetchone()[0] == 1
         operation = a._start_ai_operation(2, "exam_analysis", "test-model")
         assert db.execute("SELECT teacher_id FROM ai_operations WHERE id=?", (operation["id"],)).fetchone()[0] == 2

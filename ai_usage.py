@@ -111,7 +111,8 @@ def _start_ai_operation(teacher_id, operation_type, model, course_id=None,
     db.commit()
     operation = {
         "id": cur.lastrowid, "pricing": pricing, "finished": False,
-        "teacher": f"#{teacher_id}", "operation_type": operation_type, "model": model,
+        "teacher_id": teacher_id, "teacher": f"#{teacher_id}",
+        "operation_type": operation_type, "model": model,
         "course_id": course_id, "lecture_id": lecture_id,
         "submission_id": submission_id, "material_id": material_id,
         "resource_key": resource_key or "",

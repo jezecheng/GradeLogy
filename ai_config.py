@@ -49,6 +49,8 @@ MAX_TOKENS_SETTINGS = {
                                   "hint": "生成完整 Markdown 试卷与逐题红色批注；输出截断时调大"},
     "max_tokens_paper_structure": {"label": "英语智能出题·结构化题目", "default": 65536,
                                    "hint": "把生成的试卷整理成草稿包可编辑的结构化题目；按段请求，留足输出余量"},
+    "max_tokens_exam_analysis": {"label": "试卷·单题资料生成", "default": 32768,
+                                 "hint": "按答案生成难度、知识点、详细解题步骤与方法论；单题输出被截断时调大"},
 }
 MAX_TOKENS_KEYS = tuple(MAX_TOKENS_SETTINGS.keys())
 # 可选的图片题干识别（视觉）模型：配置后图片解题走「视觉识别 → 文本解题」两阶段，

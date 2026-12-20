@@ -145,7 +145,22 @@ class ExamAnalysisTest(unittest.TestCase):
         self.assertEqual(len([part for part in content if part["type"] == "image_url"]), 3)
         self.assertIn("难度 4-5", content[0]["text"])
         self.assertNotIn("thinking", chat.call_args.kwargs)
+        self.assertEqual(chat.call_args.kwargs["max_tokens"], 32768)
         self.assertTrue(chat.call_args.kwargs["stage"].startswith("exam_analysis.question:"))
+
+    def test_output_limit_is_configurable_and_truncation_points_to_setting(self):
+        wire = {"key": "q0", **result()}
+        with mock.patch.object(analysis.llm, "chat", return_value=(json.dumps(wire), "stop", "")) as chat:
+            data, error = analysis.analyze_question(
+                "q0", self.question, None, "url", "key", "model", self.root, max_tokens=24576)
+        self.assertEqual(error, "")
+        self.assertEqual(chat.call_args.kwargs["max_tokens"], 24576)
+        with mock.patch.object(analysis.llm, "chat", return_value=('{"key": "q0"', "length", "")):
+            data, error = analysis.analyze_question(
+                "q0", self.question, None, "url", "key", "model", self.root, max_tokens=24576)
+        self.assertIsNone(data)
+        self.assertIn("24576", error)
+        self.assertIn("系统 AI 配置", error)
 
     def test_truncated_invalid_or_wrong_question_output_is_rejected(self):
         for change, finish in (({}, "length"), ({"key": "other"}, "stop"), ({"difficulty": True}, "stop"),

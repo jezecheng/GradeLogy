@@ -2414,6 +2414,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
     from utilities.exam_images import question_index
 
     api_url, api_key, model = endpoint
+    analysis_tokens = _get_max_tokens((operation or {}).get("teacher_id"), "max_tokens_exam_analysis")
     application = current_app._get_current_object()
     storage_dir = _upload_dir()
     summary = {"done": 0, "needs_review": 0, "failed": 0, "stale": 0, "waiting": 0, "attempted": 0}
@@ -2458,7 +2459,8 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 result, error = analysis.analyze_question(key, question, None, api_url, api_key, model,
                                                          storage_dir, subject=subject,
                                                          usage_hook=operation.get("usage_hook"),
-                                                         auto_answer=use_auto_answer)
+                                                         auto_answer=use_auto_answer,
+                                                         max_tokens=analysis_tokens)
             except Exception:
                 log.exception("考试题目分析异常 exam=%s key=%s", eid, key)
                 result, error = None, "题目分析异常"
@@ -2473,7 +2475,7 @@ def _exam_analyze_ready(database, operation, eid, exam_name, answer_name, endpoi
                 parent, [(k, q) for k, q, _ in children],
                 api_url, api_key, model, storage_dir,
                 subject=subject, usage_hook=operation.get("usage_hook"),
-                auto_answer=use_auto_answer
+                auto_answer=use_auto_answer, max_tokens=analysis_tokens
             )
         except Exception:
             log.exception("考试批量分析异常 exam=%s parent=%s", eid, parent_key)

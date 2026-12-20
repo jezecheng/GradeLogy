@@ -251,7 +251,8 @@ def _tags(value, limit):
     return list(dict.fromkeys(item.strip()[:80] for item in value if isinstance(item, str) and item.strip()))[:limit]
 
 
-def analyze_question(key, question, parent, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False):
+def analyze_question(key, question, parent, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False,
+                     max_tokens=32768):
     ok, reason = readiness(question, parent, storage_dir, auto_answer=auto_answer)
     if not ok:
         return None, reason
@@ -289,12 +290,13 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
                             _image_part("image/jpeg", output.getvalue())]
             except (OSError, ValueError, Image.DecompressionBombError):
                 missing_images.append(f"{label}附图 {number}")
-    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=16384,
+    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=max_tokens,
                                   usage_hook=usage_hook, stage=f"exam_analysis.question:{key}")
     if error:
         return None, f"题目分析失败：{error}"
     if finish == "length":
-        return None, "题目分析输出被截断，未保存不完整步骤"
+        return None, (f"题目分析输出被截断（已达 {max_tokens} token 上限），未保存不完整步骤；"
+                      "可在「系统 AI 配置 → 试卷·单题资料生成」中调大输出上限")
     result = llm.extract_json(reply)
     if not isinstance(result, dict) or result.get("key") != key:
         return None, "题目分析返回格式或题目 key 不正确"
@@ -360,7 +362,8 @@ def analyze_question(key, question, parent, api_url, api_key, model, storage_dir
     return output, ""
 
 
-def analyze_question_batch(parent, children, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False):
+def analyze_question_batch(parent, children, api_url, api_key, model, storage_dir, *, subject="", usage_hook=None, auto_answer=False,
+                           max_tokens=32768):
     """批量分析母题下的所有小题，一次 API 调用返回所有结果。
     
     Args:
@@ -446,7 +449,7 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
     
     # 调用 API
     keys = [q["key"] for q in questions_data]
-    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=32768,
+    reply, finish, error = llm.chat(api_url, api_key, model, content, max_tokens=max_tokens,
                                     usage_hook=usage_hook, stage=f"exam_analysis.batch:{len(keys)}q")
     
     results = {}
@@ -457,7 +460,8 @@ def analyze_question_batch(parent, children, api_url, api_key, model, storage_di
     
     if finish == "length":
         for key, _ in children:
-            results[key] = (None, "批量分析输出被截断")
+            results[key] = (None, (f"批量分析输出被截断（已达 {max_tokens} token 上限）；"
+                                   "可在「系统 AI 配置 → 试卷·单题资料生成」中调大输出上限"))
         return results
     
     # 解析结果
