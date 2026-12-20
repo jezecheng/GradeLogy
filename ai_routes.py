@@ -483,20 +483,45 @@ def register(registry, deps):
                 ORDER BY total_tokens DESC
             """, daily_params).fetchall()
         
+        # 区间内没有请求的日期补 0，图表不能跳日
+        day_totals = {row["day"]: row for row in daily_data if row["day"]}
+        observed = sorted(day_totals)
+        today = beijing_wall_now().date()
+        try:
+            range_start = date.fromisoformat(start_value) if start_value else None
+            range_end = date.fromisoformat(end_value) if end_value else None
+        except ValueError:
+            range_start = range_end = None
+        if period in ("3", "7", "30"):
+            range_start = today - timedelta(days=int(period) - 1)
+            range_end = today
+        elif period == "custom":
+            range_start = range_start or (
+                date.fromisoformat(observed[0]) if observed else None)
+            range_end = range_end or today
+        else:
+            range_start = date.fromisoformat(observed[0]) if observed else None
+            range_end = today
+
+        daily_payload = []
+        cursor = range_start
+        while cursor and range_end and cursor <= range_end:
+            key = cursor.isoformat()
+            row = day_totals.get(key)
+            daily_payload.append({
+                "day": key,
+                "prompt_tokens": (row["prompt_tokens"] or 0) if row else 0,
+                "completion_tokens": (row["completion_tokens"] or 0) if row else 0,
+                "total_tokens": (row["total_tokens"] or 0) if row else 0,
+                "cached_tokens": (row["cached_tokens"] or 0) if row else 0,
+                "reasoning_tokens": (row["reasoning_tokens"] or 0) if row else 0,
+                "estimated_cost": (row["estimated_cost"] or 0) if row else 0,
+                "request_count": (row["request_count"] or 0) if row else 0,
+            })
+            cursor += timedelta(days=1)
+
         return jsonify({
-            "daily": [
-                {
-                    "day": row["day"],
-                    "prompt_tokens": row["prompt_tokens"] or 0,
-                    "completion_tokens": row["completion_tokens"] or 0,
-                    "total_tokens": row["total_tokens"] or 0,
-                    "cached_tokens": row["cached_tokens"] or 0,
-                    "reasoning_tokens": row["reasoning_tokens"] or 0,
-                    "estimated_cost": row["estimated_cost"] or 0,
-                    "request_count": row["request_count"] or 0,
-                }
-                for row in daily_data
-            ],
+            "daily": daily_payload,
             "scenes": [
                 {
                     "operation_type": row["operation_type"],

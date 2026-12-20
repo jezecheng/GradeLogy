@@ -181,7 +181,16 @@ class AdminInsightsTest(unittest.TestCase):
         self.assertEqual(segments["model-a"]["value"], 350)
         self.assertIsNone(segments["model-b"]["value"])
         self.assertEqual(segments["model-b"]["request_count"], 1)
-        self.assertEqual(len(self.dashboard(period="all")["token_trend"]["days"]), 2)
+        # 全部时间也补齐没有请求的日期，图中不能跳日
+        all_days = self.dashboard(period="all")["token_trend"]["days"]
+        old_day = beijing_wall_now().date() - timedelta(days=40)
+        self.assertEqual(all_days[0]["label"], old_day.isoformat())
+        self.assertEqual(all_days[-1]["label"], today)
+        self.assertEqual(len(all_days), 41)
+        empty_day = next(row for row in all_days
+                         if row["label"] == (beijing_wall_now().date() - timedelta(days=20)).isoformat())
+        self.assertIsNone(empty_day["total_tokens"])
+        self.assertEqual(empty_day["request_count"], 0)
 
         html = self.login().get("/admin/ai-usage?period=1").get_data(as_text=True)
         self.assertIn("模型用量排行", html)

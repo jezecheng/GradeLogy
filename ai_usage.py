@@ -9,7 +9,7 @@ ai_usage_events 一行；费用按操作开始时的价格与高峰倍率快照�
 import json
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from db import get_db
 from model_catalog import MODEL_PRESETS
@@ -657,7 +657,15 @@ def _ai_dashboard_data(filters):
         ORDER BY day,label
     """, params).fetchall()]
     if filters["period"] == "all":
-        day_labels = sorted({row["day"] for row in trend_rows})
+        # 全部时间也补齐中间没有请求的日期，图表不能跳日
+        observed = sorted({row["day"] for row in trend_rows if row["day"]})
+        if observed:
+            first_day = date.fromisoformat(observed[0])
+            last_day = beijing_wall_now().date()
+            day_labels = [(first_day + timedelta(days=offset)).isoformat()
+                          for offset in range((last_day - first_day).days + 1)]
+        else:
+            day_labels = []
     else:
         first_day = beijing_wall_now().date() - timedelta(days=int(filters["period"]) - 1)
         day_labels = [(first_day + timedelta(days=offset)).isoformat()

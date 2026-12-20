@@ -293,6 +293,36 @@ class TestTeacherPages:
         data = json.loads(rv.data)
         assert 'daily' in data
         assert 'scenes' in data
+
+    def test_teacher_ai_usage_chart_fills_empty_days(self, client, app):
+        """没有请求的日期也要出现在图表里。"""
+        from datetime import timedelta
+
+        import db as db_module
+        from utilities.time_utils import beijing_wall_now
+
+        now = beijing_wall_now().replace(microsecond=0)
+        with app.app_context():
+            conn = db_module.get_db()
+            oid = conn.execute(
+                "INSERT INTO ai_operations(teacher_id,operation_type,status,started_at) "
+                "VALUES(?,?,?,?)",
+                (app.config["TEST_TEACHER_UID"], "scope_analyze", "success",
+                 now.isoformat(sep=" "))).lastrowid
+            conn.execute(
+                "INSERT INTO ai_usage_events(operation_id,attempt,prompt_tokens,"
+                "completion_tokens,total_tokens,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                (oid, 1, 100, 20, 120, "success", now.isoformat(sep=" ")))
+            conn.commit()
+
+        data = json.loads(client.get('/ai-usage/chart-data?period=7').data)
+        days = data["daily"]
+        expected = [(now.date() - timedelta(days=offset)).isoformat()
+                    for offset in range(6, -1, -1)]
+        assert [item["day"] for item in days] == expected
+        assert days[-1]["total_tokens"] == 120
+        assert days[0]["total_tokens"] == 0
+        assert days[0]["request_count"] == 0
     
     def test_settings_page(self, client):
         rv = client.get('/settings')
