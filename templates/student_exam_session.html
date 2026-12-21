@@ -1,0 +1,172 @@
+{% set endpoint = 'student_exams' %}
+{% extends "base.html" %}
+{% block title %}{{ session.paper_title }} · 模拟考试{% endblock %}
+{% block body_class %}student-bank exam-session-root{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_exam.css') }}">
+{% endblock %}
+
+{% block content %}
+{% set stat = session.stats %}
+{% set total = session.total_questions %}
+
+<!-- 顶部信息栏 -->
+<div class="exam-top-bar">
+  <div>
+    <div class="etb-title">{{ subject_icon(session.subject) }} {{ session.paper_title }}</div>
+    <div class="muted small">
+      共 {{ total }} 道母题 ·
+      {% if session.time_limit_seconds %}限时 {{ (session.time_limit_seconds / 60)|int }} 分钟{% else %}不限时{% endif %} ·
+      已答 {{ stat.answered }} / {{ total }}
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:14px">
+    <div id="exam-timer" class="exam-timer">⏱ --:--</div>
+    {% if session.status == 'active' %}
+    <button type="button" id="exam-pause-btn" class="exam-btn exam-btn-secondary">⏸ 暂停</button>
+    {% endif %}
+  </div>
+</div>
+
+<!-- 进度卡 -->
+<div class="exam-progress-card">
+  <div class="pp-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ total }}" aria-valuenow="{{ stat.answered }}">
+    <div class="pp-progress-fill" style="width:{{ stat.progress_pct }}%"></div>
+  </div>
+  <div class="pp-progress-meta muted small">
+    <span>已答 {{ stat.answered }} / {{ total }}</span>
+    <span>已检查 {{ stat.reviewed }}</span>
+    <span>不确定 {{ stat.uncertain }}</span>
+  </div>
+</div>
+
+<!-- Flashcard：当前题 -->
+{% set idx = request.args.get('q', type=int) or 1 %}
+{% if idx < 1 %}{% set idx = 1 %}{% endif %}
+{% if idx > total %}{% set idx = total %}{% endif %}
+{% set current = session.answers[idx - 1] %}
+{% set snapshot = (current.snapshot_json|fromjson) if current.snapshot_json else {} %}
+
+<article class="exam-flashcard">
+  <div class="ef-meta">
+    <span class="ef-index">第 {{ idx }} 题 / 共 {{ total }} 题 · 母题 {{ snapshot.question_no or ('#' ~ idx) }} · {{ snapshot.part_count or 0 }} 个小题</span>
+    {% set s = current.status %}
+    <span id="exam-answer-status" class="ef-status-badge ef-badge-{{ s }}" data-status="{{ s }}">
+      {% if s == 'unanswered' %}未作答
+      {% elif s == 'answered' %}已作答
+      {% elif s == 'reviewed' %}✓ 已检查
+      {% elif s == 'uncertain' %}❓ 不确定
+      {% endif %}
+    </span>
+  </div>
+
+  <!-- 题干 -->
+  <div class="ef-stem math-render">
+{{ snapshot.stem or '（这道题暂时没有题干）' }}
+  </div>
+
+  {% if snapshot.images %}
+  <div style="margin-top:14px">
+    {% for img in snapshot.images[:3] %}
+    <img src="{{ img }}" alt="题目配图" style="max-width:100%;border-radius:6px">
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <!-- 答题区 -->
+  <div class="exam-answer-area">
+    <label for="exam-answer-textarea">我的解答（手动输入）：</label>
+    <textarea id="exam-answer-textarea" placeholder="写下你的解题过程或答案...">{{ current.answer_text or '' }}</textarea>
+  </div>
+
+  <!-- 图片上传 -->
+  <div class="exam-image-uploader">
+    <div class="eiu-head">
+      <label class="eiu-btn">
+        📷 拍照上传答题纸
+        <input type="file" id="exam-image-input" accept="image/*" multiple capture="environment">
+      </label>
+      <span class="eiu-count muted small" id="eiu-count">已上传 {{ current.answer_images_json|fromjson|length if current.answer_images_json else 0 }} / 10 张</span>
+    </div>
+    <div id="exam-image-grid" class="eiu-grid">
+      {% if current.answer_images_json %}
+        {% for p in current.answer_images_json|fromjson %}
+        <div class="eiu-item">
+          <img src="{{ url_for('student_exam_file', session_id=session.id, filename=p.split('/')[-1]) }}" alt="答题图片">
+          <button type="button" class="eiu-del" data-path="{{ p }}">×</button>
+        </div>
+        {% endfor %}
+      {% endif %}
+    </div>
+    <p class="muted small">每张图片不超过 15MB，支持 jpg/png/webp。建议先保存再切换题目。</p>
+  </div>
+
+  <!-- 标记按钮 -->
+  <div class="exam-mark-row">
+    <button type="button" id="exam-mark-reviewed" class="exam-mark-btn" title="已经检查过了">✅ 已检查</button>
+    <button type="button" id="exam-mark-uncertain" class="exam-mark-btn" title="这题不确定">❓ 不确定</button>
+    <button type="button" id="exam-mark-clear" class="exam-mark-btn" title="清除标记">清除标记</button>
+  </div>
+</article>
+
+<!-- 底部导航浮层 -->
+<div class="exam-footer-nav" role="navigation" aria-label="题目导航">
+  <button type="button" id="exam-prev-btn" class="exam-btn exam-btn-secondary" {% if idx <= 1 %}disabled{% endif %}>← 上一题</button>
+  <div class="exam-nav-dots">
+    {% for a in session.answers %}
+    {% set ai = loop.index %}
+    {% set cls = 'is-current' if ai == idx else (
+      'is-reviewed' if a.status == 'reviewed' else
+      'is-uncertain' if a.status == 'uncertain' else
+      'is-answered' if a.status == 'answered' else '') %}
+    <button type="button" class="exam-nav-dot {{ cls }}"
+            data-idx="{{ ai }}"
+            aria-label="第 {{ ai }} 题{% if a.status != 'unanswered' %} {{ a.status }}{% endif %}">
+      {% if a.status == 'reviewed' %}<span class="dn-mark">✓</span>
+      {% elif a.status == 'uncertain' %}<span class="dn-mark">?</span>
+      {% elif a.status == 'answered' %}<span class="dn-mark">✓</span>
+      {% else %}{{ ai }}{% endif %}
+    </button>
+    {% endfor %}
+  </div>
+  <button type="button" id="exam-next-btn" class="exam-btn exam-btn-secondary" {% if idx >= total %}disabled{% endif %}>下一题 →</button>
+  <div class="exam-footer-actions">
+    {% if idx >= total %}
+    <button type="button" id="exam-submit-btn" class="exam-btn exam-btn-primary">✓ 交卷</button>
+    {% endif %}
+    <button type="button" id="exam-abandon-btn" class="exam-btn exam-btn-danger">放弃</button>
+  </div>
+</div>
+
+<!-- 暂停遮罩 -->
+{% if session.status == 'paused' %}
+<div id="exam-paused-overlay" class="exam-paused-overlay" hidden>
+{% else %}
+<div id="exam-paused-overlay" class="exam-paused-overlay" hidden>
+{% endif %}
+  <div class="ep-card">
+    <h2>⏸ 考试已暂停</h2>
+    <p>刚才的计时已经冻结。准备好了点击继续。</p>
+    <div class="btn-row" style="justify-content:center">
+      <button type="button" id="exam-resume-btn" class="exam-btn exam-btn-primary">继续考试 →</button>
+      <button type="button" id="exam-abandon-btn-2" class="exam-btn exam-btn-danger">放弃本次</button>
+    </div>
+  </div>
+</div>
+
+<!-- 隐藏字段：exam.js 初始化需要 -->
+<div id="exam-session-root"
+     data-session-id="{{ session.id }}"
+     data-total-questions="{{ total }}"
+     data-time-limit="{{ session.time_limit_seconds }}"
+     data-status="{{ session.status }}"
+     data-time-used="{{ session.time_used_seconds }}"
+     data-current-index="{{ idx }}"
+     data-local-elapsed="0"
+     style="display:none"></div>
+
+{% endblock %}
+
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='student_exam.js') }}"></script>
+{% endblock %}

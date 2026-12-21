@@ -73,6 +73,8 @@
 | `db.py` | SQLite 连接、Schema、兼容迁移和中断状态处理；外键约束尚未全面启用 |
 | `utilities/schema_migrations.py`、各 `utilities/*_migrations.py` | 有序前向 SQLite 迁移注册表与逐版本 savepoint；v1–v18 覆盖 review 状态、题库/卡库/Anki、AI/考试/KG/tag 字段、legacy 表名及业务 data backfill；兼容性 repair pass 保留旧 helper 入口 |
 | `utilities/student_exam_review_migrations.py`、`utilities/anki_migrations.py` | v4 校内考试错题状态 CHECK 表重建、v5 Anki 卡型 CHECK 表重建；兼容入口保留以支持历史工具/测试 |
+| `student_exam_routes.py`、`utilities/student_exam_service.py`、`utilities/student_exam_grader.py` | **学生自主模拟考试（Flashcard 逐题计时）** — 选卷（system_bank ready 试卷 / 已发布校内考试）、时间自选、拍照上传答题、✅/❓ 标记；提交后同步批改：选项题本地精确匹配，填空/解答题 LLM 语义批改；verdict ∈ {incorrect, partially_correct, uncertain} 自动进对应来源错题本，并增量累加 student_weak_points（对齐 app.py:1912 作业批阅策略） |
+| `utilities/student_exam_migrations.py` | v35+ 学生自主模拟考试三张表：`student_exam_sessions`（会话主表：paper_source/status/time_limit/time_used）、`student_exam_answers`（逐题作答：answer_text/answer_images_json/status）、`student_exam_gradings`（逐题批改：status/verdict/confidence/feedback/matched/missed/possible_error/tags） |
 | `utilities/flashcard_migrations.py` | v9 卡库 additive 列、v10 旧调度状态 backfill、v11 legacy 卡片迁入共享卡组；保留原卡片 ID/复习进度，db.py helper 保留兼容委托 |
 | `utilities/knowledge_graph_schema_migrations.py` | v12 图谱资料/分块/审计/去重运行态 additive 字段与 ETA 表/索引 |
 | `utilities/legacy_schema_migrations.py` | v13 在 current SCHEMA DDL 前规范化旧 `homeworks` 表名与 `submissions.homework_id`，保留行 ID/内容 |
@@ -147,6 +149,36 @@
 薄弱点针对性练习是独立的自测会话：从学生本人课程可见的系统题库和含答案的已发布校内试卷快照按标签抽题；英语且本人有已发布作业错题或自主错题题干时可再生成 AI 变式。自我判定不回写教师批改；完成时只把题库/校内来源的错题加入各自个人错题本，放弃不收录。
 
 建卡建议要求先补录答案；先在学生可见的系统卡中按标签/题干打分（`match_system_cards`），再由模型补充候选（`generate_card_suggestions`）。采用时校验目标卡组属于本人：系统卡复制为新的个人卡且不带原卡进度，AI 候选经 HTML 消毒与 `content_hash` 去重。单题 3 次/小时、全局 10 次/天限流，复杂几何题跳过自动建卡。个人卡组与卡片仅本人可见，删除卡组会级联清理组内卡片、复习记录与调度状态。
+
+### 学生自主模拟考试（Flashcard 逐题计时）
+
+```
+选卷（/student/exams）  →  启动（POST /student/exams/start，自选时间）
+       ↓
+Flashcard 会话（/student/exams/sessions/<id>）
+  - 服务端 time_used_seconds 为真实计时基准，前端倒计时仅展示
+  - 暂停/恢复：pause/resume；刷新自动 pause（sendBeacon）
+  - 每题：文本答案 / 拍照上传（10 张/题，uploads/student_exam/{sid}/q{idx}/）
+  - 标记：✅ reviewed / ❓ uncertain
+       ↓
+交卷 → 同步自动批改（grade_exam_session）
+  - 选项题（A/B/C/D）：本地精确匹配，零成本
+  - 填空/解答题：LLM 语义批改（意义相同即判对）
+  - verdict ∈ {correct, partially_correct, incorrect, uncertain}
+       ↓
+verdict ≠ correct → 错题本：
+  - system_bank 来源 → student_bank_question_reviews
+  - school_exam 来源 → student_exam_question_reviews
+  - 学生标 ❓ 的题即使 AI skipped 也进错题本
+       ↓
+薄弱点增量累加（与 app.py:1912 作业批阅策略对齐）：
+  correct  → right_count+1, total_count+1, right_streak+1
+  wrong    → wrong_count+1, total_count+1, right_streak=0
+  partial  → partial_count+1, total_count+1, right_streak=0
+  uncertain→ total_count+1
+```
+
+三张表：`student_exam_sessions`（会话）、`student_exam_answers`（逐题作答）、`student_exam_gradings`（逐题批改）。批改不消耗 `ai_operations` 队列，同步直连 `llm.chat_completion`；无 provider 时自动跳过不崩。选卷来源严格校验：`system_bank` 试卷必须 `workflow_status='ready'`，`school_exam` 必须学生已选课程且 `exams.pushed_at!=''`。
 
 ### 学生操作日志与助手调用
 

@@ -1,0 +1,110 @@
+{% set endpoint = 'student_exams' %}
+{% extends "base.html" %}
+{% block title %}模拟考试 - 我的学习{% endblock %}
+{% block body_class %}student-bank exam-list-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_exam.css') }}">
+{% endblock %}
+
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('student_home') }}">← 返回我的学习</a>
+</nav>
+
+<div class="page-heading">
+  <h1>📝 模拟考试</h1>
+  <p class="muted">选择一套卷子，自己定好时间，像真正考试一样逐题作答。支持拍照上传答题纸或手动输入答案。</p>
+</div>
+
+<!-- 筛选栏 -->
+<form class="exam-filter-bar" method="get" role="search">
+  <label>来源
+    <select name="source">
+      <option value="">全部</option>
+      <option value="system_bank" {% if source == 'system_bank' %}selected{% endif %}>系统题库</option>
+      <option value="school_exam" {% if source == 'school_exam' %}selected{% endif %}>校内真题</option>
+    </select>
+  </label>
+  <label>搜索
+    <input type="search" name="q" value="{{ q }}" placeholder="考试名称">
+  </label>
+  <label>学科
+    <select name="subject">
+      <option value="">全部</option>
+      {% for s in ['数学','语文','英语','物理','化学','生物','历史','地理','道德与法治','科学','思想政治','跨学科'] %}
+      <option value="{{ s }}" {% if subject == s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">筛选</button>
+</form>
+
+<!-- 可选试卷 -->
+<h2 style="font-size:17px;margin-bottom:12px">选一套卷子开始</h2>
+{% if papers %}
+<div class="paper-card-grid">
+{% for p in papers %}
+<article class="paper-card">
+  <h3>{{ subject_icon(p.subject) }} {{ p.title }}</h3>
+  <div class="pc-meta">
+    <span>{{ p.subject }}</span>
+    {% if p.year %}<span>{{ p.year }}年</span>{% endif %}
+    <span>{{ p.exam_type }}</span>
+    <span>{{ p.question_count }} 道母题</span>
+    <span>满分 {{ p.full_score }}</span>
+    {% if p.course_name %}<span>{{ p.course_name }}</span>{% endif %}
+  </div>
+  <div class="pc-foot">
+    <a href="{{ url_for('exam_paper_preview', paper_source=p.paper_source, paper_id=p.paper_id) }}" class="exam-btn exam-btn-secondary">预览题目 →</a>
+  </div>
+</article>
+{% endfor %}
+</div>
+{% else %}
+<div class="card" style="padding:32px;text-align:center">
+  <h2>暂时没有可练的试卷</h2>
+  <p class="muted">试试换个筛选条件，或者先让老师导入一些试卷到题库。</p>
+</div>
+{% endif %}
+
+<!-- 历史会话 -->
+<div class="exam-session-list">
+  <h2>我的考试历史</h2>
+  {% if sessions %}
+  {% for s in sessions %}
+  <div class="session-row">
+    <div>
+      <div class="sr-title">{{ subject_icon(s.subject) }} {{ s.paper_title }}</div>
+      <div class="sr-meta">
+        {{ s.total_questions }} 母题 · 已答 {{ s.answered_count }} ·
+        限时 {{ (s.time_limit_seconds / 60|int) if s.time_limit_seconds else '不限时' }} ·
+        创建 {{ (s.created_at or '')[:16] }}
+      </div>
+    </div>
+    <span class="sr-status
+      {% if s.status == 'active' %}s-active
+      {% elif s.status == 'paused' %}s-paused
+      {% elif s.status == 'submitted' %}s-submitted
+      {% else %}s-abandoned{% endif %}">
+      {% if s.status == 'active' %}进行中
+      {% elif s.status == 'paused' %}已暂停
+      {% elif s.status == 'submitted' %}已交卷
+      {% else %}已放弃{% endif %}
+    </span>
+    <div>
+      {% if s.status in ('active','paused') %}
+      <a class="exam-btn exam-btn-primary" href="{{ url_for('exam_session', session_id=s.id) }}">继续</a>
+      {% elif s.status == 'submitted' %}
+      <a class="exam-btn exam-btn-secondary" href="{{ url_for('exam_result', session_id=s.id) }}">查看</a>
+      {% else %}
+      <span class="muted small">已放弃</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  {% else %}
+  <div class="muted small">还没有考试记录。上面挑一套卷子开始吧！</div>
+  {% endif %}
+</div>
+
+{% endblock %}

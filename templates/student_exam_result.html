@@ -1,0 +1,262 @@
+{% set endpoint = 'student_exams' %}
+{% extends "base.html" %}
+{% block title %}{{ session.paper_title }} · 交卷结果{% endblock %}
+{% block body_class %}student-bank exam-result-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_exam.css') }}">
+<style>
+  .gr-pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .gr-correct { background:#dcfce7; color:#166534; }
+  .gr-partial { background:#fef3c7; color:#92400e; }
+  .gr-wrong { background:#fee2e2; color:#991b1b; }
+  .gr-uncertain { background:#f1f5f9; color:#475569; }
+  .gr-done { background:#dbeafe; color:#1e40af; }
+  .gr-failed { background:#fecaca; color:#991b1b; }
+  .gr-skipped { background:#e5e7eb; color:#6b7280; }
+  .gr-feedback { background:#f8fafc; border-left:3px solid #60a5fa; padding:10px 14px; font-size:13px; line-height:1.7; border-radius:0 6px 6px 0; margin-top:10px; }
+  .gr-point { font-size:12px; padding:2px 8px; border-radius:10px; background:#f0fdf4; color:#15803d; margin-right:4px; }
+  .gr-point.missed { background:#fef2f2; color:#b91c1c; }
+  .gr-point.possible { background:#fef3c7; color:#a16207; }
+  .gr-summary-card { background:linear-gradient(135deg,#f0f9ff 0%,#e0f2fe 100%); border:1px solid #bae6fd; border-radius:12px; padding:18px; margin:20px 0; }
+  .gr-progress-bar { background:#e5e7eb; border-radius:99px; height:8px; overflow:hidden; }
+  .gr-progress-fill { height:100%; background:linear-gradient(90deg,#3b82f6,#60a5fa); border-radius:99px; transition:width .5s; }
+</style>
+{% endblock %}
+
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('student_exam_list') }}">← 回到模拟考试主页</a>
+</nav>
+
+<div class="er-hero">
+  {% if abandoned %}
+  <h1>🚫 已放弃本次考试</h1>
+  <p class="muted">所有答题记录都已保留，但本次不计入成绩。可以随时重新选卷开始。</p>
+  {% else %}
+  <h1>🎉 交卷完成！</h1>
+  <p class="muted">{{ subject_icon(session.subject) }} {{ session.paper_title }}</p>
+  {% endif %}
+
+  {% set stat = session.stats %}
+  <div class="er-stats">
+    <div class="er-stat">
+      <strong>{{ session.total_questions }}</strong>
+      <span>母题总数</span>
+    </div>
+    <div class="er-stat">
+      <strong style="color:#16a34a">{{ stat.answered }}</strong>
+      <span>已作答</span>
+    </div>
+    <div class="er-stat">
+      <strong style="color:#2563eb">{{ stat.reviewed }}</strong>
+      <span>已检查 ✓</span>
+    </div>
+    <div class="er-stat">
+      <strong style="color:#d97706">{{ stat.uncertain }}</strong>
+      <span>不确定 ❓</span>
+    </div>
+    <div class="er-stat">
+      <strong style="color:#6b7280">{{ stat.unanswered }}</strong>
+      <span>未作答</span>
+    </div>
+    <div class="er-stat">
+      <strong>{{ ((session.time_used_seconds or 0) / 60)|int }}分</strong>
+      <span>总用时</span>
+    </div>
+  </div>
+</div>
+
+{# ===== AI 批改摘要 ===== #}
+{% if grading_data and not abandoned %}
+{% set gs = grading_data.stats %}
+<div class="gr-summary-card" id="grading-summary-card">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+    <h3 style="margin:0;font-size:16px">🤖 AI 自动批改</h3>
+    {% if gs.done + gs.failed + gs.skipped < gs.total %}
+    <span class="gr-pill gr-done" id="grading-status-pill">批改中…</span>
+    {% elif gs.failed > 0 %}
+    <span class="gr-pill gr-failed">完成（{{ gs.failed }} 题失败）</span>
+    {% else %}
+    <span class="gr-pill gr-done">批改完成 ✓</span>
+    {% endif %}
+  </div>
+  <div class="gr-progress-bar" style="margin-bottom:10px">
+    <div class="gr-progress-fill" id="grading-progress-fill" style="width:{{ gs.progress_pct }}%"></div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:13px">
+    <span class="gr-pill gr-correct">✅ 正确 {{ gs.correct }}</span>
+    <span class="gr-pill gr-partial">🔶 部分正确 {{ gs.partially_correct }}</span>
+    <span class="gr-pill gr-wrong">❌ 错误 {{ gs.incorrect }}</span>
+    <span class="gr-pill gr-uncertain">❓ 待人工 {{ gs.uncertain }}</span>
+    {% if gs.skipped > 0 %}<span class="gr-pill gr-skipped">⏭ 跳过 {{ gs.skipped }}</span>{% endif %}
+    {% if gs.failed > 0 %}<span class="gr-pill gr-failed">⚠️ 失败 {{ gs.failed }}</span>{% endif %}
+  </div>
+
+  {% if gs.incorrect + gs.partially_correct > 0 %}
+  <div style="margin-top:14px;padding:10px 14px;background:#fef2f2;border-radius:8px;border-left:3px solid #ef4444">
+    <strong>📚 错题本 & 薄弱点已自动更新</strong>
+    <p style="margin:4px 0 0;color:#6b7280;font-size:12px">这次做错/部分正确的题目已加入你的错题本，相关知识点已同步为薄弱点，在学习主页可以查看。</p>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{# ===== 逐题回顾 ===== #}
+<h2 style="font-size:17px;margin:24px 0 12px">逐题回顾</h2>
+<div class="ep-question-list">
+{% for a in session.answers %}
+{% set snap = a.snapshot_json|fromjson %}
+{% set has_answer = (a.answer_text and a.answer_text.strip()) or (a.answer_images_json and (a.answer_images_json|fromjson)|length > 0) %}
+
+{# 找到对应这道题的批改 #}
+{% set current_grading = None %}
+{% if grading_data %}
+  {% for g in grading_data.gradings %}
+    {% if g.question_index == a.question_index %}{% set current_grading = g %}{% endif %}
+  {% endfor %}
+{% endif %}
+
+<div class="ep-question math-render">
+  <div class="ep-q-head">
+    第 {{ loop.index }} 题 · {{ snap.question_no or ('#'~loop.index) }} · {{ snap.part_count or 0 }} 小题 ·
+    {% if a.status == 'unanswered' and not has_answer %}
+    <span class="ef-status-badge ef-badge-unanswered">未作答</span>
+    {% elif a.status == 'reviewed' %}
+    <span class="ef-status-badge ef-badge-reviewed">✓ 已检查</span>
+    {% elif a.status == 'uncertain' %}
+    <span class="ef-status-badge ef-badge-uncertain">❓ 不确定</span>
+    {% else %}
+    <span class="ef-status-badge ef-badge-answered">已作答</span>
+    {% endif %}
+
+    {# ===== 批改结果 pill ===== #}
+    {% if current_grading %}
+      {% if current_grading.status == 'done' %}
+        {% set v = current_grading.verdict or 'uncertain' %}
+        {% if v == 'correct' %}<span class="gr-pill gr-correct">✅ 正确</span>
+        {% elif v == 'partially_correct' %}<span class="gr-pill gr-partial">🔶 部分正确</span>
+        {% elif v == 'incorrect' %}<span class="gr-pill gr-wrong">❌ 错误</span>
+        {% else %}<span class="gr-pill gr-uncertain">❓ 待确认</span>{% endif %}
+      {% elif current_grading.status == 'skipped' %}
+        <span class="gr-pill gr-skipped">⏭ 跳过</span>
+      {% elif current_grading.status == 'failed' %}
+        <span class="gr-pill gr-failed">⚠️ 批改失败</span>
+      {% elif current_grading.status == 'grading' %}
+        <span class="gr-pill gr-done">⏳ 批改中…</span>
+      {% endif %}
+    {% endif %}
+  </div>
+
+  <div class="ep-q-stem" style="margin-bottom:10px">{{ snap.stem or '（无题干）' }}</div>
+
+  {# 学生作答 #}
+  {% if has_answer %}
+  <details style="margin-top:10px">
+    <summary class="muted small" style="cursor:pointer">查看我的作答</summary>
+    {% if a.answer_text and a.answer_text.strip() %}
+    <div style="margin-top:8px;padding:10px;background:#f0f9ff;border-radius:6px;font-size:14px;white-space:pre-wrap">
+{{ a.answer_text }}
+    </div>
+    {% endif %}
+    {% if a.answer_images_json %}
+      {% for p in a.answer_images_json|fromjson %}
+      <img src="{{ url_for('student_exam_file', session_id=session.id, filename=p.split('/')[-1]) }}"
+           alt="答题图片" style="max-width:320px;margin:8px;border-radius:6px;border:1px solid #e4e7ec">
+      {% endfor %}
+    {% endif %}
+  </details>
+  {% else %}
+  <div class="muted small">这道题没有作答。</div>
+  {% endif %}
+
+  {# ===== AI 批改反馈 ===== #}
+  {% if current_grading and current_grading.status == 'done' and current_grading.feedback %}
+    <div class="gr-feedback math-render">
+      {{ current_grading.feedback }}
+      {% if current_grading.confidence %}
+        <div style="margin-top:6px;font-size:11px;color:#94a3b8">信心度 {{ (current_grading.confidence * 100)|int }}%</div>
+      {% endif %}
+      {% if current_grading.matched_points_json %}
+        {% for pt in current_grading.matched_points_json|fromjson %}
+          {% if pt %}<span class="gr-point">✓ {{ pt }}</span>{% endif %}
+        {% endfor %}
+      {% endif %}
+      {% if current_grading.missed_points_json %}
+        {% for pt in current_grading.missed_points_json|fromjson %}
+          {% if pt %}<span class="gr-point missed">✗ {{ pt }}</span>{% endif %}
+        {% endfor %}
+      {% endif %}
+      {% if current_grading.possible_error %}
+        <div style="margin-top:8px">
+          <span class="gr-point possible">💡 可能的错误原因：{{ current_grading.possible_error }}</span>
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {# 答案解析（如果 paper_source 有） #}
+  {% if current_grading and current_grading.status == 'skipped' %}
+    <div class="muted small" style="margin-top:8px">
+      {{ current_grading.error or '暂无参考答案，无法自动批改。' }}
+    </div>
+  {% endif %}
+  {% if current_grading and current_grading.status == 'failed' %}
+    <div class="muted small" style="margin-top:8px;color:#dc2626">
+      AI 批改服务暂时不可用（{{ current_grading.error or '' }}）。
+    </div>
+  {% endif %}
+</div>
+{% endfor %}
+</div>
+
+<div class="btn-row" style="margin-top:24px;justify-content:center">
+  <a class="exam-btn exam-btn-primary" href="{{ url_for('student_exam_list') }}">再来一套 →</a>
+  <a class="exam-btn exam-btn-secondary" href="{{ url_for('student_home') }}">回到我的学习</a>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if grading_data %}
+<script>
+(function () {
+  var sid = {{ session.id }};
+  var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  var pill = document.getElementById('grading-status-pill');
+  var fill = document.getElementById('grading-progress-fill');
+  if (!pill) return;
+
+  function pollOnce() {
+    fetch('/student/exams/sessions/' + sid + '/grading-status')
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok) return;
+        var st = d.info.stats;
+        fill.style.width = st.progress_pct + '%';
+        if (st.done + st.skipped + st.failed >= st.total) {
+          pill.textContent = st.failed > 0 ? '完成（' + st.failed + ' 题失败）' : '批改完成 ✓';
+          pill.className = st.failed > 0 ? 'gr-pill gr-failed' : 'gr-pill gr-done';
+          clearInterval(timer);
+          // 刷新页面让批改结果生效
+          setTimeout(function () { window.location.reload(); }, 600);
+        }
+      }).catch(function () {});
+  }
+  var timer = setInterval(pollOnce, 3000);
+  // 15 秒后停止轮询（防止服务端问题死循环）
+  setTimeout(function () { clearInterval(timer); }, 15000);
+})();
+</script>
+{% endif %}
+{% if session %}
+<script>
+if (window.renderMathInElement) {
+  window.renderMathInElement(document.body, {
+    delimiters: [
+      {left: '$$', right: '$$', display: true},
+      {left: '$', right: '$', display: false},
+    ], throwOnError: false,
+  });
+}
+</script>
+{% endif %}
+{% endblock %}

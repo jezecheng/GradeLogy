@@ -63,6 +63,7 @@ import anki_routes
 import student_bank_routes
 import student_school_routes
 import practice_routes
+import student_exam_routes
 import exam_draft_api_routes
 import mcp_http_routes
 import exam_workbench_routes
@@ -12129,6 +12130,7 @@ def _register_application_routes(application):
         student_ai_teacher=lambda *args, **kwargs: _student_manual_ai_teacher(*args, **kwargs),
         start_ai_operation=lambda *args, **kwargs: _start_ai_operation(*args, **kwargs),
         finish_ai_operation=lambda *args, **kwargs: _finish_ai_operation(*args, **kwargs))
+    student_exam_routes.register(routes, role_required)
     exam_workbench_routes.register(
         routes, role_required, get_db=lambda: get_db(),
         own_exam=lambda eid: own_exam(eid), own_course=lambda cid: own_course(cid),

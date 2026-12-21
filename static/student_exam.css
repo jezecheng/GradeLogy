@@ -1,0 +1,215 @@
+/* 学生自主模拟考试样式 —— student_exam.css
+   桌面优先；响应式在 responsive.css 里统一处理 */
+
+/* ===== 选卷列表 ===== */
+.exam-list-page .page-heading h1 { font-size: 22px; margin: 0 0 4px; }
+.exam-list-page .page-heading p.muted { margin: 0 0 20px; }
+
+.exam-filter-bar {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  padding: 14px 16px; background: #f7f8fa; border-radius: 10px; margin-bottom: 20px;
+}
+.exam-filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: #4a5568; }
+.exam-filter-bar select, .exam-filter-bar input[type=search] {
+  padding: 6px 10px; border: 1px solid #d0d5dd; border-radius: 6px; font-size: 14px; min-width: 140px;
+}
+.exam-filter-bar button { padding: 6px 14px; border: 0; background: #2b6cb0; color: #fff; border-radius: 6px; cursor: pointer; }
+
+.paper-card-grid {
+  display: grid; gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+.paper-card {
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 12px;
+  padding: 18px; display: flex; flex-direction: column; gap: 10px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.paper-card:hover { border-color: #2b6cb0; box-shadow: 0 2px 8px rgba(43,108,176,.1); }
+.paper-card h3 { font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px; }
+.paper-card .pc-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #6b7280; }
+.paper-card .pc-meta span { background: #f0f2f5; padding: 2px 8px; border-radius: 10px; }
+.paper-card .pc-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; }
+
+/* ===== 会话列表 ===== */
+.exam-session-list { margin-top: 32px; }
+.exam-session-list h2 { font-size: 17px; margin-bottom: 12px; }
+.session-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center;
+  padding: 12px 16px; border: 1px solid #e4e7ec; border-radius: 10px; margin-bottom: 8px; background: #fff;
+}
+.session-row .sr-title { font-weight: 500; }
+.session-row .sr-meta { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.session-row .sr-status { font-size: 12px; padding: 2px 8px; border-radius: 10px; }
+.session-row .sr-status.s-active { background: #dbeafe; color: #1e40af; }
+.session-row .sr-status.s-paused { background: #fef3c7; color: #92400e; }
+.session-row .sr-status.s-submitted { background: #dcfce7; color: #166534; }
+.session-row .sr-status.s-abandoned { background: #f1f5f9; color: #475569; }
+
+/* ===== Flashcard 考试主界面 ===== */
+.exam-session-root { max-width: 900px; margin: 0 auto; }
+
+/* 顶部信息栏 */
+.exam-top-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  padding: 14px 18px; background: #fff; border: 1px solid #e4e7ec; border-radius: 12px; margin-bottom: 14px;
+}
+.exam-top-bar .etb-title { font-weight: 600; font-size: 15px; }
+.exam-timer {
+  font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 600; color: #1f2937;
+  display: flex; align-items: center; gap: 6px;
+}
+.exam-timer.is-warning { color: #b45309; }
+.exam-timer.is-danger { color: #dc2626; animation: pulse-red 1s infinite; }
+@keyframes pulse-red { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
+
+.exam-progress-card { margin-bottom: 14px; }
+
+/* Flashcard */
+.exam-flashcard {
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 14px;
+  padding: 28px; margin-bottom: 14px; min-height: 400px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.04);
+}
+.exam-flashcard .ef-meta {
+  display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px;
+  padding-bottom: 14px; border-bottom: 1px dashed #e4e7ec;
+}
+.exam-flashcard .ef-index { font-size: 13px; color: #6b7280; }
+.exam-flashcard .ef-status-badge { font-size: 12px; padding: 3px 10px; border-radius: 10px; }
+.ef-badge-unanswered { background: #f3f4f6; color: #6b7280; }
+.ef-badge-answered { background: #dcfce7; color: #166534; }
+.ef-badge-reviewed { background: #bfdbfe; color: #1e40af; }
+.ef-badge-uncertain { background: #fef3c7; color: #92400e; }
+
+.exam-flashcard .ef-stem {
+  font-size: 16px; line-height: 1.7; color: #1f2937; white-space: pre-wrap;
+}
+.exam-flashcard .ef-stem.math-render { font-size: 16px; }
+.exam-flashcard .ef-stem img { max-width: 100%; border-radius: 6px; margin: 8px 0; }
+
+/* 答题区 */
+.exam-answer-area { margin-top: 24px; }
+.exam-answer-area label { font-size: 14px; color: #374151; display: block; margin-bottom: 8px; font-weight: 500; }
+.exam-answer-area textarea {
+  width: 100%; min-height: 140px; padding: 12px 14px; font-size: 15px;
+  border: 1px solid #d0d5dd; border-radius: 8px; font-family: inherit; resize: vertical;
+  line-height: 1.6;
+}
+.exam-answer-area textarea:focus { outline: none; border-color: #2b6cb0; box-shadow: 0 0 0 3px rgba(43,108,176,.15); }
+
+.exam-image-uploader { margin-top: 14px; }
+.exam-image-uploader .eiu-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.exam-image-uploader .eiu-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
+  border: 1px dashed #2b6cb0; background: #eff6ff; color: #1d4ed8;
+  border-radius: 8px; font-size: 13px; cursor: pointer; transition: background .15s;
+}
+.exam-image-uploader .eiu-btn:hover { background: #dbeafe; }
+.exam-image-uploader .eiu-btn input { display: none; }
+.exam-image-uploader .eiu-count { font-size: 12px; color: #6b7280; }
+
+.eiu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin-top: 12px; }
+.eiu-item { position: relative; aspect-ratio: 4/3; background: #f3f4f6; border-radius: 8px; overflow: hidden; }
+.eiu-item img { width: 100%; height: 100%; object-fit: cover; }
+.eiu-item .eiu-del {
+  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px;
+  background: rgba(220,38,38,.85); color: #fff; border: 0; border-radius: 50%;
+  font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  line-height: 1;
+}
+.eiu-item .eiu-uploading::after {
+  content: "上传中…"; position: absolute; inset: 0; background: rgba(0,0,0,.5);
+  color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center;
+}
+
+/* 标记按钮 */
+.exam-mark-row {
+  display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding-top: 16px;
+  border-top: 1px dashed #e4e7ec;
+}
+.exam-mark-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 7px 14px;
+  border: 1px solid #d0d5dd; background: #fff; border-radius: 20px; font-size: 13px;
+  cursor: pointer; color: #374151; transition: all .15s;
+}
+.exam-mark-btn:hover { border-color: #2b6cb0; }
+.exam-mark-btn.active-reviewed { background: #bfdbfe; border-color: #1d4ed8; color: #1e40af; }
+.exam-mark-btn.active-uncertain { background: #fef3c7; border-color: #d97706; color: #92400e; }
+
+/* 底部导航浮层 */
+.exam-footer-nav {
+  position: sticky; bottom: 0;
+  display: flex; align-items: center; gap: 8px; padding: 14px 18px;
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 12px; margin-top: 8px;
+  z-index: 10;
+}
+.exam-nav-dots { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+.exam-nav-dot {
+  width: 32px; height: 32px; border-radius: 8px; border: 1px solid #d0d5dd;
+  background: #fff; font-size: 13px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all .15s;
+}
+.exam-nav-dot:hover { border-color: #2b6cb0; }
+.exam-nav-dot.is-current { background: #2b6cb0; border-color: #2b6cb0; color: #fff; font-weight: 600; }
+.exam-nav-dot.is-answered { background: #dcfce7; border-color: #16a34a; color: #166534; }
+.exam-nav-dot.is-reviewed { background: #bfdbfe; border-color: #2563eb; color: #1e40af; }
+.exam-nav-dot.is-uncertain { background: #fef3c7; border-color: #d97706; color: #92400e; }
+.exam-nav-dot .dn-mark { font-size: 14px; }
+
+.exam-footer-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.exam-btn { padding: 8px 16px; border-radius: 8px; font-size: 14px; cursor: pointer; border: 1px solid transparent; }
+.exam-btn-secondary { background: #fff; border-color: #d0d5dd; color: #374151; }
+.exam-btn-secondary:hover { border-color: #6b7280; }
+.exam-btn-primary { background: #2b6cb0; color: #fff; border-color: #2b6cb0; }
+.exam-btn-primary:hover { background: #1d4ed8; }
+.exam-btn-danger { background: #fff; border-color: #fca5a5; color: #dc2626; }
+.exam-btn-danger:hover { background: #fef2f2; }
+.exam-btn[disabled] { opacity: .5; cursor: not-allowed; }
+
+/* 暂停/恢复遮罩 */
+.exam-paused-overlay {
+  position: fixed; inset: 0; background: rgba(17,24,39,.6); display: flex;
+  align-items: center; justify-content: center; z-index: 100;
+}
+.exam-paused-overlay .ep-card {
+  background: #fff; border-radius: 14px; padding: 32px; text-align: center;
+  max-width: 400px; box-shadow: 0 10px 40px rgba(0,0,0,.2);
+}
+.exam-paused-overlay .ep-card h2 { margin: 0 0 8px; font-size: 20px; }
+.exam-paused-overlay .ep-card p { color: #6b7280; margin: 0 0 20px; font-size: 14px; }
+
+/* 启动预览页 */
+.exam-preview-page .ep-question-list { display: flex; flex-direction: column; gap: 14px; }
+.exam-preview-page .ep-question {
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 10px; padding: 16px 18px;
+}
+.exam-preview-page .ep-q-head { font-size: 13px; color: #6b7280; margin-bottom: 8px; }
+.exam-preview-page .ep-q-stem { white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+
+/* 启动确认弹窗内的时间选择 */
+.exam-start-modal .time-options { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; margin-top: 12px; }
+.exam-start-modal .time-option {
+  padding: 12px; border: 1px solid #d0d5dd; border-radius: 8px; cursor: pointer;
+  text-align: center; transition: all .15s;
+}
+.exam-start-modal .time-option:hover { border-color: #2b6cb0; }
+.exam-start-modal .time-option.selected { border-color: #2b6cb0; background: #eff6ff; }
+.exam-start-modal .time-option .to-label { font-weight: 600; font-size: 15px; }
+.exam-start-modal .time-option .to-desc { font-size: 11px; color: #6b7280; margin-top: 2px; }
+
+/* 结果页 */
+.exam-result-page .er-hero {
+  background: #fff; border: 1px solid #e4e7ec; border-radius: 12px; padding: 28px;
+  text-align: center; margin-bottom: 20px;
+}
+.exam-result-page .er-hero h1 { margin: 0 0 8px; font-size: 22px; }
+.exam-result-page .er-stats {
+  display: flex; justify-content: center; gap: 24px; margin-top: 18px; flex-wrap: wrap;
+}
+.exam-result-page .er-stat { text-align: center; }
+.exam-result-page .er-stat strong { font-size: 28px; display: block; color: #2b6cb0; }
+.exam-result-page .er-stat span { font-size: 12px; color: #6b7280; }
+
+/* 通用按钮组 */
+.btn-row { display: flex; gap: 10px; flex-wrap: wrap; }

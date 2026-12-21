@@ -19,6 +19,7 @@ from utilities.schema_migrations import (
 )
 from utilities.system_bank_migrations import rebuild_bank_pdf_check
 from utilities.student_exam_review_migrations import migrate_review_mastered_status
+from utilities.student_exam_migrations import apply_migrations as _apply_student_exam_migrations
 from utilities.flashcard_migrations import (
     add_card_library_columns as _add_card_library_columns,
     add_legacy_scheduling_columns as _add_legacy_flashcard_scheduling,
@@ -1220,6 +1221,7 @@ def init_db(upload_migrator=None, default_prompts=(), default_passwords=(), reco
     apply_before_schema(con)
     con.executescript(SCHEMA)
     apply_schema_migrations(con, schema=SCHEMA)
+    _apply_student_exam_migrations(con)
     # 旧收录没有小问粒度，继续解释为整道母题；不重置已有复习状态。
     from utilities.student_bank import DEFAULT_SIMILARITY_POLICY, SIMILARITY_SETTING
     con.execute("INSERT OR IGNORE INTO settings(teacher_id,key,value) VALUES(0,?,?)",

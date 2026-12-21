@@ -1,0 +1,115 @@
+{% set endpoint = 'student_exams' %}
+{% extends "base.html" %}
+{% block title %}{{ detail.title }} · 预览试卷 · 模拟考试{% endblock %}
+{% block body_class %}student-bank exam-preview-page{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='student_exam.css') }}">
+{% endblock %}
+
+{% block content %}
+<nav class="back-navigation" aria-label="返回导航">
+  <a class="back-button" href="{{ url_for('exam_list') }}">← 返回选卷</a>
+</nav>
+
+<div class="page-heading">
+  <h1>{{ subject_icon(detail.subject) }} {{ detail.title }}</h1>
+  <p class="muted">
+    {{ detail.subject }} · {{ detail.year }} · {{ detail.exam_type }} ·
+    共 {{ detail.question_count }} 道母题 · 满分 {{ detail.full_score }}
+  </p>
+</div>
+
+<div class="card" style="padding:20px;margin-bottom:20px">
+  <h3 style="margin-top:0">开始前确认</h3>
+  <ul style="margin-left:20px;color:#4b5563;font-size:14px;line-height:1.8">
+    <li>考试期间倒计时会一直在屏幕顶部显示。</li>
+    <li>遇到不确定的题可以先标记 ❓，做完回头再看。</li>
+    <li>每道题可以拍照上传最多 10 张答题图片，也可以手写答案。</li>
+    <li>浏览器刷新会自动暂停计时，下次打开可以继续。</li>
+  </ul>
+  <button type="button" id="open-start-modal" class="exam-btn exam-btn-primary">选择时间并开始考试 →</button>
+</div>
+
+<h2 style="font-size:17px;margin-bottom:12px">题目预览（{{ detail.questions|length }} 道母题）</h2>
+<div class="ep-question-list">
+{% for q in detail.questions %}
+<div class="ep-question math-render">
+  <div class="ep-q-head">母题 #{{ loop.index }} · 小题 {{ q.part_count }} 道</div>
+  <div class="ep-q-stem">{{ q.stem[:400] }}{% if q.stem|length > 400 %}…{% endif %}</div>
+</div>
+{% endfor %}
+</div>
+
+<!-- 启动确认 Modal -->
+<dialog id="exam-start-modal" class="modal exam-start-modal"
+        data-paper-source="{{ paper_source }}" data-paper-id="{{ paper_id }}">
+  <h2>设置考试时间</h2>
+  <p class="muted small">选一个时间限制，开始后不能更改；0 表示不限时。</p>
+  <div class="time-options">
+    <div class="time-option" data-seconds="30*60|0">
+      <div class="to-label">30 分钟</div>
+      <div class="to-desc">快速过一遍</div>
+    </div>
+    <div class="time-option" data-seconds="0">
+      <div class="to-label">不限时</div>
+      <div class="to-desc">慢慢做</div>
+    </div>
+    <div class="time-option" data-seconds="45*60|0">
+      <div class="to-label">45 分钟</div>
+      <div class="to-desc">标准测验</div>
+    </div>
+    <div class="time-option" data-seconds="60*60|0">
+      <div class="to-label">1 小时</div>
+      <div class="to-desc">完整模拟</div>
+    </div>
+    <div class="time-option" data-seconds="90*60|0">
+      <div class="to-label">1.5 小时</div>
+      <div class="to-desc">大卷从容</div>
+    </div>
+    <div class="time-option" data-seconds="120*60|0">
+      <div class="to-label">2 小时</div>
+      <div class="to-desc">中考标准</div>
+    </div>
+  </div>
+  <p class="muted small" style="margin-top:14px">或自定义分钟数：
+    <input type="number" id="exam-time-custom" min="0" max="1440" step="5" value="0"
+           style="padding:4px 8px;border:1px solid #d0d5dd;border-radius:4px;width:100px">
+    分钟（0 = 不限时）
+  </p>
+  <div class="modal-actions">
+    <button type="button" class="ghost" data-start-cancel>取消</button>
+    <button type="button" data-start-confirm class="exam-btn exam-btn-primary">开始考试</button>
+  </div>
+</dialog>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var btn = document.getElementById('open-start-modal');
+  var modal = document.getElementById('exam-start-modal');
+  if (btn && modal) {
+    btn.addEventListener('click', function () { modal.showModal(); });
+    // 默认选中不限时
+    modal.querySelectorAll('.time-option').forEach(function (el) {
+      if ((el.dataset.seconds || '0') === '0') {
+        el.classList.add('selected');
+      }
+    });
+  }
+  // 复用 exam.js 的启动逻辑（只调用 bindStartModal，不 initSession）
+  if (window.renderMathInElement) {
+    window.renderMathInElement(document.body, {
+      delimiters: [
+        {left: '$$', right: '$$', display: true},
+        {left: '$', right: '$', display: false},
+      ], throwOnError: false,
+    });
+  }
+});
+</script>
+{% if 'student_exam.js' is defined %}
+{% endif %}
+<script defer src="{{ url_for('static', filename='student_exam.js') }}"></script>
+{% endblock %}
