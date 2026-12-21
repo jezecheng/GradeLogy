@@ -3,50 +3,114 @@
 {% block content %}
 {% include "_admin_tabs.html" %}
 <h1>系统 AI 配置</h1>
-<p class="muted">仅管理员维护。作业、工作台、题库和数字助手使用同一连接；模型调用仍按实际发起账号记录用量。历史教师密钥不会自动成为系统配置。</p>
-<section class="card narrow">
-  <h2>统一模型连接</h2>
-  <p role="status">{{ '已配置密钥' if key_configured else '尚未配置密钥' }}{% if env_managed %} · 连接由部署环境管理，网页不能覆盖{% endif %}</p>
+<p class="muted">仅管理员维护。先在「密钥库」保存任意多套连接，再到「场景绑定」决定哪一套用于通用连接、图片题干识别和终审。模型调用仍按实际发起账号记录用量。</p>
+
+<section class="card">
+  <h2>密钥库</h2>
+  <p class="muted small">一套「接口地址 + API Key + 模型」就是一个密钥。这里只负责保存和测试，不会自动生效；要让它在某个场景起作用，请到下方「场景绑定」选择。</p>
+  {% if keys %}
+  <table>
+    <thead>
+      <tr><th>名称</th><th>接口地址</th><th>模型</th><th>Key</th><th>操作</th></tr>
+    </thead>
+    <tbody>
+      {% for key in keys %}
+      <tr>
+        <td>{{ key.name }}</td>
+        <td class="muted small">{{ key.api_url }}</td>
+        <td>{{ key.model }}</td>
+        <td class="muted small">已保存（不回显）</td>
+        <td class="actions">
+          <a class="btn-link" href="{{ url_for('admin_ai_settings', edit=key.id) }}">编辑</a>
+          <form method="post" action="{{ url_for('admin_ai_settings_test') }}" class="inline-form">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="key_id" value="{{ key.id }}">
+            <button class="secondary">测试</button>
+          </form>
+          <form method="post" action="{{ url_for('admin_ai_settings') }}" class="inline-form"
+                onsubmit="return confirm('删除密钥「{{ key.name }}」？引用它的场景绑定会被清空。')">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="delete_key">
+            <input type="hidden" name="key_id" value="{{ key.id }}">
+            <button class="danger">删除</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有保存任何密钥。</p>
+  {% endif %}
+
+  <h3>{{ '编辑密钥：' ~ editing.name if editing else '新增密钥' }}</h3>
   <form method="post" action="{{ url_for('admin_ai_settings') }}" class="stack-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <label>API 基地址<input name="ai_api_url" value="{{ api_url }}" placeholder="https://example.com/v1" {% if env_managed %}disabled{% else %}required{% endif %}></label>
-    <label>模型 ID<input name="ai_model" value="{{ model }}" {% if env_managed %}disabled{% else %}required{% endif %}></label>
-    <label>API Key<input name="ai_api_key" type="password" autocomplete="new-password" placeholder="留空保留已保存的密钥" {% if env_managed %}disabled{% endif %}></label>
-    <p class="muted small">密钥从不回显。环境变量提供 Key 时必须同时提供接口和模型，不使用数据库补齐。</p>
+    <input type="hidden" name="action" value="save_key">
+    {% if editing %}<input type="hidden" name="key_id" value="{{ editing.id }}">{% endif %}
+    <label>名称<input name="key_name" maxlength="60" value="{{ editing.name if editing else '' }}" placeholder="如：主连接 / 通义千问" required></label>
+    <label>API 基地址<input name="key_api_url" value="{{ editing.api_url if editing else '' }}" placeholder="https://example.com/v1" required></label>
+    <label>模型 ID<input name="key_model" value="{{ editing.model if editing else '' }}" placeholder="如 deepseek-chat" required></label>
+    <label>API Key<input name="key_api_key" type="password" autocomplete="new-password"
+           placeholder="{{ '留空保留已保存的密钥' if editing else '必填；保存后不再回显' }}" {% if not editing %}required{% endif %}></label>
+    <p class="muted small">密钥从不回显。名称用于在场景绑定中识别，不能重复。</p>
+    <div class="inline-form">
+      <button type="submit">{{ '保存修改' if editing else '新增密钥' }}</button>
+      {% if editing %}<a class="btn-link" href="{{ url_for('admin_ai_settings') }}">取消编辑</a>{% endif %}
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>场景绑定</h2>
+  <p class="muted small">绑定决定哪个密钥在哪个场景生效。选「未绑定」即停用该场景：通用连接停用后相关 AI 功能不可用；图片识别与终审停用后回落到单一模型流程。</p>
+  <form method="post" action="{{ url_for('admin_ai_settings') }}" class="stack-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="save_settings">
+    <label>通用连接（作业、工作台、题库、数字助手）
+      <select name="ai_binding_main" {% if env_managed %}disabled{% endif %}>
+        <option value="">未绑定</option>
+        {% for key in keys %}
+        <option value="{{ key.id }}" {% if bindings.main == key.id %}selected{% endif %}>{{ key.name }}（{{ key.model }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if env_managed %}
+    <p class="muted small">通用连接由部署环境变量管理，网页不能覆盖；此处绑定暂不生效。</p>
+    {% endif %}
+    <label>图片题干识别（可选，视觉模型）
+      <select name="ai_binding_ocr">
+        <option value="">不启用</option>
+        {% for key in keys %}
+        <option value="{{ key.id }}" {% if bindings.ocr == key.id %}selected{% endif %}>{{ key.name }}（{{ key.model }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="muted small">配置后，学生图片先由该视觉模型逐字识别题干，再由通用连接流式解题。{% if ocr_env_managed %}部署环境已提供 OCR_AI_API_KEY，实际以环境变量为准。{% elif ocr_configured %}当前已生效。{% else %}当前未启用。{% endif %}</p>
+    <label>终审（可选，综合题争议复核）
+      <select name="ai_binding_review">
+        <option value="">不启用</option>
+        {% for key in keys %}
+        <option value="{{ key.id }}" {% if bindings.review == key.id %}selected{% endif %}>{{ key.name }}（{{ key.model }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="muted small">综合题由两路独立解答交叉验证；结论不一致时，才调用终审密钥独立判定。{% if review_env_managed %}部署环境已提供 REVIEW_AI_API_KEY，实际以环境变量为准。{% elif review_configured %}当前已生效。{% else %}当前未启用。{% endif %}</p>
+
     <label class="checkbox"><input name="ai_demo" type="checkbox" {% if ai_demo %}checked{% endif %}>作业演示模式（不调用外部模型）</label>
     <label class="checkbox"><input name="ai_offpeak_only" type="checkbox" {% if ai_offpeak_only %}checked{% endif %}>作业仅闲时批阅</label>
     <label>每生每讲自动批阅次数<input name="ai_auto_grade_attempts" type="number" min="1" max="100" value="{{ auto_grade_attempts }}"></label>
-    <details><summary>图片题干识别模型（可选）</summary>
-      <p class="muted small">配置后，学生图片先由该视觉模型逐字识别题干，再由上面的文本模型流式解题；三项都留空则沿用单一模型链路。部署环境提供 OCR_AI_API_KEY 时以环境变量为准。</p>
-      <label>接口基地址<input name="ai_ocr_api_url" value="{{ ocr_url }}" placeholder="https://example.com/v1"></label>
-      <label>模型 ID<input name="ai_ocr_model" value="{{ ocr_model }}" placeholder="如 qwen-vl-ocr"></label>
-      <label>API Key<input name="ai_ocr_api_key" type="password" autocomplete="new-password" placeholder="{{ '留空保留已保存的密钥' if ocr_key_configured else '留空则不启用两阶段识别' }}"></label>
-      <p class="muted small">清空接口地址和模型即可停用两阶段识别；密钥从不回显。</p>
-    </details>
-    <details><summary>终审模型（可选，综合题争议复核）</summary>
-      <p class="muted small">综合题会由两路独立解答交叉验证；两份答案不一致时，才调用这里的终审模型独立判定。只填模型 ID 即沿用上面的接口地址与密钥；接另一家供应商（如通义千问）时把接口地址、模型和 Key 一起填上。三项都留空表示不启用终审。</p>
-      <label>接口基地址<input name="ai_review_api_url" value="{{ review_url }}" placeholder="留空沿用主连接，如 https://dashscope.aliyuncs.com/compatible-mode/v1"></label>
-      <label>模型 ID<input name="ai_review_model" value="{{ review_model }}" placeholder="如 qwen4-max"></label>
-      <label>API Key<input name="ai_review_api_key" type="password" autocomplete="new-password" placeholder="{{ '留空保留已保存的密钥' if review_key_configured else '留空则沿用主连接密钥' }}"></label>
-      <p class="muted small">清空接口地址和模型即可停用终审；密钥从不回显，用量仍记在实际发起的学生账号下。</p>
-    </details>
     <details><summary>各场景输出上限</summary>
       {% for key, item in max_tokens_settings.items() %}
       <label>{{ item.label }}<input name="{{ key }}" type="number" min="1" max="262144" value="{{ max_tokens[key] }}"></label>
       {% endfor %}
     </details>
-    <button type="submit" name="action" value="save">保存系统配置</button>
+    <button type="submit">保存场景绑定</button>
   </form>
   <form method="post" action="{{ url_for('admin_ai_settings_test') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <button class="secondary" {% if not key_configured %}disabled{% endif %}>测试已保存的连接</button>
+    <button class="secondary" {% if not main_configured %}disabled{% endif %}>测试通用连接</button>
     <span class="muted small">仅明确点击时发送一个最小模型请求。</span>
   </form>
-  {% if not env_managed %}
-  <form method="post" action="{{ url_for('admin_ai_settings') }}" onsubmit="return confirm('清空统一连接后，相关 AI 功能将不可用；历史教师密钥仍保留。确定？')">
-    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-    <button class="danger" name="action" value="clear_connection">清空系统连接</button>
-  </form>
-  {% endif %}
 </section>
 {% endblock %}

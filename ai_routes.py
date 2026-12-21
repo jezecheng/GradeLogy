@@ -10,14 +10,17 @@ patch app.get_setting / app._probe_ai_config 依旧会作用到这些路由。
 """
 
 import json
-import re
+import os
 import tempfile
 from datetime import date, datetime, timedelta
 
 from flask import (Response, abort, flash, g, redirect, render_template, request,
                    send_file, stream_with_context, url_for)
 
-from ai_config import MAX_TOKENS_SETTINGS, get_system_setting, save_system_setting
+from ai_config import (BINDING_SETTING_KEYS, KEY_SLOTS, MAX_TOKENS_SETTINGS,
+                       binding_key_id, delete_key, get_key, get_system_setting,
+                       list_keys, resolve_ocr, resolve_review, save_bindings,
+                       save_key, save_system_setting)
 from utilities import ai_debug
 from utilities.time_utils import beijing_wall_now
 
@@ -26,13 +29,6 @@ _REQUIRED = (
     "probe_ai_config", "ai_dashboard_data", "env_ai_settings",
     "ai_operation_label", "ai_status_label",
 )
-
-def _valid_model_name(name):
-    return bool(re.fullmatch(r"[A-Za-z0-9._/\-:]{1,120}", name or ""))
-
-
-def _valid_api_base_url(value):
-    return bool(re.fullmatch(r"https?://[^\s]{3,500}", value or ""))
 
 
 def register(registry, deps):
@@ -55,87 +51,83 @@ def register(registry, deps):
     @registry.route("/admin/ai-settings", methods=["GET", "POST"])
     @role_required("admin")
     def admin_ai_settings():
-        """Configure one system-wide connection; never adopt legacy teacher keys."""
+        """密钥库 + 场景绑定：配置密钥与把密钥用于某场景分开维护。"""
         db = get_db()
         env_managed = bool(env_ai_settings.get("ai_api_key"))
         if request.method == "POST":
-            action = request.form.get("action", "save")
-            if action not in ("save", "clear_connection"):
-                abort(400)
-            values = {}
-            if not env_managed:
-                if action == "clear_connection":
-                    values.update(ai_api_url="", ai_api_key="", ai_model="")
-                else:
-                    base_url = (request.form.get("ai_api_url") or "").strip().rstrip("/")
-                    model = (request.form.get("ai_model") or "").strip()
-                    key = (request.form.get("ai_api_key") or "").strip() or get_system_setting(db, "ai_api_key")
-                    if not (_valid_api_base_url(base_url) and _valid_model_name(model) and key):
-                        flash("请填写完整、有效的接口地址、API Key 和模型；密钥留空表示保留已保存值。")
-                        return redirect(url_for("admin_ai_settings"))
-                    values.update(ai_api_url=base_url, ai_api_key=key, ai_model=model)
-            if action == "save":
+            action = request.form.get("action", "save_settings")
+            if action == "save_key":
+                raw_key_id = (request.form.get("key_id") or "").strip()
                 try:
-                    for key, item in MAX_TOKENS_SETTINGS.items():
-                        value = int(request.form.get(key) or item["default"])
-                        if not 1 <= value <= 262144:
-                            raise ValueError()
-                        values[key] = str(value)
-                    attempts = int(request.form.get("ai_auto_grade_attempts") or 3)
-                    if not 1 <= attempts <= 100:
+                    save_key(db, key_id=int(raw_key_id) if raw_key_id else None,
+                             name=request.form.get("key_name"),
+                             api_url=request.form.get("key_api_url"),
+                             api_key=request.form.get("key_api_key"),
+                             model=request.form.get("key_model"))
+                except (TypeError, ValueError) as exc:
+                    db.rollback()
+                    flash(str(exc) or "密钥保存失败，请检查填写内容。")
+                    return redirect(url_for("admin_ai_settings"))
+                db.commit()
+                flash("已保存密钥；到「场景绑定」中选择它才会生效。")
+                return redirect(url_for("admin_ai_settings"))
+            if action == "delete_key":
+                try:
+                    key_id = int(request.form.get("key_id") or "")
+                except (TypeError, ValueError):
+                    abort(400)
+                delete_key(db, key_id)
+                db.commit()
+                flash("已删除密钥；引用它的场景绑定已清空。")
+                return redirect(url_for("admin_ai_settings"))
+            if action != "save_settings":
+                abort(400)
+            try:
+                save_bindings(db, {slot: request.form.get(BINDING_SETTING_KEYS[slot])
+                                   for slot in KEY_SLOTS
+                                   if BINDING_SETTING_KEYS[slot] in request.form},
+                              updated_by=g.user["id"])
+            except ValueError as exc:
+                db.rollback()
+                flash(str(exc))
+                return redirect(url_for("admin_ai_settings"))
+            try:
+                for key, item in MAX_TOKENS_SETTINGS.items():
+                    if key not in request.form:
+                        continue
+                    value = int(request.form.get(key) or item["default"])
+                    if not 1 <= value <= 262144:
                         raise ValueError()
-                except ValueError:
-                    flash("输出上限须为 1–262144 的整数，自动批阅次数须为 1–100。")
-                    return redirect(url_for("admin_ai_settings"))
-                values.update(ai_auto_grade_attempts=str(attempts),
-                              ai_demo="1" if request.form.get("ai_demo") else "",
-                              ai_offpeak_only="1" if request.form.get("ai_offpeak_only") else "")
-                ocr_url = (request.form.get("ai_ocr_api_url") or "").strip().rstrip("/")
-                ocr_model = (request.form.get("ai_ocr_model") or "").strip()
-                ocr_key = ((request.form.get("ai_ocr_api_key") or "").strip()
-                           or get_system_setting(db, "ai_ocr_api_key"))
-                if not (ocr_url or ocr_model):
-                    values.update(ai_ocr_api_url="", ai_ocr_api_key="", ai_ocr_model="")
-                elif not (_valid_api_base_url(ocr_url)
-                          and _valid_model_name(ocr_model) and ocr_key):
-                    flash("图片题干识别模型需同时填写接口地址、API Key 和模型；留空表示不启用两阶段识别。")
-                    return redirect(url_for("admin_ai_settings"))
-                else:
-                    values.update(ai_ocr_api_url=ocr_url, ai_ocr_api_key=ocr_key,
-                                  ai_ocr_model=ocr_model)
-                review_url = (request.form.get("ai_review_api_url") or "").strip().rstrip("/")
-                review_model = (request.form.get("ai_review_model") or "").strip()
-                review_key = ((request.form.get("ai_review_api_key") or "").strip()
-                              or get_system_setting(db, "ai_review_api_key"))
-                if not (review_url or review_model):
-                    values.update(ai_review_api_url="", ai_review_api_key="",
-                                  ai_review_model="")
-                elif not (_valid_model_name(review_model)
-                          and (not review_url or _valid_api_base_url(review_url))):
-                    flash("终审模型需填写合法的模型 ID；接口地址可留空以沿用主连接。")
-                    return redirect(url_for("admin_ai_settings"))
-                elif review_url and not review_key:
-                    flash("终审模型使用独立接口地址时必须同时填写 API Key。")
-                    return redirect(url_for("admin_ai_settings"))
-                else:
-                    values.update(ai_review_api_url=review_url, ai_review_api_key=review_key,
-                                  ai_review_model=review_model)
-            for key, value in values.items():
+                    save_system_setting(db, key, str(value), updated_by=g.user["id"])
+                attempts = int(request.form.get("ai_auto_grade_attempts") or 3)
+                if not 1 <= attempts <= 100:
+                    raise ValueError()
+            except ValueError:
+                db.rollback()
+                flash("输出上限须为 1–262144 的整数，自动批阅次数须为 1–100。")
+                return redirect(url_for("admin_ai_settings"))
+            for key, value in (("ai_auto_grade_attempts", str(attempts)),
+                               ("ai_demo", "1" if request.form.get("ai_demo") else ""),
+                               ("ai_offpeak_only", "1" if request.form.get("ai_offpeak_only") else "")):
                 save_system_setting(db, key, value, updated_by=g.user["id"])
             db.commit()
-            flash("已保存系统 AI 配置；所有角色使用统一连接，历史教师密钥未修改。")
+            flash("已保存场景绑定与运行开关；密钥本身未修改。")
             return redirect(url_for("admin_ai_settings"))
 
-        connection = {key: get_setting(g.user["id"], key) for key in ("ai_api_url", "ai_api_key", "ai_model")}
+        bindings = {slot: binding_key_id(db, slot) or "" for slot in KEY_SLOTS}
+        edit_id = (request.args.get("edit") or "").strip()
         return render_template(
-            "admin_ai_settings.html", api_url=connection["ai_api_url"], model=connection["ai_model"],
-            key_configured=bool(connection["ai_api_key"]), env_managed=env_managed,
-            ocr_url=get_system_setting(db, "ai_ocr_api_url"),
-            ocr_model=get_system_setting(db, "ai_ocr_model"),
-            ocr_key_configured=bool(get_system_setting(db, "ai_ocr_api_key")),
-            review_url=get_system_setting(db, "ai_review_api_url"),
-            review_model=get_system_setting(db, "ai_review_model"),
-            review_key_configured=bool(get_system_setting(db, "ai_review_api_key")),
+            "admin_ai_settings.html",
+            keys=list_keys(db),
+            editing=get_key(db, int(edit_id)) if edit_id.isdigit() else None,
+            bindings=bindings,
+            env_managed=env_managed,
+            main_configured=bool(env_managed or bindings["main"]
+                                 or get_system_setting(db, "ai_api_key")),
+            ocr_env_managed=bool(os.environ.get("OCR_AI_API_KEY")),
+            review_env_managed=bool(os.environ.get("REVIEW_AI_API_KEY")),
+            ocr_configured=bool(resolve_ocr(db)),
+            review_configured=bool(resolve_review(db)),
             ai_demo=get_system_setting(db, "ai_demo") == "1",
             ai_offpeak_only=get_system_setting(db, "ai_offpeak_only") == "1",
             auto_grade_attempts=get_system_setting(db, "ai_auto_grade_attempts", "3"),
@@ -147,6 +139,20 @@ def register(registry, deps):
     @registry.route("/admin/ai-settings/test", methods=["POST"])
     @role_required("admin")
     def admin_ai_settings_test():
+        """按密钥 id 测试库中某一套连接；不带 id 时测试当前通用连接。"""
+        db = get_db()
+        raw_key_id = (request.form.get("key_id") or "").strip()
+        if raw_key_id:
+            try:
+                key_id = int(raw_key_id)
+            except (TypeError, ValueError):
+                abort(400)
+            row = get_key(db, key_id)
+            if row is None:
+                flash("测试失败：所选密钥不存在，请刷新页面。")
+                return redirect(url_for("admin_ai_settings"))
+            flash(probe_ai_config(row["api_url"], row["api_key"], row["model"]))
+            return redirect(url_for("admin_ai_settings"))
         flash(probe_ai_config(get_setting(g.user["id"], "ai_api_url"),
                               get_setting(g.user["id"], "ai_api_key"),
                               get_setting(g.user["id"], "ai_model")))

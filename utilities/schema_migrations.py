@@ -6,7 +6,8 @@ from utilities.system_bank_migrations import (
     add_import_workflow_columns, rebuild_bank_pdf_check)
 from utilities.student_exam_review_migrations import migrate_review_mastered_status
 from utilities.anki_migrations import migrate_card_type_check
-from utilities.ai_schema_migrations import add_operation_usage_columns
+from utilities.ai_schema_migrations import (
+    add_operation_usage_columns, create_ai_keys_and_import_legacy)
 from utilities.assessment_schema_migrations import (
     add_exam_scoring_columns, add_question_scoring_columns,
     add_exam_workspace_columns)
@@ -119,6 +120,8 @@ MIGRATIONS = (
               add_student_assistant_conversation_version, repair=True),
     Migration(32, "student-manual-question-subquestions",
               make_manual_questions_standalone, repair=True),
+    Migration(33, "ai-key-library-and-scene-bindings",
+              create_ai_keys_and_import_legacy, repair=True),
 )
 
 

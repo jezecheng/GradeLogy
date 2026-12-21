@@ -395,6 +395,16 @@ CREATE TABLE IF NOT EXISTS system_ai_settings(
   value TEXT NOT NULL DEFAULT '',
   updated_by INTEGER,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+-- 管理员维护的密钥库：一套「地址 + 密钥 + 模型」称为一个密钥，
+-- 具体场景（通用连接/图片识别/终审）只保存对这里某个密钥的引用。
+CREATE TABLE IF NOT EXISTS ai_keys(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  api_url TEXT NOT NULL,
+  api_key TEXT NOT NULL,
+  model TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 -- 老师可保存多个 AI API Key，is_active=1 的那条会被写入 settings 的 ai_api_url/ai_api_key，
 -- 这样批改、同步模型、测试连接等既有调用链不需要感知多 Key。
 CREATE TABLE IF NOT EXISTS ai_api_keys(

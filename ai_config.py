@@ -3,8 +3,14 @@
 
 Web 页面（app.get_setting）与命令行/MCP（llm.resolve_config）都走这里，
 避免同一套优先级在两处各写一遍后逐渐漂移。
+
+配置分两层：
+- 密钥库（ai_keys）：一套「接口地址 + API Key + 模型」，管理员可保存多套；
+- 场景绑定（system_ai_settings 的 ai_binding_*）：把某个密钥指派给
+  通用连接 / 图片题干识别 / 终审。配置密钥与使用密钥互不影响。
 """
 import os
+import re
 import sqlite3
 
 import config
@@ -70,8 +76,17 @@ REVIEW_ENV_SETTINGS = {
     "ai_review_api_key": "REVIEW_AI_API_KEY",
     "ai_review_model": "REVIEW_AI_MODEL",
 }
+# 密钥库与三个连接槽位：槽位只存密钥 id，'' 表示未绑定（该场景不调用模型）。
+KEY_SLOTS = ("main", "ocr", "review")
+BINDING_SETTING_KEYS = {
+    "main": "ai_binding_main",
+    "ocr": "ai_binding_ocr",
+    "review": "ai_binding_review",
+}
+_KEY_FIELD = {"ai_api_url": "api_url", "ai_api_key": "api_key", "ai_model": "model"}
 SYSTEM_AI_SETTING_KEYS = frozenset((*AI_SETTING_KEYS, *OCR_AI_SETTING_KEYS,
                                    *REVIEW_AI_SETTING_KEYS, *MAX_TOKENS_KEYS,
+                                   *BINDING_SETTING_KEYS.values(),
                                    "ai_demo", "ai_offpeak_only", "ai_auto_grade_attempts", "ai_prompt"))
 
 
@@ -92,10 +107,129 @@ def save_system_setting(db, key, value, *, updated_by=None):
                "updated_at=CURRENT_TIMESTAMP", (key, value, updated_by))
 
 
+def _key_row(row):
+    return {"id": row[0], "name": row[1], "api_url": row[2],
+            "api_key": row[3], "model": row[4]}
+
+
+def list_keys(db):
+    """列出密钥库；含明文 Key，仅供服务端解析与测试使用，页面不得回显。"""
+    try:
+        rows = db.execute("SELECT id,name,api_url,api_key,model FROM ai_keys "
+                          "ORDER BY id").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [_key_row(row) for row in rows]
+
+
+def get_key(db, key_id):
+    try:
+        row = db.execute("SELECT id,name,api_url,api_key,model FROM ai_keys WHERE id=?",
+                         (key_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return _key_row(row) if row is not None else None
+
+
+def save_key(db, *, key_id=None, name, api_url, api_key, model):
+    """新增或修改密钥；编辑时 Key 留空表示保留原值。返回密钥 id。"""
+    name = (name or "").strip()
+    api_url = (api_url or "").strip().rstrip("/")
+    api_key = (api_key or "").strip()
+    model = (model or "").strip()
+    if not name:
+        raise ValueError("请填写密钥名称")
+    if not re.fullmatch(r"https?://[^\s]{3,500}", api_url):
+        raise ValueError("接口地址需以 http:// 或 https:// 开头")
+    if not re.fullmatch(r"[A-Za-z0-9._/\-:]{1,120}", model):
+        raise ValueError("模型 ID 只能包含字母、数字和 . _ / - :")
+    try:
+        if key_id is None:
+            if not api_key:
+                raise ValueError("请填写 API Key")
+            return db.execute("INSERT INTO ai_keys(name,api_url,api_key,model) "
+                              "VALUES(?,?,?,?)", (name, api_url, api_key, model)).lastrowid
+        existing = get_key(db, key_id)
+        if existing is None:
+            raise ValueError("要修改的密钥不存在")
+        db.execute("UPDATE ai_keys SET name=?,api_url=?,api_key=?,model=?,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                   (name, api_url, api_key or existing["api_key"], model, key_id))
+        return key_id
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("密钥名称已存在") from exc
+
+
+def binding_key_id(db, slot):
+    """读取某场景绑定的密钥 id；'' 或非法值视为未绑定。"""
+    raw = (get_system_setting(db, BINDING_SETTING_KEYS[slot]) or "").strip()
+    try:
+        return int(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def delete_key(db, key_id):
+    """删除密钥，并清空引用它的场景绑定。"""
+    db.execute("DELETE FROM ai_keys WHERE id=?", (key_id,))
+    for slot, setting_key in BINDING_SETTING_KEYS.items():
+        if binding_key_id(db, slot) == key_id:
+            save_system_setting(db, setting_key, "")
+
+
+def save_bindings(db, bindings, *, updated_by=None):
+    """bindings: {槽位: 密钥 id 或 ''}；只写入传入的槽位，未传的保持不变。"""
+    for slot, value in bindings.items():
+        if slot not in BINDING_SETTING_KEYS:
+            raise ValueError("未知的连接场景")
+        raw = str(value or "").strip()
+        if raw:
+            try:
+                key_id = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError("场景绑定只能选择密钥库中的密钥")
+            if get_key(db, key_id) is None:
+                raise ValueError("所选密钥不存在，请刷新页面后重试")
+            raw = str(key_id)
+        save_system_setting(db, BINDING_SETTING_KEYS[slot], raw, updated_by=updated_by)
+
+
 def _connect():
     con = sqlite3.connect(config.get("DB_PATH"), timeout=10)
     con.row_factory = sqlite3.Row
     return con
+
+
+def _binding_connection(db, slot):
+    key_id = binding_key_id(db, slot)
+    if key_id is None:
+        return None
+    row = get_key(db, key_id)
+    if row is None or not (row["api_url"] and row["api_key"] and row["model"]):
+        return None
+    return {"api_url": row["api_url"].rstrip("/"), "api_key": row["api_key"],
+            "model": row["model"]}
+
+
+def _legacy_main(db):
+    return {
+        "api_url": (get_system_setting(db, "ai_api_url")
+                    or ENV_AI_SETTINGS.get("ai_api_url") or "").rstrip("/"),
+        "api_key": (get_system_setting(db, "ai_api_key")
+                    or ENV_AI_SETTINGS.get("ai_api_key") or ""),
+        "model": (get_system_setting(db, "ai_model")
+                  or ENV_AI_SETTINGS.get("ai_model") or ""),
+    }
+
+
+def main_connection(db):
+    """通用连接：环境变量整套接管 → 绑定的密钥 → 旧版单连接字段。"""
+    if ENV_AI_SETTINGS.get("ai_api_key"):
+        # 环境密钥接管整套配置；缺项留空并由调用方报错，不借用数据库凭据。
+        return {"api_url": (ENV_AI_SETTINGS.get("ai_api_url") or "").rstrip("/"),
+                "api_key": ENV_AI_SETTINGS.get("ai_api_key") or "",
+                "model": ENV_AI_SETTINGS.get("ai_model") or ""}
+    return _binding_connection(db, "main") or _legacy_main(db)
 
 
 def get_ai_setting(teacher_id, key, default="", db=None):
@@ -109,13 +243,9 @@ def get_ai_setting(teacher_id, key, default="", db=None):
         finally:
             con.close()
 
-    # 环境变量接管 Key 时，管理员保存的连接整体让位，避免半套配置混用。
-    if ENV_AI_SETTINGS.get("ai_api_key"):
-        # 环境密钥接管整套配置；缺项留空并由调用方报错，不借用数据库凭据。
-        value = ENV_AI_SETTINGS.get(key) or ""
-        return value.rstrip("/") if key == "ai_api_url" else value
-    value = get_system_setting(db, key) or ENV_AI_SETTINGS.get(key) or default
-    return value.rstrip("/") if key == "ai_api_url" else value
+    field = _KEY_FIELD[key]
+    value = main_connection(db)[field] or default
+    return value.rstrip("/") if field == "api_url" else value
 
 
 def resolve(teacher_id=None, db=None):
@@ -142,18 +272,31 @@ def resolve(teacher_id=None, db=None):
 
 
 def resolve_ocr(db=None):
-    """解析可选的图片题干识别模型；三项未配齐时返回 None。
+    """解析图片题干识别模型：环境变量 → 场景绑定 → 旧版字段。
 
-    环境变量优先于数据库，便于容器部署时不把视觉模型密钥写进库。
+    任一路径三项未配齐时返回 None（不启用两阶段识别）。
     """
-    values = {key: (os.environ.get(env) or "").strip()
-              for key, env in OCR_ENV_SETTINGS.items()}
-    if not values["ai_ocr_api_key"]:
-        if db is None:
+    if db is None:
+        if not os.path.exists(config.get("DB_PATH")):
             return None
+        con = _connect()
+        try:
+            return resolve_ocr(db=con)
+        finally:
+            con.close()
+    env_values = {key: (os.environ.get(env) or "").strip()
+                  for key, env in OCR_ENV_SETTINGS.items()}
+    if env_values["ai_ocr_api_key"]:
+        if not all(env_values.values()):
+            return None
+        values = env_values
+    else:
+        bound = _binding_connection(db, "ocr")
+        if bound:
+            return bound
         values = {key: get_system_setting(db, key) for key in OCR_AI_SETTING_KEYS}
-    if not all(values.get(key) for key in OCR_AI_SETTING_KEYS):
-        return None
+        if not all(values.values()):
+            return None
     return {
         "api_url": values["ai_ocr_api_url"].rstrip("/"),
         "api_key": values["ai_ocr_api_key"],
@@ -162,10 +305,10 @@ def resolve_ocr(db=None):
 
 
 def resolve_review(db=None):
-    """解析可选的终审模型；未填写模型时返回 None（不启用终审）。
+    """解析终审模型：环境变量 → 场景绑定 → 旧版字段。
 
-    只填模型时沿用主连接的地址与密钥；填了独立地址或密钥则按项覆盖，
-    这样终审可以是与主连接完全不同的一家供应商。
+    未启用时返回 None。旧版字段只填模型时沿用主连接的地址与密钥，
+    填了独立地址或密钥则按项覆盖，这样终审可以是另一家供应商。
     """
     if db is None:
         if not os.path.exists(config.get("DB_PATH")):
@@ -175,13 +318,19 @@ def resolve_review(db=None):
             return resolve_review(db=con)
         finally:
             con.close()
-    # 三项各自判断：环境变量优先，缺项回落到数据库，避免只配一项时整套被忽略。
-    values = {key: ((os.environ.get(env) or "").strip() or get_system_setting(db, key))
-              for key, env in REVIEW_ENV_SETTINGS.items()}
+    env_values = {key: (os.environ.get(env) or "").strip()
+                  for key, env in REVIEW_ENV_SETTINGS.items()}
+    if not any(env_values.values()):
+        bound = _binding_connection(db, "review")
+        if bound:
+            return bound
+    # 旧版三项各自判断：环境变量优先，缺项回落到数据库，避免只配一项时整套被忽略。
+    values = {key: env_values[key] or get_system_setting(db, key)
+              for key in REVIEW_AI_SETTING_KEYS}
     model = (values.get("ai_review_model") or "").strip()
     if not model:
         return None
-    base = resolve(None, db=db)
+    base = main_connection(db)
     return {
         "api_url": (values.get("ai_review_api_url") or base["api_url"]).rstrip("/"),
         "api_key": values.get("ai_review_api_key") or base["api_key"],
