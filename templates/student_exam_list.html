@@ -55,7 +55,7 @@
     {% if p.course_name %}<span>{{ p.course_name }}</span>{% endif %}
   </div>
   <div class="pc-foot">
-    <a href="{{ url_for('exam_paper_preview', paper_source=p.paper_source, paper_id=p.paper_id) }}" class="exam-btn exam-btn-secondary">预览题目 →</a>
+    <a href="{{ url_for('student_exam_preview', paper_source=p.paper_source, paper_id=p.paper_id) }}" class="exam-btn exam-btn-secondary">预览题目 →</a>
   </div>
 </article>
 {% endfor %}
@@ -93,9 +93,9 @@
     </span>
     <div>
       {% if s.status in ('active','paused') %}
-      <a class="exam-btn exam-btn-primary" href="{{ url_for('exam_session', session_id=s.id) }}">继续</a>
+      <a class="exam-btn exam-btn-primary" href="{{ url_for('student_exam_session', session_id=s.id) }}">继续</a>
       {% elif s.status == 'submitted' %}
-      <a class="exam-btn exam-btn-secondary" href="{{ url_for('exam_result', session_id=s.id) }}">查看</a>
+      <a class="exam-btn exam-btn-secondary" href="{{ url_for('student_exam_result', session_id=s.id) }}">查看</a>
       {% else %}
       <span class="muted small">已放弃</span>
       {% endif %}

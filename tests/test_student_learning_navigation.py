@@ -98,6 +98,7 @@ def test_student_desktop_navigation_order(client_for, route_url):
     expected = [
         ("学习助手", route_url("student_home")),
         ("校内试卷", route_url("student_school_exams")),
+        ("模拟考试", route_url("student_exam_list")),
         ("校外题库", route_url("student_bank")),
         ("我的错题本", route_url("student_wrong_questions")),
         ("我的专属题库", route_url("student_practice_questions")),
