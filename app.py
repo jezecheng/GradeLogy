@@ -9373,6 +9373,36 @@ def admin_flashcards_deck_archive(deck_id):
     return _admin_flashcard_redirect(deck_id)
 
 
+@_routes.route("/admin/flashcards/decks/<int:deck_id>/delete", methods=["POST"])
+@role_required("admin", "teacher")
+def admin_flashcards_deck_delete(deck_id):
+    """彻底删除系统卡组：卡片、订阅与学生的学习进度一并清除，不可恢复。"""
+    db = get_db()
+    deck = db.execute(
+        "SELECT d.id, d.name, d.source_anki_deck_id, "
+        "(SELECT COUNT(*) FROM flashcards c WHERE c.deck_id=d.id) AS card_count "
+        "FROM flashcard_decks d WHERE d.id=? AND d.scope='system'", (deck_id,)).fetchone()
+    if not deck:
+        flash("卡组不存在或不是系统卡组。")
+        return _admin_flashcard_redirect()
+    if deck["source_anki_deck_id"] is not None:
+        flash("该卡组由 Anki 来源卡组同步生成，删掉后会被同步重建；请改用「下架」。")
+        return _admin_flashcard_redirect(deck_id)
+    card_ids = [row["id"] for row in db.execute(
+        "SELECT id FROM flashcards WHERE deck_id=?", (deck_id,))]
+    if card_ids:
+        marks = ",".join("?" * len(card_ids))
+        db.execute(f"DELETE FROM student_flashcard_reviews WHERE card_id IN ({marks})", card_ids)
+        db.execute(f"DELETE FROM student_flashcard_states WHERE card_id IN ({marks})", card_ids)
+        db.execute(f"DELETE FROM flashcards WHERE id IN ({marks})", card_ids)
+    db.execute("DELETE FROM flashcard_notes WHERE deck_id=?", (deck_id,))
+    db.execute("DELETE FROM student_deck_subscriptions WHERE deck_id=?", (deck_id,))
+    db.execute("DELETE FROM flashcard_decks WHERE id=?", (deck_id,))
+    db.commit()
+    flash(f"已删除卡组「{deck['name']}」及其中的 {deck['card_count']} 张卡片、订阅与复习进度。")
+    return _admin_flashcard_redirect()
+
+
 def _student_home_context():
     """Shared, owner-scoped data for the Dialog landing page and legacy overview."""
     db = get_db()

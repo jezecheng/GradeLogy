@@ -200,6 +200,56 @@ def test_teacher_can_create_publish_and_archive_system_deck(teaching_app, client
             "SELECT status FROM flashcard_decks WHERE id=?", (deck_id,)).fetchone()[0] == "archived"
 
 
+def test_admin_can_delete_system_deck_with_cards_and_student_progress(
+        teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck_id = _deck(db, name="待删除合成卡组")
+        note_id = db.execute(
+            "INSERT INTO flashcard_notes(deck_id,front_html,back_html) VALUES(?,?,?)",
+            (deck_id, "问？", "答。")).lastrowid
+        card_id = db.execute(
+            "INSERT INTO flashcards(note_id,deck_id,front_html,back_html,uid) "
+            "VALUES(?,?,?,?,?)",
+            (note_id, deck_id, "问？", "答。", "delete-test-card")).lastrowid
+        db.execute("INSERT INTO student_deck_subscriptions(student_id,deck_id) VALUES(3,?)",
+                   (deck_id,))
+        db.execute("INSERT INTO student_flashcard_states(student_id,card_id) VALUES(3,?)",
+                   (card_id,))
+        db.execute("INSERT INTO student_flashcard_reviews(card_id,student_id,rating,reviewed_at) "
+                   "VALUES(?,3,'good',0)", (card_id,))
+        db.commit()
+
+    admin = client_for(1)
+    response = admin.post(f"/admin/flashcards/decks/{deck_id}/delete", data=CSRF)
+    assert response.status_code == 302
+    with teaching_app.app_context():
+        db = a.get_db()
+        for table, column in (("flashcard_decks", "id"), ("flashcard_notes", "deck_id"),
+                              ("flashcards", "deck_id"), ("student_deck_subscriptions", "deck_id")):
+            assert db.execute(f"SELECT COUNT(*) FROM {table} WHERE {column}=?",
+                              (deck_id,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM student_flashcard_states WHERE card_id=?",
+                          (card_id,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM student_flashcard_reviews WHERE card_id=?",
+                          (card_id,)).fetchone()[0] == 0
+
+
+def test_synced_anki_source_deck_is_kept_when_delete_requested(teaching_app, client_for):
+    with teaching_app.app_context():
+        db = a.get_db()
+        deck_id = db.execute(
+            "INSERT INTO flashcard_decks(scope,name,status,source_anki_deck_id) "
+            "VALUES('system','来源同步卡组','published',1)").lastrowid
+        db.commit()
+
+    admin = client_for(1)
+    assert admin.post(f"/admin/flashcards/decks/{deck_id}/delete", data=CSRF).status_code == 302
+    with teaching_app.app_context():
+        assert a.get_db().execute(
+            "SELECT COUNT(*) FROM flashcard_decks WHERE id=?", (deck_id,)).fetchone()[0] == 1
+
+
 def test_native_import_can_overwrite_anki_match_and_sync_migrated_replica_progress(
         teaching_app, client_for):
     admin = client_for(1)

@@ -75,6 +75,13 @@
               <button type="submit" class="btn-link danger">下架</button>
             </form>
             {% endif %}
+            {% if not d.source_anki_deck_id %}
+            <form method="post" action="{{ url_for('admin_flashcards_deck_delete', deck_id=d.id) }}"
+                  onsubmit="return confirm('删除后 {{ d.name }} 的卡片、学生订阅与复习进度将永久丢失，不可恢复。确定删除？');">
+              <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+              <button type="submit" class="btn-link danger">删除</button>
+            </form>
+            {% endif %}
           </td>
         </tr>
       {% endfor %}

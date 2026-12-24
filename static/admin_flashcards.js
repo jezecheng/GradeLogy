@@ -1,4 +1,29 @@
 (function () {
+  // 弹窗绑定与卡片轮播相互独立：空卡组没有轮播节点，也必须能打开“编辑主数据”“卡片工具”
+  function openDialog(id) {
+    var dialog = document.getElementById(id);
+    if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-dialog-open]'), function (btn) {
+    btn.addEventListener('click', function () { openDialog(btn.getAttribute('data-dialog-open')); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-dialog-close]'), function (btn) {
+    btn.addEventListener('click', function () {
+      var dialog = btn.closest('dialog');
+      if (dialog) dialog.close();
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('dialog.modal'), function (dialog) {
+    dialog.addEventListener('click', function (event) {
+      if (event.target !== dialog) return;
+      var rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) {
+        dialog.close();
+      }
+    });
+  });
+
   var carousel = document.getElementById('af-carousel');
   var dataEl = document.getElementById('af-cards-data');
   if (!carousel || !dataEl) return;
@@ -90,31 +115,7 @@
     }
   });
 
-  // 弹窗打开 / 关闭
-  function openDialog(id) {
-    var dialog = document.getElementById(id);
-    if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
-  }
-
-  Array.prototype.forEach.call(document.querySelectorAll('[data-dialog-open]'), function (btn) {
-    btn.addEventListener('click', function () { openDialog(btn.getAttribute('data-dialog-open')); });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll('[data-dialog-close]'), function (btn) {
-    btn.addEventListener('click', function () {
-      var dialog = btn.closest('dialog');
-      if (dialog) dialog.close();
-    });
-  });
-  Array.prototype.forEach.call(document.querySelectorAll('dialog.modal'), function (dialog) {
-    dialog.addEventListener('click', function (event) {
-      if (event.target !== dialog) return;
-      var rect = dialog.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right ||
-          event.clientY < rect.top || event.clientY > rect.bottom) {
-        dialog.close();
-      }
-    });
-  });
+  // 弹窗打开 / 关闭（绑定已提到脚本开头，空卡组也可用）
 
   // 单卡编辑：共享同一张表单，在弹窗里切换当前卡片
   var editDialog = document.getElementById('af-edit-dialog');
