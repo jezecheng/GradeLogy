@@ -2669,7 +2669,11 @@ def _queue_exam_analysis(eid, force_keys=(), auto_answer=False):
                                        auto_answer=auto_answer)
     if not ready:
         return {"queued": False, "reason": next(iter(waiting.values()), "当前资料已分析，无需重复调用")}
-    api_url, api_key, model, error = _ai_endpoint(g.user["id"])
+    # 启动恢复时没有请求上下文（g.user 不存在），按课程负责人取 AI 配置。
+    owner_id = _row_value(exam, "workspace_owner_id") or (g.get("user") or {}).get("id")
+    if not owner_id:
+        return {"queued": False, "error": "考试缺少负责人，无法调用 AI 分析"}
+    api_url, api_key, model, error = _ai_endpoint(owner_id)
     if error:
         return {"queued": False, "error": error}
     exam_name, answer_name = exam["exam_pdf"] or "", exam["answer_pdf"] or ""
@@ -2697,7 +2701,7 @@ def _queue_exam_analysis(eid, force_keys=(), auto_answer=False):
         database.commit()
         _finish_ai_operation(operation, "failed" if summary["failed"] and not summary["done"] else "success",
                              result=summary)
-    operation, error = _ai_task_queue.submit(g.user["id"], "exam_analysis", model=model, runner=runner,
+    operation, error = _ai_task_queue.submit(owner_id, "exam_analysis", model=model, runner=runner,
                                             course_id=exam["course_id"], resource_key=f"exam:{eid}",
                                             dedup_key=f"exam_analysis|{eid}")
     if error:

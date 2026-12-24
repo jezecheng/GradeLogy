@@ -297,6 +297,32 @@ def test_recovery_ignores_course_tasks_and_uses_shared_connection(teaching_app, 
         assert a.get_db().execute("SELECT status FROM ai_operations WHERE exam_id=50").fetchone()[0] == "interrupted"
 
 
+def test_exam_analysis_queue_runs_without_request_context(teaching_app):
+    """启动恢复没有 g.user；排队与取密钥都应回落到课程负责人。"""
+    with teaching_app.app_context():
+        db = a.get_db()
+        workspace = exam_workspace.ensure_course(db, 2, "物理")
+        eid = db.execute(
+            "INSERT INTO exams(course_id,title,exam_pdf,scope_candidates) "
+            "VALUES(?,'启动恢复草稿','mock-paper.pdf','[]')", (workspace["id"],)).lastrowid
+        db.commit()
+        submitted = []
+
+        def submit(actor, kind, **kwargs):
+            submitted.append((actor, kind))
+            return {"id": 4242}, ""
+
+        with mock.patch("utilities.exam_analysis.pending_questions",
+                        return_value=([{"page": 1}], {})), \
+             mock.patch.object(a, "_ai_endpoint",
+                               return_value=("https://system.example/v1", "k", "m", "")), \
+             mock.patch.object(a._ai_task_queue, "submit", side_effect=submit):
+            result = a._queue_exam_analysis(eid)
+
+        assert result.get("queued") is True
+        assert submitted == [(2, "exam_analysis")]
+
+
 def test_model_sync_loop_uses_one_admin_not_every_teacher(teaching_app):
     with teaching_app.app_context(), mock.patch.object(model_catalog, "sync_models_for_teacher") as sync, \
             mock.patch.object(model_catalog.time, "sleep", side_effect=RuntimeError("end synthetic iteration")):
