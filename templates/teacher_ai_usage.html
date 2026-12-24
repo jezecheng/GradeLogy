@@ -101,66 +101,128 @@
 
 <section class="card request-log-card">
   <div class="card-head">
-    <div><h2>模型请求</h2><span class="muted small">每次调用和重试分别记录</span></div>
-    <span class="monitor-log-count">{% if summary.request_count > 0 %}显示第 {{ (page - 1) * page_size + 1 }}–{{ (page - 1) * page_size + requests|length }} 条 / 共 {{ summary.request_count }} 条{% else %}共 0 条{% endif %}</span>
+    <div><h2>模型请求</h2><span class="muted small">按母请求聚合，展开查看每次调用和重试</span></div>
+    <span class="monitor-log-count">{% if request_operation_count > 0 %}显示第 {{ (page - 1) * page_size + 1 }}–{{ (page - 1) * page_size + request_groups|length }} 个母请求 / 共 {{ request_operation_count }} 个（{{ summary.request_count }} 次模型请求）{% else %}共 0 个母请求{% endif %}</span>
   </div>
-  {% if requests %}
+  {% if request_groups %}
   <div class="table-scroll ai-request-table">
     <table>
       <thead>
-        <tr><th>请求时间</th><th>请求 ID</th><th>模型</th><th>操作</th><th>状态</th><th class="right">总 Tokens</th><th class="right">输入</th><th class="right">输出</th><th class="right">耗时</th><th class="right">费用</th><th>详情</th><th>调试日志</th></tr>
+        <tr><th>最近请求</th><th>母请求</th><th>模型</th><th>操作</th><th>状态</th><th class="right">总 Tokens</th><th class="right">输入</th><th class="right">输出</th><th class="right">累计耗时</th><th class="right">费用</th><th>详情</th><th>调试日志</th></tr>
       </thead>
-      <tbody>
-        {% for row in requests %}
-        <tr>
-          <td class="nowrap">{{ row.created_at|localtime }}</td>
+      {% for group in request_groups %}
+      <tbody class="ai-operation-group">
+        <tr class="ai-operation-row">
+          <td class="nowrap">{{ group.latest_request_at|localtime }}</td>
           <td>
-            {% if row.provider_request_id %}<code class="request-id" title="{{ row.provider_request_id }}">{{ row.provider_request_id[:16] }}{% if row.provider_request_id|length > 16 %}…{% endif %}</code>
-            {% else %}<span class="muted">内部 #{{ row.id }}</span>{% endif %}
-            <div class="muted small">第 {{ row.attempt }} 次尝试{% if row.chunk_id %} · 分块 {{ row.chunk_id }}{% endif %}</div>
+            <button type="button" class="ai-operation-toggle" aria-expanded="false"
+                    aria-controls="ai-operation-requests-{{ group.operation_id }}"
+                    aria-label="展开或收起母请求 #{{ group.operation_id }} 的 {{ group.request_count }} 条模型请求"
+                    title="展开或收起模型请求">
+              <span class="ai-operation-chevron" aria-hidden="true">▸</span>
+              <span>#{{ group.operation_id }}</span>
+            </button>
+            <div class="muted small">{{ group.request_count }} 次模型请求（含重试）</div>
           </td>
-          <td class="request-model">{{ row.model }}</td>
-          <td>{{ ai_operation_label.get(row.operation_type, row.operation_type) }} <span class="muted">#{{ row.operation_id }}</span><div class="muted small">{{ row.course_name or '未关联课程' }}{% if row.lecture_title %} · {{ row.lecture_title }}{% endif %}{% if row.student_name %} · {{ row.student_name }}{% endif %}</div></td>
-          <td>{% if row.event_status == 'success' %}<span class="request-status is-success">成功</span>{% elif row.event_status == 'error' %}<span class="request-status is-error">失败</span>{% else %}<span class="request-status">{{ row.event_status }}</span>{% endif %}<div class="muted small">操作{{ ai_status_label.get(row.operation_status, row.operation_status) }}</div></td>
-          <td class="right nowrap">{{ token_text(row.total_tokens) }}</td>
-          <td class="right nowrap">{{ token_text(row.prompt_tokens) }}</td>
-          <td class="right nowrap">{{ token_text(row.completion_tokens) }}</td>
-          <td class="right nowrap">{% if row.latency_ms is not none %}{{ '%.1f'|format(row.latency_ms / 1000) }}s{% else %}—{% endif %}</td>
-          <td class="right nowrap">{{ cost_text(row.estimated_cost) }}</td>
+          <td class="request-model">
+            {{ group.models[0] if group.models else '—' }}
+            {% if group.models|length > 1 %}<div class="muted small">等 {{ group.models|length }} 个模型</div>{% endif %}
+          </td>
+          <td>{{ ai_operation_label.get(group.operation_type, group.operation_type) }}<div class="muted small">{{ group.course_name or '未关联课程' }}{% if group.lecture_title %} · {{ group.lecture_title }}{% endif %}{% if group.student_name %} · {{ group.student_name }}{% endif %}</div></td>
+          <td>
+            <span class="request-status{% if group.operation_status == 'success' %} is-success{% elif group.operation_status == 'failed' %} is-error{% endif %}">{{ ai_status_label.get(group.operation_status, group.operation_status) }}</span>
+            <div class="muted small">请求成功 {{ group.success_count }} · 失败 {{ group.error_count }}</div>
+          </td>
+          <td class="right nowrap">{{ token_text(group.total_tokens) }}</td>
+          <td class="right nowrap">{{ token_text(group.prompt_tokens) }}</td>
+          <td class="right nowrap">{{ token_text(group.completion_tokens) }}</td>
+          <td class="right nowrap">{% if group.latency_ms is not none %}{{ '%.1f'|format(group.latency_ms / 1000) }}s{% else %}—{% endif %}</td>
+          <td class="right nowrap">{{ cost_text(group.estimated_cost) }}</td>
           <td>
             <details class="request-detail">
               <summary>查看</summary>
               <dl>
-                <dt>完整请求 ID</dt><dd>{{ row.provider_request_id or '服务商未返回' }}</dd>
-                <dt>结束原因</dt><dd>{{ row.finish_reason or '—' }}</dd>
-                <dt>操作错误</dt><dd>{% if row.operation_error %}<span class="danger-text">{{ row.operation_error }}</span>{% else %}—{% endif %}</dd>
-                <dt>请求错误</dt><dd>{% if row.event_error %}<span class="danger-text">{{ row.event_error }}</span>{% else %}—{% endif %}</dd>
+                <dt>母请求</dt><dd>#{{ group.operation_id }} · {{ ai_operation_label.get(group.operation_type, group.operation_type) }}</dd>
+                <dt>模型请求</dt><dd>{{ group.request_count }} 次，成功 {{ group.success_count }} · 失败 {{ group.error_count }}</dd>
+                <dt>开始时间</dt><dd>{{ group.started_at|localtime }}</dd>
+                <dt>结束时间</dt><dd>{% if group.finished_at %}{{ group.finished_at|localtime }}{% else %}—{% endif %}</dd>
+                <dt>操作错误</dt><dd>{% if group.operation_error %}<span class="danger-text">{{ group.operation_error }}</span>{% else %}—{% endif %}</dd>
               </dl>
-              <details><summary>服务商用量原始数据</summary><pre>{{ row.usage_json or '服务商没有返回用量数据' }}</pre></details>
-              <details><summary>计价快照</summary><pre>{{ row.pricing_json or '没有计价快照' }}</pre></details>
-              <p><a href="{{ url_for('teacher_ai_operation_debug', operation_id=row.operation_id) }}" target="_blank" rel="noopener">打开操作完整日志</a></p>
             </details>
           </td>
           <td class="actions">
-            <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug', operation_id=row.operation_id) }}" target="_blank" rel="noopener">新窗口打开</a>
-            <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug_zip', operation_id=row.operation_id) }}">下载 ZIP</a>
-            {% if not row.has_payload %}<div class="muted small">无原始载荷</div>{% endif %}
-            {% if row.debug_error %}<div class="danger-text small">部分日志写入失败</div>{% endif %}
+            <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug', operation_id=group.operation_id) }}" target="_blank" rel="noopener">新窗口打开</a>
+            <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug_zip', operation_id=group.operation_id) }}">下载 ZIP</a>
           </td>
         </tr>
-        {% endfor %}
+        <tr class="ai-operation-requests" id="ai-operation-requests-{{ group.operation_id }}" hidden>
+          <td colspan="12">
+            <div class="ai-operation-requests-head">
+              <strong>母请求 #{{ group.operation_id }} 的模型调用</strong>
+              <span class="muted small">按请求时间倒序，每次调用和重试分别记录</span>
+            </div>
+            <div class="table-scroll">
+              <table class="ai-child-request-table">
+                <thead>
+                  <tr><th>请求时间</th><th>请求 ID</th><th>模型</th><th>操作</th><th>状态</th><th class="right">总 Tokens</th><th class="right">输入</th><th class="right">输出</th><th class="right">耗时</th><th class="right">费用</th><th>详情</th><th>调试日志</th></tr>
+                </thead>
+                <tbody>
+                  {% for row in group.requests %}
+                  <tr class="ai-request-row">
+                    <td class="nowrap">{{ row.created_at|localtime }}</td>
+                    <td>
+                      {% if row.provider_request_id %}<code class="request-id" title="{{ row.provider_request_id }}">{{ row.provider_request_id[:16] }}{% if row.provider_request_id|length > 16 %}…{% endif %}</code>
+                      {% else %}<span class="muted">内部 #{{ row.id }}</span>{% endif %}
+                      <div class="muted small">第 {{ row.attempt }} 次尝试{% if row.chunk_id %} · 分块 {{ row.chunk_id }}{% endif %}</div>
+                    </td>
+                    <td class="request-model">{{ row.model }}</td>
+                    <td>{{ ai_operation_label.get(row.operation_type, row.operation_type) }} <span class="muted">#{{ row.operation_id }}</span><div class="muted small">{{ row.course_name or '未关联课程' }}{% if row.lecture_title %} · {{ row.lecture_title }}{% endif %}{% if row.student_name %} · {{ row.student_name }}{% endif %}</div></td>
+                    <td>{% if row.event_status == 'success' %}<span class="request-status is-success">成功</span>{% elif row.event_status == 'error' %}<span class="request-status is-error">失败</span>{% else %}<span class="request-status">{{ row.event_status }}</span>{% endif %}<div class="muted small">操作{{ ai_status_label.get(row.operation_status, row.operation_status) }}</div></td>
+                    <td class="right nowrap">{{ token_text(row.total_tokens) }}</td>
+                    <td class="right nowrap">{{ token_text(row.prompt_tokens) }}</td>
+                    <td class="right nowrap">{{ token_text(row.completion_tokens) }}</td>
+                    <td class="right nowrap">{% if row.latency_ms is not none %}{{ '%.1f'|format(row.latency_ms / 1000) }}s{% else %}—{% endif %}</td>
+                    <td class="right nowrap">{{ cost_text(row.estimated_cost) }}</td>
+                    <td>
+                      <details class="request-detail">
+                        <summary>查看</summary>
+                        <dl>
+                          <dt>完整请求 ID</dt><dd>{{ row.provider_request_id or '服务商未返回' }}</dd>
+                          <dt>结束原因</dt><dd>{{ row.finish_reason or '—' }}</dd>
+                          <dt>操作错误</dt><dd>{% if row.operation_error %}<span class="danger-text">{{ row.operation_error }}</span>{% else %}—{% endif %}</dd>
+                          <dt>请求错误</dt><dd>{% if row.event_error %}<span class="danger-text">{{ row.event_error }}</span>{% else %}—{% endif %}</dd>
+                        </dl>
+                        <details><summary>服务商用量原始数据</summary><pre>{{ row.usage_json or '服务商没有返回用量数据' }}</pre></details>
+                        <details><summary>计价快照</summary><pre>{{ row.pricing_json or '没有计价快照' }}</pre></details>
+                        <p><a href="{{ url_for('teacher_ai_operation_debug', operation_id=row.operation_id) }}" target="_blank" rel="noopener">打开操作完整日志</a></p>
+                      </details>
+                    </td>
+                    <td class="actions">
+                      <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug', operation_id=row.operation_id) }}" target="_blank" rel="noopener">新窗口打开</a>
+                      <a class="btn-link" href="{{ url_for('teacher_ai_operation_debug_zip', operation_id=row.operation_id) }}">下载 ZIP</a>
+                      {% if not row.has_payload %}<div class="muted small">无原始载荷</div>{% endif %}
+                      {% if row.debug_error %}<div class="danger-text small">部分日志写入失败</div>{% endif %}
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </td>
+        </tr>
       </tbody>
+      {% endfor %}
     </table>
   </div>
   {% if pages > 1 %}
-  <nav class="ai-usage-pagination" aria-label="模型请求分页">
+  <nav class="ai-usage-pagination" aria-label="母请求分页">
     {% if page > 1 %}<a class="btn-link" href="{{ page_links.previous }}">上一页</a>{% endif %}
     <span class="muted small">第 {{ page }} / {{ pages }} 页</span>
     {% if page < pages %}<a class="btn-link" href="{{ page_links.next }}">下一页</a>{% endif %}
   </nav>
   {% endif %}
   {% else %}<p class="muted">暂时没有与你的账号关联的模型请求。</p>{% endif %}
-  <p class="muted small request-log-note">"—"表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用基于腾讯云模型价格估算，仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
+  <p class="muted small request-log-note">母请求按 AI 操作聚合，Token、耗时与费用为其下所有模型请求的合计；"—"表示服务商未返回或缺少价格，不代表 0。用量数据按当前账号隔离，预估费用基于腾讯云模型价格估算，仅供参考。调试日志保留真实提示词、学生作答和图片 base64，仅移除 API Key 等传输秘密；下载后请只发给可信开发人员。</p>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -168,6 +230,17 @@
 (function() {
   var filters = {{ filters|tojson }};
   var chartDataUrl = '{{ url_for("teacher_ai_usage_chart_data") }}';
+
+  document.querySelectorAll('.ai-operation-toggle').forEach(function(button) {
+    button.addEventListener('click', function() {
+      var requestsRow = document.getElementById(button.getAttribute('aria-controls'));
+      if (!requestsRow) return;
+      var expanded = button.getAttribute('aria-expanded') === 'true';
+      requestsRow.hidden = expanded;
+      button.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+    });
+  });
+
   var barChart = null;
   var pieChart = null;
   var chartData = null;

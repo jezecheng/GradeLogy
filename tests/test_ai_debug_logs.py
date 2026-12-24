@@ -310,13 +310,49 @@ class AIDebugLogTest(unittest.TestCase):
 
         self.assertNotIn("AI 操作与调试日志", page)
         self.assertIn("模型请求", page)
-        self.assertEqual(page.count("<table"), 1)
+        self.assertEqual(page.count("<table"), 2)
+        self.assertEqual(page.count('class="ai-operation-row"'), 1)
+        self.assertEqual(page.count('class="ai-request-row"'), 1)
         headers = page[page.index("<thead>"):page.index("</thead>")]
         self.assertLess(headers.index("<th>详情</th>"), headers.index("<th>调试日志</th>"))
         self.assertIn(self.debug_url(result["operation_id"]), page)
         self.assertIn(self.zip_url(result["operation_id"]), page)
         self.assertIn("新窗口打开", page)
         self.assertIn("下载 ZIP", page)
+
+    def test_ai_usage_aggregates_retry_requests_under_parent_operation(self):
+        result = self.run_chat(
+            [http_error(429, b'{"error":"retry"}'), FakeResponse(chat_body("重试成功"))],
+            retries=2)
+        with self.app.app_context():
+            db = a.get_db()
+            values = [(10, 5, 15, 1000, 0.1), (20, 10, 30, 2500, 0.2)]
+            for event, (prompt, completion, total, latency, cost) in zip(
+                    result["events"], values):
+                db.execute(
+                    "UPDATE ai_usage_events SET prompt_tokens=?,completion_tokens=?,"
+                    "total_tokens=?,latency_ms=?,estimated_cost=? WHERE id=?",
+                    (prompt, completion, total, latency, cost, event["id"]))
+            db.commit()
+
+        response = self.teacher.get(self.url("teacher_ai_usage"))
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertEqual(page.count('class="ai-operation-row"'), 1)
+        self.assertEqual(page.count('class="ai-request-row"'), 2)
+        self.assertIn("共 1 个（2 次模型请求）", page)
+        self.assertIn(
+            f'aria-controls="ai-operation-requests-{result["operation_id"]}"', page)
+        self.assertIn(f'id="ai-operation-requests-{result["operation_id"]}" hidden', page)
+
+        parent_row = page.split('<tr class="ai-operation-row">', 1)[1].split('</tr>', 1)[0]
+        self.assertIn("2 次模型请求（含重试）", parent_row)
+        self.assertIn("请求成功 1 · 失败 1", parent_row)
+        self.assertIn('<td class="right nowrap">45</td>', parent_row)
+        self.assertIn('<td class="right nowrap">30</td>', parent_row)
+        self.assertIn('<td class="right nowrap">15</td>', parent_row)
+        self.assertIn('<td class="right nowrap">3.5s</td>', parent_row)
+        self.assertIn('<td class="right nowrap">¥0.3000</td>', parent_row)
 
     def test_teacher_ai_usage_filters_summary_and_requests_by_scene_course_and_dates(self):
         selected = self.run_chat(

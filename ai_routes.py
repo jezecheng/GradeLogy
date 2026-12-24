@@ -324,6 +324,7 @@ def register(registry, deps):
 
         summary = db.execute("""
             SELECT COUNT(e.id) AS request_count,
+              COUNT(DISTINCT CASE WHEN e.id IS NOT NULL THEN o.id END) AS request_operation_count,
               SUM(e.prompt_tokens) AS prompt_tokens,
               SUM(e.completion_tokens) AS completion_tokens,
               SUM(e.total_tokens) AS total_tokens,
@@ -336,28 +337,60 @@ def register(registry, deps):
         operations = db.execute(
             "SELECT COUNT(*) FROM ai_operations o WHERE " + where_sql, params).fetchone()[0]
         page_size = 100
-        request_count = summary["request_count"] or 0
-        pages = max(1, (request_count + page_size - 1) // page_size)
+        request_operation_count = summary["request_operation_count"] or 0
+        pages = max(1, (request_operation_count + page_size - 1) // page_size)
         page = request.args.get("page", 1, type=int) or 1
         page = max(1, min(page, pages))
-        requests = db.execute("""
-            SELECT e.id,e.operation_id,e.chunk_id,e.attempt,e.provider_request_id,
-              COALESCE(NULLIF(e.model,''),NULLIF(o.model,''),'未指定模型') AS model,
-              e.prompt_tokens,e.completion_tokens,e.total_tokens,e.cached_tokens,
-              e.reasoning_tokens,e.latency_ms,e.estimated_cost,e.finish_reason,
-              e.pricing_json,e.usage_json,e.status AS event_status,e.error AS event_error,
-              e.debug_error,(e.request_path<>'' OR e.response_path<>'') AS has_payload,
-              e.created_at,o.operation_type,o.status AS operation_status,
-              o.started_at,o.finished_at,o.error AS operation_error,c.name AS course_name,
-              l.title AS lecture_title,u.display_name AS student_name
+        operation_rows = db.execute("""
+            SELECT o.id AS operation_id,o.operation_type,o.status AS operation_status,
+              o.started_at,o.finished_at,o.error AS operation_error,
+              c.name AS course_name,l.title AS lecture_title,u.display_name AS student_name,
+              MAX(e.created_at) AS latest_request_at,COUNT(e.id) AS request_count,
+              SUM(CASE WHEN e.status='success' THEN 1 ELSE 0 END) AS success_count,
+              SUM(CASE WHEN e.status='error' THEN 1 ELSE 0 END) AS error_count,
+              CASE WHEN COUNT(e.total_tokens)>0 THEN SUM(e.total_tokens) END AS total_tokens,
+              CASE WHEN COUNT(e.prompt_tokens)>0 THEN SUM(e.prompt_tokens) END AS prompt_tokens,
+              CASE WHEN COUNT(e.completion_tokens)>0 THEN SUM(e.completion_tokens) END AS completion_tokens,
+              CASE WHEN COUNT(e.latency_ms)>0 THEN SUM(e.latency_ms) END AS latency_ms,
+              CASE WHEN COUNT(e.estimated_cost)>0 THEN SUM(e.estimated_cost) END AS estimated_cost
             FROM ai_usage_events e
             JOIN ai_operations o ON o.id=e.operation_id
             LEFT JOIN courses c ON c.id=o.course_id
             LEFT JOIN submissions s ON s.id=o.submission_id
             LEFT JOIN lectures l ON l.id=COALESCE(o.lecture_id,s.lecture_id)
             LEFT JOIN users u ON u.id=s.student_id
-            WHERE """ + where_sql + " ORDER BY e.id DESC LIMIT ? OFFSET ?",
+            WHERE """ + where_sql + """
+            GROUP BY o.id ORDER BY MAX(e.id) DESC LIMIT ? OFFSET ?""",
             (*params, page_size, (page - 1) * page_size)).fetchall()
+        request_groups = [dict(row) for row in operation_rows]
+        if request_groups:
+            operation_ids = [row["operation_id"] for row in request_groups]
+            placeholders = ",".join("?" for _ in operation_ids)
+            events = db.execute("""
+                SELECT e.id,e.operation_id,e.chunk_id,e.attempt,e.provider_request_id,
+                  COALESCE(NULLIF(e.model,''),NULLIF(o.model,''),'未指定模型') AS model,
+                  e.prompt_tokens,e.completion_tokens,e.total_tokens,e.cached_tokens,
+                  e.reasoning_tokens,e.latency_ms,e.estimated_cost,e.finish_reason,
+                  e.pricing_json,e.usage_json,e.status AS event_status,e.error AS event_error,
+                  e.debug_error,(e.request_path<>'' OR e.response_path<>'') AS has_payload,
+                  e.created_at,o.operation_type,o.status AS operation_status,
+                  o.started_at,o.finished_at,o.error AS operation_error,c.name AS course_name,
+                  l.title AS lecture_title,u.display_name AS student_name
+                FROM ai_usage_events e
+                JOIN ai_operations o ON o.id=e.operation_id
+                LEFT JOIN courses c ON c.id=o.course_id
+                LEFT JOIN submissions s ON s.id=o.submission_id
+                LEFT JOIN lectures l ON l.id=COALESCE(o.lecture_id,s.lecture_id)
+                LEFT JOIN users u ON u.id=s.student_id
+                WHERE e.operation_id IN (""" + placeholders + ") ORDER BY e.id DESC",
+                operation_ids).fetchall()
+            requests_by_operation = {operation_id: [] for operation_id in operation_ids}
+            for event in events:
+                requests_by_operation[event["operation_id"]].append(dict(event))
+            for group in request_groups:
+                group["requests"] = requests_by_operation[group["operation_id"]]
+                group["models"] = list(dict.fromkeys(
+                    row["model"] for row in group["requests"]))
 
         filters = {
             "period": period, "scene": scene, "course_id": course_id,
@@ -371,7 +404,8 @@ def register(registry, deps):
         }
         return render_template("teacher_ai_usage.html", summary=summary,
                                operations=operations,
-                               requests=requests,
+                               request_groups=request_groups,
+                               request_operation_count=request_operation_count,
                                page=page, pages=pages, page_size=page_size,
                                filters=filters, period_labels=period_labels,
                                scenes=scenes, courses=courses,
