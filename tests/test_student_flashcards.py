@@ -49,6 +49,21 @@ def test_sanitize_html_closes_unclosed_tags():
     assert flashcards.sanitize_html("<b>未闭合") == "<b>未闭合</b>"
 
 
+def test_sanitize_html_keeps_only_whitelisted_span_style():
+    dirty = ('<span style="color:#c0392b;font-weight:700;background:url(x)">比</span>'
+             '<span style="font-size:14px;position:fixed">出处</span>'
+             '<b style="color:red">加粗</b>'
+             '<span style="color:expression(alert(1))">x</span>')
+    clean = flashcards.sanitize_html(dirty)
+
+    assert '<span style="color:#c0392b;font-weight:700">比</span>' in clean
+    assert '<span style="font-size:14px">出处</span>' in clean
+    assert "<b>加粗</b>" in clean
+    assert "url(" not in clean
+    assert "position" not in clean
+    assert "expression" not in clean
+
+
 def _first_personal_card(db, student_id):
     return db.execute(
         "SELECT c.id, c.front_html, c.back_html, c.content_hash, n.tags, "

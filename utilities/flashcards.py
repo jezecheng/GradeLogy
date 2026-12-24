@@ -8,7 +8,8 @@
 - 一个文件一行一张卡；卡片内需要换行时用 <br>，不要用真实换行。
 - 标签用空格分隔，可留空。
 - 正面/背面支持轻量 HTML（<b> <i> <br> <sub> <sup> 等）与 $...$ LaTeX；
-  其它标签、全部标签属性（含 on* 事件与 style）会被丢弃，避免执行脚本。
+  <span> 上的 color、font-weight、font-size 会按白名单保留（可做红色重点标记），
+  其它标签、事件属性（on*）、url() 等会被丢弃，避免执行脚本。
 """
 from __future__ import annotations
 
@@ -62,9 +63,29 @@ _ALLOWED_TAGS = frozenset({
 })
 _VOID_TAGS = frozenset({"br", "hr"})
 
+# span 上允许保留的内联样式：只用颜色/字重/字号，值必须匹配白名单，其余属性一律丢弃。
+_STYLE_VALUE_RULES = {
+    "color": re.compile(r"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|rgba?\(\s*[\d.,%\s]+\))$"),
+    "font-weight": re.compile(r"^(normal|bold|bolder|lighter|[1-9]00)$"),
+    "font-size": re.compile(r"^\d{1,3}(?:\.\d+)?(?:px|em|rem|%)$"),
+}
+
+
+def _safe_style(value) -> str:
+    """把 style 收窄成白名单声明；含 url()、expression 等一律不保留。"""
+    kept = []
+    for chunk in str(value or "").split(";"):
+        prop, _, raw = chunk.partition(":")
+        prop = prop.strip().lower()
+        raw = raw.strip()
+        rule = _STYLE_VALUE_RULES.get(prop)
+        if rule and rule.match(raw):
+            kept.append(f"{prop}:{raw}")
+    return ";".join(kept)
+
 
 class _Sanitizer(HTMLParser):
-    """按白名单重建 HTML：只保留允许的标签，丢弃所有属性与其它标签。"""
+    """按白名单重建 HTML：保留允许的标签，仅 span 保留受限的 color/字重/字号。"""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -76,7 +97,9 @@ class _Sanitizer(HTMLParser):
         if tag in _VOID_TAGS:
             self.parts.append(f"<{tag}>")
         elif tag in _ALLOWED_TAGS:
-            self.parts.append(f"<{tag}>")
+            style = _safe_style(dict(attrs).get("style")) if tag == "span" else ""
+            attrs_html = f' style="{html.escape(style)}"' if style else ""
+            self.parts.append(f"<{tag}{attrs_html}>")
             self.stack.append(tag)
 
     def handle_startendtag(self, tag, attrs):
