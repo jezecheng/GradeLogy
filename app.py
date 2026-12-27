@@ -8523,28 +8523,15 @@ def student_cards():
         scope_cards = cards
         scope_deck_id = None
 
-    # 今日队列：到期学习卡 → 到期复习卡 → 新卡（按当前范围计算每日上限）
+    # 今日队列：到期学习卡 → 到期复习卡 → 新卡（不限每日新卡数，学生可连续学习）
     learning_due = [c for c in scope_cards
                     if c["state"] in ("learning", "relearning") and flashcard_utils.is_due(c, now)]
     review_due = [c for c in scope_cards
                   if c["state"] == "review" and flashcard_utils.is_due(c, now)]
     day_start = int(datetime.now().replace(hour=0, minute=0, second=0,
                                            microsecond=0).timestamp())
-    if scope_deck_id:
-        new_studied = db.execute(
-            "SELECT COUNT(*) FROM student_flashcard_reviews r "
-            "JOIN flashcards c ON c.id=r.card_id "
-            "WHERE r.student_id=? AND r.prev_state='new' AND r.reviewed_at>=? "
-            "AND c.deck_id=?",
-            (sid, day_start, scope_deck_id)).fetchone()[0]
-    else:
-        new_studied = db.execute(
-            "SELECT COUNT(*) FROM student_flashcard_reviews "
-            "WHERE student_id=? AND prev_state='new' AND reviewed_at>=?",
-            (sid, day_start)).fetchone()[0]
-    new_limit = max(0, flashcard_utils.DAILY_NEW_LIMIT - new_studied)
     new_cards = [c for c in scope_cards
-                 if c["state"] == "new" and not c["suspended"]][:new_limit]
+                 if c["state"] == "new" and not c["suspended"]]
     queue = learning_due + review_due + new_cards
     for item in queue:
         item["previews"] = flashcard_utils.preview_labels(item, now)
@@ -8571,7 +8558,7 @@ def student_cards():
                    and c["interval_days"] >= flashcard_utils.MATURE_INTERVAL_DAYS)
     stats = {"total": len(scope_cards), "due": len(learning_due) + len(review_due),
              "reviewed_today": reviewed_today, "accuracy": accuracy,
-             "new": len(new_cards), "new_limit": new_limit,
+             "new": len(new_cards),
              "mastered": mastered,
              "suspended": sum(1 for c in scope_cards if c["suspended"]),
              "decks": len(decks), "joined": sum(1 for d in all_decks if d["joined"])}

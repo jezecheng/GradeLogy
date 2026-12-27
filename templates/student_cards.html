@@ -11,7 +11,7 @@
   <span class="fc-stat"><b>{{ stats.mastered }}</b> 已熟练</span>
   <span class="fc-stat"><b>{{ stats.due }}</b> 今日待复习</span>
   <span class="fc-stat"><b>{{ stats.reviewed_today }}</b> 今日已复习</span>
-  <span class="fc-stat"><b>{{ stats.new }}</b> 新卡（今日还可学 {{ stats.new_limit }}）</span>
+  <span class="fc-stat"><b>{{ stats.new }}</b> 待学新卡</span>
   <span class="fc-stat"><b>{{ stats.accuracy if stats.accuracy is not none else '—' }}{% if stats.accuracy is not none %}%{% endif %}</b> 今日正确率</span>
   <a class="fc-import-link" href="{{ url_for('student_cards_new') }}">手动新建</a>
   <a class="fc-import-link is-secondary" href="{{ url_for('student_cards_import') }}">批量导入 TSV</a>

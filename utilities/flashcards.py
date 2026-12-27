@@ -232,7 +232,6 @@ INITIAL_EASE = 2.5
 MIN_EASE = 1.3
 MATURE_INTERVAL_DAYS = 21
 LEECH_LAPSES = 8
-DAILY_NEW_LIMIT = 20
 
 RATINGS = ("again", "hard", "good", "easy")
 RATING_LABELS = {"again": "忘记", "hard": "困难", "good": "良好", "easy": "简单"}

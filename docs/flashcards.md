@@ -106,7 +106,7 @@
 
 1. 到期的学习中/重学中卡片；
 2. 到期的复习卡片；
-3. 新卡，受每日新卡上限 `DAILY_NEW_LIMIT = 20` 约束。
+3. 新卡，不设每日新卡数量上限，学生可以连续学习；到期复习仍排在前面。
 
 暂停的卡片不进入队列。队列中的四个按钮会显示各自的下次间隔提示。
 
@@ -244,7 +244,7 @@ TSV，三列：`正面 <TAB> 背面 <TAB> 标签`。第一行可以是表头。�
 ### 10.1 产品与实现参考
 
 1. Anki Manual — Getting Started（decks、notes、cards 的基本模型）：<https://docs.ankiweb.net/getting-started.html>
-2. Anki Manual — Deck Options（每日新卡上限、学习步骤、难卡处理）：<https://docs.ankiweb.net/deck-options.html>
+2. Anki Manual — Deck Options（学习步骤、难卡处理）：<https://docs.ankiweb.net/deck-options.html>
 3. Anki Manual — FSRS（后续调度升级方向）：<https://docs.ankiweb.net/deck-options.html#fsrs>
 4. AnkiHub Docs（共享卡组、订阅更新、note ID 追踪）：<https://docs.ankihub.net/>
 5. FSRS 开源实现与参数说明：<https://github.com/open-spaced-repetition/free-spaced-repetition-scheduler>
@@ -266,7 +266,7 @@ TSV，三列：`正面 <TAB> 背面 <TAB> 标签`。第一行可以是表头。�
 | 系统卡只读、个人卡可改写 | AnkiHub 共享卡组模式 | 避免单点修改影响群体；个人改写用副本 |
 | 发布/下架而非删除 | AnkiHub 更新流程 | 保持 uid 与进度引用稳定，支持回滚 |
 | 一张卡一个考点、正面简短 | SuperMemo 20 Rules | 最小信息原则降低干扰、提高检索成功率 |
-| 每日新卡上限、到期优先 | Anki Deck Options | 控制认知负荷，先消化到期复习再引入新卡 |
+| 到期优先、新卡不限量 | Anki Deck Options | 先消化到期复习再引入新卡；新卡数量交给学生自主控制，不再被每日上限打断 |
 | 四档评分与间隔递增 | SM-2 / Anki 调度 | 根据回忆难度调整下次间隔，利用间隔效应 |
 | 阶段 3 引入 FSRS | FSRS 论文与实现 | 用历史复习数据拟合记忆曲线，按期望保留率排程 |
 

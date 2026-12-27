@@ -38,7 +38,7 @@
 | 我的错题本 | `student_wrong_question_routes.py` + `templates/student_wrong_questions.html`；包含来源、学科、知识点、当时答案/订正、掌握状态和详情链接 | 将列表卡改为可访问的正反面交互；翻面展示现有可见答案/解析，不发 AI 请求、不改变状态 |
 | 错题当时答案 | `student_wrong_question_notes` 一题一条，包含当时文字/图片答案、回忆状态和错因备注 | 保留作为“错题当时答案”；不要用它覆盖多次新练习，应另建逐次 attempt 记录 |
 | 个人/系统记忆卡 | `flashcard_decks.scope` 区分 `system` / `personal`；`student_flashcard_states` 和 `student_flashcard_reviews` 分学生记录调度；`templates/student_cards.html` 已支持正反面、学段/学科/课程筛选和 Again/Hard/Good/Easy 评分 | 保留系统订阅机制；让个人错题知识卡进入个人卡组；补“卡片类别”筛选及来源回链，沿用现有复习调度 |
-| 复习调度 | `utilities/flashcards.py` 提供简化 SM-2 风格调度；学习步长 10 分钟→1 天，21 天间隔显示为“已熟练”，每日新卡上限为 20 | 第一版复用纯调度函数和 ratings；FSRS 可单独评估，不在本期重写调度器 |
+| 复习调度 | `utilities/flashcards.py` 提供简化 SM-2 风格调度；学习步长 10 分钟→1 天，21 天间隔显示为“已熟练”，新卡不设每日数量上限 | 第一版复用纯调度函数和 ratings；FSRS 可单独评估，不在本期重写调度器 |
 | 错题→记忆卡 | `student_card_suggestion_routes.py` / `utilities/card_suggestions.py` 已有系统卡本地召回、AI 语义判重、缺口卡建议及学生确认采用的两阶段流程 | 复用并补来源血缘、学科/类别；不能将 AI 建议自动写进个人卡组 |
 | 库内相似题 | `utilities/student_wrong_question_similarity.py` 按授权错题查找学生可见的系统题，响应不含答案/解析 | 复用其权限与匹配策略，关联展示；不自动复制或保存系统题 |
 

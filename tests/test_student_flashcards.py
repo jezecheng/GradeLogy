@@ -702,27 +702,22 @@ def test_review_redirect_preserves_deck_and_mixed_mode(client_for, teaching_app)
     assert "mode=mixed" in location
 
 
-def test_new_card_limit_is_per_deck(client_for, teaching_app, monkeypatch):
-    monkeypatch.setattr(flashcards, "DAILY_NEW_LIMIT", 1)
+def test_new_cards_are_not_capped_daily(client_for, teaching_app):
     client = client_for(3)
-    deck_a = _import_deck(client, teaching_app, "限额 A", "物理",
-                          [("限额A一", "答案"), ("限额A二", "答案")])
-    deck_b = _import_deck(client, teaching_app, "限额 B", "化学", [("限额B一", "答案")])
+    deck_id = _import_deck(client, teaching_app, "不限量", "物理",
+                           [("不限量一", "答案"), ("不限量二", "答案"), ("不限量三", "答案")])
 
-    html_a = client.get(f"/student/cards?deck={deck_a}").data.decode("utf-8")
-    assert html_a.count("data-review-url=") == 1
+    first_page = client.get(f"/student/cards?deck={deck_id}").data.decode("utf-8")
+    assert first_page.count("data-review-url=") == 3
 
     with teaching_app.app_context():
         card_id = a.get_db().execute(
             "SELECT id FROM flashcards WHERE deck_id=? AND front_html=?",
-            (deck_a, "限额A一")).fetchone()["id"]
+            (deck_id, "不限量一")).fetchone()["id"]
     client.post(f"/student/cards/{card_id}/review", data={
-        "_csrf": "regression-token", "rating": "good", "deck": deck_a})
+        "_csrf": "regression-token", "rating": "good", "deck": deck_id})
 
-    after_a = client.get(f"/student/cards?deck={deck_a}").data.decode("utf-8")
-    assert "本组今日复习完成" in after_a
-    assert 'id="fc-progress"' not in after_a
-
-    after_b = client.get(f"/student/cards?deck={deck_b}").data.decode("utf-8")
-    assert "限额B一" in after_b
-    assert after_b.count("data-review-url=") == 1
+    after = client.get(f"/student/cards?deck={deck_id}").data.decode("utf-8")
+    assert after.count("data-review-url=") == 2
+    assert "不限量二" in after
+    assert "不限量三" in after
